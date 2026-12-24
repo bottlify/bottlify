@@ -7,9 +7,12 @@
 import { test } from 'node:test';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import assert from 'node:assert/strict';
+import { createJournal } from './journal.js';
+import { testRun } from '../testing.fixture.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import {
-    FRAME_COLUMNS, FRAME_MIRROR, PHASE_PUBLISH_MS, PHASE_ROWS, PhaseKind, createProfiler,
+    FRAME_COLUMNS, FRAME_MIRROR, NOTES_PER_FRAME, PHASE_PUBLISH_MS, PHASE_ROWS,
+    PhaseKind, createProfiler,
 } from './profiler.js';
 
 /**
@@ -32,13 +35,14 @@ function harness(options){
 }
 
 test('a phase inside ours is not counted as ours', ()=>{
-    const { at } = harness();
+    const { profiler, at } = harness();
 
     at(0).beginFrame();
     at(10).begin('present', PhaseKind.HOST);
     at(20).begin('run', PhaseKind.GUEST);
     at(80).end('run');
-    assert.equal(at(90).end('present'), 80, 'the outer phase lasted from 10 to 90');
+    at(90).end('present');
+    assert.equal(profiler.measured(), 80, 'the outer phase lasted from 10 to 90');
     const frame = at(100).endFrame();
 
     assert.equal(frame.ms, 100);
@@ -236,7 +240,8 @@ test('a weight scales the estimate over a window, never what one occurrence meas
     at(0).beginFrame();
     at(0).begin('guest', PhaseKind.GUEST);
     at(20).begin('trap');
-    assert.equal(at(30).end('trap', { weight: 8 }), 10, 'end() answers what was measured');
+    at(30).end('trap', { weight: 8 });
+    assert.equal(profiler.measured(), 10, 'what was measured, not what it stands for');
     at(60).end('guest');
     const frame = at(100).endFrame();
 
@@ -371,6 +376,10 @@ function countingTables(){
         add(row, column, amount){
             stores++;
             this.values[row * width + column] += amount;
+        },
+        /** @param {number} row @param {number} column */
+        get(row, column){
+            return this.values[row * width + column];
         },
         use(){},
         advance(){ return advances++ % rows; },
@@ -524,4 +533,113 @@ test('the begin and end of a phase make next to nothing, its row in a shared tab
         profiler.end('turn');
     });
     assert.ok(bytes < 100, `${bytes} bytes for two phases`);
+});
+
+test('a phase snapshot owns the figures it reports even before publication', ()=>{
+    const counted = countingTables();
+    const { profiler, at } = harness({ tables: counted.tables, frames: 8 });
+    at(0).begin('guest', PhaseKind.GUEST);
+    at(1).end('guest');
+    const before = profiler.snapshot().phases;
+    at(2).begin('guest', PhaseKind.GUEST);
+    at(3).end('guest');
+    assert.equal(before[0].count, 1);
+    assert.equal(profiler.snapshot().phases[0].count, 2);
+});
+
+test('finishing a frame for the shared reader needs no local copy', async()=>{
+    const counted = countingTables();
+    const { profiler } = harness({ tables: counted.tables, frames: 8 });
+    const made = await bytesPerCall(()=>{
+        profiler.beginFrame();
+        profiler.begin('turn');
+        profiler.begin('guest', PhaseKind.GUEST);
+        profiler.end('guest');
+        profiler.end('turn');
+        profiler.endFrame(false);
+    });
+    assert.ok(counted.cost().advances > 0);
+    assert.ok(made < 16, `${made} bytes a frame`);
+});
+
+test('a frame records the CPU and graphics notes where its reader will find them', async()=>{
+    const counted = countingTables();
+    const journal = createJournal({ run: testRun, now: ()=>0 });
+    const { profiler } = harness({ tables: counted.tables, frames: 8,
+        run: testRun, intern: journal.intern, word: journal.word });
+    const sample = ()=>{
+        profiler.beginFrame();
+        profiler.note('instructions', 1000);
+        profiler.note('interpreted', 120);
+        profiler.note('translateMs', 1);
+        profiler.note('exits', 32);
+        profiler.note('hostWrittenBytes', 40);
+        profiler.note('gfxFrames', 1);
+        profiler.note('gfxToQueueMs', 0);
+        profiler.note('gfxGpuMs', 3);
+        profiler.note('gfxReplayMs', 2);
+        profiler.note('instructions', 20);
+        profiler.endFrame(false);
+    };
+    const made = await bytesPerCall(sample);
+    const [frame] = profiler.frames(1);
+    assert.deepEqual(frame.notes, { instructions: 1020, interpreted: 120, translateMs: 1,
+        exits: 32, hostWrittenBytes: 40, gfxFrames: 1, gfxToQueueMs: 0, gfxGpuMs: 3,
+        gfxReplayMs: 2 });
+    assert.ok(made < 24, `${made} bytes a noted frame`);
+});
+
+test('local notes survive a full dictionary, a full shared row and precision past millionths', ()=>{
+    const counted = countingTables();
+    const journal = createJournal({ run: testRun, now: ()=>0 });
+    const { profiler } = harness({ tables: counted.tables, frames: 8, run: testRun,
+        intern: (/** @type {string} */ name)=>name === 'missing' ? -1 : journal.intern(name),
+        word: journal.word });
+    profiler.beginFrame();
+    profiler.note('one', 5);
+    profiler.note('missing', 6);
+    profiler.note('one', 1);
+    assert.deepEqual(profiler.endFrame().notes, { one: 6, missing: 6 });
+
+    profiler.beginFrame();
+    profiler.note('one', 5);
+    profiler.note('one', 0.0000001);
+    assert.deepEqual(profiler.endFrame().notes, { one: 5.0000001 });
+
+    profiler.beginFrame();
+    profiler.note('constructor', 2);
+    profiler.note('__proto__', 4);
+    assert.deepEqual(profiler.endFrame().notes, { constructor: 2, ['__proto__']: 4 });
+
+    profiler.beginFrame();
+    for (let id = 0; id <= NOTES_PER_FRAME; id++)
+    {
+        profiler.note(`key${id}`, id);
+    }
+    const full = profiler.endFrame();
+    assert.equal(Object.keys(full.notes).length, NOTES_PER_FRAME + 1);
+    assert.equal(full.notes[`key${NOTES_PER_FRAME}`], NOTES_PER_FRAME);
+    assert.equal(full.notes.key0, 0);
+});
+
+test('a local reader sees only closed rows and owns them after the shared ring wraps', ()=>{
+    const counted = countingTables();
+    const journal = createJournal({ run: testRun, now: ()=>0 });
+    const { profiler } = harness({ tables: counted.tables, frames: 8, run: testRun,
+        intern: journal.intern, word: journal.word });
+    for (let i = 0; i < 8; i++)
+    {
+        profiler.beginFrame();
+        profiler.note('index', i);
+        profiler.endFrame(false);
+    }
+    const before = profiler.frames();
+    profiler.beginFrame();
+    profiler.note('later', 1);
+    assert.deepEqual(profiler.frames(), before.slice(1));
+    assert.deepEqual(profiler.endFrame().notes, { later: 1 });
+    assert.deepEqual(before[0].notes, { index: 0 });
+    assert.deepEqual(profiler.snapshot().slowestFrames[0].notes, { index: 0 });
+    profiler.beginFrame();
+    assert.deepEqual(profiler.endFrame().notes, {});
 });

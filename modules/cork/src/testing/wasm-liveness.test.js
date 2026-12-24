@@ -22,7 +22,7 @@ function live(write){
     const wasm = m.toBytes();
     assert.ok(WebAssembly.validate(wasm));
     const { marks, read } = readAfterMarksIn(wasm, MARK);
-    assert.ok(marks > 0);
+    assert.ok(marks.length > 0);
     assert.ok(read.every(one=>one.local === LOCAL));
     return read.length;
 }
@@ -58,6 +58,29 @@ test('a read a loop comes back to is found, through a loop around it too', ()=>{
     assert.equal(live(b=>mark(read(b.loop()).loop()).localGet(0).brIf(0).localGet(0).brIf(1)
         .end().end()), 1);
 });
+
+test('a branch to a dispatch goes on by the case its label names, by any where it is not known',
+    ()=>{
+        /**
+         * loop: case 0 reads the local, case 1 leaves; then the mark and a jump back.
+         * @param {(b: Body) => Body} label  puts the label in local 0
+         */
+        const dispatch = label=>live(b=>{
+            b.block().loop().block().block().block().localGet(0).brTable([0, 1], 2);
+            read(b.end()).br(3);
+            b.end().br(2);
+            label(mark(b.end())).br(0);
+            b.end().end();
+        });
+        assert.equal(dispatch(b=>b.i32const(0).localSet(0)), 1);
+        assert.equal(dispatch(b=>b.i32const(1).localSet(0)), 0);
+        assert.equal(dispatch(b=>b.i32const(7).localSet(0)), 0, 'past the table, the last');
+        assert.equal(dispatch(b=>b.localGet(0).localSet(0)), 1, 'not known: any case');
+        assert.equal(dispatch(b=>b.localGet(0).if().i32const(0).localSet(0).end()
+            .i32const(1).drop()), 1, 'set on one way alone');
+        assert.equal(dispatch(b=>b.i32const(0).localSet(0).localGet(0).if().i32const(1)
+            .localSet(0).br(1).end()), 1, 'the jump inside takes 1, the one after it 0');
+    });
 
 test('a call comes back, a return and a trap do not', ()=>{
     assert.equal(live(b=>read(mark(b).localGet(0).call(0))), 1);

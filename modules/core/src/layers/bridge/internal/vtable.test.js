@@ -13,7 +13,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { LONG_RSP, longMachine } from './long-machine.fixture.js';
 import { createVtables } from './vtable.js';
+import { driven } from './drive.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { withPointers } from '../../memory/pointers.fixture.js';
 
 const IID = '{00000001-0000-0000-C000-000000000046}';
@@ -321,6 +324,41 @@ test('objects whose lists are made afresh share the stubs of their shape, each i
         assert.equal(handlers.size, 8);
     });
 
+test('a high address does not box the words of every following method call', async()=>{
+    const { table, handlers } = interfaces();
+    const method = { name: 'Data', argBytes: 20, addresses: [2, 3],
+        /** @param {any} self @param {number[]} args */
+        invoke: (self, [size, array, count, flags])=>size ^ array ^ count ^ flags };
+    const pointer = table.publish({ ...object,
+        interfaceFor: ()=>({ id: IID, methods: [method] }) }, IID);
+    const read = handlers.get(`${IID}::Data`).handler;
+    const args = [pointer, 16, 0x401020, 0x401030, 0];
+    read(args);
+    read([pointer, 16, -4096, 0x401030, 0]);
+    const made = await bytesPerCall(()=>read(args));
+    assert.equal(read(args), 0);
+    assert.ok(made < 24, `${made} bytes a call after a high pointer`);
+});
+
+test('a method waiting for a guest step keeps the arguments it was called with', ()=>{
+    const { table, handlers } = interfaces();
+    /** @param {number[]} args */
+    function* steps(args){
+        yield { entry: 0x400000 };
+        return args[0];
+    }
+    const method = { name: 'Step', argBytes: 8,
+        /** @param {any} self @param {number[]} args */
+        invoke: (self, args)=>driven(steps(args)) };
+    const pointer = table.publish({ ...object,
+        interfaceFor: ()=>({ id: IID, methods: [method] }) }, IID);
+    const step = handlers.get(`${IID}::Step`).handler;
+    const first = step([pointer, 7]).steps;
+    first.next();
+    step([pointer, 11]);
+    assert.deepEqual(first.next(), { done: true, value: 7 });
+});
+
 test('a method hands its implementation one argument array, until a call answers late', ()=>{
     // The arguments after the interface pointer are copied into an array the
     // method keeps: one allocation at registration, none per call. An
@@ -491,6 +529,7 @@ function interfaces(){
     return {
         table,
         freed,
+        handlers,
         call,
         /** @param {number} pointer @param {string} iid @returns {number} the pointer answered */
         query(pointer, iid){
@@ -816,6 +855,113 @@ test('a 64-bit process\'s interfaces have eight-byte slots, traps for the i386 c
     assert.equal(registered.get(`${IID}::QueryInterface`).handler([pointer, 0x5000, 0x8000]), 0);
     assert.deepEqual([words.get(0x8000), words.get(0x8004)], [pointer, 0],
         'QueryInterface writes the pointer whole');
+});
+
+/**
+ * A method declared by `sig`, called in a process of `bits`: what it was handed, and RAX (or the
+ * handler's answer, in a 32-bit process) once it answered `answer`.
+ *
+ * @param {string} sig @param {(pointer: number) => (number | bigint)[]} given  its slots
+ * @param {32 | 64} bits @param {number} answer
+ * @returns {{ args: any, rax: bigint }}
+ */
+function callOf(sig, given, bits, answer){
+    /** @type {any[]} */
+    const seen = [];
+    const methods = [...METHODS.slice(0, 3), { name: 'Put', sig,
+        invoke: (/** @type {any} */ _, /** @type {number[]} */ args)=>{
+            seen.push([...args]);
+            return answer;
+        } }];
+    /** @type {any[]} */
+    const registered = [];
+    let next = 0x2000;
+    const pages = new Map();
+    const table = createVtables({
+        memory: withPointers({
+            writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>pages.set(at, value),
+            readBytes: (/** @type {number} */ _, /** @type {number} */ size)=>new Uint8Array(size),
+        }),
+        register: (_, fn)=>registered.push(fn),
+        heap: { allocate: size=>(next += size) - size },
+        long: ()=>bits === 64,
+    });
+    const pointer = table.publish({ interfaceFor: ()=>({ id: IID, methods }), addRef: ()=>1,
+        release: ()=>0 }, IID);
+    const slots = given(pointer);
+    const fn = registered[3];
+    if (bits === 32)
+    {
+        const rax = fn.handler(slots.map(Number));
+        return { args: seen[0], rax: BigInt(rax) };
+    }
+    const [rcx, r11, r8, r9, ...stack] = slots.map(BigInt);
+    const words = new Map(stack.flatMap((slot, at)=>[
+        [LONG_RSP + 0x28 + at * 8, Number(slot & 0xffffffffn)],
+        [LONG_RSP + 0x2c + at * 8, Number(slot >> 32n)]]));
+    const { dispatcher, r } = longMachine({ registers: { rcx, r11: r11 ?? 0n, r8: r8 ?? 0n,
+        r9: r9 ?? 0n }, words });
+    dispatcher.register(1, { name: 'X!Put', ...fn });
+    dispatcher.dispatch(1);
+    return { args: seen[0], rax: /** @type {bigint} */ (r.get('rax')) };
+}
+
+/** @param {string} sig @param {(pointer: number) => (number | bigint)[]} given @param {32 | 64} [bits] */
+const handed = (sig, given, bits = 64)=>{
+    const { args, rax } = callOf(sig, given, bits, 0);
+    return args ?? Number(BigInt.asUintN(32, rax));
+};
+
+test('a method is handed each address of its signature whole, past 4 GiB as below it', ()=>{
+    const SIG = 'HRESULT Put(DWORD count, const void *bytes, LPCSTR name, REFIID riid, SIZE_T size,'
+        + ' void **out)';
+    const FAR = 2 ** 32 + 0x44;
+    const HALF = 2 ** 33;
+    // A dword's high half is the caller's leftover, and an address with a low dword of zero is
+    // no null pointer; a size past a dword is the largest one, as a function's is.
+    assert.deepEqual(handed(SIG, pointer=>[pointer, 0x700000000n + 5n, FAR, HALF, FAR + 16,
+        2 ** 34, FAR + 0x100]), [5, FAR, HALF, FAR + 16, -1, FAR + 0x100]);
+    // Below 4 GiB, and above 2, which a 32-bit program's stack holds as a negative dword.
+    assert.deepEqual(handed(SIG, pointer=>[pointer, 5, 0x1000, 0, 0x90000000, 16, 0x2000]),
+        [5, 0x1000, 0, 0x90000000, 16, 0x2000]);
+    assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x1000, 0, 0x90000000 | 0, 16, 0x2000], 32),
+        [-1, 0x1000, 0, 0x90000000, 16, 0x2000]);
+});
+
+test('a method\'s answer is an address whole where its signature says so, and a dword else', ()=>{
+    const answered = (/** @type {string} */ sig, /** @type {number} */ answer,
+        /** @type {32 | 64} */ bits = 64)=>callOf(sig, pointer=>[pointer], bits, answer).rax;
+    const FAR = 2 ** 32 + 0x44;
+    assert.equal(answered('LPVOID Put(void)', FAR), BigInt(FAR));
+    assert.equal(answered('IUnknown *Put(void)', 2 ** 33), 2n ** 33n);
+    assert.equal(answered('LPVOID Put(void)', 0x90000000), 0x90000000n);
+    assert.equal(answered('LPVOID Put(void)', 0x90000000 | 0), 0x90000000n);
+    assert.equal(answered('LPVOID Put(void)', 0x90000000, 32), 0x90000000n);
+    // An HRESULT is a signed dword: a failure stays one, sign-extended.
+    assert.equal(answered('HRESULT Put(void)', 0x80004005), 0xffffffff80004005n);
+    assert.equal(answered('LONG_PTR Put(void)', -FAR), BigInt.asUintN(64, -BigInt(FAR)));
+    assert.equal(answered('LONG_PTR Put(void)', -1), 2n ** 64n - 1n);
+});
+
+test('a method is handed a pointer-sized integer whole, by its sign', ()=>{
+    const SIG = 'HRESULT Put(LONG_PTR a, ULONG_PTR b, DWORD c, LPARAM d, WPARAM e)';
+    const FAR = 2 ** 33 + 7;
+    // A dword past the four registers, and one a register's leftover follows, are as they were.
+    assert.deepEqual(handed(SIG, pointer=>[pointer, FAR, FAR, 0x700000000n + 5n, -FAR, FAR]),
+        [FAR, FAR, 5, -FAR, FAR]);
+    assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x90000000, 5, -1, 0x90000000]),
+        [-1, 0x90000000, 5, -1, 0x90000000]);
+    // A hash or a double's bits, which a number would round.
+    const HASH = 0x7ff8_1234_5678_9abdn;
+    assert.deepEqual(handed(SIG, pointer=>[pointer, HASH, HASH, 5, -HASH, HASH]),
+        [HASH, HASH, 5, -HASH, HASH]);
+    assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x90000000 | 0, 5, -2, -1], 32),
+        [-1, 0x90000000, 5, -2, 0xffffffff]);
+});
+
+test('an interface is found by its whole pointer, not by one 4 GiB past it', ()=>{
+    assert.deepEqual(handed('HRESULT Put(void)', pointer=>[pointer]), []);
+    assert.equal(handed('HRESULT Put(void)', pointer=>[pointer + 2 ** 32]), 0x80004003);
 });
 
 test('a method with a slot and no implementation answers E_NOTIMPL, and is said', ()=>{

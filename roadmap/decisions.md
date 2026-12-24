@@ -38,10 +38,6 @@ shift: the trap stub already overwrites the operand before any handler runs, so 
 stub left behind" is worse than an unresolved import. A save-before-trap variant is the known fix,
 worth building the day a program actually imports them. *2026-09-07, `94e7f597`.*
 
-**A5. `SYSTEM_BASIC_INFORMATION`'s timer resolution is a plausible 15.625 ms, not a measured
-one**: there is no periodic interrupt here to measure with. Revisit once there is one.
-*2026-09-07, `94e7f597`.*
-
 **A6. ANSI→Unicode widening in ntdll ignores the code page** (byte-for-byte, correct only below
 0x80). `kernel32/locale.js` already has a real single-byte decoder that isn't threaded through yet.
 *2026-09-07, `94e7f597`.*
@@ -139,7 +135,9 @@ slices the guest ran.** Everything between two slices (the yield, the mix, the p
 pass on the wall clock without moving virtual time, so a device paced by that clock (a
 `DirectSound` cursor) never finished a buffer for a title that spins on it instead of waiting.
 Capped at a quarter second so a genuine stall (a fetch, a hidden tab) isn't handed to the program
-as time it spent. *2026-09-08, `33f251d6`.*
+as time it spent. The time-stamp counter, and QueryPerformanceCounter made of it, goes on inside a
+turn from the moment of the last credit under the same cap (`system/guest-time.js`), so a credit is
+no step in it. *2026-09-08, `33f251d6`; revised 2026-12-22.*
 
 **A22. `WM_NCCREATE` and then `WM_CREATE` are sent when a window is made.** A window procedure
 does its real setup in `WM_CREATE`; without it a window looks real and does nothing. `WM_NCCREATE`
@@ -253,6 +251,11 @@ old enough that a program written for 2000 or 98 still recognises it, where a ve
 written before 7 existed may not recognise 7 or 10. *2026-09-26, the commit adding
 `kernel32/versions.js`.*
 
+*Reconsidered:* the width is a setting of its own (`machine`, A64), and any of the four may be a
+64-bit Windows: there `IsWow64Process` is TRUE of a 32-bit process, and `Program Files (x86)` and
+`SysWOW64` are there. What is above of a 32-bit system holds for a 32-bit machine. The volume
+still answers no short names, so the temporary directory stays. *2026-12-23.*
+
 **A32. `CoGetDefaultContext` answers only for an apartment the caller can name.** For
 `APTTYPE_CURRENT`, or the type of the apartment the calling thread is in, it hands out that
 apartment's context; for `APTTYPE_MTA` it hands out the multithreaded apartment's context while
@@ -292,6 +295,13 @@ process of the one run -- so they live in a store beside the hive for the run's 
 is written to the volume, so a later run starts fresh. The registry side of A34 (a key answered in
 Windows' own shape, set accepted and kept nowhere) stands. *2026-10-27.*
 
+*Reconsidered 2026-12-23:* a descriptor is kept under the file's number and not its path, so it
+follows a rename and a hard link and a file made where one was deleted has the volume's own.
+
+*Reconsidered 2026-12-23, the registry side:* a key keeps what is set on it for the run, by its
+name, its handle or as it is made, in the same store under the key's number, so a key deleted and
+made again has Windows' own shape. A key made inside another does not inherit its entries.
+
 **A35. kernel32 exports the Windows 95 family's own calls, and each fails as it does when what it
 reaches for is absent.** XP's kernel32 is believed (not checked against an XP export table) not to
 export the flat-thunk helpers (`ThunkConnect32`, `FT_Thunk`, `FT_Exit*`, `MapLS`, `MapSL`,
@@ -312,6 +322,10 @@ and with it the folder the product made, after a removal that otherwise leaves n
 empty heading goes with its last key, and a file with nothing left in it is deleted. Not measured
 against Windows; revisit if a program is found reading an empty section its setup left.
 *2026-10-08.*
+
+*Checked 2026-12-23:* Wine's msi test (action.c, `test_ini_values`) expects the emptied file gone
+after `REMOVE=ALL`, on Windows; the heading of a section emptied in a file that keeps others is
+still this project's choice.
 
 **A37. An imported archive replaces a table whole; a merge leaves out only the tables that
 conflict.** `MsiDatabaseImport` of a table the database already has replaces it, its columns
@@ -340,6 +354,11 @@ to answer, and no measured program has needed either. Revisit if a bootstrapper 
 checks for msiexec.exe, or reads its version, before starting it; the answer then is a read-only
 entry served from the synthesised image, not a file written to the volume. A file a bundle does
 carry at that path always wins. *2026-10-08.*
+
+*Reconsidered:* the condition came with the .NET Framework 4.5 and later setups, which refuse a
+machine with no msiexec.exe in the system folder. The programs now stand as files where Windows
+keeps them, by the rule of A41: found by an exact name, read as their synthesised image, given
+way to by a file on the volume (`withSystemLibraries`, `kernel32/files.js`). *2026-12-23.*
 
 **A39. Windows XP's Internet Explorer and Media Player are there, at Service Pack 3's versions,
 without files.** Setups check them before installing what needs either: an IExpress package's
@@ -380,11 +399,11 @@ the name cannot be opened: what it holds is the engine's, not bytes; GetFileVers
 such a library already (A39). The system programs stay as A38 has them. Revisit if a program
 reads a system library's bytes or enumerates the folder to find one. *2026-10-08.*
 
-Planned to change (status: plan, no code; 2026-10-27): with a file explorer, the system programs
-of A38 and these libraries become read-only entries the volume serves from their synthesised
-images, carrying icon resources of the project's own drawing, so a search by path finds them and
-ExtractIcon, SHGetStockIconInfo and a shortcut's icon read real ones. Until then Wine's checks of
-those files and icons (shell32:shelllink, about 165) are counted as divergences under A38 and A41.
+Planned to change (status: partly done; 2026-10-27, checked 2026-12-23): the libraries and the
+system programs of A38 are served from their synthesised images. Left, with a file explorer: icon
+resources of the project's own drawing, and a wildcard search that lists them, so ExtractIcon,
+SHGetStockIconInfo and a shortcut's icon read real ones. Until then Wine's checks of those icons
+(shell32:shelllink, about 165 with the files') are counted as divergences under A38 and A41.
 
 **A42. A thread's stack is at least a megabyte, whatever SizeOfStackReserve says.** The first
 thread and every thread created with the image's default get `max(SizeOfStackReserve, 1 MiB)`.
@@ -609,14 +628,6 @@ a file on the volume, so GetFontFileInfo answers the empty file Windows answers 
 from memory -- no time, no size, an empty path -- and GetFontFileData has no byte to give; Windows
 names the face's file and reads it. GetFontRealizationInfo and GdiRealizationInfo answer the DC's
 font by its handle as the instance id. *2026-10-27, `90ecc574`.*
-**A62. A 64-bit process's C++ frames do not call the `_set_se_translator` translator.** At 32
-bits a structured exception reaching a C++ frame with try blocks is handed to the translator the
-program installed, which turns it into a C++ throw; a 64-bit frame keeps the translator
-`_set_se_translator` set and answers it back, but searches as though none were set, and says so
-with a `divergence`. The translator is documented for code built with /EHa, and the compiler that
-builds this project's fixtures emits /EHs tables, so no program here exercises it; a translator
-called by the dispatcher throws from inside the walk, which the 64-bit dispatcher has no test for.
-Revisit when a 64-bit program is found that needs it. *2026-10-29.*
 
 **A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
 message queue and every handler that sends, posts or answers a message keep its parameters as
@@ -629,6 +640,12 @@ reaches the procedure whole and -1 is -1; a value that needs the high half of a 
 it. Carrying quadwords through the queue would change every handler that reads a message;
 revisit when a program is found that passes one. *2026-10-29.*
 
+*Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
+data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
+the message (`wide`, `common/pointers.js`) through every way of sending, the queue and MSG to the
+procedure, the hook procedures and back in the LRESULT. One sent to another process still
+carries the dwords alone; one posted there is whole. *2026-12-23.*
+
 **A64. A run is on a 64-bit Windows when its first program is a 64-bit one.** A 64-bit process
 needs a 64-bit Windows beneath it, and a 32-bit process started on that machine runs under WOW64:
 it reads x86 from `GetSystemInfo` and x64 from `GetNativeSystemInfo`, `IsWow64Process` is TRUE
@@ -639,6 +656,10 @@ caller asks for `machine: 'amd64'`: a 32-bit title that asks whether it is under
 answers as on the machines it was written for, the ones of its era. The file system and the
 registry are not redirected (no `System32` to `SysWOW64`, no `Wow6432Node`, no
 `Program Files (x86)`). *2026-10-29.*
+
+*Reconsidered:* the file system and the registry are redirected: a 32-bit process on a 64-bit
+Windows reaches `SysWOW64` where it names `System32` (`kernel32/wow64-files.js`), `Wow6432Node`
+under `HKLM\SOFTWARE`, and its program folder is `Program Files (x86)`. *2026-12-23.*
 
 **A65. An image's thread-local index is the loader's, apart from TlsAlloc's slots, and slot 0 of
 TlsAlloc's is taken before the program runs.** A thread has two arrays on Windows: the one
@@ -724,6 +745,10 @@ in a 64-bit process's module, so a program that imports one is refused at load b
 three nowhere; it has the two activation-context calls, whose frame is laid out for 64-bit
 pointers there, which this layer does not write. The app's diagnostics list what is left out
 (`leftOutAt64`); revisit the two when a 64-bit program is found that imports them. *2026-10-31.*
+
+*Reconsidered:* the two activation-context calls are written at both widths
+(`kernel32/actctx.js`) and are in a 64-bit process's ntdll; the first three stay out, and
+`library-layout.itest.js` names every export that does. *2026-12-23.*
 
 **A73. The processor is a family 15 of our own name, with nothing virtual about it.** CPUID
 answers what the engine executes, as a processor of the one class that has exactly that set:
@@ -813,7 +838,16 @@ null frame with CHECK up, and the read faults; the read folding the wrap allowed
 elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
 before the table; a frame with a closed page - the null range's among them - then has every
 read tested from the start, so a read through NULL still faults where the interpreter faults.
-*2026-12-13.*
+*2026-12-13.* Flat over one run (`flatSpace`), each read is compared with the null range and
+the run's end, so those fault warm or cold, and a page the program closes itself (PAGE_NOACCESS,
+PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
+committed or given back: the first read of the run to reach some, if already translated, finds
+zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
+A read off `esp` is compared with nothing, as a push or a store through it is not (A285). With
+`esp` itself led into the null range it finds zeros, where the table stops the process; past the
+run's end the process stops both ways. A page of the stack below its guard page, not given yet,
+reads as zero by the table, flat and interpreted alike, where Windows raises an access violation.
+`closed-reads.itest.js` holds each case by the table, flat and interpreted. *2026-12-23.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
@@ -1438,8 +1472,12 @@ short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms b
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
 `audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
-heard. The sound comes that much later than it was written. A DirectSound voice is read straight
-from its copy and keeps its own cursor (its write cursor 30 ms ahead).
+heard. The sound comes that much later than it was written: what comes to an empty track waits
+until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
+at once, and so does one at hand whole (PlaySound, a DirectMusic wave). Until 2026-12-22 the first chunk played as it came and the lead was only told: a WASAPI
+stream started with the program had a gap 10 ms into its sound, or soon after, in 22 of 48 runs,
+one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from its copy and
+keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
 ### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
@@ -1600,7 +1638,7 @@ the guest's share, 1,877 decodes of a map load costing 1.9 s of host time total.
 **A ready thread's turn is chosen by priority the way Windows composes it for a normal-class
 process** (base 8, moved by the seven values a normal process may set, `IDLE`→1, `TIME_CRITICAL`→
 15; equal-priority threads round-robin as before), **with starvation control (four seconds of
-guest time unserved outranks everything for one turn) and no wake boost.** `SetThreadPriority` had
+guest time unserved outranks everything; for how long is A305) and no wake boost.** `SetThreadPriority` had
 been accepted and silently ignored. Measured: a title's own streaming thread raises itself to
 `TIME_CRITICAL` when its sound library comes up; with priority honoured, the burst of stale
 (re-played) audio bytes right at the menu's first draws fell from 158–168 KB to 8.5–24 KB per cold
@@ -1786,7 +1824,11 @@ Call of Duty 4 run on an M4 with the trade made and held had frames of 34 ms at 
 second in its heaviest scene (the owner's observation, not a controlled A/B). The free host has
 been the default since 2026-10-21; the placement on gains, the trade and `cpu.freeHost: false`,
 the one way into them, are gone. `cpu.placement: 'concentrate'`, every thread taking turns on the
-process's executor, stays as a debugging switch. *2026-10-31.*
+process's executor, stays as a debugging switch. *2026-10-31.* A thread at home on the process's
+executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
+(`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
+executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
+moved on a reckoned gain. *2026-12-22.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,
@@ -1816,6 +1858,19 @@ run is pinned (never compacted or paged out). The thread's state holds the run's
 a region's prologue uses the delta only where the stack's window of accesses lies inside them, and
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
+
+**B14. A 64-bit process's first thread begins a frame, 64 KiB, below its stack's top.** Windows
+leaves it a few hundred bytes, and so do we at 32 bits, where one run needs no frame table. The
+stack's last frame is followed by none of its own, so its frame table entry has SEAM, and each
+access to it by a pointer takes the slow branch: a decompressor whose window lay there ran 15.0
+machine instructions a guest instruction of its translated code, 8.1 a frame lower. The thread block
+names the same base, the stack is reserved a frame larger, so all a program's header asks for lies
+below its start, and an access past the top faults as before (`stack-edge.itest.js`). The frame is
+the stack's to a program: committed to VirtualQuery with the rest, and zeros to one that reads from
+its stack pointer up to the base, as a collector does. What it can see is the distance, 64 KiB more,
+and a reserve as much larger. The price is 64 KiB of RAM a process. The threads it makes later begin
+at their top still, with the same bit up there.
+*2026-12-23.*
 
 ## C. Process model and porting
 
@@ -2253,6 +2308,18 @@ allocator it lists - the compiled modules' code. Past the idle tab's 357 MiB tha
 the 266 MB of module bytes the translation kind charged, so a byte of a module costs 14, not 4
 (`TRANSLATION_WEIGHT`). *2026-11-15.* Since the owner's ruling of 2026-12-03 these costs are
 charged to the tab's account (`tabMemory`), not the machine's (A243, three memories, below).
+*2026-12-22:* the 14 was all the tab had grown by, divided by the module bytes: it charged every
+other cost to the translation too. Measured by part, a byte of wasm held costs 5:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| the engine's copy of the bytes and its records | 1.15 | headless Chromium, private memory of the renderer, 3 runs |
+| the module itself, 16 KiB each | 0.1 | the same, at 170 KB a module |
+| compiled code | 1.3-2.5 | node 24, executable pages after 400 iterations of `load` and `lua`, 32 and 64 bits, 2 runs each |
+| records of the regions, and what else the JavaScript heap grew by | 0.9-2.3 | the same runs, after a collection |
+
+Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
+were about 660 MB, 4.1 a byte at most.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -2605,15 +2672,6 @@ image beyond the arena's end, answers MEM_RESERVE, since nothing may be placed t
 something at a fixed address there is told the place is taken where Windows says it is open (Wine's
 loader.c 945-950). Revisit if the engine can place memory outside the arena. *2026-11-19.*
 
-**A275. A symbolic link is set by FSCTL_SET_REPARSE_POINT without SeCreateSymbolicLinkPrivilege.**
-On Windows the I/O manager refuses IO_REPARSE_TAG_SYMLINK with STATUS_PRIVILEGE_NOT_HELD unless the
-caller's token holds the privilege enabled, which an administrator enables and an ordinary user does
-not have. The run's token does not carry it, so a program
-setting a link through the control would always be refused; here the control takes the link as an
-elevated caller's would (`kernel32/reparse.js`), and CreateSymbolicLink still answers
-ERROR_PRIVILEGE_NOT_HELD as before. Revisit when the token carries its privileges and the run
-says whether it is elevated. *2026-11-19.*
-
 **A276. The NTFS volume says it keeps no object ids, and was made at the start of the DOS calendar.**
 FileFsVolumeInformation on NTFS answers SupportsObjects 1 and the volume's creation time. The volume
 here keeps no object ids (FSCTL_CREATE_OR_GET_OBJECT_ID and its kin are not answered), so it says
@@ -2622,6 +2680,10 @@ out: a program that looked would otherwise ask for what is not there (Wine's ntd
 by this). Nothing here has a date of its own, so the volume was made on 1 January 1980, the date the
 files found on the drive carry, no younger than anything on it (`kernel32/drives.js`). Revisit when
 the volume keeps object ids. *2026-11-19.*
+
+*Checked 2026-12-23:* Wine's test expects SupportsObjects 1 and still fails here. Answering it
+means the ids themselves: the five FSCTL_*_OBJECT_ID controls, an id kept with the file in the
+session, and an open by it.
 
 **A277. A program's plain loads and stores keep no x86 order between executors on a host that
 reorders them (arm64).** x86 is TSO: one thread's stores are seen by another in the order made, and
@@ -2666,50 +2728,48 @@ out; no program was found to mix the two on one address. The wasm interpreter ti
 locked instruction of a process on several executors to the JavaScript one.
 *2026-11-19.*
 
-**A280. A system module's bytes are written when it is first loaded, at a span fixed at the start.**
+**A280. A system module is made when it is first loaded, at a span fixed at the start.**
 Windows maps a DLL when something loads it; every one of ours was written into every process at
 the start (12.9 MiB of 157 modules, for a program that imports kernel32 alone), and a setup that
-runs dozens of processes paid that each time. Now each module's span, its export addresses and
-its trap stubs are laid out at the start, in the same order in every process, and its bytes are
-written when it is first marked loaded or first hands out an address (`addressOf`): an address
-taken early is the one that works later (the reason everything was written at once), and code
-translated in one process calls the same addresses in the next. Laid out on demand instead, the
-bases would follow each program's load order: a warm translation store measured on wine-d3d9's
-device test kept 286 of its regions with every module moved 64 KiB, against 357 in place, its
-misses 97 against 8. Until written a module's span is a reserved region nothing else is given.
-An address one module's code is built with (GLU32's of OPENGL32's exports) is no address handed
-out: the module it names is written with the one that holds it, not when the layout is made
-(OPENGL32, 88 KiB, was written into every process that way: a kernel32 program's system modules
-212 KiB, 124 without it).
-*2026-11-19.*
+runs dozens of processes paid that each time. Now each module's span is held at the start, and
+its code is loaded, its exports made and its bytes written when it is first marked loaded or first
+hands out an address (`addressOf`): an address taken early is the one that works later (the reason
+everything was written at once), and code translated in one process calls the same addresses in
+the next. Laid out on demand instead, the bases would follow each program's load order: a warm
+translation store measured on wine-d3d9's device test kept 286 of its regions with every module
+moved 64 KiB, against 357 in place, its misses 97 against 8. Until made, a module's span is a
+reserved region nothing else is given.
+A library's code is a part of its own, which only whoever may wait brings: the start for what is
+imported, `LoadLibrary`, `CoCreateInstance`. LoadLibrary of one of ours may therefore answer after
+other threads ran, as it always could for a file. What one library's functions call in another in
+the middle of a call is declared (`needs` in win32's `library-code.js`) and brought with it, and
+check-library-needs.mjs fails on a reference not declared: a run is not the first to find one.
+Code that does not come is a failed load and a loss, never a library without its functions.
+*2026-11-19; made and its code loaded on demand 2026-12-21.*
 
-**A281. A runtime's processes share one layout of the engine's libraries, routines and stubs.**
-A process used to build every system module's exports - their guest routines, their data, a trap
-stub each - at its start, whether it loaded the module or not: ~15 MiB of descriptions and ~20 MiB
-of a node process's memory each, which a setup of dozens of processes paid again and again. Now
-the first process of a runtime with the same tables (`tablesFingerprint` in `app.js`) builds them
-all and keeps the layout; a later one builds a module only when it places it. For translations
-made in one process to be taken in another the addresses must agree, so what a module's exports
-take for themselves comes from the engine's span before the modules, a module from the part it
-took in the first process (`engineCode.within`), its code on pages of that part (`code-arena.js`),
-and a stub takes the slot its name took there (`thunks.js` `follow`); what does not fit, or a
-helper shared by several modules and made by whichever is placed first, goes past every part, at
-an address that may differ - a translation through it is made again, nothing more. The program's
-heap is no longer where these routines lie, so it starts the same whatever the engine built. A
-block of that span reads as zeroes, as a heap block does: in a memory a gone process left it is
-cleared as it is handed out (the clock's last answer read from there held a new process's
-performance counter still for as long as the gone one had lived).
-The tables themselves are made when first read (`win32/lazy-libraries.js`): what one library takes
-from another is a patch applied when it is made. A library whose factory registers a COM class a
-program may ask for by its CLSID alone (ole32, shell32, windowscodecs: `CLASS_SERVERS`) is made
-when a class is first not found, as Windows loads a class's server only then; one that registers
-a class without being listed there is refused as it is made, and lazy-libraries.itest.js makes
-every library in a later process. The layout is keyed by what is known before a table is made - the
-libraries' names, the faces, the ordinals, the Windows and the window - and a module made otherwise
-than its layout says is refused where it is placed (`shapeOf`), loudly. 50 hello processes in one
-node: heap 622 MiB before the lazy tables, 321 MiB with them and graphics' made the same way
-(and the trap layout shared, not copied); 125 ms a start, 67.
-*2026-11-20.*
+**A281. The engine's libraries, their routines and stubs have the same places in every process.**
+For a translation made in one process to be taken in another the addresses must agree. They were
+laid out by the first process of a runtime, which made every library to do it - ~20 MB of heap and
+~50 MB of a node process's memory for a program that loads two - and kept for the next; a process
+in a worker of its own is its runtime's first. Now the places are written down: for each library
+and width, 64 KiB granules of the modules' window, 4 KiB pages of the engine's span for what its
+exports take for themselves (`engineCode.within`) and slots of the stub table (`thunks.js`
+`within`), each the most any Windows version needs (`process/library-sizes.js`, written by the
+build, which makes every library on every version to measure it). No table a version: an address
+must not hang on the configuration. A library past its place is refused, naming it.
+What several libraries share and whichever comes first makes has a place of its own when code
+holds its address (the C runtimes' heap routines, `sharedPart`); what the C runtimes publish of the
+program's - its environment, its command line - is as large as the program makes it and goes past
+every place, at an address that may differ: it is data a program reaches through a pointer.
+library-layout.itest.js makes every library in one order and in the other, at both widths, and
+compares their images but for the writable data.
+The tables are made when first read (`win32/lazy-libraries.js`): what one library takes from
+another is a patch applied when it is made. A COM class's server is made when the class is first
+not found, by the classes its code names (`classes`), as Windows loads a server only then; one that
+registers other classes than it names is refused as it is made. A block of the engine's span reads
+as zeroes, as a heap block does (the clock's last answer read from a gone process's memory held a
+new one's performance counter still for as long as the gone one had lived).
+*2026-11-20; the places written down 2026-12-21.*
 
 **A283. A Direct3D 10/11 depth buffer read as floats is read through an r32float copy of it.**
 A shader resource view of one channel over a depth buffer (R32_FLOAT over D32, R24_UNORM_X8 over
@@ -2794,10 +2854,12 @@ the space below has no room left for, is placed past 4 GiB, lowest place first, 
 would place a small one bottom-up: the arena below is what every heap, stack and frame comes out of.
 An image linked past 4 GiB without relocations lies at its own base, its block's code translated
 by a runtime of its own. Accesses through rsp go untested only while the stack is below 4 GiB: a
-stack moved past it tests them from then on. A 16 GiB space's tables take 29 MiB of the bottle
-(a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
+stack moved past it tests them from then on. A heap's block, malloc's too, is always below 4 GiB,
+because the host reads some by a dword: a size past it is refused as memory it does not have. A
+reservation, a view and a copy between processes take theirs whole (`wholeSizes`). A 16 GiB space's tables take
+29 MiB of the bottle (a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
 (Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
-*2026-11-24, 2026-12-07.*
+*2026-11-24, 2026-12-07, 2026-12-22.*
 
 **A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
 had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler
@@ -2935,12 +2997,13 @@ scheduler until the block commits (`frameComing`, `framesComing`). A host call c
 slice: in a process on a thread of its own (`concurrency` 2 or 4) the run's thread fetches the
 bundle, so the call waits for the block where it stands, answering its link meanwhile
 (`bringNow`, `fetchNow` across the link, `bringBody`), and nothing is fetched ahead. What stays
-temporary is a process on the bundle's own thread (`concurrency` 1): its fetch runs on the event
+temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
+waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
 (`imageLies`), and a block let go of since that such a call meets is a loss and the access's
 fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice.*
+*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
@@ -2990,16 +3053,121 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed vertex buffer's bytes are guest memory's alone, and points gathered from it on
-the processor read them as they are when the draw is played.** Direct3D keeps a managed resource's
-system copy and one on the GPU. Here the lock hands out the system copy, guest memory, and the
-renderer kept a third in the run's cache to upload from; now it sends the unlock's bytes straight
-from guest memory. Reading them back from the GPU instead would make a lock wait for a frame. One
-draw reads vertices on the processor: an indexed `D3DPT_POINTLIST`, whose points are gathered in
-index order. If the program locks the buffer and writes it again before the graphics
-worker plays that draw, its points stand where the new vertices are. Index buffers keep their copy:
-a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
-unlock sent. *2026-12-21.*
+**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
+yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
+cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
+from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
+make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
+points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
+bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
+indices: they are looked through when the program next locks any of them to write, and if one is there
+the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
+indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
+test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+
+**A303. Views of one file agree at the edges of a turn, through the file.**
+Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
+volume's file is that copy, and a view's frames are filled from it (`kernel32/file-views.js`): a
+handle's write is put in every view at once, a view's written pages are found by the engine's
+write watch and go to the file when they are flushed, unmapped or read by a handle, and at the
+edges of a turn where another view of the file stands. So a store through one view is in another
+from the next turn on, not within one, and a process in a worker of its own is not told of
+another's. One frame under several views would end both limits: Cellar's `share` takes only a frame
+with no source, and a view read only cannot lie on a cached block while the engine has no page that
+faults on a write alone. *2026-12-21.*
+
+**A304. A lock let go of is handed to nobody, on every Windows this machine can be.**
+Windows XP handed a critical section left to its first waiter; since Server 2003 SP1 the leave frees
+it and wakes one waiter, which has it only if nobody took it by the time it runs. LockCount is kept as
+it has been since (a free bit, a bit for no waiter on its way, the waiters counted down; -1 free, -2
+held), also for an XP program, which finds -2 where it had 0. Handed over, a thread that lets go and
+takes again at once lost its lock in between: a seek and a read of one file, each under the file's
+section, read another's record in 4 200 of 6 000 on one processor and in 16 on three (`archive.c`,
+`stream`); now in 0 to 2, and in 7, where a native program with an unfair mutex loses some too. SRW locks are
+the same, woken as a writer or as the readers before the next. A waiter passed over for 100 ms of the
+guest's clock is handed the lock (the bound is chosen, not Windows'). *2026-12-22.*
+
+**A312. The millisecond clocks step by one millisecond, whatever timer period a program asks for.**
+On Windows GetTickCount goes by the system's tick, "typically" 10 to 16 ms, and timeBeginPeriod
+does not make it finer; timeGetTime's precision is "five milliseconds or more" until a program asks
+for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime),
+[both measured](https://randomascii.wordpress.com/2013/05/09/timegettime-versus-gettickcount/)).
+Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
+QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
+frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
+answers in a row. *2026-12-22.*
+
+**A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
+[Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so
+of every Windows but XP, where the turn goes to a thread of equal priority alone. Kept to XP's rule
+on one executor, a program that spins on Sleep(0) for a worker below it ran its whole turns out
+while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
+runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
+
+**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
+known routine counts as one where it runs as one.** A processor's counter of retired instructions
+says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
+code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
+`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
+measured the rate, and a figure of instructions a second taken before is not comparable where a
+program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
+the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+`scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
+(node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
+translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
+(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+
+**A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
+for four seconds of guest time and passed over outranks everything for its next turn, then stays
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
+`Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
+4.1 s, 147 million in 8.1 s. Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts) says
+only that priorities are raised so that no thread is starved. The rest is from course slides on
+Windows 2000 to Server 2003
+([HPI](https://osm.hpi.de/bs/2007/Slides/Unit04/4.5_AdvancedScheduling.pdf)): four seconds, a
+quantum doubled, and a client's quantum of two clock ticks, here of 15.625 ms. A present Windows
+may differ. The price: a thread that never waits, beside a lower one that computes, stops for 65 to
+70 ms every four seconds (6 stops in 26 s, one executor, two runs; none before), as it would on one
+processor there. A renderer waits in Present, and its lower thread does not starve. Among equals a
+turn is a quarter of a millisecond of time, whatever it calls: on one executor a renderer beside a
+computing thread of its priority gets half the processor, as on one processor of Windows, where
+turns counted in instructions left that thread some 4 % (a frame of 8000 host calls 8.4 -> 17.4 ms,
+the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
+changes: 11.3 and 11.4 ms. *2026-12-22.*
+
+**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
+thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
+look, a thread was cut in half between two calls that belong together, a file's seek and its read.
+What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
+behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
+behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
+at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
+runs, the lookups of three, Node 24.24.0, 4 cores:
+
+| | instruction turns | 0.25 ms turns | with the 5 ms |
+| --- | --- | --- | --- |
+| lookups cut in half, worst of four programs, of 3000 (3 executors) | 21 | 427 | 23 |
+| frame beside a computing thread, 1 executor | 7.7 ms | 13.4 ms | 11.9 ms |
+| that thread, 1 executor | not done in 14 s, 0.7 s of it had | done in 7.8 s | done in 7.2 s |
+| the frame on 2 and on 3 executors | 9.9, 9.8 ms | 9.0, 10.1 ms | 9.1, 9.3 ms |
+| calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
+
+The first column never lets the computing thread finish: that is why the short turn exists. The
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
+*2026-12-22.*
+
+**A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
+one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
+parameter's data at 32 bits and eight at 64, which `D3DXPARAMETER_DESC.Bytes`, GetValue and SetValue
+count, and a structure of a FLOAT and a texture holds the pointer at its fourth byte. That is how
+Wine's d3dx9 lays them out (`sizeof(void *)`, each member after the last); it was not measured on
+Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads or sets such a
+structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
+wrong. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
@@ -3015,3 +3183,33 @@ guest callbacks inside the encoder. Give each wait ten seconds, in line
 with the graphics attachment timeout. If the reader makes no room, close
 the ring and fail the write. A very slow device may therefore lose its root.
 One deadline per wait keeps the thread asleep until a notification or expiry.
+
+**A306. A window made without a menu has its class's, and its client area is lower by the bar.**
+As on Windows: `lpszMenuName` is read when the class is registered, by the encoding of the call,
+and each window gets a menu of its own, destroyed with it. The menu is looked for in the module
+that makes the window, then in the one that registered the class; one that neither has leaves the
+window without. The bar takes its room, so a program sized to a taller client area can look
+different: the journal says once a class that its menu was loaded. A
+dialog has the menu its template names, else its class's, and is made taller by the bar, since a
+template gives the size of the client area. *2026-12-22.*
+
+**A308. A file dialog waits for a person, and in an unattended run it is cancelled aloud.**
+`GetOpenFileName` and `GetSaveFileName` show one dialog of ours over the bottle's volume; before,
+each was cancelled at once. So a program that opens one by itself, as an installer asking for a
+disc, now stops for an answer. With `unattended` there is nobody to give one: FALSE with an
+extended error of zero, and a divergence for each call. The dialog opens in the folder of the name
+it is given, else `lpstrInitialDir`, else where a file was last chosen, else the current directory;
+Windows 7 and later look at the program's history first, which is not kept from run to run. A
+hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
+and each call that asks for them says so. *2026-12-22.*
+
+**A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
+Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
+(Wine's `dib.c`). Those pictures leave cases out, and these were chosen, not measured. The dashes of
+`PS_DOT`, `PS_DASHDOT` and `PS_DASHDOTDOT` are runs of 3 / 3, 9 / 6 / 3 / 6 and 9 / 3 / 3 / 3 / 3 / 3.
+A dash runs on round the corners of a polyline, an arc and a stroked path, as it does round a
+rectangle's. A gradient on a 5-6-5 surface is dithered in five bits of each channel, green
+included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `InvertRect`,
+`Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
+where a region is one column before them. A picture from Windows of any of these settles it.
+*2026-12-24.*

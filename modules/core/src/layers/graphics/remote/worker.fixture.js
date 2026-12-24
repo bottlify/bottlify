@@ -90,6 +90,8 @@ export function linkedGraphics(lent){
         handlers,
         shows,
         bridge: { link: shows, handlers: receiving },
+        /** @param {number} serial */
+        timing: serial=>bell?.timing(serial),
         run: Promise.resolve(Object.assign(Object.create(lent.borrowing), { parent })),
         showing(){
             if (closing)

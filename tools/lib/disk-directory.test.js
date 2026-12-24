@@ -12,18 +12,21 @@ import { join } from 'node:path';
 import { diskDirectory } from './disk-directory.mjs';
 import { createDirectoryTranslationStore }
     from '../../modules/core/src/process/directory-translation-store.js';
+import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 test('a translation store over a folder finds, in the next run, what the last one put', async()=>{
     const folder = mkdtempSync(join(tmpdir(), 'store-'));
     try
     {
-        const first = await createDirectoryTranslationStore(diskDirectory(folder), 'game');
+        const first = await createDirectoryTranslationStore(diskDirectory(folder), 'game',
+            recordFrames);
         await first.put('region a', Uint8Array.of(1, 2, 3));
         await first.put('region b', Uint8Array.of(4, 5));
         await first.flush();
         first.close();
 
-        const second = await createDirectoryTranslationStore(diskDirectory(folder), 'game');
+        const second = await createDirectoryTranslationStore(diskDirectory(folder), 'game',
+            recordFrames);
         await second.prepare();
         assert.deepEqual(await second.get('region a'), Uint8Array.of(1, 2, 3));
         assert.deepEqual(await second.get('region b'), Uint8Array.of(4, 5));

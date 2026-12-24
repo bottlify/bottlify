@@ -5,18 +5,8 @@
  */
 
 /**
- * Where the guest ran, sampled at the boundary of every slice rather than
- * per instruction or per block: `runSlice` already reads EIP and counts a
- * slice's retired instructions for its own bookkeeping, and crediting a
- * bucket here costs one more register read and one table update -- nothing
- * that scales with instructions or blocks.
- *
- * Bucketed to 64 bytes (`eip >>> BUCKET_SHIFT`) rather than kept by exact
- * address, so the few thousand addresses a hot loop actually touches fold
- * into the handful of buckets it occupies. Capped at `BUCKET_CAP` distinct
- * buckets -- a working set that keeps growing stops growing the table and
- * is counted as overflow instead, so a long run's memory here is bounded no
- * matter how much guest code it touches.
+ * Sample where a slice ended, once per slice. Nearby instructions share
+ * one bucket so the table stays small even in a long run.
  */
 
 /** Buckets are 2**this many bytes: 64. */
@@ -25,132 +15,114 @@ const BUCKET_SHIFT = 6;
 /** Distinct buckets kept before a new one is refused and counted instead. */
 export const BUCKET_CAP = 16384;
 
-/** The columns of the published table (`cpu.samples`): one row a bucket, in the order made. */
-export const SAMPLE_COLUMNS = ['address', 'instructions'];
+/** The process adds each credit where the log keeper reads it. */
+export const SAMPLE_TABLE = { rows: BUCKET_CAP, columns: ['address', 'instructions'],
+    counting: ['instructions'] };
 
 /**
- * @typedef {{ instructions: number, samples: number, eip: number, noted: number,
- *     due: boolean, row: number }} Bucket
+ * @typedef {{ samples: number, eip: number, noted: number,
+ *     next: Bucket | null, row: number }} Bucket
  */
 
-/**
- * A fresh, empty sample table.
- *
- * With `published` (a log table of `BUCKET_CAP` rows over `SAMPLE_COLUMNS`),
- * every credit also stores its bucket's count there, where it is made: a
- * reader on another thread -- the log keeper -- ranks the buckets itself,
- * and nothing here sorts or copies on anyone's request.
- *
- * @param {import('@bottlify/cellar').Table | null} [published]
- */
-export function createSampleTable(published = null){
-    published?.use(0);
+/** @param {import('@bottlify/cellar').Table} published  A fresh cpu.samples table. */
+export function createSampleTable(published){
+    published.use(0);
     return {
         published,
         /** @type {Map<number, Bucket>} */
         buckets: new Map(),
-        /** The buckets past the hot threshold whose last address is not yet the one
-         * handed over (`noted`), each once: what a feed looks at, rather than every
-         * bucket -- a pass over all of them after every slice was most of a run's
-         * thread time with the translator fed by slice. @type {Bucket[]} */
-        due: [],
+        // A feed visits just the hot buckets linked here, in order of arrival.
+        /** @type {Bucket | null} */
+        first: null,
+        /** @type {Bucket | null} */
+        last: null,
         slices: 0,
         overflow: 0,
     };
 }
 
 /**
- * Credits one slice's instructions and wall time to the bucket its EIP
- * falls in. The only allocation this can ever cause is a new `Map` entry
- * for a bucket never seen before, and only until the cap is reached -- an
- * existing bucket's own update allocates nothing.
+ * Credit a slice to the bucket containing its last EIP. A queued bucket
+ * either points to its successor or is itself the tail.
  *
  * @param {ReturnType<typeof createSampleTable>} table
  * @param {number} eip
  * @param {number} instructions
- * @param {number} [hot]  the instructions past which a bucket is due (`due`)
+ * @param {number} [hot]  the instructions past which a bucket is due
  */
 export function creditSample(table, eip, instructions, hot = Infinity){
     table.slices++;
     const key = (eip >>> 0) >>> BUCKET_SHIFT;
     let bucket = table.buckets.get(key);
-    if (bucket)
+    const counts = table.published;
+    if (!bucket)
     {
-        bucket.instructions += instructions;
-        bucket.samples++;
-        bucket.eip = eip >>> 0;
-        if (table.published)
+        if (table.buckets.size >= BUCKET_CAP)
         {
-            table.published.set(bucket.row, 1, bucket.instructions);
+            table.overflow++;
+            return;
         }
-    }
-    else if (table.buckets.size >= BUCKET_CAP)
-    {
-        table.overflow++;
-        return;
-    }
-    else
-    {
-        // The exact address as well as the bucket: a translator's region starts
-        // at an instruction, and the slice ended on one.
-        bucket = { instructions, samples: 1, eip: eip >>> 0, noted: -1, due: false,
-            row: table.buckets.size };
+        bucket = { samples: 0, eip: 0, noted: -1, next: null, row: table.buckets.size };
         table.buckets.set(key, bucket);
-        if (table.published)
-        {
-            table.published.set(bucket.row, 0, key * (1 << BUCKET_SHIFT));
-            table.published.set(bucket.row, 1, instructions);
-            table.published.use(table.buckets.size);
-        }
+        counts.set(bucket.row, 0, key * (1 << BUCKET_SHIFT));
     }
-    if (!bucket.due && bucket.instructions >= hot && bucket.noted !== bucket.eip)
+    bucket.eip = eip >>> 0;
+    counts.add(bucket.row, 1, instructions);
+    if (++bucket.samples === 1)
     {
-        bucket.due = true;
-        table.due.push(bucket);
+        counts.use(table.buckets.size);
+    }
+    // A whole slice usually crosses the threshold on its own. Only a
+    // shorter one at a new address needs the accumulated count.
+    if (!bucket.next && bucket !== table.last && bucket.noted !== bucket.eip
+        && (instructions >= hot || (hot < Infinity && counts.get(bucket.row, 1) >= hot)))
+    {
+        if (table.last)
+        {
+            table.last.next = bucket;
+        }
+        else
+        {
+            table.first = bucket;
+        }
+        table.last = bucket;
     }
 }
 
 /**
- * The buckets due since the last call, each at the address its last slice ended
- * on, marked as handed over there; a bucket ending somewhere new is due again.
+ * Take one hot address, or -1 when none remain. A queued bucket may
+ * have come back to the address the translator already knows.
  *
  * @param {ReturnType<typeof createSampleTable>} table
- * @returns {number[]}
  */
 export function takeDue(table){
-    const addresses = [];
-    for (const bucket of table.due)
+    while (table.first)
     {
-        bucket.due = false;
+        const bucket = table.first;
+        table.first = bucket.next;
+        bucket.next = null;
+        if (!table.first)
+        {
+            table.last = null;
+        }
         if (bucket.noted !== bucket.eip)
         {
             bucket.noted = bucket.eip;
-            addresses.push(bucket.eip);
+            return bucket.eip;
         }
     }
-    table.due.length = 0;
-    return addresses;
+    return -1;
 }
 
 /**
- * The heaviest buckets by instructions, for a diagnostics reader.
- *
- * Reported by the bucket's own address rather than by rank: a caller that
- * takes two readings a second apart (the overlay's own pattern, `rise()`
- * over two `diagnostics()` snapshots) matches a bucket across the two by
- * that address, and a bucket whose rank moved between readings must not
- * read as a different one.
- *
+ * Report by address so two readings can be compared when ranks change.
  * @param {ReturnType<typeof createSampleTable>} table
  * @param {number} [count]
  */
 export function topSamples(table, count = 64){
-    return [...table.buckets]
-        .sort((left, right)=>right[1].instructions - left[1].instructions)
-        .slice(0, count)
-        .map(([key, bucket])=>({
-            address: key * (1 << BUCKET_SHIFT),
-            instructions: bucket.instructions,
-            samples: bucket.samples,
-        }));
+    return Array.from(table.buckets.values(), bucket=>({
+        address: (bucket.eip >>> BUCKET_SHIFT) * (1 << BUCKET_SHIFT),
+        instructions: table.published.get(bucket.row, 1),
+        samples: bucket.samples,
+    })).sort((left, right)=>right.instructions - left.instructions).slice(0, count);
 }

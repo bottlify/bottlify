@@ -13,6 +13,7 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { createBackend } from '../backend.js';
 import { createFakeDevice } from './checked-device.js';
@@ -253,6 +254,37 @@ test('recorded: with no GPU the change is noted and nothing is shown', ()=>{
     const report = presenter.diagnostics();
     assert.equal(report.uploads, 0);
     assert.match(report.failures[0], /no GPU/);
+});
+
+test('a queued frame takes no address and replaces the previous picture in a burst', ()=>{
+    const presenter = createPresenter({ scratches: testScratch, schedule: ()=>{} });
+    let draws = 0;
+    const pixel = { buffer: 0x1000, width: 1, height: 1, pitch: 4, bitCount: 32, palette: null };
+    presenter.claim(pixel.buffer, ()=>{ draws++; });
+    presenter.present(pixel);
+    presenter.present(0x1000);
+    presenter.flush();
+    assert.equal(draws, 0, 'a context handle can equal a guest address');
+    assert.equal(presenter.diagnostics().shownByOwner, 1);
+    presenter.present(pixel);
+    presenter.flush();
+    assert.equal(draws, 1, 'the surface still owns its address');
+});
+
+test('a burst keeps only the last surface and the machine it belongs to', async()=>{
+    const presenter = createPresenter({ scratches: testScratch, schedule: ()=>{} });
+    const child = presenter.attach({ backend: ()=>assert.fail(), readMemory: ()=>assert.fail() });
+    let draws = 0;
+    const pixel = { buffer: 0x1000, width: 1, height: 1, pitch: 4, bitCount: 32, palette: null };
+    child.claim(pixel.buffer, ()=>{ draws++; });
+    const made = await bytesPerCall(()=>{
+        child.present(pixel);
+        presenter.present(pixel);
+        presenter.flush();
+    });
+    assert.ok(draws > 0);
+    assert.ok(made < 4, `${made} bytes a burst`);
+    child.detach();
 });
 
 test('recorded: a claimed address is shown by its owner and its bytes are never read', ()=>{
@@ -706,6 +738,19 @@ test('byte-exact: a surface read through a window is the picture its rows copied
     }
 });
 
+// A process whose memory lies in one run has a memory of the longest there is, 2 ** 32 bytes:
+// 0 to a shift, and words of none.
+test('a row in a memory of 4 GiB is expanded as in any other', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 65536, maximum: 65536, shared: true });
+    const row = new Uint8Array(memory.buffer, 2 ** 32 - 64, 16);
+    row.set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    const out = new Uint8Array(16);
+    expandRow(row, 4, 32, null, out);
+    assert.deepEqual([...out], [1, 2, 3, 255, 5, 6, 7, 255, 9, 10, 11, 255, 13, 14, 15, 255]);
+    expandRow(row, 2, 16, null, out);
+    assert.deepEqual([...out.subarray(0, 8)], [8, 65, 0, 255, 24, 130, 0, 255]);
+});
+
 test('a row expanded a word at a time is the row expanded a byte at a time, at every depth', ()=>{
     // A row that starts off its pixel's alignment is expanded a byte at a
     // time; the same bytes where they align, a word at a time.
@@ -944,6 +989,10 @@ test('with a GPU and no canvas the screen is still composed of every process\'s 
     assert.deepEqual(handed.map(frame=>frame.surface.label), ['composed', 'composed', 'composed']);
     const report = presenter.diagnostics();
     assert.equal(report.layered, 3);
+    const layers = gpu.of('createCommandEncoder')
+        .filter((/** @type {any} */ made)=>made.descriptor.label === 'layer');
+    assert.equal(layers.length, 3);
+    assert.equal(layers[2].descriptor, layers[0].descriptor);
     assert.equal(report.composed, 3);
     // The last composition: process 1's picture under, process 2's window over all of it.
     const copies = gpu.of('copyTextureToTexture').slice(-2);

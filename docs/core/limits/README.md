@@ -13,16 +13,16 @@ event, an error. Neither stops the program.
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
   64 bits (`roadmap/x64.md`), nor rpcrt4's runtime for a MIDL proxy/stub DLL and RPC stubs (its
-  `Ndr` entry points are not exported, so such a DLL fails to load). A message's WPARAM and LPARAM keep 32 bits there. A run whose
-  first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64 without
-  the file system's and the registry's redirection.
+  `Ndr` entry points are not exported, so such a DLL fails to load). A message
+  sent to another process keeps 32 bits of its WPARAM and LPARAM there. A run whose
+  first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64.
   A 64-bit process's space (its RAM 16 GiB at most, past 4 GiB a memory64) has 16 GiB of
   addresses, the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
   relocations lies at its own base there. A bottle past 16 GiB, the most a memory64 holds on the
   engines measured (Cellar's `createMemory`), is refused before anything is built.
-  A structured exception there passes no `_set_se_translator` translator. The exports that are
-  i386 code alone (`_chkesp`, the __fastcall `Rtl*` calls) are not in a 64-bit process's modules,
-  `RtlActivateActivationContextUnsafeFast` among them. A 16-bit (NE) image is
+  The exports that are
+  i386 code alone (`_chkesp`, `_EH_prolog`, `RtlInterlockedPushListSList`) are not in a 64-bit
+  process's modules. A 16-bit (NE) image is
   refused when it is loaded.
 - Only user mode. There is no kernel underneath; the engine's layers answer every system call.
 - Below `0x10000` a write or running code faults, as an access violation, as on Windows; a read
@@ -181,8 +181,25 @@ event, an error. Neither stops the program.
   synchronous handle on the origin's file system (a run on the page's own thread, a browser
   without one, WebKit before 16.4): an installer that unpacks gigabytes needs them in the tab.
   Elsewhere 64 MiB of it stays in memory and the rest goes to the run's page file.
-- A file mapping is a copy: a view reads the file when it is made and writes it back when it is
-  closed, so two views of one file do not see each other's writes.
+- A write larger than the memory left for it is ERROR_DISK_FULL where the run's cache has no disk.
+  The unwritten pages of a mapped file make way for it, but it is held in runs of about 1 MiB,
+  and pages the program keeps in place cut those short. One WriteFile of a whole mapped file, a
+  machine of 128 MiB, measured in Node with no disk: 36 MiB was written and 44 MiB (64-bit) refused in a
+  process in a worker of its own; 80 MiB (32-bit) and 64 MiB (64-bit) written and 88 MiB (64-bit)
+  refused with one executor on the engine's thread.
+- A view of 64 KiB or more of a bundle's file takes memory only for what the program touches,
+  where a missing block can be had without parking: a bundle on this device, or a process in a
+  worker. A smaller view, a file the program wrote and a bundle from a server read on the engine's
+  own thread are read whole as they are mapped.
+  Only the 64 KiB frames it may write, or wrote, count against the program's memory, so a file
+  larger than the memory can be mapped whole.
+- Views and handles of one file agree: a read through a handle sees every view's stores, and a
+  write through one is in every view at once. What a view stores another view shows from the next
+  turn of its process on, not within one. A process in a worker of its own shows what another
+  process stores only in the views it maps after the other's were flushed or unmapped.
+- A page of a mapped file whose bytes cannot be read, once the bundle's tries are over, is
+  EXCEPTION_IN_PAGE_ERROR (STATUS_IO_DEVICE_ERROR under it) to the program and to a host call
+  that reads it.
 
 ## Images (WIC)
 

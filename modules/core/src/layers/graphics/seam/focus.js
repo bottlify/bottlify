@@ -501,15 +501,16 @@ export function createFocusWindows({ user32, procedure, cover, states, currentTh
             watch(one);
             if (one.announce)
             {
-                // Over the mode, frame and all. Unless another window of its
-                // own thread has the foreground, it is shown and made the
-                // foreground window, and above the others when it was that
-                // already (test_window_style, test_coop_level_activateapp).
+                // Over the mode, frame and all. It is shown and made the
+                // foreground window unless it is hidden and another of its own
+                // thread has the foreground, and above the others when it was
+                // that already (test_window_style, test_coop_level_activateapp,
+                // ddrawmodes' cooperative levels).
                 const foreground = Number(call('GetForegroundWindow', [])) >>> 0;
                 const threadOf = (/** @type {number} */ hwnd)=>
                     Number(call('GetWindowThreadProcessId', [hwnd, 0])) >>> 0;
                 const own = foreground === one.window;
-                const takes = own || foreground === 0
+                const takes = own || foreground === 0 || visible(one.window)
                     || threadOf(foreground) !== threadOf(one.window);
                 return inTurn([
                     ()=>(one.changes ? call('SetWindowPos', [one.window, own ? HWND_TOPMOST : 0,

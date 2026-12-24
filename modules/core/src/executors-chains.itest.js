@@ -24,6 +24,7 @@ import { createApp } from './app.js';
 import { EXECUTORS_OPENED_KEY } from './layers/cpu/module.js';
 import { EXECUTORS_WAIT_MS } from './layers/kernel/internal/threads.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import * as recordFrames from '../../cork/src/runtime/record-frame.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -37,7 +38,7 @@ const CREATE_SUSPENDED = 4;
 /**
  * A program of a main thread and a worker routine at `WORKER_OFFSET`.
  *
- * @param {string[]} imports  KERNEL32's, CreateThread among them
+ * @param {string[]} imports  KERNEL32's, CreateThread among them, and USER32's named with it
  * @param {Record<string, number[]>} data
  * @param {(tools: { call: (name: string) => number[], at: (name: string) => number,
  *     start: (slot: string, flags?: number) => number[] }) => { main: number[],
@@ -45,7 +46,9 @@ const CREATE_SUSPENDED = 4;
  */
 function buildProgram(imports, data, parts){
     return buildExe({
-        imports: { 'KERNEL32.dll': imports },
+        imports: { 'KERNEL32.dll': imports.filter(name=>!name.startsWith('USER32!')),
+            ...imports.some(name=>name.startsWith('USER32!')) ? { 'USER32.dll': imports
+                .filter(name=>name.startsWith('USER32!')).map(name=>name.slice(7)) } : {} },
         codeSize: WORKER_OFFSET + 0x80,
         data,
         code: ({ iat, at, code })=>{
@@ -222,6 +225,35 @@ test('a program of one thread on a machine of four opens no executor past the pr
         }
     });
 
+/**
+ * The scheduler's and the processor's figures of a run, or empty ones before it has any.
+ * @param {any} app
+ */
+const figuresOf = async app=>{
+    const tables = await app.diagnostics();
+    const byName = Object.fromEntries((Array.isArray(tables) ? tables : [])
+        .map(table=>[table.name, table]));
+    return { scheduler: byName.kernel?.metrics?.scheduler ?? byName.kernel?.metrics ?? {},
+        cpu: byName.cpu?.metrics ?? {} };
+};
+
+/**
+ * Looks at a running program until `seen` answers, or the test's own time runs out: how long a
+ * machine takes to open an executor or to close one is its own, and no part of the rule.
+ * @param {any} app @param {(figures: any) => boolean} seen @returns {Promise<any>}
+ */
+async function until(app, seen){
+    for (const end = performance.now() + 50_000; ;)
+    {
+        const figures = await figuresOf(app);
+        if (seen(figures) || performance.now() > end)
+        {
+            return figures;
+        }
+        await new Promise(resolve=>setTimeout(resolve, 20));
+    }
+}
+
 test('two threads computing open the executor they want, and run at once on it', async()=>{
     const executable = buildProgram(['CreateThread', 'WaitForSingleObject', 'ExitProcess'],
         { first: [0, 0, 0, 0], second: [0, 0, 0, 0] }, ({ call, at, start })=>{
@@ -232,25 +264,20 @@ test('two threads computing open the executor they want, and run at once on it',
                 main: [...start('first'), ...start('second'), ...wait('first'), ...wait('second'),
                     0x6a, 0x07, ...call('ExitProcess')],
                 worker: [
-                    0xb9, ...u32(LOOPS * 10), //       mov ecx, 10 * LOOPS
-                    0x49, 0x75, 0xfd, //               L: dec ecx; jnz L
-                    0x31, 0xc0, 0xc2, 0x04, 0x00, //   xor eax, eax; ret 4
+                    0x49, 0xeb, 0xfd, //               L: dec ecx; jmp L, until the test ends it
                 ],
             };
         });
     const app = await createApp({ executable, cpu: { cores: 4, eager: false } });
     try
     {
-        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
-        const tables = await app.diagnostics();
-        const byName = Object.fromEntries((Array.isArray(tables) ? tables : [])
-            .map(table=>[table.name, table]));
-        const scheduler = byName.kernel?.metrics?.scheduler ?? byName.kernel?.metrics;
+        app.run({ timeoutMs: 60_000 }).catch(()=>{});
+        const { scheduler, cpu } = await until(app, one=>one.scheduler.mostAtOnce >= 2);
         // Opened as the ready threads wanted them: the main thread may still
         // have been ready beside the two as they started, never more.
-        const opened = byName.cpu?.metrics?.executors?.length ?? 0;
+        const opened = cpu.executors?.length ?? 0;
         assert.ok(opened >= 1 && opened <= 2, `${opened} executors opened of the 3 there are`);
-        assert.ok(scheduler?.mostAtOnce >= 2, 'the two ran at once once it opened');
+        assert.ok(scheduler.mostAtOnce >= 2, 'the two ran at once once it opened');
     }
     finally
     {
@@ -306,7 +333,8 @@ test('a process in a worker of its own opens the executors its threads want, as 
 
 test('a run keeps in its store how many executors its threads ran on at once, falling as well as'
     + ' rising, and the next run of the bundle opens as many at its start', async t=>{
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened');
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened',
+        recordFrames);
     t.after(()=>store.close());
     // Two threads computing, each pinned to a processor of its own past the
     // first: neither runs anywhere but on its own executor, so the run cannot
@@ -388,14 +416,19 @@ test('a run keeps in its store how many executors its threads ran on at once, fa
 test('an executor that runs no thread for its span is closed, and the thread that ran there runs'
     + ' again when it wakes, on it opened again, with its state as it left it', async()=>{
     // A thread pinned to the second processor sums 1..1000 into esi, waits on an
-    // event the main thread sets after sleeping past the span, and adds the sum
-    // again: its registers must cross its executor's close and reopening.
+    // event the main thread sets once the test has seen the executor closed and
+    // pressed a key, and adds the sum again: its registers must cross its
+    // executor's close and reopening.
     const executable = buildProgram(['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
-        'CreateEventA', 'SetEvent', 'Sleep', 'WaitForSingleObject', 'ExitProcess'],
+        'CreateEventA', 'SetEvent', 'Sleep', 'WaitForSingleObject', 'ExitProcess',
+        'USER32!GetAsyncKeyState'],
     { first: [0, 0, 0, 0], event: [0, 0, 0, 0], result: [0, 0, 0, 0] }, ({ call, at, start })=>{
         /** WaitForSingleObject([slot], INFINITE) @param {string} slot */
         const wait = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
             ...call('WaitForSingleObject')];
+        // K: Sleep(10); GetAsyncKeyState('A'); test ax, 8000h; jz K
+        const key = [0x6a, 0x0a, ...call('Sleep'), 0x6a, 0x41, ...call('GetAsyncKeyState'),
+            0x66, 0xa9, 0x00, 0x80];
         // mov ecx, 1000; L: add esi, ecx; dec ecx; jnz L
         const sum = [0xb9, ...u32(1000), 0x01, 0xce, 0x49, 0x75, 0xfb];
         return {
@@ -405,7 +438,7 @@ test('an executor that runs no thread for its span is closed, and the thread tha
                 ...start('first', CREATE_SUSPENDED),
                 0x6a, 0x02, 0xff, 0x35, ...u32(at('first')), ...call('SetThreadAffinityMask'),
                 0xff, 0x35, ...u32(at('first')), ...call('ResumeThread'),
-                0x68, ...u32(1500), ...call('Sleep'),
+                ...key, 0x74, -(key.length + 2) & 0xff,
                 0xff, 0x35, ...u32(at('event')), ...call('SetEvent'),
                 ...wait('first'),
                 0xff, 0x35, ...u32(at('result')), ...call('ExitProcess'),
@@ -423,13 +456,17 @@ test('an executor that runs no thread for its span is closed, and the thread tha
         cpu: { cores: 2, eager: false, executorIdleMs: 200 } });
     try
     {
-        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 1001000);
-        const tables = await app.diagnostics();
-        const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
-        assert.ok(cpu?.metrics?.executorsClosed >= 1,
-            `closed while its thread waited: ${cpu?.metrics?.executorsClosed}`);
-        assert.equal(cpu?.metrics?.executorsLost?.length, 0);
-        assert.equal(cpu?.metrics?.executorsUnopened?.length, 0);
+        const ending = app.run({ timeoutMs: 60_000 });
+        const seen = await until(app, one=>one.cpu.executorsClosed >= 1);
+        assert.ok(seen.cpu.executorsClosed >= 1, 'closed while its thread waited');
+        const before = seen.scheduler.executorSlices;
+        assert.ok(before >= 1, 'the thread had run on it');
+        app.input.send({ kind: 'key', code: 'KeyA', down: true });
+        assert.equal((await ending) >>> 0, 1001000);
+        const { cpu, scheduler } = await figuresOf(app);
+        assert.ok(scheduler.executorSlices > before, 'and ran again on it opened again');
+        assert.equal(cpu.executorsLost?.length, 0);
+        assert.equal(cpu.executorsUnopened?.length, 0);
     }
     finally
     {
@@ -730,9 +767,10 @@ test('a thread on another executor calling into the host is answered at the proc
         const shared = JSON.parse(scheduler?.sharedTime ?? '{}');
         assert.ok(shared.crossings >= CALLS, `${shared.crossings} calls crossed from the worker`);
         assert.ok(byName.cpu?.metrics?.interrupts > 0, 'the process\'s slices were interrupted');
-        // Counted, not timed: the turns a run takes go with how fast the worker
-        // makes its calls, and on a loaded machine 20 000 calls took 4 000.
-        assert.ok(shared.crossingsInTurn * 10 >= shared.crossings * 9,
+        // Most of them, not a share near all: how many meet the gap between two turns goes
+        // with the machine's speed (4 to 10 in a hundred). With the asks left to the turn's
+        // end, one of 20 002 was answered inside a turn.
+        assert.ok(shared.crossingsInTurn * 2 > shared.crossings,
             `${shared.crossingsInTurn} of ${shared.crossings} crossings answered inside the`
             + ' process\'s own turns');
     }

@@ -42,20 +42,23 @@ const LEVEL_M = 0b00;
 // GF(256) over x^8 + x^4 + x^3 + x^2 + 1.
 const EXP = new Uint8Array(512);
 const LOG = new Uint8Array(256);
-for (let i = 0, x = 1; i < 255; i++)
-{
-    EXP[i] = x;
-    LOG[x] = i;
-    x <<= 1;
-    if (x & 0x100)
+function fillField(){
+    for (let i = 0, x = 1; i < 255; i++)
     {
-        x ^= 0x11D;
+        EXP[i] = x;
+        LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100)
+        {
+            x ^= 0x11D;
+        }
+    }
+    for (let i = 255; i < 512; i++)
+    {
+        EXP[i] = EXP[i - 255];
     }
 }
-for (let i = 255; i < 512; i++)
-{
-    EXP[i] = EXP[i - 255];
-}
+fillField();
 /** @param {number} a @param {number} b */
 const multiply = (a, b)=>(a && b ? EXP[LOG[a] + LOG[b]] : 0);
 

@@ -13,6 +13,7 @@
  */
 
 import { Tables } from './layout.js';
+import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS, createPagedWords } from './paged-words.js';
 
 /** The top a region indifferent to the x87 stack is registered under. */
 export const ANY_TOP = 8;
@@ -35,10 +36,12 @@ const REMOVED = 0xffffffff;
 const REMOVED_TOP = 0xff;
 
 /**
+ * An entry as `at` answers it, a copy for a report or a test: what runs asks for the one
+ * fact it needs (`enter`, `fnOf`), which makes nothing.
+ *
  * @typedef {Object} Entry
  * @property {number} eip
- * @property {(label: number, budget: number, ...state: number[]) => number} fn
- *     the region function (`enterRegion` supplies the state)
+ * @property {EntryFunction} fn
  * @property {number} label    the block's label in the function's dispatcher
  * @property {number} page     the page the block starts in
  * @property {number} top      the x87 top it was compiled for, or ANY_TOP
@@ -49,16 +52,82 @@ const REMOVED_TOP = 0xff;
  * @property {number} heat     times the host entered it (`run`), until the runtime reads them
  */
 
+/** A region function (`enterRegion` supplies the state).
+ * @typedef {(label: number, budget: number, ...state: number[]) => number} EntryFunction */
+
+/** An entry's row, in words. MARKS: its label, top and empty code; LIFE: the
+ * generation of its last entry, from 1; NEXT and PREVIOUS, by row plus one, the entries of its
+ * page, NEXT the free rows too. */
+const EIP = 0, TABLE = 1, MARKS = 2, SLOT = 3, HEAT = 4, NEXT = 5, PREVIOUS = 6, LIFE = 7;
+const ROW_SHIFT = 3;
+/** The rows of a page of words: a row never crosses one. */
+const ROWS_MASK = (PAGE_MASK + 1 >>> ROW_SHIFT) - 1;
+const ROWS_SHIFT = PAGE_SHIFT - ROW_SHIFT;
+/** An index is a row and the generation it was made in, so one kept past its entry is told
+ * from the next entry of that row; a small integer of every engine. */
+const INDEX_ROWS = 22;
+const ROW_OF = (1 << INDEX_ROWS) - 1;
+const GENERATIONS = 0xff;
+/** Over the generation in LIFE, one more than where the region's facts lie. */
+const FACTS_SHIFT = 8;
+const FACTS_MOST = 2 ** (32 - FACTS_SHIFT) - 1;
+/** The keys a look goes over at most: one racing the tables' writer may find no end. */
+const PROBES_MOST = 1 << 12;
+
+/** Rows of one address lie in one probe, whatever their tops.
+ * @param {number} eip @param {number} mask */
+const homeOf = (eip, mask)=>{
+    const mixed = Math.imul(eip, 0x9e3779b1);
+    return (mixed ^ mixed >>> 15) & mask;
+};
+
+/**
+ * The row of an address at a top, else at `other`, in the tables of `createEntries`; -1 for
+ * none, and where they hold what no entry left there.
+ * @param {Uint32Array[]} keys @param {Uint32Array[]} rows @param {number} mask
+ * @param {number} eip @param {number} top @param {number} other
+ */
+export function rowIn(keys, rows, mask, eip, top, other){
+    let second = -1;
+    for (let at = homeOf(eip, mask), tried = 0; tried < PROBES_MOST; at = at + 1 & mask, tried++)
+    {
+        const row = keys[at >>> PAGE_SHIFT][at & PAGE_MASK] - 1;
+        const words = rows[row >>> ROWS_SHIFT];
+        if (row < 0 || words === undefined)
+        {
+            return second;
+        }
+        const place = (row & ROWS_MASK) << ROW_SHIFT;
+        if (words[place | EIP] === eip)
+        {
+            const its = words[place | MARKS] >>> 16 & 0xff;
+            if (its === top)
+            {
+                return row;
+            }
+            second = its === other ? row : second;
+        }
+    }
+    return second;
+}
+
+/** Where the facts of a row's region lie, -1 where it says none.
+ * @param {Uint32Array[]} rows @param {number} row */
+export const factsIn = (rows, row)=>
+    (rows[row >>> ROWS_SHIFT][(row & ROWS_MASK) << ROW_SHIFT | LIFE] >>> FACTS_SHIFT) - 1;
+
 /**
  * @param {{ memory?: WebAssembly.Memory, hashBase?: number, shift?: number,
- *     load?: number, zeroed?: boolean }} [hash]  the memory and the offset of the entry hash
- *     in it, and the layout's slot shift; without them the map alone answers. `load`: the
+ *     load?: number, zeroed?: boolean,
+ *     run?: import('./spare-pages.js').WorkspaceRun }} [hash]  the memory and the offset of
+ *     the entry hash in it, and the layout's slot shift; without them the rows alone answer.
+ *     `run`: whose spare pages the rows lie in. `load`: the
  *     share of the slots live past which entries stay in the map alone (three quarters).
  *     `zeroed`: the hash is known to be all empty slots already, and is not cleared at the
  *     start -- the clear wrote every page of it, where a memory just made holds none
  */
 export function createEntries({ memory, hashBase = -1, shift = 16, load: share = 0.75,
-    zeroed = false } = {})
+    zeroed = false, run = undefined } = {})
 {
     const hashed = memory !== undefined && hashBase >= 0;
     // As many slots as the shift leaves bits for; past `share` of them live,
@@ -116,10 +185,103 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         throw new Error(`cork: the entry hash at 0x${hashBase.toString(16)} has no slot free`
             + ` with ${inHash} of ${slotCount} live: written by something else`);
     };
-    /** @type {(Entry | null)[]} */
-    const slots = [];
-    /** @type {Map<number, number>} key(eip, top) -> slot */
-    const byEip = new Map();
+    const rows = createPagedWords(run);
+    const { pages } = rows;
+    /** By row. @type {(EntryFunction | null)[]} */
+    const fns = [];
+    /** The first free row plus one, 0 where none was let go of. */
+    let free = 0;
+    /** Rows by key, open-addressed: a row plus one, 0 for none. Never past half full. */
+    let keys = createPagedWords(run);
+    let keyMask = PAGE_WORDS - 1;
+    /** By page, the row plus one its entries begin with. @type {Map<number, number>} */
+    const byPage = new Map();
+
+    /** @param {number} row @param {number} word */
+    const get = (row, word)=>pages[row >>> ROWS_SHIFT][(row & ROWS_MASK) << ROW_SHIFT | word];
+    /** @param {number} row @param {number} word @param {number} value */
+    const set = (row, word, value)=>{
+        pages[row >>> ROWS_SHIFT][(row & ROWS_MASK) << ROW_SHIFT | word] = value;
+    };
+    /** Rows of one address lie in one probe, whatever their tops. @param {number} eip */
+    const home = eip=>homeOf(eip, keyMask);
+    /** @param {number} at @returns {number} -1 for none */
+    const keyRow = at=>keys.pages[at >>> PAGE_SHIFT][at & PAGE_MASK] - 1;
+    /** @param {number} at @param {number} value */
+    const setKey = (at, value)=>{
+        keys.pages[at >>> PAGE_SHIFT][at & PAGE_MASK] = value;
+    };
+    /** @param {number} row */
+    const topOf = row=>get(row, MARKS) >>> 16 & 0xff;
+    /** @param {number} row */
+    const indexOf = row=>(get(row, LIFE) & GENERATIONS) - 1 << INDEX_ROWS | row;
+    /** The row of an address at a top, else at `other`; -1 for none.
+     * @param {number} eip @param {number} top @param {number} [other] */
+    const rowAt = (eip, top, other = top)=>(live === 0 ? -1
+        : rowIn(keys.pages, pages, keyMask, eip, top, other));
+    /** @param {number} row */
+    const placeKey = row=>{
+        let at = home(get(row, EIP));
+        while (keyRow(at) >= 0)
+        {
+            at = at + 1 & keyMask;
+        }
+        setKey(at, row + 1);
+    };
+    /** A live entry's row, -1 for an index of none or of one gone. @param {number} index */
+    const liveRow = index=>{
+        const row = index & ROW_OF;
+        return index >= 0 && row < fns.length && fns[row] !== null
+            && indexOf(row) === index ? row : -1;
+    };
+    /** @param {number} index */
+    const rowOf = index=>{
+        const row = liveRow(index);
+        if (row < 0)
+        {
+            throw new Error(`cork: entry ${index} is not live`);
+        }
+        return row;
+    };
+    /** Twice the room for keys, every live row placed again. */
+    const growKeys = ()=>{
+        const old = keys;
+        keys = createPagedWords(run);
+        keyMask = keyMask * 2 + 1;
+        keys.reach(keyMask + 1);
+        old.release();
+        for (let row = 0; row < fns.length; row++)
+        {
+            if (fns[row] !== null)
+            {
+                placeKey(row);
+            }
+        }
+    };
+    /** Takes a row's key out, those its probe pushed on moved back over the gap.
+     * @param {number} gone */
+    const dropKey = gone=>{
+        let gap = home(get(gone, EIP));
+        while (keyRow(gap) !== gone)
+        {
+            gap = gap + 1 & keyMask;
+        }
+        for (let at = gap + 1 & keyMask; ; at = at + 1 & keyMask)
+        {
+            const row = keyRow(at);
+            if (row < 0)
+            {
+                setKey(gap, 0);
+                return;
+            }
+            // Moved where its own home is not past the gap.
+            if ((at - home(get(row, EIP)) & keyMask) >= (at - gap & keyMask))
+            {
+                setKey(gap, row + 1);
+                gap = at;
+            }
+        }
+    };
     /** @type {Set<number>} addresses with an entry compiled for some top */
     const specialised = new Set();
     /**
@@ -130,49 +292,136 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      * @type {Set<number>}
      */
     const blocked = new Set();
-    /** @type {Map<number, Set<number>>} page -> slots */
-    const byPage = new Map();
     let live = 0;
+    /** How many lived as they were released. @type {number | undefined} */
+    let ended;
     // The last entry found: the interpreter stops at an address it finds an
     // entry for, and the host's slice loop asks for the same one next.
     let lastEip = -1;
     let lastTop = -1;
     let lastEntry = -1;
+    const entered = { fn: /** @type {EntryFunction} */ (()=>0), label: 0 };
+    /** @param {number} row */
+    const removeRow = row=>{
+        const eip = get(row, EIP), slot = get(row, SLOT) | 0;
+        dropKey(row);
+        const next = get(row, NEXT), previous = get(row, PREVIOUS);
+        if (next !== 0)
+        {
+            set(next - 1, PREVIOUS, previous);
+        }
+        if (previous !== 0)
+        {
+            set(previous - 1, NEXT, next);
+        }
+        else if (next !== 0)
+        {
+            byPage.set(eip >>> 12, next);
+        }
+        else
+        {
+            byPage.delete(eip >>> 12);
+        }
+        fns[row] = null;
+        set(row, NEXT, free);
+        free = row + 1;
+        lastEip = -1;
+        live--;
+        if (slot < 0)
+        {
+            return;
+        }
+        const at = hashBase + slot * Tables.HASH_SLOT;
+        view().setUint32(at, REMOVED, true);
+        // No top an entry has, and no empty code: translated calls test
+        // the top and empty code as one halfword for `ANY_TOP`
+        // (`linkedCall`), which a call to address all ones must not
+        // find in a removed slot.
+        view().setUint16(at + 10, REMOVED_TOP, true);
+        inHash--;
+        removed++;
+        if (removed > slotCount / 4)
+        {
+            // Removed slots lengthen every probe: the hash is rebuilt
+            // from the live entries.
+            clear();
+            inHash = 0;
+            removed = 0;
+            for (let kept = 0; kept < fns.length; kept++)
+            {
+                if (fns[kept] !== null)
+                {
+                    const marks = get(kept, MARKS);
+                    set(kept, SLOT, insert(get(kept, EIP), get(kept, TABLE) | 0,
+                        marks & 0xffff, marks >>> 16 & 0xff, marks >>> 24));
+                }
+            }
+        }
+    };
     return {
         /**
          * Adds an entry and answers its index; an address already mapped
          * keeps its earlier entry.
          *
-         * @param {number} eip @param {Entry['fn']} fn @param {number} label
+         * @param {number} eip @param {EntryFunction} fn @param {number} label
          * @param {number} [top] @param {number} [table]  the region's function-table index
          * @param {number} [empty]  the block a function that does nothing (`Entry`)
          */
         add(eip, fn, label, top = ANY_TOP, table = -1, empty = 0){
-            const known = byEip.get(keyOf(eip, top));
-            if (known !== undefined)
+            if (eip !== eip >>> 0 || label > 0xffff)
             {
-                return known;
+                throw new RangeError(`cork: an entry at ${eip} with label ${label}`);
             }
+            const known = rowAt(eip, top);
+            if (known >= 0)
+            {
+                return indexOf(known);
+            }
+            // No page is taken before the first entry.
+            keys.reach(keyMask + 1);
+            if (2 * live > keyMask)
+            {
+                growKeys();
+            }
+            let row = free - 1;
+            if (row >= 0)
+            {
+                free = get(row, NEXT);
+            }
+            else
+            {
+                row = fns.length;
+                if (row > ROW_OF)
+                {
+                    throw new RangeError(`cork: ${row} entries`);
+                }
+                rows.reach(row + 1 << ROW_SHIFT);
+            }
+            fns[row] = fn;
+            set(row, EIP, eip);
+            set(row, TABLE, table);
+            set(row, MARKS, label | top << 16 | empty << 24);
+            set(row, SLOT, insert(eip, table, label, top, empty));
+            set(row, HEAT, 0);
+            set(row, LIFE, (get(row, LIFE) & GENERATIONS) % GENERATIONS + 1);
             const page = eip >>> 12;
-            const slot = insert(eip, table, label, top, empty);
-            const index = slots.push({ eip, fn, label, page, top, table, slot, empty,
-                heat: 0 }) - 1;
-            byEip.set(keyOf(eip, top), index);
+            const next = byPage.get(page) ?? 0;
+            set(row, NEXT, next);
+            set(row, PREVIOUS, 0);
+            if (next !== 0)
+            {
+                set(next - 1, PREVIOUS, row + 1);
+            }
+            byPage.set(page, row + 1);
+            placeKey(row);
             // One for the top alone comes before one for any top.
             lastEip = -1;
             if (top !== ANY_TOP)
             {
                 specialised.add(eip);
             }
-            let set = byPage.get(page);
-            if (!set)
-            {
-                set = new Set();
-                byPage.set(page, set);
-            }
-            set.add(index);
             live++;
-            return index;
+            return indexOf(row);
         },
         /**
          * The entry for an address at a top: compiled for that top, or for any.
@@ -184,14 +433,15 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             {
                 return lastEntry;
             }
-            const entry = byEip.get(keyOf(eip, top)) ?? byEip.get(keyOf(eip, ANY_TOP)) ?? -1;
-            if (entry >= 0)
+            const row = rowAt(eip, top, ANY_TOP);
+            if (row < 0)
             {
-                lastEip = eip;
-                lastTop = top;
-                lastEntry = entry;
+                return -1;
             }
-            return entry;
+            lastEip = eip;
+            lastTop = top;
+            lastEntry = indexOf(row);
+            return lastEntry;
         },
         /** Whether some entry at the address was compiled for a top. @param {number} eip */
         isSpecialised(eip){
@@ -213,73 +463,86 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         isBlocked(eip){
             return blocked.has(eip);
         },
+        /** Where the facts of the region it enters lie, for a reader with these tables alone
+         * (`held-reader.js`). @param {number} index @param {number} facts */
+        hold(index, facts){
+            const row = rowOf(index);
+            set(row, LIFE, get(row, LIFE) & GENERATIONS
+                | (facts < FACTS_MOST ? facts + 1 << FACTS_SHIFT : 0));
+        },
+        /** The facts of the region with an entry at an address and top, or `NO_FACTS`.
+         * @param {number} eip @param {number} top */
+        holderAt(eip, top){
+            const row = rowAt(eip, top, ANY_TOP);
+            return row < 0 ? -1 : factsIn(pages, row);
+        },
+        /** The pages of the rows and of their keys, and the keys' mask. */
+        tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
         /** @param {number} index */
-        at(index){
-            const entry = slots[index];
-            if (!entry)
+        fnOf: index=>/** @type {EntryFunction} */ (fns[rowOf(index)]),
+        /** @param {number} index */
+        labelOf: index=>get(rowOf(index), MARKS) & 0xffff,
+        /** @param {number} index */
+        eipOf: index=>get(rowOf(index), EIP),
+        /** @param {number} index */
+        topOf: index=>topOf(rowOf(index)),
+        /** The host enters it once more: its function and label, in one record written over
+         * by the next. @param {number} index */
+        enter(index){
+            const row = index & ROW_OF;
+            const words = pages[row >>> ROWS_SHIFT];
+            const at = (row & ROWS_MASK) << ROW_SHIFT;
+            const fn = fns[row];
+            if (!fn || (words[at | LIFE] & GENERATIONS) - 1 !== index >> INDEX_ROWS)
             {
                 throw new Error(`cork: entry ${index} is not live`);
             }
-            return entry;
+            words[at | HEAT]++;
+            entered.fn = fn;
+            entered.label = words[at | MARKS] & 0xffff;
+            return entered;
+        },
+        /** How often the host entered it since the last reading. @param {number} index */
+        takeHeat(index){
+            const row = rowOf(index);
+            const heat = get(row, HEAT);
+            set(row, HEAT, 0);
+            return heat;
+        },
+        /** @param {number} index @returns {Entry} */
+        at(index){
+            const row = rowOf(index);
+            const eip = get(row, EIP), marks = get(row, MARKS);
+            return { eip, fn: /** @type {EntryFunction} */ (fns[row]), label: marks & 0xffff,
+                page: eip >>> 12, top: marks >>> 16 & 0xff, table: get(row, TABLE) | 0,
+                slot: get(row, SLOT) | 0, empty: marks >>> 24, heat: get(row, HEAT) };
         },
         /**
          * Moves an entry to another function-table index -- its region's function
          * in a relinked module -- in the map and in the hash translated code probes.
          *
-         * @param {number} index @param {Entry['fn']} fn @param {number} table
+         * @param {number} index @param {EntryFunction} fn @param {number} table
          */
         retable(index, fn, table){
-            const entry = slots[index];
-            if (!entry)
+            const row = liveRow(index);
+            if (row < 0)
             {
                 return;
             }
-            entry.fn = fn;
-            entry.table = table;
-            if (entry.slot >= 0)
+            fns[row] = fn;
+            set(row, TABLE, table);
+            const slot = get(row, SLOT) | 0;
+            if (slot >= 0)
             {
-                view().setUint32(hashBase + entry.slot * Tables.HASH_SLOT + 4, table, true);
+                view().setUint32(hashBase + slot * Tables.HASH_SLOT + 4, table, true);
             }
         },
         /** Removes one entry. @param {number} index */
         remove(index){
-            const entry = slots[index];
-            if (!entry)
+            const row = liveRow(index);
+            if (row >= 0)
             {
-                return;
-            }
-            slots[index] = null;
-            byEip.delete(keyOf(entry.eip, entry.top));
-            lastEip = -1;
-            byPage.get(entry.page)?.delete(index);
-            live--;
-            if (entry.slot >= 0)
-            {
-                const at = hashBase + entry.slot * Tables.HASH_SLOT;
-                view().setUint32(at, REMOVED, true);
-                // No top an entry has, and no empty code: translated calls test
-                // the top and empty code as one halfword for `ANY_TOP`
-                // (`linkedCall`), which a call to address all ones must not
-                // find in a removed slot.
-                view().setUint16(at + 10, REMOVED_TOP, true);
-                inHash--;
-                removed++;
-                if (removed > slotCount / 4)
-                {
-                    // Removed slots lengthen every probe: the hash is rebuilt
-                    // from the live entries.
-                    clear();
-                    inHash = 0;
-                    removed = 0;
-                    for (const kept of slots)
-                    {
-                        if (kept)
-                        {
-                            kept.slot = insert(kept.eip, kept.table, kept.label, kept.top,
-                                kept.empty);
-                        }
-                    }
-                }
+                removeRow(row);
             }
         },
         /** How many entries the hash holds, for the diagnostics. */
@@ -292,21 +555,33 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
          * @param {number} page
          */
         removePage(page){
-            const set = byPage.get(page);
-            if (!set)
+            let count = 0;
+            for (let row; (row = byPage.get(page)) !== undefined; count++)
             {
-                return 0;
+                removeRow(row - 1);
             }
-            const count = set.size;
-            for (const index of [...set])
-            {
-                this.remove(index);
-            }
-            byPage.delete(page);
             return count;
         },
+        /** How many live, or lived as the runtime ended. */
         count(){
-            return live;
+            return ended ?? live;
+        },
+        /** Every entry forgotten and their pages given back, the runtime at its end; the hash
+         * is left as it is. */
+        release(){
+            rows.release();
+            keys.release();
+            run = undefined;
+            ended = live;
+            fns.length = 0;
+            byPage.clear();
+            free = live = 0;
+            lastEip = -1;
+        },
+        /** The bytes the entries take, in the run's memory and in arrays of their own. */
+        bytes(){
+            const [a, b] = [rows.bytes(), keys.bytes()];
+            return { shared: a.shared + b.shared, own: a.own + b.own };
         },
     };
 }

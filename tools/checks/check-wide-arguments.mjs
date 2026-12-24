@@ -41,6 +41,9 @@
  * the signature table declares it (`checkTableCuts`, for a spec under its
  * comment, in every layer). KNOWN_CUTS lists those left, with why.
  *
+ * Nor is a routine of the program's called at its low dword (`routineCuts`), wherever the
+ * call is made: a helper's, or a handler's own.
+ *
  *     node tools/checks/check-wide-arguments.mjs [src] [--verbose]
  */
 
@@ -684,6 +687,20 @@ export function cutAddresses(spec, named){
 }
 
 /**
+ * Where a routine of the program's is called at its low dword (`call(proc >>> 0, ...)`,
+ * `callGuest({ entry: proc >>> 0 })`): one in an image kept past 4 GiB lies elsewhere, and
+ * the program ran zeros there. It is passed on as it came: the bridge makes it whole, once.
+ *
+ * @param {string} text  a source file's
+ * @returns {{ line: number, call: string }[]}
+ */
+export function routineCuts(text){
+    const cut = /\b(?:call|callGuest)\(\s*(?:\{[^}]*?\bentry:\s*)?[\w$.[\]]+\s*(?:>>>|\|)\s*0\b/g;
+    return [...text.matchAll(cut)].map(one=>({
+        line: text.slice(0, one.index).split('\n').length, call: one[0].replace(/\s+/g, ' ') }));
+}
+
+/**
  * Where a handler, by its own source (`spec.handler.toString()`, or the text
  * after `handler:`), cuts one of the dwords `named` back to a dword: each read
  * by its parameter's name where it destructures its arguments
@@ -714,6 +731,16 @@ export function cutsIn(source, named){
         if (whole)
         {
             names.push(`${whole[1]}\\[${word}\\]`);
+            // Named in the body: `const [callback] = args`.
+            const inside = new RegExp(String.raw`\bconst \[([^\]]*)\] = ${whole[1]};`, 'g');
+            for (const [, list] of text.matchAll(inside))
+            {
+                const one = list.split(',')[word]?.trim().replace(/\s*=[\s\S]*$/, '');
+                if (one && /^[\w$]+$/.test(one))
+                {
+                    names.push(one.replace(/[$]/g, '\\$&'));
+                }
+            }
         }
     }
     /** @type {string[]} */
@@ -827,6 +854,14 @@ if (isMain(import.meta.url))
             {
                 console.log(`trusted ${where}:${one.line} ${one.name}`);
             }
+        }
+    }
+    for (const file of sources(src))
+    {
+        const where = relative(ROOT, file).replace(/\\/g, '/');
+        for (const { line, call } of routineCuts(readFileSync(file, 'utf8')))
+        {
+            failures.push(`${where}:${line} ${call}: a routine called at its low dword`);
         }
     }
     let results = 0;

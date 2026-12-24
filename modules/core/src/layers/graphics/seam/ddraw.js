@@ -56,9 +56,9 @@ import {
     IID_IDirect3D3, IID_IDirect3DTexture, IID_IDirect3DTexture2, IID_IDirectDrawColorControl,
 } from './iids.js';
 import {
-    DDBLTFX, DDCAPS, DDCAPS_SIZES, DDCOLORKEY, DDSCAPS2, RECT, createFields, } from './structs.js';
+    BLTFX, DDCAPS, DDCAPS_SIZES, DDCOLORKEY, DDSCAPS2, RECT, createFields, } from './structs.js';
 import {
-    DDDEVICEIDENTIFIER2, DDSURFACEDESC, DDSURFACEDESC2, MAX_DDDEVICEID_STRING, bytesPerPixel,
+    DDDEVICEIDENTIFIER2, SURFACE_DESC, SURFACE_DESC2, MAX_DDDEVICEID_STRING, bytesPerPixel,
     readSurfaceDesc, writePixelFormat, writeSurfaceDesc,
 } from '../ddraw/structs.js';
 import {
@@ -83,7 +83,7 @@ import {
     DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, DDSCAPS_VIDEOMEMORY,
     DDSCAPS_ZBUFFER, DDSCL_CREATEDEVICEWINDOW, DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN,
     DDSCL_NOWINDOWCHANGES, DDSCL_SETFOCUSWINDOW, DDERR_NOHWND,
-    DDERR_NOEXCLUSIVEMODE, DDSD_BACKBUFFERCOUNT,
+    DDERR_NOCOOPERATIVELEVELSET, DDERR_NOEXCLUSIVEMODE, DDSD_BACKBUFFERCOUNT,
     DDSD_CAPS, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_HEIGHT, DDSD_LINEARSIZE, DDSD_MIPMAPCOUNT,
     DDSD_PITCH,
     DDSD_PIXELFORMAT, DDSD_REFRESHRATE, DDSD_WIDTH, DD_OK, DDGDI_GETHOSTIDENTIFIER,
@@ -98,6 +98,9 @@ import { textureFormatOffered } from './texture-formats.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, registryMode } from '../../win32/user32/display.js';
 import { readGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../../../system/address.js';
+import { createEnumerations } from '../../../system/enumerations.js';
+import { slotsOf } from '../../../system/signature.js';
+import { WNDCLASSA, write } from '../../../system/layout.js';
 
 /** The classes DDRAW.dll's DllGetClassObject makes. */
 const CLSID_DirectDraw = '{D7B70EE0-4340-11CF-B063-0020AFC2CD35}';
@@ -105,9 +108,9 @@ const CLSID_DirectDraw7 = '{3C305196-50DB-11D3-9CFE-00C04FD930C5}';
 const IID_IUnknown = '{00000000-0000-0000-C000-000000000046}';
 const IID_IClassFactory = '{00000001-0000-0000-C000-000000000046}';
 /** IClassFactory, after IUnknown's three. */
-const ICLASSFACTORY_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateInstance', 3],
-    ['LockServer', 1],
+const ICLASSFACTORY_SLOTS = slotsOf([
+    'HRESULT CreateInstance(IUnknown *outer, REFIID riid, void **object)',
+    'HRESULT LockServer(BOOL lock)',
 ]);
 /**
  * The Blt flags a colour fill may carry and still be only a fill: DDBLT_ASYNC,
@@ -142,6 +145,11 @@ const IID_IDirect3D7 = '{F5049E77-4861-11D2-A407-00A0C90629A8}';
 
 /** The older Direct3D interfaces, which share the count of one earlier generation. */
 const LEGACY_D3D_IIDS = Object.freeze(new Set([IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3]));
+/** Every Direct3D interface a DirectDraw object answers to, by the model's name of it. */
+const D3D_NAMES = Object.freeze(/** @type {Record<string, string>} */ ({
+    [IID_IDirect3D]: 'IDirect3D', [IID_IDirect3D2]: 'IDirect3D2', [IID_IDirect3D3]: 'IDirect3D3',
+    [IID_IDirect3D7]: 'IDirect3D7',
+}));
 
 /** A pointer argument the call could not use: the generic COM refusal. */
 const E_INVALIDARG = 0x80070057;
@@ -163,7 +171,6 @@ const HEL_SURFACE_CAPS = (DDSCAPS_FLIP | DDSCAPS_OFFSCREENPLAIN | DDSCAPS_PALETT
     | DDSCAPS_PRIMARYSURFACE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER | DDSCAPS_MIPMAP) >>> 0;
 
 /** What an enumeration callback answers to go on, and to stop. */
-const DDENUMRET_CANCEL = 0;
 
 /** DirectDrawEnumerateEx flags: which devices besides the primary to name. */
 const DDENUM_KNOWN = 0x00000007;
@@ -216,12 +223,12 @@ const RDH_RECTANGLES = 1;
  * generation the interface is (Wine's test_surface_desc_size: every
  * generation's Lock and GetDisplayMode take both).
  *
- * @param {number} size
- * @returns {typeof DDSURFACEDESC | typeof DDSURFACEDESC2 | null}
+ * @param {number} size @param {4 | 8} width
+ * @returns {import('../../../system/layout.js').Table | null}
  */
-function describedBy(size){
-    return size === DDSURFACEDESC.SIZE ? DDSURFACEDESC
-        : size === DDSURFACEDESC2.SIZE ? DDSURFACEDESC2 : null;
+function describedBy(size, width){
+    return [SURFACE_DESC, SURFACE_DESC2].map(layout=>layout.at(width))
+        .find(layout=>layout.SIZE === size) ?? null;
 }
 
 /**
@@ -232,16 +239,17 @@ function describedBy(size){
  * is touched); one made through an older generation does not.
  *
  * @param {{ caps: number, generation: string }} surface
- * @param {number} size
+ * @param {number} size @param {4 | 8} width
  */
-function lockLayoutOf(surface, size){
-    const named = describedBy(size);
+function lockLayoutOf(surface, size, width){
+    const named = describedBy(size, width);
     if (named || surface.generation !== '7'
         || (surface.caps & (DDSCAPS_TEXTURE | DDSCAPS_VIDEOMEMORY)) !== DDSCAPS_TEXTURE)
     {
         return named;
     }
-    return size >= DDSURFACEDESC2.SIZE ? DDSURFACEDESC2 : DDSURFACEDESC;
+    const newer = SURFACE_DESC2.at(width);
+    return size >= newer.SIZE ? newer : SURFACE_DESC.at(width);
 }
 
 /**
@@ -252,27 +260,22 @@ function lockLayoutOf(surface, size){
  */
 const GENERATIONS = Object.freeze({
     1: { id: IID_IDirectDraw, name: 'IDirectDraw', slots: IDIRECTDRAW_SLOTS,
-        surface: IID_IDirectDrawSurface, layout: DDSURFACEDESC },
+        surface: IID_IDirectDrawSurface, layout: SURFACE_DESC },
     2: { id: IID_IDirectDraw2, name: 'IDirectDraw2', slots: IDIRECTDRAW2_SLOTS,
-        surface: IID_IDirectDrawSurface, layout: DDSURFACEDESC },
+        surface: IID_IDirectDrawSurface, layout: SURFACE_DESC },
     4: { id: IID_IDirectDraw4, name: 'IDirectDraw4', slots: IDIRECTDRAW4_SLOTS,
-        surface: IID_IDirectDrawSurface4, layout: DDSURFACEDESC2 },
+        surface: IID_IDirectDrawSurface4, layout: SURFACE_DESC2 },
     7: { id: IID_IDirectDraw7, name: 'IDirectDraw7', slots: IDIRECTDRAW7_SLOTS,
-        surface: IID_IDirectDrawSurface7, layout: DDSURFACEDESC2 },
+        surface: IID_IDirectDrawSurface7, layout: SURFACE_DESC2 },
 });
 
-/** The surface generations, with the descriptor each takes and the ddraw interface it names. */
+/** The surface generations, with the descriptor each takes. */
 const SURFACE_GENERATIONS = Object.freeze([
-    { id: IID_IDirectDrawSurface, slots: IDIRECTDRAWSURFACE_SLOTS, layout: DDSURFACEDESC,
-        ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface2, slots: IDIRECTDRAWSURFACE2_SLOTS, layout: DDSURFACEDESC,
-        ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface3, slots: IDIRECTDRAWSURFACE3_SLOTS, layout: DDSURFACEDESC,
-        ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface4, slots: IDIRECTDRAWSURFACE4_SLOTS, layout: DDSURFACEDESC2,
-        ddraw: 'IDirectDraw4' },
-    { id: IID_IDirectDrawSurface7, slots: IDIRECTDRAWSURFACE7_SLOTS, layout: DDSURFACEDESC2,
-        ddraw: 'IDirectDraw7' },
+    { id: IID_IDirectDrawSurface, slots: IDIRECTDRAWSURFACE_SLOTS, layout: SURFACE_DESC },
+    { id: IID_IDirectDrawSurface2, slots: IDIRECTDRAWSURFACE2_SLOTS, layout: SURFACE_DESC },
+    { id: IID_IDirectDrawSurface3, slots: IDIRECTDRAWSURFACE3_SLOTS, layout: SURFACE_DESC },
+    { id: IID_IDirectDrawSurface4, slots: IDIRECTDRAWSURFACE4_SLOTS, layout: SURFACE_DESC2 },
+    { id: IID_IDirectDrawSurface7, slots: IDIRECTDRAWSURFACE7_SLOTS, layout: SURFACE_DESC2 },
 ]);
 
 /** Each surface interface's own count (`surfaceCountOf`). */
@@ -454,6 +457,8 @@ export function createDirectDrawSeam(
 )
 {
     const fields = createFields(memory);
+    const { guest } = memory;
+    const DDBLTFX = BLTFX.at(guest.pointerSize);
     /** Where this seam's blits work, one call at a time (`ddraw/blit.js`). */
     const rooms = scratches ? blitRooms(scratches) : undefined;
     /**
@@ -522,17 +527,11 @@ export function createDirectDrawSeam(
         now, refresh, height: ()=>root.displayMode.height,
     });
 
-    /** @type {number} the descriptor block, taken on the first enumeration */
-    let descriptorBlock = 0;
-    const descriptorScratch = ()=>{
-        if (descriptorBlock === 0 && scratch)
-        {
-            descriptorBlock = scratch.allocate(DDSURFACEDESC2.SIZE);
-        }
-        return descriptorBlock;
-    };
-    /** Whether an enumeration can reach the program at all. */
-    const canEnumerate = ()=>callGuest !== undefined && descriptorScratch() !== 0;
+    const enumerations = createEnumerations({ currentThread,
+        callGuest: callGuest && ((entry, args, thread)=>callGuest({ entry, args, thread })),
+        allocate: scratch && (bytes=>scratch.allocate(bytes)) });
+    /** What a surface or a mode is described in, of either generation. */
+    const DESCRIPTOR_BYTES = SURFACE_DESC2.sizeOf(guest.pointerSize);
 
     /** One facade per model, so one object is one identity. */
     /** @type {WeakMap<object, any>} */
@@ -592,6 +591,11 @@ export function createDirectDrawSeam(
         // hands out answers each method with its own recorded call.
         const facade = Object.create(root);
         facade.addRef = (/** @type {string} */ id)=>root.addRef(generationOf(id));
+        // Which Direct3D an object gives is by what it was made as and asked through, and the
+        // older ones count against the interface the first of them was asked through.
+        facade.answers = (/** @type {string} */ id, /** @type {string | undefined} */ through)=>
+            D3D_NAMES[id] === undefined || root.d3dGenerationFor(D3D_NAMES[id],
+                D3D_NAMES[through ?? ''] ?? generationOf(through)) !== null;
         facade.release = (/** @type {string} */ id)=>{
             const left = root.release(generationOf(id));
             // Gone, it puts back a mode it set and left, once the Release is
@@ -631,16 +635,16 @@ export function createDirectDrawSeam(
      * @param {number} address @returns {any}
      */
     const rectAt = address=>{
-        const rect = fields.readStruct(address >>> 0, RECT);
+        const rect = fields.readStruct(address, RECT);
         return { left: rect.left | 0, top: rect.top | 0, right: rect.right | 0,
             bottom: rect.bottom | 0 };
     };
 
     /** @param {number} pointer @returns {import('../ddraw/objects.js').Rect | null} */
-    const readRect = pointer=>((pointer >>> 0) === 0 ? null : rectAt(pointer));
+    const readRect = pointer=>(pointer === 0 ? null : rectAt(pointer));
 
     /** @param {number} pointer @returns {any} a low and a high value */
-    const readColorKey = pointer=>fields.readStruct(pointer >>> 0, DDCOLORKEY);
+    const readColorKey = pointer=>fields.readStruct(pointer, DDCOLORKEY);
 
     /**
      * A resource, published as whichever interface it is, with the reference
@@ -655,7 +659,7 @@ export function createDirectDrawSeam(
         settlesDevices(object);
         object.handedAs?.(id);
         const pointer = publisher.publish(object, interfaces, id);
-        fields.writeU32(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer;
     };
 
@@ -680,21 +684,21 @@ export function createDirectDrawSeam(
 
     /** @param {number} pointer @param {number} count @returns {number[]} PALETTEENTRY dwords */
     const readEntries = (pointer, count)=>Array.from({ length: count },
-        (_, index)=>fields.readU32(wholeAddress(pointer) + index * 4));
+        (_, index)=>fields.readU32(pointer + index * 4));
 
     const paletteInterfaces = [describe(IID_IDirectDrawPalette, IDIRECTDRAWPALETTE_SLOTS, {
         /** @param {any} palette @param {number[]} args */
         GetCaps: (palette, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), palette.caps);
+            fields.writeU32(out, palette.caps);
             return DD_OK;
         },
         /** @param {any} palette @param {number[]} args */
         GetEntries: (palette, [, start, count, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -704,13 +708,13 @@ export function createDirectDrawSeam(
                 return got.hr;
             }
             got.entries.forEach((/** @type {number} */ entry, /** @type {number} */ index)=>{
-                fields.writeU32(wholeAddress(out) + index * 4, entry);
+                fields.writeU32(out + index * 4, entry);
             });
             return DD_OK;
         },
         Initialize: ()=>DDERR_ALREADYINITIALIZED,
         /** @param {any} palette @param {number[]} args */
-        SetEntries: (palette, [, start, count, entries])=>((entries >>> 0) === 0
+        SetEntries: (palette, [, start, count, entries])=>(entries === 0
             ? DDERR_INVALIDPARAMS
             : palette.setEntries(start >>> 0, readEntries(entries, count >>> 0))),
     })];
@@ -722,11 +726,10 @@ export function createDirectDrawSeam(
      * rectangle regions exist here, and a program that hands over any other
      * kind has handed over one this cannot read.
      *
-     * @param {number} pointer
+     * @param {number} at
      * @returns {import('../ddraw/objects.js').Rect[] | null}
      */
-    const readRegion = pointer=>{
-        const at = pointer >>> 0;
+    const readRegion = at=>{
         if (fields.readU32(at + RGNDATAHEADER.iType) !== RDH_RECTANGLES)
         {
             return null;
@@ -737,11 +740,10 @@ export function createDirectDrawSeam(
     };
 
     /**
-     * @param {number} pointer
+     * @param {number} at
      * @param {import('../ddraw/objects.js').Rect[]} rects
      */
-    const writeRegion = (pointer, rects)=>{
-        const at = pointer >>> 0;
+    const writeRegion = (at, rects)=>{
         const bound = rects.reduce((box, rect)=>({
             left: Math.min(box.left, rect.left),
             top: Math.min(box.top, rect.top),
@@ -816,7 +818,7 @@ export function createDirectDrawSeam(
          * @param {any} clipper @param {number[]} args
          */
         GetClipList: (clipper, [rect, region, size])=>{
-            if ((size >>> 0) === 0)
+            if (size === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -835,37 +837,37 @@ export function createDirectDrawSeam(
                         && item.top < bounds.bottom && item.bottom > bounds.top)
                 : listed;
             const needed = RGNDATAHEADER.SIZE + rects.length * RECT.SIZE;
-            if ((region >>> 0) === 0 || fields.readU32(wholeAddress(size)) < needed)
+            if (region === 0 || fields.readU32(size) < needed)
             {
-                fields.writeU32(wholeAddress(size), needed);
-                return (region >>> 0) === 0 ? DD_OK : DDERR_INVALIDPARAMS;
+                fields.writeU32(size, needed);
+                return region === 0 ? DD_OK : DDERR_INVALIDPARAMS;
             }
             writeRegion(region, rects);
-            fields.writeU32(wholeAddress(size), needed);
+            fields.writeU32(size, needed);
             return DD_OK;
         },
         /** @param {any} clipper @param {number[]} args */
         GetHWnd: (clipper, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), clipper.window);
+            guest.setPtr(out, clipper.window);
             return DD_OK;
         },
         Initialize: ()=>DDERR_ALREADYINITIALIZED,
         /** @param {any} clipper @param {number[]} args */
         IsClipListChanged: (clipper, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), clipper.isClipListChanged() ? 1 : 0);
+            fields.writeU32(out, clipper.isClipListChanged() ? 1 : 0);
             return DD_OK;
         },
         /** @param {any} clipper @param {number[]} args */
         SetClipList: (clipper, [region])=>{
-            if ((region >>> 0) === 0)
+            if (region === 0)
             {
                 return clipper.setClipList(null);
             }
@@ -1104,12 +1106,12 @@ export function createDirectDrawSeam(
             const name = scratch.allocate(DEVICE_WINDOW.length + 1);
             memory.writeMemory(name, new Uint8Array([...DEVICE_WINDOW, '\0']
                 .map(c=>c.charCodeAt(0))));
-            // WNDCLASSA: the procedure at 4, the class name at 36.
-            const wndclass = scratch.allocate(40);
-            memory.writeMemory(wndclass, new Uint8Array(40));
-            fields.writeU32(wndclass + 4, procedure('ddraw device window',
+            const layout = WNDCLASSA.at(guest.pointerSize);
+            const wndclass = scratch.allocate(layout.SIZE);
+            memory.writeMemory(wndclass, new Uint8Array(layout.SIZE));
+            write(guest, wndclass, layout, 'lpfnWndProc', procedure('ddraw device window',
                 args=>defaults.handler(args)));
-            fields.writeU32(wndclass + 36, name);
+            write(guest, wndclass, layout, 'lpszClassName', name);
             user32?.('RegisterClassA')?.handler([wndclass]);
             deviceClass = name;
         }
@@ -1264,11 +1266,11 @@ export function createDirectDrawSeam(
      * @param {typeof SURFACE_GENERATIONS[number]} generation
      */
     const surfaceMethods = generation=>{
-        const layout = generation.layout;
-        const wide = layout === DDSURFACEDESC2;
+        const layout = generation.layout.at(guest.pointerSize);
+        const wide = 'dwCaps2' in layout;
 
         /** @param {number} pointer DDSCAPS or DDSCAPS2, by generation */
-        const readCaps = pointer=>fields.readU32(wholeAddress(pointer)
+        const readCaps = pointer=>fields.readU32(pointer
             + (wide ? DDSCAPS2.dwCaps : 0));
 
         return {
@@ -1327,7 +1329,7 @@ export function createDirectDrawSeam(
                 if (((flags & DDBLT_KEYSRC) !== 0 && (flags & DDBLT_KEYSRCOVERRIDE) !== 0)
                     || ((flags & DDBLT_KEYDEST) !== 0 && (flags & DDBLT_KEYDESTOVERRIDE) !== 0)
                     || ((flags & (DDBLT_KEYSRCOVERRIDE | DDBLT_KEYDESTOVERRIDE)) !== 0
-                        && (fx >>> 0) === 0)
+                        && fx === 0)
                     || ((flags & DDBLT_KEYSRC) !== 0
                         && !from?.getColorKey(DDCKEY_SRCBLT).key)
                     || ((flags & DDBLT_KEYDEST) !== 0
@@ -1336,9 +1338,9 @@ export function createDirectDrawSeam(
                     return DDERR_INVALIDPARAMS;
                 }
                 // dwFillDepth shares dwFillColor's place in the structure.
-                const fill = (fx >>> 0) === 0
+                const fill = fx === 0
                     ? 0
-                    : fields.readU32(wholeAddress(fx) + DDBLTFX.dwFillColor);
+                    : fields.readU32(fx + DDBLTFX.dwFillColor);
                 const rect = readRect(destRect);
                 const request = {
                     memory,
@@ -1348,10 +1350,10 @@ export function createDirectDrawSeam(
                     fx: {
                         fillColor: fill,
                         fillDepth: fill,
-                        rop: (fx >>> 0) === 0 ? 0
-                            : fields.readU32(wholeAddress(fx) + DDBLTFX.dwROP),
-                        ddfx: (fx >>> 0) === 0 ? 0
-                            : fields.readU32(wholeAddress(fx) + DDBLTFX.dwDDFX),
+                        rop: fx === 0 ? 0
+                            : fields.readU32(fx + DDBLTFX.dwROP),
+                        ddfx: fx === 0 ? 0
+                            : fields.readU32(fx + DDBLTFX.dwDDFX),
                         srcColorKey: from
                             ? keyFor(from, DDCKEY_SRCBLT,
                                 (flags & DDBLT_KEYSRCOVERRIDE) !== 0, fx, DDBLTFX.ddckSrcColorkey)
@@ -1362,7 +1364,7 @@ export function createDirectDrawSeam(
                                 ?? undefined,
                     },
                     clipList: clipListOf(surface),
-                    fxGiven: (fx >>> 0) !== 0,
+                    fxGiven: fx !== 0,
                 };
                 // A plain colour fill of a surface drawn on the GPU is filled
                 // there, no read-back first: a clipped or keyed one reads the
@@ -1442,7 +1444,7 @@ export function createDirectDrawSeam(
 
             /** @param {any} surface @param {number[]} args */
             DeleteAttachedSurface: (surface, [, other])=>{
-                if ((other >>> 0) === 0)
+                if (other === 0)
                 {
                     return surface.deleteAttachedSurface(null);
                 }
@@ -1459,16 +1461,12 @@ export function createDirectDrawSeam(
              * @param {any} surface @param {number[]} args
              */
             EnumAttachedSurfaces: (surface, [context, callback])=>{
-                if ((callback >>> 0) === 0)
+                if (callback === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                if (!canEnumerate())
-                {
-                    return DD_OK;
-                }
                 return enumerateSurfaces(surface.enumAttachedSurfaces(), generation,
-                    callback >>> 0, context >>> 0);
+                    callback, context);
             },
 
             /**
@@ -1493,16 +1491,16 @@ export function createDirectDrawSeam(
              * @param {any} surface @param {number[]} args
              */
             GetAttachedSurface: (surface, [caps, out])=>{
-                if ((caps >>> 0) === 0 || (out >>> 0) === 0)
+                if (caps === 0 || out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 const found = surface.getAttachedSurface(readCaps(caps),
                     generation.id === IID_IDirectDrawSurface7
-                        ? fields.readU32(wholeAddress(caps) + DDSCAPS2.dwCaps2) : 0);
+                        ? fields.readU32(caps + DDSCAPS2.dwCaps2) : 0);
                 if (found.hr === DD_OK)
                 {
-                    handBack(found.surface, surfaceInterfaces, generation.id, out >>> 0);
+                    handBack(found.surface, surfaceInterfaces, generation.id, out);
                 }
                 return found.hr;
             },
@@ -1511,19 +1509,19 @@ export function createDirectDrawSeam(
 
             /** @param {any} surface @param {number[]} args */
             GetCaps: (surface, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 if (wide)
                 {
-                    fields.writeStruct(out >>> 0, DDSCAPS2, {
+                    fields.writeStruct(out, DDSCAPS2, {
                         dwCaps: surface.caps, dwCaps2: surface.caps2, dwCaps3: 0, dwCaps4: 0,
                     });
                 }
                 else
                 {
-                    fields.writeU32(wholeAddress(out), surface.caps);
+                    fields.writeU32(out, surface.caps);
                 }
                 return DD_OK;
             },
@@ -1531,9 +1529,9 @@ export function createDirectDrawSeam(
             /** @param {any} surface @param {number[]} args */
             GetClipper: (surface, [out])=>{
                 const got = surface.getClipper();
-                if (got.hr === DD_OK && (out >>> 0) !== 0)
+                if (got.hr === DD_OK && out !== 0)
                 {
-                    handBack(got.clipper, clipperInterfaces, IID_IDirectDrawClipper, out >>> 0);
+                    handBack(got.clipper, clipperInterfaces, IID_IDirectDrawClipper, out);
                 }
                 return got.hr;
             },
@@ -1541,9 +1539,9 @@ export function createDirectDrawSeam(
             /** @param {any} surface @param {number[]} args */
             GetColorKey: (surface, [which, out])=>{
                 const got = surface.getColorKey(which >>> 0);
-                if (got.hr === DD_OK && (out >>> 0) !== 0)
+                if (got.hr === DD_OK && out !== 0)
                 {
-                    fields.writeStruct(out >>> 0, DDCOLORKEY, got.key);
+                    fields.writeStruct(out, DDCOLORKEY, got.key);
                 }
                 return got.hr;
             },
@@ -1555,7 +1553,7 @@ export function createDirectDrawSeam(
              * @param {any} surface @param {number[]} args
              */
             GetDC: (surface, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1566,12 +1564,12 @@ export function createDirectDrawSeam(
                     // leaves the handle as it was (test_getdc).
                     if (got.hr !== DDERR_DCALREADYCREATED)
                     {
-                        fields.writeU32(wholeAddress(out), 0);
+                        guest.setPtr(out, 0);
                     }
                     return got.hr;
                 }
                 return whenCurrent([surface], ()=>{
-                    fields.writeU32(wholeAddress(out), got.dc);
+                    guest.setPtr(out, got.dc);
                     return DD_OK;
                 });
             },
@@ -1581,30 +1579,30 @@ export function createDirectDrawSeam(
             /** @param {any} surface @param {number[]} args */
             GetPalette: (surface, [out])=>{
                 const got = surface.getPalette();
-                if (got.hr === DD_OK && (out >>> 0) !== 0)
+                if (got.hr === DD_OK && out !== 0)
                 {
-                    handBack(got.palette, paletteInterfaces, IID_IDirectDrawPalette, out >>> 0);
+                    handBack(got.palette, paletteInterfaces, IID_IDirectDrawPalette, out);
                 }
-                else if ((out >>> 0) !== 0)
+                else if (out !== 0)
                 {
-                    fields.writeU32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                 }
                 return got.hr;
             },
 
             /** @param {any} surface @param {number[]} args */
             GetPixelFormat: (surface, [out])=>{
-                if ((out >>> 0) === 0 || fields.readU32(wholeAddress(out)) !== 0x20)
+                if (out === 0 || fields.readU32(out) !== 0x20)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                writePixelFormat(memory.guest, out >>> 0, surface.pixelFormat);
+                writePixelFormat(memory.guest, out, surface.pixelFormat);
                 return DD_OK;
             },
 
             /** @param {any} surface @param {number[]} args */
             GetSurfaceDesc: (surface, [out])=>{
-                if ((out >>> 0) === 0 || fields.readU32(wholeAddress(out)) !== layout.SIZE)
+                if (out === 0 || fields.readU32(out) !== layout.SIZE)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1618,7 +1616,7 @@ export function createDirectDrawSeam(
                 {
                     described.pixelFormat = pixelFormatForDepth(mode.bitCount);
                 }
-                writeSurfaceDesc(memory.guest, out >>> 0, layout, described);
+                writeSurfaceDesc(memory.guest, out, layout, described);
                 return DD_OK;
             },
 
@@ -1636,17 +1634,17 @@ export function createDirectDrawSeam(
              * @param {any} surface @param {number[]} args
              */
             Lock: (surface, [rect, desc, flags])=>{
-                if ((desc >>> 0) === 0)
+                if (desc === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                const given = fields.readU32(wholeAddress(desc));
-                const lockLayout = lockLayoutOf(surface, given);
+                const given = fields.readU32(desc);
+                const lockLayout = lockLayoutOf(surface, given, guest.pointerSize);
                 if (!lockLayout)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                const locked = surface.lock(readRect(rect), flags >>> 0);
+                const locked = surface.lock(readRect(rect), flags);
                 if (locked.hr === DDERR_SURFACELOST)
                 {
                     // Refused before anything is written: the descriptor the
@@ -1656,12 +1654,12 @@ export function createDirectDrawSeam(
                 }
                 if (locked.hr !== DD_OK)
                 {
-                    fields.writeU32(wholeAddress(desc) + lockLayout.lpSurface, 0);
+                    write(guest, desc, lockLayout, 'lpSurface', 0);
                     return locked.hr;
                 }
-                writeSurfaceDesc(memory.guest, desc >>> 0, lockLayout,
+                writeSurfaceDesc(memory.guest, desc, lockLayout,
                     descriptorOf(surface, locked.surfacePointer));
-                fields.writeU32(wholeAddress(desc), given);
+                fields.writeU32(desc, given);
                 return whenCurrent([surface], ()=>DD_OK);
             },
 
@@ -1676,7 +1674,7 @@ export function createDirectDrawSeam(
 
             /** @param {any} surface @param {number[]} args */
             SetColorKey: (surface, [which, key])=>surface.setColorKey(which >>> 0,
-                (key >>> 0) === 0 ? null : readColorKey(key)),
+                key === 0 ? null : readColorKey(key)),
 
             /** @param {any} surface @param {number[]} args */
             SetPalette: (surface, [palette])=>surface.setPalette(publisher.objectAt(palette)),
@@ -1689,7 +1687,7 @@ export function createDirectDrawSeam(
 
             /** @param {any} surface @param {number[]} args */
             GetDDInterface: (surface, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1698,13 +1696,15 @@ export function createDirectDrawSeam(
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                const queried = root.queryInterface(generation.ddraw);
+                // The interface it was made through, whichever of its own is asked (Wine's
+                // dsurface GetDDInterface tests).
+                const made = GENERATIONS[/** @type {1 | 2 | 4 | 7} */ (surface.version)];
+                const queried = root.queryInterface(made.name);
                 if (queried.hr !== DD_OK)
                 {
                     return queried.hr;
                 }
-                handBack(root, ddrawInterfaces, GENERATION_BY_NAME[generation.ddraw].id,
-                    out >>> 0);
+                handBack(root, ddrawInterfaces, made.id, out);
                 return DD_OK;
             },
 
@@ -1721,7 +1721,7 @@ export function createDirectDrawSeam(
             UpdateOverlayZOrder: ()=>DDERR_NOTAOVERLAYSURFACE,
             UpdateOverlayDisplay: ()=>DDERR_NOTAOVERLAYSURFACE,
             /** @param {any} surface @param {number[]} args */
-            EnumOverlayZOrders: (surface, [, , callback])=>((callback >>> 0) === 0
+            EnumOverlayZOrders: (surface, [, , callback])=>(callback === 0
                 ? DDERR_INVALIDPARAMS
                 : DD_OK),
 
@@ -1734,33 +1734,33 @@ export function createDirectDrawSeam(
              * @param {any} surface @param {number[]} args
              */
             GetPriority: (surface, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 const got = surface.getPriority();
                 if (got.hr === DD_OK)
                 {
-                    fields.writeU32(wholeAddress(out), got.priority);
+                    fields.writeU32(out, got.priority);
                 }
                 return got.hr;
             },
 
             /** @param {any} surface @param {number[]} args */
             SetSurfaceDesc: (surface, [desc, flags])=>{
-                const request = (desc >>> 0) === 0
+                const request = desc === 0
                     ? null
-                    : readSurfaceDesc(memory.guest, desc >>> 0, layout);
+                    : readSurfaceDesc(memory.guest, desc, layout);
                 return request ? surface.setSurfaceDesc(request, flags >>> 0) : DDERR_INVALIDPARAMS;
             },
 
             /** @param {any} surface @param {number[]} args */
             GetUniquenessValue: (surface, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                fields.writeU32(wholeAddress(out), surface.uniquenessValue());
+                fields.writeU32(out, surface.uniquenessValue());
                 return DD_OK;
             },
 
@@ -1781,28 +1781,28 @@ export function createDirectDrawSeam(
     const gammaInterface = describe(IID_IDirectDrawGammaControl, IDIRECTDRAWGAMMACONTROL_SLOTS, {
         /** @param {any} surface @param {number[]} args */
         GetGammaRamp: (surface, [, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const ramp = surface.getGammaRamp();
-            memory.writeMemory(wholeAddress(out), new Uint8Array(ramp.buffer, ramp.byteOffset,
+            memory.writeMemory(out, new Uint8Array(ramp.buffer, ramp.byteOffset,
                 ramp.byteLength));
             return DD_OK;
         },
         /** @param {any} surface @param {number[]} args */
         SetGammaRamp: (surface, [, ramp])=>{
-            if ((ramp >>> 0) === 0)
+            if (ramp === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const at = wholeAddress(ramp);
+            const at = ramp;
             return surface.setGammaRamp(
                 (/** @type {number} */ index)=>memory.guest.u16(at + index * 2));
         },
     });
 
-    /** Every surface generation, so a QueryInterface across them succeeds. */
+    /** Every surface generation, so a QueryInterface across them succeeds. @type {any[]} */
     const surfaceInterfaces = [
         ...SURFACE_GENERATIONS.map(generation=>
             describe(generation.id, generation.slots, afterDevices(surfaceMethods(generation)), {},
@@ -1818,29 +1818,17 @@ export function createDirectDrawSeam(
      * @param {{ id: string, layout: any }} generation  Which interface and descriptor to show.
      * @param {number} callback
      * @param {number} context
+     * @returns {number | Promise<number>}
      */
-    async function enumerateSurfaces(list, generation, callback, context){
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        // Whose call this is, before the loop awaits anything: only the first
-        // callback of an enumeration runs on the thread standing here.
-        const asked = currentThread?.();
-        for (const surface of list)
-        {
+    function enumerateSurfaces(list, generation, callback, context){
+        return enumerations.run(callback, DESCRIPTOR_BYTES, list, (surface, desc)=>{
             surface.addRef();
             surface.handedAs(generation.id);
             settlesDevices(surface);
-            const pointer = publisher.publish(surface, surfaceInterfaces, generation.id);
-            const desc = descriptorScratch();
-            writeSurfaceDesc(memory.guest, desc, generation.layout, descriptorOf(surface));
-            const answer = await call({
-                entry: callback, args: [pointer, desc, context], thread: asked,
-            });
-            if ((answer >>> 0) === DDENUMRET_CANCEL)
-            {
-                break;
-            }
-        }
-        return DD_OK;
+            writeSurfaceDesc(guest, desc, generation.layout.at(guest.pointerSize),
+                descriptorOf(surface));
+            return [publisher.publish(surface, surfaceInterfaces, generation.id), desc, context];
+        });
     }
 
     /**
@@ -1848,17 +1836,20 @@ export function createDirectDrawSeam(
      * flags name: the size, and the depth its pixel format has.
      *
      * @param {number} address  The descriptor, or zero for every mode.
-     * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
+     * @param {import('../../../system/layout.js').Table} layout
      * @returns {(width: number, height: number, depth: number) => boolean}
      */
     const describedMode = (address, layout)=>{
-        const asked = (address >>> 0) === 0 ? null
-            : readSurfaceDesc(memory.guest, address >>> 0, layout);
+        const asked = address === 0 ? null
+            : readSurfaceDesc(memory.guest, address, layout);
         if (!asked)
         {
             return ()=>true;
         }
+        // The rate is in the mip count's place (Wine's ddrawmodes enumdisplaymodes).
         return (width, height, depth)=>((asked.flags & DDSD_WIDTH) === 0 || asked.width === width)
+            && ((asked.flags & DDSD_REFRESHRATE) === 0 || asked.mipMapCount === 0
+                || asked.mipMapCount === refresh())
             && ((asked.flags & DDSD_HEIGHT) === 0 || asked.height === height)
             && ((asked.flags & DDSD_PIXELFORMAT) === 0 || asked.pixelFormat.bitCount === depth);
     };
@@ -1883,12 +1874,10 @@ export function createDirectDrawSeam(
      *
      * @param {any} root
      * @param {import('../ddraw/structs.js').SurfaceDescFields | null} asked
-     * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
+     * @param {import('../../../system/layout.js').Table} layout
      * @param {number} callback @param {number} context
      */
-    async function enumerateCreatable(root, asked, layout, callback, context){
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        const askedBy = currentThread?.();
+    function enumerateCreatable(root, asked, layout, callback, context){
         const named = asked && (asked.flags & DDSD_PIXELFORMAT) !== 0;
         const pixelFormat = named
             ? /** @type {import('../ddraw/structs.js').SurfaceDescFields} */ (asked).pixelFormat
@@ -1905,10 +1894,8 @@ export function createDirectDrawSeam(
             ? [[(asked).width, /** @type {any} */ (asked).height]]
             : [...new Map(displayModes(screen()).map(mode=>[`${mode.width}x${mode.height}`,
                 [mode.width, mode.height]])).values()];
-        for (const [width, height] of sizes)
-        {
-            const desc = descriptorScratch();
-            writeSurfaceDesc(memory.guest, desc, layout, {
+        return enumerations.run(callback, DESCRIPTOR_BYTES, sizes, ([width, height], desc)=>{
+            writeSurfaceDesc(guest, desc, layout, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT,
                 width,
                 height,
@@ -1919,14 +1906,8 @@ export function createDirectDrawSeam(
                 caps2: asked?.caps2 ?? 0,
                 pixelFormat,
             });
-            const answer = await call({ entry: callback, args: [0, desc, context],
-                thread: askedBy });
-            if ((answer >>> 0) === DDENUMRET_CANCEL)
-            {
-                break;
-            }
-        }
-        return DD_OK;
+            return [0, desc, context];
+        });
     }
 
     // --- the ddraw object ---
@@ -1943,14 +1924,13 @@ export function createDirectDrawSeam(
      * asks Direct3D anything -- with the depth fill Blt does and the depths of
      * the z-buffer formats Direct3D enumerates.
      *
-     * @param {number} pointer
+     * @param {number} at
      * @param {'hal' | 'hel' | 'none'} kind  The hardware's, the emulation's,
      *        or the hardware's of an object made without any.
      * @param {number} [used]  The video memory the object's surfaces take, which
      *        is not free (ddraw1 test_create_surface_pitch).
      */
-    const writeCaps = (pointer, kind, used = 0)=>{
-        const at = pointer >>> 0;
+    const writeCaps = (at, kind, used = 0)=>{
         const size = fields.readU32(at + DDCAPS.dwSize);
         if (!DDCAPS_SIZES.includes(size))
         {
@@ -2076,36 +2056,37 @@ export function createDirectDrawSeam(
      *
      * @param {typeof GENERATIONS[keyof typeof GENERATIONS]} generation
      * @param {1 | 2 | 4 | 7} version
+     * @param {import('../../../system/layout.js').Table} [layout]  its descriptor's
      */
-    const ddrawMethods = (generation, version)=>({
+    const ddrawMethods = (generation, version, layout = generation.layout.at(guest.pointerSize))=>({
         Compact: ()=>DD_OK,
 
         /** @param {any} root @param {number[]} args */
         CreateClipper: (root, [flags, out, outer])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const made = root.createClipper(flags >>> 0, { outer: outer >>> 0 });
+            const made = root.createClipper(flags >>> 0, { outer: outer });
             if (made.hr === DD_OK)
             {
-                handBack(made.clipper, clipperInterfaces, IID_IDirectDrawClipper, out >>> 0);
+                handBack(made.clipper, clipperInterfaces, IID_IDirectDrawClipper, out);
             }
             return made.hr;
         },
 
         /** @param {any} root @param {number[]} args */
         CreatePalette: (root, [flags, entries, out, outer])=>{
-            if ((out >>> 0) === 0 || (entries >>> 0) === 0)
+            if (out === 0 || entries === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const made = root.createPalette(flags >>> 0,
                 readEntries(entries, paletteEntryCount(flags >>> 0)),
-                { version, outer: outer >>> 0 });
+                { version, outer: outer });
             if (made.hr === DD_OK)
             {
-                handBack(made.palette, paletteInterfaces, IID_IDirectDrawPalette, out >>> 0);
+                handBack(made.palette, paletteInterfaces, IID_IDirectDrawPalette, out);
             }
             return made.hr;
         },
@@ -2118,26 +2099,33 @@ export function createDirectDrawSeam(
          * @param {any} root @param {number[]} args
          */
         CreateSurface: (root, [desc, out, outer])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             // The pointer is probed before anything is made: one the program
             // cannot write through is refused rather than written through
             // (Wine's ddraw test_surface_qi, every version).
-            if (memory.writable && !memory.writable(out >>> 0, 4))
+            if (memory.writable && !memory.writable(out, 4))
             {
                 return E_INVALIDARG;
             }
-            const request = (desc >>> 0) === 0
+            const request = desc === 0
                 ? null
-                : readSurfaceDesc(memory.guest, desc >>> 0, generation.layout);
-            const made = root.createSurface(request, { version, outer: outer >>> 0 });
+                : readSurfaceDesc(memory.guest, desc, layout);
+            const made = root.createSurface(request, { version, outer: outer });
             if (made.hr !== DD_OK)
             {
+                // Before a cooperative level, or without a descriptor, nothing is written
+                // (Wine's test_coop_level_surf_create); past them the answer is no surface
+                // (ddrawmodes, dsurface).
+                if (request && made.hr !== DDERR_NOCOOPERATIVELEVELSET)
+                {
+                    memory.guest.setPtr(out, 0);
+                }
                 return made.hr;
             }
-            handBack(made.surface, surfaceInterfaces, generation.surface, out >>> 0);
+            handBack(made.surface, surfaceInterfaces, generation.surface, out);
             return DD_OK;
         },
 
@@ -2149,59 +2137,36 @@ export function createDirectDrawSeam(
          * @param {any} root @param {number[]} args
          */
         EnumDisplayModes: (root, [, filter, context, callback])=>{
-            if ((callback >>> 0) === 0)
+            if (callback === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return DD_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
             // The same sizes user32 and Direct3D list, each once whatever the
             // rates it is listed at there.
             const sizes = [...new Map(displayModes(screen())
                 .map(mode=>[`${mode.width}x${mode.height}`, [mode.width, mode.height]])).values()];
             // A descriptor names the modes wanted by the fields it flags.
-            const wanted = describedMode(filter, generation.layout);
-            return (async()=>{
-                for (const [width, height] of sizes)
-                {
-                    for (const depth of DEPTHS)
-                    {
-                        if (!wanted(width, height, depth))
-                        {
-                            continue;
-                        }
-                        const pixelFormat =
-                            /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
-                                pixelFormatForDepth(depth));
-                        const desc = descriptorScratch();
-                        writeSurfaceDesc(memory.guest, desc, generation.layout, {
-                            flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT
-                                | DDSD_REFRESHRATE,
-                            width,
-                            height,
-                            pitch: width * bytesPerPixel(pixelFormat),
-                            backBufferCount: 0,
-                            mipMapCount: 0,
-                            caps: 0,
-                            caps2: 0,
-                            pixelFormat,
-                        });
-                        const answer = await call({ entry: callback >>> 0,
-                            args: [desc, context >>> 0], thread: asked });
-                        if ((answer >>> 0) === DDENUMRET_CANCEL)
-                        {
-                            return DD_OK;
-                        }
-                    }
-                }
-                return DD_OK;
-            })();
+            const wanted = describedMode(filter, layout);
+            const modes = sizes.flatMap(([width, height])=>DEPTHS
+                .filter(depth=>wanted(width, height, depth))
+                .map(depth=>({ width, height, depth })));
+            return enumerations.run(callback, DESCRIPTOR_BYTES, modes, (mode, desc)=>{
+                const pixelFormat = /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
+                    pixelFormatForDepth(mode.depth));
+                writeSurfaceDesc(guest, desc, layout, {
+                    flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT
+                        | DDSD_REFRESHRATE,
+                    width: mode.width,
+                    height: mode.height,
+                    pitch: mode.width * bytesPerPixel(pixelFormat),
+                    backBufferCount: 0,
+                    mipMapCount: 0,
+                    caps: 0,
+                    caps2: 0,
+                    pixelFormat,
+                });
+                return [desc, context];
+            });
         },
 
         /**
@@ -2219,29 +2184,25 @@ export function createDirectDrawSeam(
             const creatable = (flags & DDENUMSURFACES_CANBECREATED) !== 0;
             const how = flags
                 & (DDENUMSURFACES_ALL | DDENUMSURFACES_MATCH | DDENUMSURFACES_NOMATCH);
-            if ((callback >>> 0) === 0 || (!existing && !creatable)
-                || (creatable && (how !== DDENUMSURFACES_MATCH || (desc >>> 0) === 0))
-                || ((desc >>> 0) === 0 && how !== DDENUMSURFACES_ALL))
+            if (callback === 0 || (!existing && !creatable)
+                || (creatable && (how !== DDENUMSURFACES_MATCH || desc === 0))
+                || (desc === 0 && how !== DDENUMSURFACES_ALL))
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return DD_OK;
-            }
-            const asked = (desc >>> 0) === 0 ? null
-                : readSurfaceDesc(memory.guest, desc >>> 0, generation.layout);
+            const asked = desc === 0 ? null
+                : readSurfaceDesc(memory.guest, desc, layout);
             if (creatable)
             {
-                return enumerateCreatable(root, asked, generation.layout, callback >>> 0,
-                    context >>> 0);
+                return enumerateCreatable(root, asked, layout, callback,
+                    context);
             }
             const matches = (/** @type {any} */ surface)=>!asked || describes(asked, surface);
             const chosen = root.allSurfaces().filter((/** @type {any} */ surface)=>(how
                 === DDENUMSURFACES_ALL ? true : how === DDENUMSURFACES_NOMATCH
                     ? !matches(surface) : matches(surface)));
             return enumerateSurfaces(chosen, { id: generation.surface, layout: generation.layout },
-                callback >>> 0, context >>> 0);
+                callback, context);
         },
 
         /**
@@ -2261,13 +2222,13 @@ export function createDirectDrawSeam(
 
         /** @param {any} root @param {number[]} args */
         GetCaps: (root, [hal, hel])=>{
-            if ((hal >>> 0) === 0 && (hel >>> 0) === 0)
+            if (hal === 0 && hel === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             for (const [pointer, emulation] of /** @type {const} */ ([[hal, false], [hel, true]]))
             {
-                if ((pointer >>> 0) !== 0)
+                if (pointer !== 0)
                 {
                     // An object of the hardware alone describes no emulation
                     // (ddraw7 test_caps), one of the emulation alone no hardware.
@@ -2285,20 +2246,20 @@ export function createDirectDrawSeam(
 
         /** @param {any} root @param {number[]} args */
         GetDisplayMode: (root, [out])=>{
-            const given = (out >>> 0) === 0 ? 0 : fields.readU32(wholeAddress(out));
-            const written = describedBy(given);
+            const given = out === 0 ? 0 : fields.readU32(out);
+            const written = describedBy(given, guest.pointerSize);
             if (!written)
             {
                 return DDERR_INVALIDPARAMS;
             }
             for (let at = 0; at < given; at += 4)
             {
-                fields.writeU32(wholeAddress(out) + at, 0);
+                fields.writeU32(out + at, 0);
             }
             const mode = root.displayMode;
             const pixelFormat = /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
                 pixelFormatForDepth(mode.bitCount));
-            writeSurfaceDesc(memory.guest, out >>> 0, written, {
+            writeSurfaceDesc(memory.guest, out, written, {
                 flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT | DDSD_REFRESHRATE,
                 width: mode.width,
                 height: mode.height,
@@ -2310,7 +2271,7 @@ export function createDirectDrawSeam(
                 caps2: 0,
                 pixelFormat,
             });
-            fields.writeU32(wholeAddress(out), generation.layout.SIZE);
+            fields.writeU32(out, layout.SIZE);
             return DD_OK;
         },
 
@@ -2318,44 +2279,44 @@ export function createDirectDrawSeam(
         // The compressed formats a surface may be made in: DXT1 to DXT5. With
         // no list, or one too short, the count is what a list needs.
         GetFourCCCodes: (root, [count, codes])=>{
-            if ((count >>> 0) === 0)
+            if (count === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const room = fields.readU32(wholeAddress(count));
-            fields.writeU32(wholeAddress(count), DXT_CODES.length);
-            if ((codes >>> 0) !== 0 && room >= DXT_CODES.length)
+            const room = fields.readU32(count);
+            fields.writeU32(count, DXT_CODES.length);
+            if (codes !== 0 && room >= DXT_CODES.length)
             {
                 DXT_CODES.forEach((code, index)=>
-                    fields.writeU32(wholeAddress(codes) + 4 * index, code));
+                    fields.writeU32(codes + 4 * index, code));
             }
             return DD_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         GetGDISurface: (root, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const primary = root.primarySurface();
             if (!primary)
             {
-                fields.writeU32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return DDERR_NOTFOUND;
             }
             primary.addRef();
-            handBack(primary, surfaceInterfaces, generation.surface, out >>> 0);
+            handBack(primary, surfaceInterfaces, generation.surface, out);
             return DD_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         GetMonitorFrequency: (root, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), refresh());
+            fields.writeU32(out, refresh());
             return DD_OK;
         },
 
@@ -2363,21 +2324,21 @@ export function createDirectDrawSeam(
         // line, the way the documentation's example numbers it.
         /** @param {any} root @param {number[]} args */
         GetScanLine: (root, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), rasterOf(root).position().line);
+            fields.writeU32(out, rasterOf(root).position().line);
             return DD_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         GetVerticalBlankStatus: (root, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), rasterOf(root).position().inBlank ? 1 : 0);
+            fields.writeU32(out, rasterOf(root).position().inBlank ? 1 : 0);
             return DD_OK;
         },
 
@@ -2472,25 +2433,25 @@ export function createDirectDrawSeam(
 
         /** @param {any} root @param {number[]} args */
         GetAvailableVidMem: (root, [, total, free])=>{
-            if ((total >>> 0) === 0 && (free >>> 0) === 0)
+            if (total === 0 && free === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const whole = videoMemory?.() ?? VIDEO_MEMORY;
-            if ((total >>> 0) !== 0)
+            if (total !== 0)
             {
-                fields.writeU32(wholeAddress(total), whole);
+                fields.writeU32(total, whole);
             }
-            if ((free >>> 0) !== 0)
+            if (free !== 0)
             {
-                fields.writeU32(wholeAddress(free), Math.max(0, whole - (root.videoBytes ?? 0)));
+                fields.writeU32(free, Math.max(0, whole - (root.videoBytes ?? 0)));
             }
             return DD_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         GetSurfaceFromDC: (root, [handle, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -2498,7 +2459,7 @@ export function createDirectDrawSeam(
             // A DC no surface of this object handed out names none.
             if (!surface)
             {
-                fields.writeU32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return DDERR_NOTFOUND;
             }
             surface.addRef();
@@ -2506,7 +2467,7 @@ export function createDirectDrawSeam(
             // DDRAW.dll's export does; IDirectDraw7 its own (Wine's ddraw4 and
             // ddraw7 test_get_surface_from_dc).
             handBack(surface, surfaceInterfaces, generation.surface === IID_IDirectDrawSurface4
-                ? IID_IDirectDrawSurface : generation.surface, out >>> 0);
+                ? IID_IDirectDrawSurface : generation.surface, out);
             return DD_OK;
         },
 
@@ -2524,11 +2485,11 @@ export function createDirectDrawSeam(
          * @param {any} root @param {number[]} args
          */
         GetDeviceIdentifier: (root, [out, flags])=>{
-            if ((out >>> 0) === 0 || (flags & ~DDGDI_GETHOSTIDENTIFIER) !== 0)
+            if (out === 0 || (flags & ~DDGDI_GETHOSTIDENTIFIER) !== 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            writeDeviceIdentifier(out >>> 0, version === 7);
+            writeDeviceIdentifier(out, version === 7);
             return DD_OK;
         },
     });
@@ -2544,26 +2505,12 @@ export function createDirectDrawSeam(
      * @param {number} callback @param {number} context @param {boolean} withMonitor
      * @returns {number | Promise<number>}
      */
-    const enumerateDevices = (callback, context, withMonitor)=>{
-        if (!canEnumerate())
-        {
-            return DD_OK;
-        }
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        const at = descriptorScratch();
-        const name = at + 0x40;
-        for (const [where, text] of /** @type {const} */ ([
-            [at, 'Primary Display Driver'], [name, 'display'],
-        ]))
-        {
-            memory.writeMemory(where, Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0)));
-        }
-        return call({
-            entry: callback,
-            args: [0, at, name, context, ...(withMonitor ? [0] : [])],
-            thread: currentThread?.(),
-        }).then(()=>DD_OK);
-    };
+    const enumerateDevices = (callback, context, withMonitor)=>
+        enumerations.run(callback, 0x80, [['Primary Display Driver', 'display']], (texts, at)=>{
+            texts.forEach((text, index)=>memory.writeMemory(at + index * 0x40,
+                Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0))));
+            return [0, at, at + 0x40, context, ...(withMonitor ? [0] : [])];
+        });
 
     /** Every generation, so a QueryInterface across them succeeds. */
     const ddrawInterfaces = [
@@ -2596,16 +2543,16 @@ export function createDirectDrawSeam(
     const factoryInterfaces = [describe(IID_IClassFactory, ICLASSFACTORY_SLOTS, {
         /** @param {any} factory @param {number[]} args */
         CreateInstance: (factory, [outer, riid, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            fields.writeU32(wholeAddress(out), 0);
+            guest.setPtr(wholeAddress(out), 0);
             if ((outer >>> 0) !== 0)
             {
                 return CLASS_E_NOAGGREGATION;
             }
-            const wanted = (riid >>> 0) === 0 ? '' : readGuid(memory.guest, riid >>> 0);
+            const wanted = riid === 0 ? '' : readGuid(memory.guest, wholeAddress(riid));
             if (!ddrawInterfaces.some(entry=>entry.id === wanted))
             {
                 return E_NOINTERFACE;
@@ -2617,7 +2564,7 @@ export function createDirectDrawSeam(
             }
             const facade = facadeOf(root);
             uninitialized.add(facade);
-            fields.writeU32(wholeAddress(out), publisher.publish(facade, ddrawInterfaces, wanted));
+            guest.setPtr(wholeAddress(out), publisher.publish(facade, ddrawInterfaces, wanted));
             return DD_OK;
         },
         LockServer: ()=>DD_OK,
@@ -2633,23 +2580,23 @@ export function createDirectDrawSeam(
          * @param {(version: 1 | 7) => any} create
          */
         classObject(clsid, riid, out, create){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            fields.writeU32(wholeAddress(out), 0);
-            const asked = (clsid >>> 0) === 0 ? '' : readGuid(memory.guest, clsid >>> 0);
+            guest.setPtr(wholeAddress(out), 0);
+            const asked = clsid === 0 ? '' : readGuid(memory.guest, wholeAddress(clsid));
             const version = asked === CLSID_DirectDraw ? 1 : asked === CLSID_DirectDraw7 ? 7 : 0;
             if (version === 0)
             {
                 return CLASS_E_CLASSNOTAVAILABLE;
             }
-            const wanted = (riid >>> 0) === 0 ? '' : readGuid(memory.guest, riid >>> 0);
+            const wanted = riid === 0 ? '' : readGuid(memory.guest, wholeAddress(riid));
             if (wanted !== IID_IClassFactory && wanted !== IID_IUnknown)
             {
                 return E_NOINTERFACE;
             }
-            fields.writeU32(wholeAddress(out),
+            guest.setPtr(wholeAddress(out),
                 publisher.publish(factoryFor(create, version), factoryInterfaces, wanted));
             return DD_OK;
         },
@@ -2663,11 +2610,11 @@ export function createDirectDrawSeam(
          * @param {number} hdc @param {number} out @param {number} deviceOut
          */
         surfaceFromDc(hdc, out, deviceOut){
-            if ((out >>> 0) === 0 || (deviceOut >>> 0) === 0)
+            if (out === 0 || deviceOut === 0)
             {
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    fields.writeU32(wholeAddress(out), 0);
+                    guest.setPtr(wholeAddress(out), 0);
                 }
                 return E_INVALIDARG;
             }
@@ -2683,16 +2630,16 @@ export function createDirectDrawSeam(
                 if (surface)
                 {
                     surface.addRef();
-                    handBack(surface, surfaceInterfaces, IID_IDirectDrawSurface, out >>> 0);
+                    handBack(surface, surfaceInterfaces, IID_IDirectDrawSurface, wholeAddress(out));
                     // The display's DC, which the surface's is made like
                     // (Wine's test_get_surface_from_dc: OBJ_DC, a raster display).
-                    fields.writeU32(wholeAddress(deviceOut),
+                    guest.setPtr(wholeAddress(deviceOut),
                         (gdi?.displayDc?.() ?? 0) || (hdc >>> 0));
                     return DD_OK;
                 }
             }
-            fields.writeU32(wholeAddress(out), 0);
-            fields.writeU32(wholeAddress(deviceOut), 0);
+            guest.setPtr(wholeAddress(out), 0);
+            guest.setPtr(wholeAddress(deviceOut), 0);
             return DDERR_NOTFOUND;
         },
 
@@ -2780,16 +2727,16 @@ export function createDirectDrawSeam(
          */
         enumerate: {
             /** @param {number} callback @param {number} context */
-            ansi: (callback, context)=>((callback >>> 0) === 0
+            ansi: (callback, context)=>(callback === 0
                 ? DDERR_INVALIDPARAMS
-                : enumerateDevices(callback >>> 0, context >>> 0, false)),
+                : enumerateDevices(wholeAddress(callback), wholeAddress(context), false)),
             /** @param {number} callback @param {number} context @param {number} flags */
-            ansiEx: (callback, context, flags)=>((callback >>> 0) === 0
+            ansiEx: (callback, context, flags)=>(callback === 0
                 || (flags & ~DDENUM_KNOWN) !== 0
                 ? DDERR_INVALIDPARAMS
-                : enumerateDevices(callback >>> 0, context >>> 0, true)),
+                : enumerateDevices(wholeAddress(callback), wholeAddress(context), true)),
             /** @param {number} callback */
-            wide: callback=>((callback >>> 0) === 0 ? DDERR_INVALIDPARAMS : DDERR_UNSUPPORTED),
+            wide: callback=>(callback === 0 ? DDERR_INVALIDPARAMS : DDERR_UNSUPPORTED),
             wideEx: ()=>DDERR_UNSUPPORTED,
         },
 

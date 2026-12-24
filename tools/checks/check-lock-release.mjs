@@ -37,9 +37,9 @@ import {
     heapFreeLongCode, heapReAllocLongCode, heapSizeLongCode, mallocLongCode, msizeLongCode,
     reallocLongCode,
 } from '../../modules/core/src/layers/win32/kernel32/guest-heap-long.js';
-import {
-    enterCode, enterLongCode, leaveCode, leaveLongCode, tryEnterCode, tryEnterLongCode,
-} from '../../modules/core/src/layers/win32/kernel32/critical.js';
+import { sectionCode, srwCode } from '../../modules/core/src/layers/win32/kernel32/lock-code.js';
+import { EVENT_TAG, MIRROR, MUTEX_TAG }
+    from '../../modules/core/src/layers/kernel/internal/event-mirror.js';
 import { eventStateCode, releaseMutexCode, waitOneCode }
     from '../../modules/core/src/layers/win32/kernel32/wait-one.js';
 import {
@@ -53,6 +53,9 @@ import { executeOnceCode, sleepCsCode, sleepSrwCode }
     from '../../modules/core/src/layers/win32/kernel32/slimsync.js';
 
 const AT = 0x20000;
+/** The words the kernel keeps for its handles, as the routines are made with. */
+const HANDLE_WORDS = { clear: MIRROR.CLEAR, set: MIRROR.SET, invalid: MIRROR.INVALID,
+    mutexTag: MUTEX_TAG, eventTag: EVENT_TAG };
 const TRAP = 0x105000;
 /** A heap's routines' placement: where the directory and the class map lie. */
 const PLACED = { dirBase: 0x400000, dirSpan: 0x1000000, directory: 0x30000, classMap: 0x31000 };
@@ -97,6 +100,10 @@ const sameWord = (a, b)=>(a.base ?? -1) === (b.base ?? -1) && (a.index ?? -1) ==
     || ((a.disp ?? 0) >= FAR && (a.disp ?? 0) === (b.disp ?? 0) && (a.index ?? -1) < 0
         && (b.index ?? -1) < 0);
 
+/** The sections' and SRW locks' routines at a width. @param {boolean} long */
+const locks = long=>Object.entries({ ...sectionCode(long, 0x40000), ...srwCode(long) })
+    .map(([name, { code }])=>/** @type {[string, Uint8Array]} */ ([name, code]));
+
 /**
  * The graphics seam's routines (`routines/catalog.fixture.js`), then the
  * kernel's and the CRT's.
@@ -116,12 +123,11 @@ const routines = [
     ['realloc', reallocCode(PLACED, AT, TRAP)],
     ['GlobalAlloc', globalAllocCode(AT, TRAP, 0x500000, 0x21000)],
     ['GlobalFree', globalFreeCode(AT, TRAP, 0x500000, 0x22000)],
-    ['EnterCriticalSection', enterCode(AT, TRAP, 0x40000)],
-    ['LeaveCriticalSection', leaveCode(AT, TRAP, 0x40000)],
-    ['TryEnterCriticalSection', tryEnterCode(0x40000)],
-    ['WaitForSingleObject', waitOneCode(AT, TRAP, 0x50000, 1, 2)],
-    ['ReleaseMutex', releaseMutexCode(AT, TRAP, 0x50000, 2)],
-    ['SetEvent', eventStateCode(AT, TRAP, 0x50000, 2)],
+    ...locks(false),
+    ['WaitForSingleObject', waitOneCode(AT, TRAP, 0x50000, HANDLE_WORDS, TRAP + 8)],
+    ['ReleaseMutex', releaseMutexCode(AT, TRAP, 0x50000, HANDLE_WORDS)],
+    ['SetEvent', eventStateCode(AT, TRAP, 0x50000, HANDLE_WORDS, true)],
+    ['ResetEvent', eventStateCode(AT, TRAP, 0x50000, HANDLE_WORDS, false)],
     ['InterlockedCompareExchange', COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', DECREMENT_CODE],
     ['InterlockedExchangeAdd', EXCHANGE_ADD_CODE],
@@ -149,9 +155,7 @@ const longRoutines = [
     ['realloc', reallocLongCode(PLACED).code],
     ['GlobalAlloc', globalAllocLongCode(PLACED, 0x500000).code],
     ['GlobalFree', globalFreeLongCode(PLACED, 0x500000).code],
-    ['EnterCriticalSection', enterLongCode(0x40000).code],
-    ['LeaveCriticalSection', leaveLongCode(0x40000).code],
-    ['TryEnterCriticalSection', tryEnterLongCode(0x40000)],
+    ...locks(true),
     ['InterlockedCompareExchange', LONG_COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', LONG_DECREMENT_CODE],
     ['InterlockedExchangeAdd', LONG_EXCHANGE_ADD_CODE],

@@ -23,6 +23,7 @@
  * its bytes), and whether -- and as which -- the caller waits for its answer.
  */
 
+import { sizedList } from '../internal/sized-list.js';
 import { textOf } from '@bottlify/cellar/advanced';
 import { BytePieces, GuestSpan, putBytes } from '../internal/guest-span.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -534,6 +535,12 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     const writer = {
         u8: emit8,
         u32: emit32,
+        /** @param {number} number */
+        f64(number){
+            room(8);
+            view.setFloat64(at, number, true);
+            at += 8;
+        },
         /**
          * A guest address, whole as two dwords: a 64-bit process's memory,
          * shared memory in a space too, lies past 4 GiB.
@@ -637,9 +644,10 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
  * @property {string} [m]          the method, or the property got or set
  * @property {any[]} [a]           its arguments
  * @property {any} [v]             the value set
- * @property {number[]} [allocs]
  * @property {any[]} [replies]
- * @property {DataView} [lent]  the current batch, borrowed only inside the reader's callback
+ * @property {DataView} [batch]  borrowed only inside the reader's callback
+ * @property {number} allocAt  byte of the first allocation address, zero without a section
+ * @property {number} allocCount  number of recorded allocation answers
  * @property {number} lentAt  byte of the first lend in that batch
  * @property {number} lentCount  how many successive lends to read
  * @property {number} [wait]       one of `WAIT`
@@ -652,6 +660,18 @@ const LEND_BYTES = 8 + 4 + 8;
 
 /** @param {DataView} view @param {number} at */
 const wholeAt = (view, at)=>view.getUint32(at, true) + view.getUint32(at + 4, true) * 2 ** 32;
+
+/**
+ * The device asks for each address while the recorded call is still on the ring.
+ * @param {ReadCall} call @param {number} index
+ */
+export function allocationAt(call, index){
+    if (!call.batch || index < 0 || index >= call.allocCount)
+    {
+        throw new RangeError('remote: allocation outside its batch');
+    }
+    return wholeAt(call.batch, call.allocAt + index * 8);
+}
 
 /**
  * Borrow a read-back until the synchronous guest write finishes.
@@ -674,7 +694,7 @@ export function readWriteBack(buffer, start, length, write){
  * @param {(slot: number, address: number, length: number) => void} take
  */
 export function eachLend(call, take){
-    const view = call.lent;
+    const view = call.batch;
     if (!view)
     {
         if (call.lentCount)
@@ -734,19 +754,69 @@ export function createReader({ ref, service, owned = false }){
     let view = new DataView(NO_BATCH);
     /** @type {Uint8Array} */
     let bytes = new Uint8Array(NO_BATCH);
+    /** @type {Uint32Array} */
+    let words = new Uint32Array(NO_BATCH);
+    /** Where in `buffer` the reading is, where the batch begins and where it ends. */
     let at = 0;
-    /** Where in `buffer` the batch begins. */
     let base = 0;
+    let end = 0;
+    /**
+     * `buffer` read whole, a batch a range of it: batch after batch lies in one memory, and
+     * views of each were made at every batch.
+     *
+     * @param {ArrayBufferLike} batch @param {number} start @param {number} size
+     */
+    const over = (batch, start, size)=>{
+        if (batch !== buffer || view.byteLength !== batch.byteLength)
+        {
+            buffer = batch;
+            view = new DataView(batch);
+            bytes = new Uint8Array(batch);
+            // A memory of 4 GiB has a length that a shift takes for 0.
+            words = new Uint32Array(batch, 0, Math.floor(batch.byteLength / 4));
+        }
+        at = start;
+        base = start;
+        end = start + size;
+        if (end > view.byteLength)
+        {
+            throw new RangeError('remote: a batch past the end of its memory');
+        }
+    };
+    /**
+     * The batch read before put back; the memory of the last one read stays, for the next.
+     *
+     * @param {ArrayBufferLike} outer @param {number} outerAt @param {number} outerBase
+     * @param {number} outerEnd
+     */
+    const backTo = (outer, outerAt, outerBase, outerEnd)=>{
+        if (depth > 0 && outer !== buffer)
+        {
+            over(outer, outerBase, outerEnd - outerBase);
+        }
+        at = outerAt;
+        base = outerBase;
+        end = outerEnd;
+    };
+    /** Throws where the batch holds fewer than `length` bytes more. @param {number} length */
+    const need = length=>{
+        if (length > end - at)
+        {
+            throw new RangeError('remote: a record goes past the end of its batch');
+        }
+    };
+    /** `from` moved up to a multiple of eight from where the batch begins. @param {number} from */
+    const aligned = from=>base + ((from - base + 7) & ~7);
 
     const emit32 = ()=>{
+        need(4);
         const value = view.getUint32(at, true);
         at += 4;
         return value;
     };
-    /** An address the writer's `address` wrote. */
-    const wholeOf = ()=>emit32() + emit32() * 2 ** 32;
     /** @param {number} length */
     const textAt = length=>{
+        need(length);
         const text = textOf(bytes.subarray(at, at + length));
         at += length;
         return text;
@@ -766,11 +836,13 @@ export function createReader({ ref, service, owned = false }){
         return text;
     };
     const typed = ()=>{
+        need(5);
         const kind = bytes[at];
         const length = view.getUint32(at + 1, true);
-        at = (at + 12) & ~7;
+        at = aligned(at + 5);
+        need(length);
         const type = ARRAYS[kind];
-        const array = new type(/** @type {ArrayBuffer} */ (buffer), base + at,
+        const array = new type(/** @type {ArrayBuffer} */ (buffer), at,
             length / type.BYTES_PER_ELEMENT);
         at += length;
         return owned ? array.slice() : array;
@@ -788,21 +860,22 @@ export function createReader({ ref, service, owned = false }){
             throw new TypeError('remote: an answer carried a ring run');
         }
         const count = emit32();
-        at = (at + 7) & ~7;
-        const reading = depths[depth - 1];
-        const out = reading.pieces;
+        at = aligned(at);
+        need(count * 9);
+        const out = depths[depth - 1].pieces;
         // The batch begins at a multiple of eight, so its words are read where they lie.
-        out.cuts = reading.words ??= new Uint32Array(/** @type {ArrayBuffer} */ (buffer), base,
-            bytes.length >>> 2);
+        out.cuts = words;
         out.cutsAt = at >>> 2;
         at += count * 8;
         out.marks = bytes;
         out.marksAt = at;
-        at = (at + count + 7) & ~7;
+        at = aligned(at + count);
         out.records = bytes;
         out.base = at;
         out.count = count;
-        at += count > 0 ? out.cuts[out.cutsAt + count * 2 - 1] : 0;
+        const length = count > 0 ? out.cuts[out.cutsAt + count * 2 - 1] : 0;
+        need(length);
+        at += length;
         return out;
     };
     /**
@@ -818,6 +891,7 @@ export function createReader({ ref, service, owned = false }){
         {
             if (kinds[index] < 0)
             {
+                need(8);
                 out[keys[index]] = view.getFloat64(at, true);
                 at += 8;
             }
@@ -830,17 +904,20 @@ export function createReader({ ref, service, owned = false }){
     };
     /** @returns {any} */
     const value = ()=>{
+        need(1);
         const tag = bytes[at++];
         switch (tag)
         {
             case TAG.INT:
             {
+                need(4);
                 const read = view.getInt32(at, true);
                 at += 4;
                 return read;
             }
             case TAG.DOUBLE:
             {
+                need(8);
                 const read = view.getFloat64(at, true);
                 at += 8;
                 return read;
@@ -880,8 +957,8 @@ export function createReader({ ref, service, owned = false }){
             {
                 const length = emit32();
                 // An answer's reader owns what it reads: its list is its own.
-                const out = owned ? new Array(length) : depths[depth - 1].list;
-                out.length = length;
+                const out = owned ? new Array(length)
+                    : sizedList(depths[depth - 1].runs, length);
                 for (let index = 0; index < length; index++)
                 {
                     out[index] = value();
@@ -952,13 +1029,13 @@ export function createReader({ ref, service, owned = false }){
     };
     /** @returns {ReadCall} */
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
-        allocs: undefined, replies: undefined, lent: undefined,
+        replies: undefined, batch: undefined, allocAt: 0, allocCount: 0,
         lentAt: 0, lentCount: 0, wait: undefined, serial: undefined });
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
      * within a played call (a nested `read`) has its own, so the outer call's stay as read.
-     * @type {{ call: ReadCall, lists: any[][], list: any[], pieces: BytePieces,
-     *     words: Uint32Array | undefined }[]}
+     * `runs`: the lists of what a ring run's records name (`sizedList`).
+     * @type {{ call: ReadCall, lists: any[][], runs: any[][], pieces: BytePieces }[]}
      */
     const depths = [];
     let depth = 0;
@@ -966,11 +1043,10 @@ export function createReader({ ref, service, owned = false }){
     const readLends = call=>{
         const count = emit32();
         const length = count * LEND_BYTES;
-        if (length > view.byteLength - at)
+        if (length > end - at)
         {
             throw new RangeError('remote: lends extend past their batch');
         }
-        call.lent = view;
         call.lentAt = at;
         call.lentCount = count;
         at += length;
@@ -989,9 +1065,10 @@ export function createReader({ ref, service, owned = false }){
         call.m = undefined;
         call.a = undefined;
         call.v = undefined;
-        call.allocs = undefined;
         call.replies = undefined;
-        call.lent = undefined;
+        call.batch = view;
+        call.allocAt = 0;
+        call.allocCount = 0;
         call.lentAt = 0;
         call.lentCount = 0;
         call.wait = undefined;
@@ -1006,6 +1083,7 @@ export function createReader({ ref, service, owned = false }){
             call.serial = emit32();
             return call;
         }
+        need(8);
         call.t = view.getUint32(at, true);
         const name = view.getUint32(at + 4, true);
         if (name === NEW_STRING || name === INLINE_STRING)
@@ -1027,6 +1105,7 @@ export function createReader({ ref, service, owned = false }){
         {
             return call;
         }
+        need(1);
         const count = bytes[at++];
         const lists = depths[depth - 1].lists;
         const args = call.a = lists[count] ??= new Array(count);
@@ -1034,6 +1113,7 @@ export function createReader({ ref, service, owned = false }){
         {
             if (bytes[at] === TAG.INT)
             {
+                need(5);
                 args[index] = view.getInt32(at + 1, true);
                 at += 5;
             }
@@ -1042,14 +1122,14 @@ export function createReader({ ref, service, owned = false }){
                 args[index] = value();
             }
         }
+        need(1);
         const sections = bytes[at++];
         if (sections & SECTION.ALLOCS)
         {
-            const allocs = call.allocs = new Array(emit32());
-            for (let index = 0; index < allocs.length; index++)
-            {
-                allocs[index] = wholeOf();
-            }
+            call.allocCount = emit32();
+            need(call.allocCount * 8);
+            call.allocAt = at;
+            at += call.allocCount * 8;
         }
         if (sections & SECTION.REPLIES)
         {
@@ -1063,6 +1143,7 @@ export function createReader({ ref, service, owned = false }){
         {
             readLends(call);
         }
+        need(1);
         const wait = call.wait = bytes[at++];
         if (wait === WAIT.ANSWER)
         {
@@ -1086,33 +1167,31 @@ export function createReader({ ref, service, owned = false }){
          * @param {number} [start]  where in the buffer it begins, a multiple of eight
          */
         read(batch, each, size = undefined, start = 0){
-            size ??= batch.byteLength - start;
-            const outer = { buffer, view, bytes, at, base };
-            const reading = depths[depth] ??= { call: freshCall(), lists: [], list: [],
-                pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0), words: undefined };
+            // The batch a call of which is being played, when this one is read inside it.
+            const outer = buffer;
+            const outerAt = at;
+            const outerBase = base;
+            const outerEnd = end;
+            const reading = depths[depth] ??= { call: freshCall(), lists: [], runs: [],
+                pieces: new BytePieces(NO_BYTES, NO_CUTS, NO_BYTES, 0) };
             const call = reading.call;
             depth++;
-            buffer = batch;
-            view = new DataView(batch, start, size);
-            bytes = new Uint8Array(batch, start, size);
-            at = 0;
-            base = start;
             try
             {
-                let more = at < size;
+                over(batch, start, size ?? batch.byteLength - start);
+                let more = at < end;
                 while (more)
                 {
-                    more = each(record(call)) !== false && at < size;
+                    more = each(record(call)) !== false && at < end;
                 }
             }
             finally
             {
                 depth--;
-                ({ buffer, view, bytes, at, base } = outer);
-                call.lent = undefined;
+                backTo(outer, outerAt, outerBase, outerEnd);
+                call.batch = undefined;
+                call.replies = undefined;
                 call.a = undefined;
-                // The batch is given back: nothing of it is held here.
-                reading.words = undefined;
                 reading.pieces.records = reading.pieces.marks = NO_BYTES;
                 reading.pieces.cuts = NO_CUTS;
             }
@@ -1125,19 +1204,18 @@ export function createReader({ ref, service, owned = false }){
          * @returns {any}
          */
         value(batch, size, start = 0){
-            const outer = { buffer, view, bytes, at, base };
-            buffer = batch;
-            view = new DataView(batch, start, size);
-            bytes = new Uint8Array(batch, start, size);
-            at = 0;
-            base = start;
+            const outer = buffer;
+            const outerAt = at;
+            const outerBase = base;
+            const outerEnd = end;
             try
             {
+                over(batch, start, size);
                 return value();
             }
             finally
             {
-                ({ buffer, view, bytes, at, base } = outer);
+                backTo(outer, outerAt, outerBase, outerEnd);
             }
         },
     };

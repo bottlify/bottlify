@@ -86,12 +86,12 @@ const runTables = (run, frames, refused = ()=>{})=>{
     };
 };
 
-/** The log layer's module for one graph; see `defaultModules`. */
+/** The log layer's module for one graph; see `bringLayers`. */
 export function createLogModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so
@@ -218,7 +218,9 @@ export function createLogModule(){
                         : ()=>performance.now()),
                     frames: config?.frames,
                     tables,
+                    run: config.run,
                     intern: journal.intern,
+                    word: journal.word,
                 }) : null);
             state.profiler = profiler;
             registry.onFrame(()=>{
@@ -379,10 +381,16 @@ export function createLogModule(){
                 },
                 /**
                  * @param {string} [name] @param {{ instructions?: number }} [detail]
-                 * @returns {number} the phase's duration
                  */
-                end: (name, detail)=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()
-                    ? profiler?.end(name, detail) ?? 0 : 0),
+                end: (name, detail)=>{
+                    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && live())
+                    {
+                        profiler?.end(name, detail);
+                    }
+                },
+                /** What the last phase to end took; 0 where phases are not timed. */
+                measured: ()=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()
+                    ? profiler?.measured() ?? 0 : 0),
                 /** @param {number} [count] */
                 compiled: count=>{
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && live())
@@ -409,7 +417,7 @@ export function createLogModule(){
                 // stand at its close rather than as they stood at the one before.
                 // The samplers run whether or not a profiler is built: the cpu
                 // layer's feeds the translator.
-                endFrame: ()=>{
+                endFrame: (copy = true)=>{
                     if (!live())
                     {
                         return null;
@@ -423,7 +431,7 @@ export function createLogModule(){
                     {
                         resolveMirror();
                     }
-                    return profiler.endFrame();
+                    return profiler.endFrame(copy);
                 },
                 /** @param {number} [count] */
                 frames: count=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false && live()

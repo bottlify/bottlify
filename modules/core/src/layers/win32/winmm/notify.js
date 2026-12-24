@@ -35,7 +35,7 @@ const CALLBACK_EVENT = 0x00050000;
  * @typedef {Object} WaveNotice
  * @property {number} kind      Which of the forms above the caller asked for.
  * @property {number} target    A window, a thread, a function or an event.
- * @property {number} instance  dwInstance, the caller's own cookie.
+ * @property {number | bigint} instance  dwInstance, the caller's own cookie.
  * @property {number} device    The HWAVEOUT this is about.
  * @property {number} message   MM_WOM_OPEN, MM_WOM_DONE or MM_WOM_CLOSE.
  * @property {number} param     The WAVEHDR for MM_WOM_DONE, zero otherwise.
@@ -43,7 +43,7 @@ const CALLBACK_EVENT = 0x00050000;
 
 /**
  * @param {Object} deps
- * @param {(entry: number, args: number[], thread?: any) => Promise<number>} deps.callGuest
+ * @param {(entry: number, args: any[], thread?: any) => Promise<number>} deps.callGuest
  *        Calls a guest routine and answers when it returns.
  * @param {(message: { hwnd: number, message: number,
  *                     wParam: number, lParam: number, thread?: number }) => void} deps.post

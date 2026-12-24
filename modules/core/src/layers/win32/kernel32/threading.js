@@ -6,7 +6,9 @@
 
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
-import { askChild, childThread, threadEnd } from './cross-process.js';
+import {
+    LIST_MODULES, askChild, childThread, loadedModules, threadEnd,
+} from './cross-process.js';
 import { MODIFY_STATE, SYNCHRONIZE, allows, duplicateAccess, grantedAccess } from './access.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
 import { FILETIME_EPOCH_MS, dueInMs } from './due-time.js';
@@ -90,6 +92,9 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_IO_INCOMPLETE = 996;
 
 /** OVERLAPPED: the operation's status, its byte count, and the event it signals. */
+
+/** The answer of a call that makes a handle and made none. */
+const INVALID_HANDLE = 0xffffffff;
 
 /**
  * How long SwitchToThread stands aside when only threads of lower priority are
@@ -329,7 +334,8 @@ export function createThreadingFunctions(host){
     /**
      * @param {number} handle
      * @returns {{ flags: number, processes: SnapshotProcess[], threads: SnapshotThread[],
-     *     modules: SnapshotModule[], process: number, thread: number, module: number } | null}
+     *     modules: SnapshotModule[], modulesOf: number,
+     *     process: number, thread: number, module: number } | null}
      */
     const snapshotOf = handle=>{
         try
@@ -341,6 +347,8 @@ export function createThreadingFunctions(host){
             return null;
         }
     };
+
+    const ownId = ()=>(host.processId ?? 0x1000) >>> 0;
 
     /**
      * One step of a snapshot's walk: the first entry, or the next, written
@@ -434,7 +442,7 @@ export function createThreadingFunctions(host){
         guest.fill(out, 0, size);
         guest.set32(out + layout.dwSize, size);
         guest.set32(out + layout.th32ModuleID, 1);
-        guest.set32(out + layout.th32ProcessID, host.processId ?? 0x1000);
+        guest.set32(out + layout.th32ProcessID, snapshot.modulesOf);
         guest.set32(out + layout.GlblcntUsage, 0xffff);
         guest.set32(out + layout.ProccntUsage, 0xffff);
         guest.setPtr(out + layout.modBaseAddr, module.base);
@@ -542,7 +550,7 @@ export function createThreadingFunctions(host){
     };
     /** @param {number} attributes  SECURITY_ATTRIBUTES, or 0 */
     const securityOf = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize);
+        wholeAddress(attributes));
     /** @param {number} attributes  SECURITY_ATTRIBUTES, or 0 */
     const inherits = attributes=>securityOf(attributes)?.inherit ?? false;
 
@@ -1073,7 +1081,7 @@ export function createThreadingFunctions(host){
             ? sourceFlags ?? 0 : (attributes & OBJ_INHERIT) !== 0 ? HANDLE_FLAG_INHERIT : 0);
         /** @param {number} handle @param {number} made */
         const written = (handle, made)=>{
-            guest.set32(wholeAddress(handle), made);
+            guest.setPtr(wholeAddress(handle), made);
             return STATUS.SUCCESS;
         };
         /** The table a process handle names, or null for this process's own. */
@@ -1261,8 +1269,9 @@ export function createThreadingFunctions(host){
                     return 0;
                 }
                 kernel.block(self, 'SwitchToThread', {
-                    deadline: kernel.clock.virtualTime() + (lowerOnly ? SWITCH_ASIDE_MS : 0),
+                    deadline: kernel.timeNow() + (lowerOnly ? SWITCH_ASIDE_MS : 0),
                     result: 1,
+                    yields: true,
                 });
                 return host.park();
             },
@@ -1400,7 +1409,7 @@ export function createThreadingFunctions(host){
                         }
                         kernel.block(thread, `the current process "${target.imagePath}"`,
                             wait === INFINITE ? undefined : {
-                                deadline: kernel.clock.virtualTime() + wait,
+                                deadline: kernel.timeNow() + wait,
                                 result: WAIT_TIMEOUT,
                             });
                         return host.park(thread);
@@ -1414,7 +1423,7 @@ export function createThreadingFunctions(host){
                     }
                     return settle(kernel.wait(target.exited, thread, wait === INFINITE
                         ? undefined
-                        : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
                 }
 
                 // A child's thread ends where the child runs; the wait is on
@@ -1428,7 +1437,7 @@ export function createThreadingFunctions(host){
                     }
                     return settle(kernel.wait(ended, thread, wait === INFINITE
                         ? undefined
-                        : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
                 }
 
                 // A timer is ordinary here. Its signal is a property of the
@@ -1462,7 +1471,7 @@ export function createThreadingFunctions(host){
                     }
                     return settle(kernel.wait(signal, thread, wait === INFINITE
                         ? undefined
-                        : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
                 }
                 // An object the kernel does not wait on itself - a job - is
                 // waited on as the event it carries.
@@ -1473,7 +1482,7 @@ export function createThreadingFunctions(host){
                 }
                 return settle(kernel.wait(signal, thread, wait === INFINITE
                     ? undefined
-                    : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                    : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
             },
         },
 
@@ -1881,7 +1890,7 @@ export function createThreadingFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                const due = kernel.clock.virtualTime() + dueInMs(
+                const due = kernel.timeNow() + dueInMs(
                     guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
                 // A completion routine is queued to the thread that set the
                 // timer, once per expiry, with the time it expired as a
@@ -1940,31 +1949,58 @@ export function createThreadingFunctions(host){
          * The Toolhelp snapshot, which a program walks to see whether another
          * copy of itself is running: this process and the children it started
          * that are still running, and their threads, as they stood when it was
-         * taken. A walk ends with the error the end of a real walk carries.
+         * taken. The modules are those of the process th32ProcessID names, this
+         * one's for zero; a child is asked for its own, and one that ended
+         * meanwhile, or runs where it cannot be asked, is ERROR_ACCESS_DENIED.
+         * A walk ends with the error the end of a real walk carries.
          */
         CreateToolhelp32Snapshot: {
             sig: 'HANDLE CreateToolhelp32Snapshot(DWORD dwFlags, DWORD th32ProcessID)',
             /** @param {number[]} args */
-            handler: ([flags])=>{
+            handler: ([flags, of])=>{
                 const listed = host.processes?.() ?? listProcesses(kernel, {
-                    id: (host.processId ?? 0x1000) >>> 0,
-                    parent: (host.parentProcessId ?? 0) >>> 0, path: host.imagePath?.() ?? '' });
-                return kernel.handles.open('snapshot', {
+                    id: ownId(), parent: (host.parentProcessId ?? 0) >>> 0,
+                    path: host.imagePath?.() ?? '' });
+                const id = (of >>> 0) || ownId();
+                /** @param {import('./cross-process.js').LoadedModule[]} modules */
+                const taken = modules=>kernel.handles.open('snapshot', {
                     flags: flags >>> 0,
                     processes: listed.map(process=>({ id: process.id, parent: process.parent,
                         threads: Math.max(process.threads.length, 1), path: process.path })),
                     threads: listed.flatMap(process=>process.threads
-                        .map(id=>({ id, owner: process.id }))),
-                    modules: (flags & TH32CS_SNAPMODULE) === 0 ? [] : (host.modules?.() ?? [])
-                        .map(module=>({
-                            base: module.base,
-                            size: (module.size ?? 0) >>> 0,
-                            path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}`,
-                        })),
+                        .map(thread=>({ id: thread, owner: process.id }))),
+                    modules,
+                    modulesOf: id,
                     process: 0,
                     thread: 0,
                     module: 0,
                 });
+                if ((flags & TH32CS_SNAPMODULE) === 0)
+                {
+                    return taken([]);
+                }
+                if (id === ownId())
+                {
+                    return taken(loadedModules(host.modules?.() ?? []));
+                }
+                const child = [...kernel.processes.all('walk'), ...kernel.processes.run('walk')]
+                    .find(process=>(process.id >>> 0) === id);
+                if (!child)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return INVALID_HANDLE;
+                }
+                const asked = host.setLastErrorFor ? askChild({ askChild: host.askChild,
+                    guest, currentThread: host.currentThread,
+                    setLastErrorFor: host.setLastErrorFor }, child,
+                { call: LIST_MODULES, args: [] }, [], ({ modules })=>(modules
+                    ? taken(modules) : INVALID_HANDLE)) : null;
+                if (asked === null)
+                {
+                    host.setLastError(ERROR_ACCESS_DENIED);
+                    return INVALID_HANDLE;
+                }
+                return asked;
             },
         },
 

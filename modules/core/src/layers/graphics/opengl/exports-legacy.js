@@ -16,6 +16,7 @@
  * points.
  */
 
+import { wholeAddress } from '../../../system/address.js';
 import { mapComponents } from './legacy-state.js';
 
 /**
@@ -60,7 +61,7 @@ export function legacyEntryPoints(h){
      * @returns {number[] | null}
      */
     const controlPoints = (target, address, type, orders, strides)=>{
-        if ((address >>> 0) === 0)
+        if (wholeAddress(address) === 0)
         {
             return null;
         }
@@ -80,7 +81,7 @@ export function legacyEntryPoints(h){
             for (let j = 0; j < vOrder; j++)
             {
                 points.push(...readTyped(type,
-                    (address >>> 0) + (i * uStride + j * vStride) * size, k));
+                    (wholeAddress(address)) + (i * uStride + j * vStride) * size, k));
             }
         }
         return points;
@@ -88,28 +89,29 @@ export function legacyEntryPoints(h){
 
     /** @param {'f' | 'ui' | 'us'} type */
     const pixelMap = type=>(/** @type {number[]} */ [map, size, values])=>answer(
-        current()?.glPixelMapfv(map >>> 0, size | 0, values >>> 0, type));
+        current()?.glPixelMapfv(map >>> 0, size | 0, wholeAddress(values), type));
     /** @param {'f' | 'ui' | 'us'} type */
     const getPixelMap = type=>(/** @type {number[]} */ [map, values])=>answer(
-        current()?.glGetPixelMapfv(map >>> 0, values >>> 0, type, null));
+        current()?.glGetPixelMapfv(map >>> 0, wholeAddress(values), type, null));
     /** @param {'f' | 'ui' | 'us'} type */
     const getnPixelMap = type=>(/** @type {number[]} */ [map, size, values])=>answer(
-        current()?.glGetPixelMapfv(map >>> 0, values >>> 0, type, size | 0));
+        current()?.glGetPixelMapfv(map >>> 0, wholeAddress(values), type, size | 0));
     /** @param {'f' | 'd' | 'i'} type */
     const getMap = type=>(/** @type {number[]} */ [target, query, values])=>answer(
-        current()?.glGetMapfv(target >>> 0, query >>> 0, type, values >>> 0, null));
+        current()?.glGetMapfv(target >>> 0, query >>> 0, type, wholeAddress(values), null));
     /** @param {'f' | 'd' | 'i'} type */
     const getnMap = type=>(/** @type {number[]} */ [target, query, size, values])=>answer(
-        current()?.glGetMapfv(target >>> 0, query >>> 0, type, values >>> 0, size | 0));
+        current()?.glGetMapfv(target >>> 0, query >>> 0, type, wholeAddress(values), size | 0));
     const imaging = ()=>answer(current()?.glGetImagingTable());
 
     return {
         // --- the polygon stipple ---
 
-        glPolygonStipple: ([mask])=>answer(current()?.glPolygonStipple(mask >>> 0)),
-        glGetPolygonStipple: ([mask])=>answer(current()?.glGetPolygonStipple(mask >>> 0, null)),
+        glPolygonStipple: ([mask])=>answer(current()?.glPolygonStipple(wholeAddress(mask))),
+        glGetPolygonStipple: ([mask])=>answer(current()?.glGetPolygonStipple(wholeAddress(mask),
+            null)),
         glGetnPolygonStipple: ([size, mask])=>answer(
-            current()?.glGetPolygonStipple(mask >>> 0, size | 0)),
+            current()?.glGetPolygonStipple(wholeAddress(mask), size | 0)),
 
         // --- pixel transfer and the pixel maps ---
 

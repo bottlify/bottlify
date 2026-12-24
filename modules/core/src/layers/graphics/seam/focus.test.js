@@ -332,10 +332,13 @@ test('DirectDraw\'s window: placed over the mode then made the foreground one, i
     own.windows.take(own.device, DDRAW);
     assert.deepEqual(placing(own)[0], ['SetWindowPos', FOCUS, 0xffffffff, 0, 0, 640, 480,
         0x10 | 0x40]);
-    // Another window of its own thread has it: only placed.
+    // Another window of its own thread has it: only placed, while it is hidden.
     const sibling = harness({ foreground: 0x30000 });
     sibling.windows.take(sibling.device, DDRAW);
     assert.deepEqual(placing(sibling), [['SetWindowPos', FOCUS, 0, 0, 0, 640, 480, 0x10 | 0x4]]);
+    const shown = harness({ foreground: 0x30000, visible: true });
+    shown.windows.take(shown.device, DDRAW);
+    assert.deepEqual(placing(shown).at(-1), ['SetForegroundWindow', FOCUS]);
 
     const h = harness({ foreground: FOCUS });
     let regained = 0;

@@ -14,14 +14,13 @@
  * Dev tooling, like `make-pe.mjs`: never imported by a package.
  */
 
-import { IDIRECT3DDEVICE9_SLOTS, IDIRECT3DTEXTURE9_SLOTS } from
+import { IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DTEXTURE9_SLOTS } from
     '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
-import { IDIRECT3D9_SLOTS } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { buildExe } from './make-pe.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
 
 /** The texture's edge, in texels of four bytes. */

@@ -20,7 +20,7 @@ import { formRegion } from './region.js';
 import { ModuleBuilder } from './wasm/encoder.js';
 import { features } from './wasm/features.js';
 import { emitRegion, finishModule, prepareModule } from './emit/region.js';
-import { ownLayout, PAGE } from './runtime/layout.js';
+import { flatLayout, inRun, ownLayout, PAGE } from './runtime/layout.js';
 import { MODE_64 } from './decode/decoder.js';
 
 /**
@@ -30,7 +30,8 @@ import { MODE_64 } from './decode/decoder.js';
  *     expansion?: import('./emit/region.js').ExpansionNote | null, wide?: boolean,
  *     checked?: boolean, processors?: number, markBlocks?: boolean, ramBase?: number,
  *     hostFeatures?: Partial<import('./wasm/features.js').Features>,
- *     form?: Parameters<typeof formRegion>[2], bits?: 32 | 64, space?: number }} what
+ *     form?: Parameters<typeof formRegion>[2], bits?: 32 | 64, space?: number,
+ *     run?: { at: number, bytes: number } }} what
  *     the bytes and the guest address they lie at; `entry` where the region starts (`at` by
  *     default); `precise`, `atomic`, `hash`, `callReturn`, `looseStacks`:
  *     as the translator's configuration has them; `expansion` told each
@@ -46,13 +47,13 @@ import { MODE_64 } from './decode/decoder.js';
  *     an x86 host emits no code for; `form` how the region is formed (`formRegion`'s
  *     options: `formDepth`, the leaves' limits); `bits` 64 the code long mode's, formed and
  *     emitted as the long-mode runtime has it; `space` a space's bytes past 4 GiB (long
- *     mode's, `spaceLayout`)
+ *     mode's, `spaceLayout`); `run` the code flat over a space's frames in one run (`inRun`)
  */
 export function regionModule({ code, at, entry = at, precise = false, atomic = false,
     ramSize = 16 << 20, hash = false, callReturn = false, looseStacks = false,
     expansion = null, wide = false, checked = true, processors = 1,
     markBlocks = false, ramBase = PAGE, hostFeatures = {}, form = {}, bits = 32,
-    space })
+    space, run })
 {
     const bytes = Uint8Array.from(code);
     // Bytes past the code read as `hlt`, so a region never runs off into them.
@@ -63,10 +64,12 @@ export function regionModule({ code, at, entry = at, precise = false, atomic = f
     const region = formRegion(read, entry, bits === 64 ? { mode: MODE_64, ...form } : form);
     const m = new ModuleBuilder();
     const layout = space !== undefined ? ownLayout({ ramSize, bits: 64, space, ramBase: 0 })
-        : ownLayout({ ramSize, processors, ramBase, ...bits === 64 ? { bits: 64 } : {} });
+        : run !== undefined ? flatLayout(inRun(ownLayout({ ramSize, processors, ramBase: 0,
+            stateAt: ramSize }), run))
+            : ownLayout({ ramSize, processors, ramBase, ...bits === 64 ? { bits: 64 } : {} });
     const context = prepareModule(m, layout, { ...features(), ...hostFeatures }, {},
         { precise, atomic, hash, callReturn: hash && callReturn, looseStacks,
-            expansion, wide, markBlocks });
+            expansion, wide, markBlocks, flat: run !== undefined });
     const translation = emitRegion(context, region, { entryTop: 0, checked });
     finishModule(context, [translation.functionIndex]);
     m.exportFunction('region', translation.functionIndex);

@@ -79,7 +79,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
         {
             return statusOf(made.error);
         }
-        guest.set32(wholeAddress(out), made);
+        guest.setPtr(wholeAddress(out), made);
         return STATUS.SUCCESS;
     });
     /** @param {number} instance @param {string} name @param {number[]} args */
@@ -95,7 +95,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.set32(wholeAddress(out), pool);
+                guest.setPtr(wholeAddress(out), pool);
                 return STATUS.SUCCESS;
             })),
         /** VOID TpReleasePool(TP_POOL *) */
@@ -134,7 +134,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.set32(wholeAddress(out), group);
+                guest.setPtr(wholeAddress(out), group);
                 return STATUS.SUCCESS;
             })),
         /** VOID TpReleaseCleanupGroup(TP_CLEANUP_GROUP *) */
@@ -234,7 +234,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
                 {
                     return statusOf(made.error);
                 }
-                guest.set32(wholeAddress(out), made);
+                guest.setPtr(wholeAddress(out), made);
                 return STATUS.SUCCESS;
             })),
         /** VOID TpStartAsyncIoOperation(TP_IO *) */
@@ -350,7 +350,7 @@ export function createPoolFunctions({ kernel32, deletions, guest }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.set32(wholeAddress(out), queue);
+                guest.setPtr(wholeAddress(out), queue);
                 return STATUS.SUCCESS;
             },
         },

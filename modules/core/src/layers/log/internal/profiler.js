@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { placeWords, wordsAt } from '../../../system/placed-words.js';
 import { createRing } from './ring.js';
 
 /**
@@ -58,7 +59,7 @@ const KINDS = [PhaseKind.HOST, PhaseKind.GUEST, PhaseKind.GPU, PhaseKind.PRESENT
 /**
  * How a frame is laid out in the shared frame table, one row per frame: the
  * split by kind as measured and as estimated, the longest phase by name id,
- * and up to eight notes as (name id, amount) pairs. Names are dictionary
+ * and up to NOTES_PER_FRAME notes as (name id, amount) pairs. Names are dictionary
  * ids, which is what `intern` answers.
  */
 export const NOTES_PER_FRAME = 12;
@@ -179,13 +180,19 @@ export const PHASE_PUBLISH_MS = 100;
  * @property {number} selfMs     Excluding it: this is what attribution uses.
  * @property {number} worstMs    The worst single occurrence, measured whole.
  * @property {number} slot       Its row in the shared phase table, or -1.
- * @property {boolean} dirty    Its figures changed since they last went to the table.
+ * @property {PhaseRow | null | undefined} nextDirty  Undefined once published, null at the tail.
  */
 
 /** How many imbalances are described by name; the rest are only counted. */
 const IMBALANCES_KEPT = 8;
 
-/** @returns {FrameRecord} */
+/**
+ * A closed slot names the frame table row that holds its notes, or -1
+ * for none. A frame the table cannot describe keeps its dictionary here.
+ * @typedef {Omit<FrameRecord, 'notes'> & { notes: number | Record<string, number> }} FrameSlot
+ */
+
+/** @returns {FrameSlot} */
 const blankFrame = ()=>({
     index: 0,
     startedAt: 0,
@@ -198,7 +205,7 @@ const blankFrame = ()=>({
     waits: 0,
     compiles: 0,
     idleMs: 0,
-    notes: {},
+    notes: -1,
 });
 
 /** A turn the machine spent waiting for something to arrive from outside. */
@@ -207,23 +214,14 @@ const isWait = (/** @type {string} */ name)=>name.startsWith('idle-') && name.en
 /** A turn the machine had nothing of the program's to run at all. */
 const isIdle = (/** @type {string} */ name)=>name.startsWith('idle-');
 
-/** @param {FrameRecord} frame */
-const copyFrame = frame=>({
-    ...frame,
-    byKind: { ...frame.byKind },
-    sampled: { ...frame.sampled },
-    longest: { ...frame.longest },
-    longestGuest: { ...frame.longestGuest },
-    notes: { ...frame.notes },
-});
-
 /**
  * @param {Object} options
  * @param {() => number} options.now
  * @param {number} [options.frames]  Frames of history kept.
- * @param {{ frames: import('@bottlify/cellar').Table, phases: import('@bottlify/cellar').Table }}
- *     [options.tables]  Where each frame and each phase row is mirrored for a reader elsewhere.
+ * @param {Record<'frames' | 'phases', import('@bottlify/cellar').Table>} [options.tables]
  * @param {(text: string) => number} [options.intern]  Names as ids, for those tables.
+ * @param {(id: number) => string} [options.word]  A name read back from the same dictionary.
+ * @param {Parameters<typeof placeWords>[0]} [options.run]  Owns the open frame's sums.
  * @returns {any}
  */
 export function createProfiler(options){
@@ -231,6 +229,42 @@ export function createProfiler(options){
     const history = createRing(options.frames ?? 240, blankFrame);
     const tables = options.tables ?? null;
     const intern = options.intern ?? (()=>-1);
+    const word = options.word;
+    // The open frame cannot write over the oldest published one. Only
+    // these sums are pending, one name id and amount each, until advance.
+    const place = options.run && word && tables && tables.frames.rows >= history.capacity
+        ? wordsAt(placeWords(options.run, NOTES_PER_FRAME * 4)) : null;
+    const pending = place && new Float64Array(place.buffer, place.byteOffset, NOTES_PER_FRAME * 2);
+    let used = 0;
+    const firstNote = FRAME_COLUMNS.indexOf('note0');
+
+    /** @param {FrameSlot} frame @returns {FrameRecord} */
+    const copyFrame = frame=>{
+        const row = frame.notes;
+        /** @type {Record<string, number>} */
+        const notes = typeof row === 'number' ? {} : { ...row };
+        if (typeof row === 'number' && row >= 0 && tables && word)
+        {
+            for (let at = 0; at < NOTES_PER_FRAME; at++)
+            {
+                const column = firstNote + at * 2;
+                const id = tables.frames.get(row, column);
+                if (id < 0)
+                {
+                    break;
+                }
+                notes[word(id)] = tables.frames.get(row, column + 1) / 1e6;
+            }
+        }
+        return {
+            ...frame,
+            byKind: { ...frame.byKind },
+            sampled: { ...frame.sampled },
+            longest: { ...frame.longest },
+            longestGuest: { ...frame.longestGuest },
+            notes,
+        };
+    };
 
     /**
      * Where each mirrored column is read from when a frame closes: one counter
@@ -263,27 +297,29 @@ export function createProfiler(options){
      */
     const openByKind = new Float64Array(KINDS.length);
     const openSampled = new Float64Array(KINDS.length);
+    /** The last phase's duration (`measured`). */
+    const measured = new Float64Array(1);
     /** @type {Map<string, PhaseRow>} */
     const rows = new Map();
-    /** The rows whose figures changed since they last went to the table. @type {PhaseRow[]} */
-    const dirtyRows = [];
+    /** Rows awaiting publication, each linked once. @type {PhaseRow | null} */
+    let dirty = null;
     let publishedAt = now();
     /** @param {number} at  the time now */
     const publishRows = at=>{
         const table = /** @type {NonNullable<typeof tables>} */ (tables).phases;
-        for (let i = 0; i < dirtyRows.length; i++)
+        while (dirty)
         {
-            const row = dirtyRows[i];
+            const row = dirty;
             table.set(row.slot, 2, row.count);
             table.set(row.slot, 3, row.totalMs * 1e6);
             table.set(row.slot, 4, row.selfMs * 1e6);
             table.set(row.slot, 5, row.worstMs * 1e6);
-            row.dirty = false;
+            dirty = row.nextDirty ?? null;
+            row.nextDirty = undefined;
         }
-        dirtyRows.length = 0;
         publishedAt = at;
     };
-    /** @type {FrameRecord | null} */
+    /** @type {FrameSlot | null} */
     let open = null;
     let frameIndex = 0;
     /**
@@ -336,56 +372,66 @@ export function createProfiler(options){
      * One row of the shared frame table, stored once per frame: a few dozen
      * numbers, which is the whole cost of a reader elsewhere seeing frames.
      *
-     * @param {FrameRecord} frame
+     * @param {FrameSlot} frame
      * @param {import('@bottlify/cellar').Table} table
      */
     const publishFrame = (frame, table)=>{
         const row = table.advance();
         let column = 0;
-        const put = (/** @type {number} */ value)=>{ table.set(row, column++, value); };
-        /** In millionths: milliseconds as nanoseconds, a share or an amount as parts per million. */
-        const putMillionths = (/** @type {number} */ value)=>put(value * 1e6);
-        put(frame.index);
-        putMillionths(frame.startedAt);
-        putMillionths(frame.ms);
-        for (const kind of KINDS)
+        table.set(row, column++, frame.index);
+        table.set(row, column++, frame.startedAt * 1e6);
+        table.set(row, column++, frame.ms * 1e6);
+        for (let at = 0; at < KINDS.length; at++)
         {
-            putMillionths(frame.byKind[kind]);
+            table.set(row, column++, openByKind[at] * 1e6);
         }
-        for (const kind of KINDS)
+        for (let at = 0; at < KINDS.length; at++)
         {
-            putMillionths(frame.sampled[kind]);
+            table.set(row, column++, openSampled[at] * 1e6);
         }
-        putMillionths(frame.hostShare);
-        put(intern(frame.longest.name));
-        putMillionths(frame.longest.ms);
-        putMillionths(frame.longestGuest.ms);
-        put(frame.longestGuest.instructions);
-        put(frame.waits);
-        put(frame.compiles);
-        putMillionths(frame.idleMs);
+        table.set(row, column++, frame.hostShare * 1e6);
+        table.set(row, column++, intern(frame.longest.name));
+        table.set(row, column++, frame.longest.ms * 1e6);
+        table.set(row, column++, frame.longestGuest.ms * 1e6);
+        table.set(row, column++, frame.longestGuest.instructions);
+        table.set(row, column++, frame.waits);
+        table.set(row, column++, frame.compiles);
+        table.set(row, column++, frame.idleMs * 1e6);
         // The counters other layers keep, as they stand now. A copy per
         // column and no more: the subtraction that turns them into this
         // frame's own figures is the reader's, on the reader's thread.
         for (let at = 0; at < mirrorRows.length; at++)
         {
-            put(mirrorRows[at]?.get(0, mirrorAt[at]) ?? 0);
+            table.set(row, column++, mirrorRows[at]?.get(0, mirrorAt[at]) ?? 0);
         }
         let noted = 0;
-        for (const name in frame.notes)
+        if (pending && used > 0)
         {
-            if (noted === NOTES_PER_FRAME)
+            frame.notes = row;
+            for (let at = 0; at < used; at += 2)
             {
-                break;
+                table.set(row, column++, pending[at]);
+                table.set(row, column++, pending[at + 1] * 1e6);
+                noted++;
             }
-            put(intern(name));
-            putMillionths(frame.notes[name]);
-            noted++;
+        }
+        else if (typeof frame.notes !== 'number')
+        {
+            for (const name in frame.notes)
+            {
+                if (noted === NOTES_PER_FRAME)
+                {
+                    break;
+                }
+                table.set(row, column++, intern(name));
+                table.set(row, column++, frame.notes[name] * 1e6);
+                noted++;
+            }
         }
         for (; noted < NOTES_PER_FRAME; noted++)
         {
-            put(-1);
-            put(0);
+            table.set(row, column++, -1);
+            table.set(row, column++, 0);
         }
     };
 
@@ -430,13 +476,13 @@ export function createProfiler(options){
          *     for, when a caller times one in every few rather than each --
          *     and whether it is timed exactly when its parent is, the parent
          *     carrying the same weight.
-         * @returns {number} the phase's measured duration, unweighted
          */
         end(name, detail){
             if (depth === 0)
             {
                 noteImbalance(`end(${name ?? ''}) at depth 0`);
-                return 0;
+                measured[0] = 0;
+                return;
             }
             depth--;
             const entry = stack[depth];
@@ -461,7 +507,7 @@ export function createProfiler(options){
             {
                 const slot = tables && rows.size < tables.phases.rows ? rows.size : -1;
                 row = { name: entry.name, kind: entry.kind, count: 0, totalMs: 0, selfMs: 0,
-                    worstMs: 0, slot, dirty: false };
+                    worstMs: 0, slot, nextDirty: undefined };
                 rows.set(entry.name, row);
                 if (tables && slot >= 0)
                 {
@@ -479,10 +525,10 @@ export function createProfiler(options){
             }
             if (tables && row.slot >= 0)
             {
-                if (!row.dirty)
+                if (row.nextDirty === undefined)
                 {
-                    row.dirty = true;
-                    dirtyRows.push(row);
+                    row.nextDirty = dirty;
+                    dirty = row;
                 }
                 if (endedAt - publishedAt >= PHASE_PUBLISH_MS)
                 {
@@ -512,8 +558,14 @@ export function createProfiler(options){
                     }
                 }
             }
-            return elapsed;
+            measured[0] = elapsed;
         },
+
+        /**
+         * What the last phase to end took, unweighted. Asked for, not answered by `end`:
+         * few want it, and a duration a call answers is a number boxed at every phase.
+         */
+        measured: ()=>measured[0],
 
         /**
          * Something the frame paid for that is not a phase of its own: a
@@ -551,10 +603,45 @@ export function createProfiler(options){
          * @param {string} name @param {number} amount
          */
         note(name, amount){
-            if (open)
+            if (!open)
             {
-                open.notes[name] = (open.notes[name] ?? 0) + amount;
+                return;
             }
+            if (typeof open.notes === 'number' && pending && word)
+            {
+                const id = intern(name);
+                let at = 0;
+                while (at < used && pending[at] !== id)
+                {
+                    at += 2;
+                }
+                const sum = (at < used ? pending[at + 1] : 0) + amount;
+                if (id >= 0 && at < pending.length && Number.isSafeInteger(sum * 1e6)
+                    && sum * 1e6 / 1e6 === sum && !(name in Object.prototype))
+                {
+                    pending[at] = id;
+                    pending[at + 1] = sum;
+                    used = Math.max(used, at + 2);
+                    return;
+                }
+            }
+            // A local reader keeps every name and the exact sum, even
+            // past the dictionary, width or precision of the table.
+            if (typeof open.notes === 'number')
+            {
+                /** @type {Record<string, number>} */
+                const notes = Object.create(null);
+                if (pending && word)
+                {
+                    for (let at = 0; at < used; at += 2)
+                    {
+                        notes[word(pending[at])] = pending[at + 1];
+                    }
+                    used = 0;
+                }
+                open.notes = notes;
+            }
+            open.notes[name] = (open.notes[name] ?? 0) + amount;
         },
 
         beginFrame(){
@@ -563,11 +650,6 @@ export function createProfiler(options){
             slot.startedAt = now();
             slot.ms = 0;
             slot.hostShare = 0;
-            for (const kind of KINDS)
-            {
-                slot.byKind[kind] = 0;
-                slot.sampled[kind] = 0;
-            }
             openByKind.fill(0);
             openSampled.fill(0);
             slot.longest.name = '';
@@ -577,12 +659,17 @@ export function createProfiler(options){
             slot.waits = 0;
             slot.compiles = 0;
             slot.idleMs = 0;
-            slot.notes = {};
+            used = 0;
+            slot.notes = -1;
             open = slot;
         },
 
-        /** @returns {FrameRecord | null} a copy; the slot itself gets reused. */
-        endFrame(){
+        /**
+         * @param {boolean} [copy]  Only a caller that keeps the frame needs its
+         *     own copy. The shared reader has the row published here.
+         * @returns {FrameRecord | null}
+         */
+        endFrame(copy = true){
             if (!open)
             {
                 noteImbalance('endFrame() with no frame open');
@@ -609,7 +696,7 @@ export function createProfiler(options){
                 slowest.sort((one, two)=>two.ms - one.ms);
                 slowest.length = Math.min(slowest.length, SLOWEST);
             }
-            return copyFrame(slot);
+            return copy ? copyFrame(slot) : null;
         },
 
         frames,
@@ -652,7 +739,11 @@ export function createProfiler(options){
                 // figure a translator is judged by, apart from a load's frames.
                 averageGuestMs: recent.length > 0 ? guestMs / recent.length : 0,
                 averageHostMs: recent.length > 0 ? hostMs / recent.length : 0,
-                phases: [...rows.values()].sort((one, two)=>two.selfMs - one.selfMs),
+                phases: Array.from(rows.values(), row=>({
+                    name: row.name, kind: row.kind, count: row.count, slot: row.slot,
+                    totalMs: row.totalMs, selfMs: row.selfMs, worstMs: row.worstMs,
+                    dirty: row.nextDirty !== undefined,
+                })).sort((one, two)=>two.selfMs - one.selfMs),
                 worstFrames: [...recent].sort((one, two)=>two.ms - one.ms).slice(0, worst),
                 slowestFrames: slowest.map(copyFrame),
                 recentFrames: recent,

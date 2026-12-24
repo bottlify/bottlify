@@ -89,6 +89,7 @@ export function createPlayer({ now, output, onVoice }){
             sampleRate: item.sampleRate,
             channels: item.channels,
             bitsPerSample: 16,
+            whole: true,
         });
         track.gain = item.gain * volume;
         track.dmusicFeed = { samples: item.samples, at: 0, stride: item.channels * 2 };
@@ -257,6 +258,11 @@ export function createPlayer({ now, output, onVoice }){
 
         /** Moves every voice to where the guest's clock now stands. */
         tick(){
+            // Asked at every pump, and most programs play no segment.
+            if (voices.size === 0)
+            {
+                return;
+            }
             for (const voice of [...voices])
             {
                 this.advance(voice, output());

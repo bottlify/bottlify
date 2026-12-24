@@ -22,7 +22,7 @@
  */
 
 import { FRAMEWORK_LAYERS } from '../mscoree/need.js';
-import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from '../mscoree/functions.js';
+import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from '../mscoree/names.js';
 import { utf16le } from '../../../system/text.js';
 
 const MAX_PATH = 260;

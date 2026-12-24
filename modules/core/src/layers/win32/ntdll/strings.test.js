@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { COUNTED_STRING, createCountedStringFunctions } from './strings.js';
+import { countedString, createCountedStringFunctions } from './strings.js';
 import { STATUS } from './status.js';
 import { argBytesOf } from '../../../system/signature.js';
+
+const COUNTED_STRING = countedString.at(4);
 
 /** Where each test puts its descriptors and its characters. */
 const DESTINATION = 0x10;
@@ -98,13 +100,14 @@ function putDescriptor(host, at, string){
     host.view.setUint32(at + COUNTED_STRING.BUFFER, string.buffer, true);
 }
 
-test('a counted string is eight bytes, laid out the way the process block is', ()=>{
+test('a counted string is laid out the way the process block is, at either width', ()=>{
     // The process parameter block writes these fields at these offsets, and a
     // program reads both with the same code. A second opinion about the layout
     // here would surface as a length read out of the wrong half of a word.
-    assert.deepEqual(COUNTED_STRING, {
-        LENGTH: 0, MAXIMUM_LENGTH: 2, BUFFER: 4, SIZE: 8,
-    });
+    assert.deepEqual({ ...countedString.at(4) }, { LENGTH: 0, MAXIMUM_LENGTH: 2, BUFFER: 4,
+        SIZE: 8 });
+    assert.deepEqual({ ...countedString.at(8) }, { LENGTH: 0, MAXIMUM_LENGTH: 2, BUFFER: 8,
+        SIZE: 16 });
 });
 
 test('RtlInitAnsiString counts the characters and reserves room for the terminator', ()=>{

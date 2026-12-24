@@ -1,0 +1,226 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * first-asked - regions the engine's thread has a translator form (`first-batch.js`): what it
+ * tells of them and of the runtime, and what it takes the answer for. A region comes back as
+ * a stored one does, its summary standing for it, and only of the bytes that are there then.
+ */
+
+import { compiledAs, eachKey } from './first-batch.js';
+import { keyOf } from './entries.js';
+import { heldTables } from './held-reader.js';
+import { relinkPages } from './emit-built.js';
+import { regionOfSummary } from './summary.js';
+import { instructionCount, releaseBlocks } from '../region.js';
+import { createClaims, ticketOf } from './claims.js';
+import { PAGE_WORDS, createPagedWords } from './paged-words.js';
+
+/** @param {any} state */
+export function createFirstAsked(state){
+    const rt = /** @type {import('./state.js').State} */ (state);
+    const { codeShared, emitLayout, entries, facts, guestBytes, layout, leaveOut, memory,
+        profiling, ramOf, read, settings, view
+    } = /** @type {import('./state.js').Base} */ (state);
+    const { barrenAdd, counts, dropped, formAt, formableFrom, freeTranslator, inFlight,
+        precisionJob, precisionNow, refused, seamStops, stackPages, stamp } = rt;
+    const registers = layout.bits === 64 ? 16 : 0;
+    const claimed = createPagedWords(settings.run);
+    /** @type {ReturnType<typeof createClaims> | null} */
+    let claims = null;
+    let astray = false;
+    /** The batches asked of translators so far. */
+    let asked = 0;
+    /** Where the translators' claims lie, from the first batch asked of one; null where the
+     * run has no page for them, and one asked for twice may be made twice. */
+    const claimsPlace = ()=>{
+        claimed.reach(PAGE_WORDS);
+        const [{ buffer, byteOffset: at, length }] = claimed.pages;
+        if (buffer instanceof ArrayBuffer)
+        {
+            return null;
+        }
+        claims ??= createClaims(new Int32Array(buffer, at, length));
+        const before = rt.translators.flatMap(({ pending })=>
+            pending?.first?.request.around.claimed?.ticket ?? []);
+        return { buffer, at, length, ticket: ticketOf(asked++), before };
+    };
+
+    /** Where the tables a translator reads lie; null where some are this thread's alone. */
+    const tables = ()=>{
+        const { run } = settings;
+        if (!run)
+        {
+            return null;
+        }
+        const held = heldTables(entries, facts, run.memory.buffer);
+        return [...held.keys, ...held.rows, ...held.facts].includes(-1) ? null : held;
+    };
+    /**
+     * Whether what no store holds is formed on the translator free now: one that reads this
+     * run's memory. A run that profiles or bounds its forming forms here, where it is watched.
+     */
+    const asksFirst = ()=>settings.formsApart !== false && !profiling && leaveOut.size === 0
+        && !settings.interpretRange && freeTranslator()?.words !== undefined
+        && typeof SharedArrayBuffer === 'function' && ramOf.buffer instanceof SharedArrayBuffer
+        && (rt.seen === null || rt.seenPlace !== null)
+        && (settings.translateOnce === false || tables() !== null);
+
+    /** The registers as the program has them, by number: a switch's table may be named by one
+     * (`Region.bases`). */
+    const registersNow = ()=>Array.from({ length: registers }, (_, reg)=>{
+        const at = layout.regs + reg * 8;
+        return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
+    });
+
+    /** How a region made at an address now is compiled, the x87 parts for one that has some.
+     * @param {number} eip @param {number} entryTop */
+    const compiledNow = (eip, entryTop)=>({ ...precisionNow(eip, entryTop),
+        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped,
+        checked: !settings.x87Shapes || rt.checkedKeys.has(keyOf(eip, entryTop)) });
+
+    /** A candidate as the batch carries it until it is formed.
+     * @param {number} eip @param {number} entryTop */
+    const firstOf = (eip, entryTop)=>({ first: true, entryTop, cached: null, waited: true,
+        stamp: '', region: { entry: eip, entries: [eip], pages: new Set() },
+        ...registers === 0 ? {} : { registers: registersNow() } });
+
+    /** @param {any[]} metas  as `firstOf` made them @returns {import('./state.js').FirstAsk} */
+    const askOf = metas=>{
+        /** @type {Set<number>} */
+        const stubs = new Set();
+        for (const page of dropped.keys())
+        {
+            if (rt.stubPage(page))
+            {
+                stubs.add(page);
+            }
+        }
+        const fresh = compiledNow(-1, 0);
+        return { fresh, request: {
+            jobs: metas.map(one=>{
+                const { entry } = one.region;
+                Object.assign(one, compiledNow(entry, one.entryTop));
+                const seam = seamStops.get(keyOf(entry, one.entryTop));
+                return { entry, entryTop: one.entryTop, checked: one.checked, ...precisionJob(one),
+                    ...seam === undefined ? {} : { seam },
+                    ...one.registers === undefined ? {} : { registers: one.registers } };
+            }),
+            ram: relinkPages(ramOf.buffer, layout, []),
+            around: { buffer: memory.buffer,
+                held: settings.translateOnce === false ? null : tables(),
+                seen: rt.seen === null ? null : rt.seenPlace,
+                stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
+                    : codeShared === null ? { pages: [...stackPages] }
+                        : { at: codeShared.stacksAt },
+                stubs: [...stubs], claimed: claimsPlace(),
+                fresh: { checked: fresh.checked, ...precisionJob(fresh) },
+                most: settings.maxBatchRegions } } };
+    };
+
+    /** Whether nothing is to be translated at an address, asked again here: its page may have
+     * been shut, or half written, only as the translator read it. @param {number} entry */
+    const nothingAt = entry=>{
+        const region = formAt(entry, {});
+        const own = region.blocks.find(block=>block.start === entry);
+        const nothing = own === undefined || instructionCount(own) === 0;
+        releaseBlocks(region);
+        return nothing;
+    };
+
+    /**
+     * The answer as a batch of regions formed here would have it: what was formed and is there
+     * still, with its results. The rest are candidates again, or never one.
+     * @param {any[]} metas  the batch's regions formed here, then those asked for
+     * @param {any} fresh  how a callee it brought is compiled @param {any} store
+     * @param {import('./emit-built.js').BuiltBatch} batch
+     * @param {import('./first-batch.js').Formed} formed
+     * @returns {{ metas: any[], batch: import('./emit-built.js').BuiltBatch }}
+     */
+    const formedApart = (metas, fresh, store, batch, { firsts, stops })=>{
+        const kept = metas.filter(one=>one.first !== true);
+        const known = kept.length;
+        const results = batch.results.slice(0, known);
+        let made = known;
+        counts.onceStops += stops.held;
+        counts.unrunStops += stops.unrun;
+        firsts.forEach((first, at)=>{
+            const { entry, entryTop } = first;
+            const result = 'none' in first ? null : batch.results[made++];
+            const meta = metas[known + at];
+            inFlight.delete(keyOf(entry, entryTop));
+            counts.firstsApart++;
+            if ('none' in first || result === null)
+            {
+                if ('none' in first && first.none === 'nothing')
+                {
+                    counts.firstsGone++;
+                    if (nothingAt(entry))
+                    {
+                        barrenAdd(entry, entryTop, 'formed nothing');
+                    }
+                }
+                return;
+            }
+            for (const [opcode, times] of first.refused)
+            {
+                refused[opcode] = (refused[opcode] ?? 0) + times;
+            }
+            // A callee the translator brought that the store holds is taken from there, next.
+            const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
+            // Written since, or another batch's region answers for the address by now.
+            const region = stored || !result.ok && result.message === 'changed'
+                || entries.entryOf(entry, entryTop) >= 0 ? null
+                : regionOfSummary(entry, first.hash, first.summary, { read,
+                    bytesOf: (start, end)=>guestBytes(start, end)
+                        ?? Uint8Array.from({ length: end - start }, (_, i)=>read(start + i)),
+                    formable: formableFrom(entry),
+                    form: ()=>formAt(entry, first) });
+            if (region === null)
+            {
+                counts.firstsGone++;
+                eachKey(first, key=>claims?.release(key));
+                if (stored)
+                {
+                    rt.runtimeApi?.noteHot(entry, entryTop, 256);
+                }
+                return;
+            }
+            if (meta === undefined)
+            {
+                rt.missedInStore(store);
+            }
+            region.stops = first.stops;
+            region.bases = first.bases;
+            const as = meta ?? fresh;
+            kept.push({ ...as, ...compiledFlags(as, first.x87), first: false, region,
+                entryTop, cached: null, stamp: stamp(region.pages), waited: false });
+            results.push(result);
+        });
+        return { metas: kept, batch: { ...batch, results } };
+    };
+    /** @param {any} one @param {boolean} x87 */
+    const compiledFlags = (one, x87)=>({ wide: x87 && one.wide === true,
+        narrow: x87 && one.narrow === true, floats: x87 && one.floats === true,
+        checked: compiledAs(one, x87).checked });
+    return { asksFirst, firstOf, askOf, formedApart,
+        /** A key no region formed and unpublished covers any more. @param {number} key */
+        unclaim: key=>claims?.release(key),
+        /** No batch is out and none waits: nothing is claimed. */
+        unclaimAll: ()=>claims?.clear(),
+        /** A translator given up on such a batch may write its claims yet. */
+        claimsAstray(){
+            astray = true;
+        },
+        /** The runtime ends. The page stays taken while a translator may write it. */
+        releaseClaims(){
+            claims = null;
+            if (!astray && !rt.translators.some(one=>one.pending?.first !== undefined))
+            {
+                claimed.release();
+            }
+        } };
+}

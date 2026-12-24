@@ -1,0 +1,19 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { commandWord, recordWords, wordBase } from './commands.js';
+
+test('records at the end of a memory of 4 GiB are read as those of any other', ()=>{
+    const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000, shared: true });
+    const records = new Uint8Array(buffer, 2 ** 32 - 16, 16);
+    new Uint32Array(buffer, records.byteOffset, 4).set([1, 2, 3, 0xffffffff]);
+    const words = recordWords(records);
+    const base = wordBase(records);
+    assert.deepEqual([0, 1, 2, 3].map(index=>commandWord(words, base + index)),
+        [1, 2, 3, 0xffffffff]);
+});

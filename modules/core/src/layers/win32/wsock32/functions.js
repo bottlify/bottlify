@@ -42,7 +42,7 @@ import {
     WSAESOCKTNOSUPPORT, WSAEWOULDBLOCK, WSAHOST_NOT_FOUND, WSANOTINITIALISED, WSANO_DATA,
     WSANO_RECOVERY, WSATYPE_NOT_FOUND, WSA_INVALID_HANDLE, WSA_INVALID_PARAMETER,
     WSA_IO_INCOMPLETE, WSA_IO_PENDING, WSA_MAXIMUM_WAIT_EVENTS, WSA_NOT_ENOUGH_MEMORY,
-    WSA_OPERATION_ABORTED, WSA_WAIT_FAILED, WSOCK32_ORDINALS, WS2_32_ORDINALS,
+    WSA_OPERATION_ABORTED, WSA_WAIT_FAILED,
 } from './constants.js';
 import {
     SOCKADDR_IN_SIZE, formatAddress, parseAddress, readSockaddr, swap16, swap32, writeSockaddr,
@@ -3615,31 +3615,11 @@ export function createWinsockFunctions(host){
         },
     };
 
-    /**
-     * The ordinals that actually resolve.
-     *
-     * The tables in constants.js record what each number *is*, including entries
-     * this does not implement -- that is reference data and worth keeping. What
-     * a module may export is the intersection with what exists, computed rather
-     * than maintained: an ordinal exported to a guest and pointing at nothing is
-     * a call that binds and then jumps into nowhere, with no name anywhere in
-     * the import table to say what it was.
-     *
-     * @param {Record<number, string>} all @param {Record<string, unknown>} [exported]
-     */
-    const resolvable = (all, exported = table)=>Object.freeze(Object.fromEntries(
-        Object.entries(all).filter(([, name])=>name in exported)));
-
     return {
         /** wsock32 and ws2_32 both export these, over one registry. */
         sockets: table,
         /** mswsock's, reached by name rather than through an import table. */
         extensions,
-        /** Which ordinal is which name, for whoever synthesises the module. */
-        ordinals: {
-            wsock32: resolvable(WSOCK32_ORDINALS, { ...table, ...extensions }),
-            ws2_32: resolvable(WS2_32_ORDINALS),
-        },
         diagnostics: ()=>({ started, ...registry.diagnostics() }),
     };
 }

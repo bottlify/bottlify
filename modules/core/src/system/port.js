@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { lowDword } from './address.js';
+
 /**
  * The guest memory port: the one way host code reads and writes the guest's
  * memory, built once per process width over the memory layer's accessors
@@ -37,12 +39,26 @@
  */
 
 /**
+ * `FoldBytes` with a piece handed as a place in the bytes it lies in, `length` of them from
+ * `from`, so that a memory read where it lies makes no view of each piece. A memory without
+ * it hands views, and neither number: a taker reads a piece given without them whole.
+ *
+ * @typedef {<T>(address: number, length: number, take: (state: T, offset: number,
+ *     bytes: Uint8Array, from?: number, length?: number) => T, seed: T) => T} FoldRuns
+ */
+
+/**
  * Fill each writable piece synchronously in guest order. Neither retain a
  * piece nor re-enter the guest. By default produce all bytes. With preserve
  * the existing bytes can be edited in place and the range must be readable.
  * Offsets are relative to the request. A frame boundary can split a record.
  * @typedef {(address: number, length: number,
  *     make: (chunk: Uint8Array, offset: number) => void, preserve?: boolean) => void} WriteInto
+ */
+
+/**
+ * A bounded write from a room that can be larger than its contents.
+ * @typedef {(address: number, bytes: Uint8Array, from: number, length: number) => void} WriteFrom
  */
 
 /**
@@ -59,9 +75,11 @@
  * @property {(address: number, length: number) => Uint8Array} window
  *     One contiguous result, valid until anything else runs.
  * @property {FoldBytes} [foldBytes]
+ * @property {FoldRuns} [foldRuns]
  * @property {(address: number, length: number) => Uint8Array | null} [contiguous]
  * @property {(address: number, length: number, mode: 'read' | 'write') => void} [assert]
  * @property {WriteInto} [writeInto]
+ * @property {WriteFrom} [writeFrom]
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
  * @property {(to: number, from: number, length: number, checked?: boolean) => void} [copyBytes]
@@ -75,6 +93,8 @@
  *     the memory layer's dwords, signed, read with one check of their span (into an
  *     Int32Array as well)
  * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
+ * @property {(address: number, count: number, into: { words: Int32Array, at: number })
+ *     => boolean} [placedWords]
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  *     the memory layer's indivisible swap; accessors over memory no other
  *     executor shares have neither, and a plain read and write are the same there
@@ -116,7 +136,7 @@
  * @property {(address: number, value: number) => void} setF32
  * @property {(address: number, value: number) => void} setF64
  * @property {(address: number, value: number) => void} setPtr
- * @property {(address: number, value: number) => void} setIptr
+ * @property {(address: number, value: number | bigint) => void} setIptr
  *     `iptr`'s value written at the process's width, its sign carried into
  *     the upper dword: -1 is all ones at either width.
  * @property {(address: number, values: ArrayLike<number>) => number} set32s
@@ -130,12 +150,14 @@
  *     One contiguous result, possibly joined from several frames. Never kept.
  * @property {PortMemory['readInto']} [readInto]
  * @property {FoldBytes} foldBytes
+ * @property {FoldRuns} foldRuns
  * @property {(address: number, length: number) => Uint8Array | null} contiguous
  *     Borrow a single run until the next guest operation. Null when a direct
  *     range is unavailable. Use foldBytes to consume separate pieces.
  * @property {PortMemory['assert']} [assertRange]
  * @property {WriteInto} writeInto
- * @property {(address: number, bytes: Uint8Array) => void} setBytes
+ * @property {(address: number, bytes: Uint8Array, from?: number, length?: number) => void} setBytes
+ *     Write the whole view or a range of it. Check the source before reporting a write.
  * @property {(address: number, value: number, length: number) => void} fill
  * @property {(address: number, length: number,
  *     make: (chunk: Uint8Array, offset: number) => void, unit?: number) => void} setMade
@@ -148,6 +170,11 @@
  * @property {(address: number) => number} load32
  *     A dword read in order after the store it finds, against the guest's
  *     threads on other executors: a word a routine publishes with `xchg`.
+ * @property {(address: number, count: number, into: { words: Int32Array, at: number })
+ *     => boolean} placedWords
+ *     Where `count` dwords lie together in memory shared with other threads, until the next
+ *     guest operation: for several `load32` in one place, with no address made for each.
+ *     False where they do not.
  * @property {(address: number, expected: number, value: number) => number} compareExchange32
  *     The dword replaced by `value` if it holds `expected`, indivisible against
  *     the guest's threads on other executors; answers what it held.
@@ -270,6 +297,24 @@ export function createPort(memory, pointerSize = 4){
         }
         return seed;
     });
+    /** @type {Port['setBytes']} */
+    const store = (address, bytes, from = 0, length = bytes.length - from)=>{
+        if (from !== 0 || length !== bytes.length)
+        {
+            if (!Number.isSafeInteger(from) || !Number.isSafeInteger(length)
+                || from < 0 || length < 0 || from + length > bytes.length)
+            {
+                throw new RangeError('write source too small');
+            }
+            if (memory.writeFrom)
+            {
+                memory.writeFrom(address, bytes, from, length);
+                return;
+            }
+            bytes = bytes.subarray(from, from + length);
+        }
+        writeBytes(address, bytes);
+    };
     /**
      * A quadword stored in one write, as the processor's one store: one that
      * faults on its second half writes nothing of its first.
@@ -279,7 +324,7 @@ export function createPort(memory, pointerSize = 4){
     const set64 = (address, low, high)=>{
         word.setUint32(0, low, true);
         word.setUint32(4, high, true);
-        writeBytes(address, wordBytes);
+        store(address, wordBytes);
     };
     /** @type {Port} */
     const port = {
@@ -357,14 +402,22 @@ export function createPort(memory, pointerSize = 4){
             : writeU32,
         setIptr: wide
             ? (address, value)=>{
+                if (typeof value === 'bigint')
+                {
+                    set64(address, Number(BigInt.asUintN(32, value)),
+                        Number(BigInt.asUintN(32, value >> 32n)));
+                    return;
+                }
                 const high = Math.floor(value / 2 ** 32);
                 set64(address, value - high * 2 ** 32, high);
             }
-            : writeU32,
+            : (address, value)=>writeU32(address, lowDword(value)),
         set32s: (address, values)=>{
             for (let at = 0; at < values.length; at++)
             {
-                writeU32(address + at * 4, values[at]);
+                // Carry a mask such as all ones as -1 across the call.
+                // The store takes the low dword either way.
+                writeU32(address + at * 4, values[at] | 0);
             }
             return address + values.length * 4;
         },
@@ -392,12 +445,13 @@ export function createPort(memory, pointerSize = 4){
         },
         readInto,
         foldBytes,
+        foldRuns: memory.foldRuns ?? foldBytes,
         assertRange: memory.assert,
         contiguous: memory.contiguous ?? ((address, length)=>
             !memory.foldBytes && length <= 0x1000 - (address >>> 0) % 0x1000
                 ? memory.window(address, length) : null),
         view: memory.window,
-        setBytes: writeBytes,
+        setBytes: store,
         writeInto: memory.writeInto ?? ((address, length, make, preserve)=>
             writeByParts(foldBytes, writeBytes, address, length, make, preserve)),
         fill: memory.fillBytes,
@@ -405,6 +459,7 @@ export function createPort(memory, pointerSize = 4){
         // In place, as memmove (`copyBytes`): no copy of the bytes on the host.
         copy: memory.copyBytes ?? inPlaceMover(foldBytes, writeBytes),
         load32: memory.loadU32 ?? readU32,
+        placedWords: memory.placedWords ?? (()=>false),
         compareExchange32: memory.compareExchangeU32 ?? ((address, expected, value)=>{
             const was = readU32(address);
             if (was === expected >>> 0)
@@ -444,6 +499,12 @@ const unseen = ()=>{};
  */
 export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
     const { readInto } = port;
+    /** @type {Port['setBytes']} */
+    const store = (address, bytes, from = 0, length = bytes.length - from)=>{
+        writing(address, length);
+        port.setBytes(address, bytes, from, length);
+        wrote(address, length);
+    };
     return {
         readU8: address=>{
             read(address, 1);
@@ -480,6 +541,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.foldBytes(address, length, take, seed);
         },
+        foldRuns: (address, length, take, seed)=>{
+            read(address, length);
+            return port.foldRuns(address, length, take, seed);
+        },
         contiguous: (address, length)=>{
             const bytes = port.contiguous(address, length);
             if (bytes !== null)
@@ -492,11 +557,8 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.view(address, length);
         },
-        writeBytes: (address, bytes)=>{
-            writing(address, bytes.length);
-            port.setBytes(address, bytes);
-            wrote(address, bytes.length);
-        },
+        writeBytes: store,
+        writeFrom: store,
         writeInto: (address, length, make, preserve)=>{
             if (preserve)
             {
@@ -534,6 +596,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
         loadU32: address=>{
             read(address, 4);
             return port.load32(address);
+        },
+        placedWords: (address, count, into)=>{
+            read(address, count * 4);
+            return port.placedWords(address, count, into);
         },
         // Told as a write whether it swapped or not: the dword is as it is after either way.
         compareExchangeU32: (address, expected, value)=>{

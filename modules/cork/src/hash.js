@@ -14,9 +14,8 @@
  * callback, a byte at a time, from several spans, masked or tagged
  * (`region.js` `hashOfPlan`, `helpers.js` `fingerprint`), and a step each lane
  * lets every such loop keep its shape and make nothing. The answers are kept
- * (record keys in the translation store, the CRT dictionary's fingerprints,
- * kept functions' names), so `hash.test.js` holds them to the vectors and to
- * the code they replaced.
+ * (record keys in the translation store, the CRT dictionary's fingerprints),
+ * so `hash.test.js` holds them to the vectors and to the code they replaced.
  */
 
 /** FNV-1a's offset basis, 32 bits: the hash of nothing. */

@@ -12,52 +12,47 @@
 const DS_OK = 0;
 const DSERR_INVALIDPARAM = 0x80070057 | 0;
 
-/**
- * A vector passed by value: three D3DVALUEs after `this`, which a 64-bit
- * caller passes in XMM1 to XMM3.
- */
-const XYZ = [1, 2, 3];
-
-/** IDirectSound3DListener, after IUnknown's three. A third element names the float arguments. */
-export const IDIRECTSOUND3DLISTENER_SLOTS = /** @type {[string, number, number[]?][]} */ ([
-    ['GetAllParameters', 1],
-    ['GetDistanceFactor', 1],
-    ['GetDopplerFactor', 1],
-    ['GetOrientation', 2],
-    ['GetPosition', 1],
-    ['GetRolloffFactor', 1],
-    ['GetVelocity', 1],
-    ['SetAllParameters', 2],
-    ['SetDistanceFactor', 2, [1]],
-    ['SetDopplerFactor', 2, [1]],
-    ['SetOrientation', 7, [1, 2, 3, 4, 5, 6]],
-    ['SetPosition', 4, XYZ],
-    ['SetRolloffFactor', 2, [1]],
-    ['SetVelocity', 4, XYZ],
-    ['CommitDeferredSettings', 0],
-]);
+/** IDirectSound3DListener, after IUnknown's three. */
+export const IDIRECTSOUND3DLISTENER_SLOTS = [
+    'HRESULT GetAllParameters(LPDS3DLISTENER pListener)',
+    'HRESULT GetDistanceFactor(D3DVALUE *pflDistanceFactor)',
+    'HRESULT GetDopplerFactor(D3DVALUE *pflDopplerFactor)',
+    'HRESULT GetOrientation(D3DVECTOR *pvOrientFront, D3DVECTOR *pvOrientTop)',
+    'HRESULT GetPosition(D3DVECTOR *pvPosition)',
+    'HRESULT GetRolloffFactor(D3DVALUE *pflRolloffFactor)',
+    'HRESULT GetVelocity(D3DVECTOR *pvVelocity)',
+    'HRESULT SetAllParameters(LPCDS3DLISTENER pcListener, DWORD dwApply)',
+    'HRESULT SetDistanceFactor(D3DVALUE flDistanceFactor, DWORD dwApply)',
+    'HRESULT SetDopplerFactor(D3DVALUE flDopplerFactor, DWORD dwApply)',
+    'HRESULT SetOrientation(D3DVALUE xFront, D3DVALUE yFront, D3DVALUE zFront, D3DVALUE xTop, '
+        + 'D3DVALUE yTop, D3DVALUE zTop, DWORD dwApply)',
+    'HRESULT SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD dwApply)',
+    'HRESULT SetRolloffFactor(D3DVALUE flRolloffFactor, DWORD dwApply)',
+    'HRESULT SetVelocity(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD dwApply)',
+    'HRESULT CommitDeferredSettings(void)',
+];
 
 /** IDirectSound3DBuffer, after IUnknown's three. */
-export const IDIRECTSOUND3DBUFFER_SLOTS = /** @type {[string, number, number[]?][]} */ ([
-    ['GetAllParameters', 1],
-    ['GetConeAngles', 2],
-    ['GetConeOrientation', 1],
-    ['GetConeOutsideVolume', 1],
-    ['GetMaxDistance', 1],
-    ['GetMinDistance', 1],
-    ['GetMode', 1],
-    ['GetPosition', 1],
-    ['GetVelocity', 1],
-    ['SetAllParameters', 2],
-    ['SetConeAngles', 3],
-    ['SetConeOrientation', 4, XYZ],
-    ['SetConeOutsideVolume', 2],
-    ['SetMaxDistance', 2, [1]],
-    ['SetMinDistance', 2, [1]],
-    ['SetMode', 2],
-    ['SetPosition', 4, XYZ],
-    ['SetVelocity', 4, XYZ],
-]);
+export const IDIRECTSOUND3DBUFFER_SLOTS = [
+    'HRESULT GetAllParameters(LPDS3DBUFFER pDs3dBuffer)',
+    'HRESULT GetConeAngles(LPDWORD pdwInsideConeAngle, LPDWORD pdwOutsideConeAngle)',
+    'HRESULT GetConeOrientation(D3DVECTOR *pvOrientation)',
+    'HRESULT GetConeOutsideVolume(LPLONG plConeOutsideVolume)',
+    'HRESULT GetMaxDistance(D3DVALUE *pflMaxDistance)',
+    'HRESULT GetMinDistance(D3DVALUE *pflMinDistance)',
+    'HRESULT GetMode(LPDWORD pdwMode)',
+    'HRESULT GetPosition(D3DVECTOR *pvPosition)',
+    'HRESULT GetVelocity(D3DVECTOR *pvVelocity)',
+    'HRESULT SetAllParameters(LPCDS3DBUFFER pcDs3dBuffer, DWORD dwApply)',
+    'HRESULT SetConeAngles(DWORD dwInsideConeAngle, DWORD dwOutsideConeAngle, DWORD dwApply)',
+    'HRESULT SetConeOrientation(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD dwApply)',
+    'HRESULT SetConeOutsideVolume(LONG lConeOutsideVolume, DWORD dwApply)',
+    'HRESULT SetMaxDistance(D3DVALUE flMaxDistance, DWORD dwApply)',
+    'HRESULT SetMinDistance(D3DVALUE flMinDistance, DWORD dwApply)',
+    'HRESULT SetMode(DWORD dwMode, DWORD dwApply)',
+    'HRESULT SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD dwApply)',
+    'HRESULT SetVelocity(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD dwApply)',
+];
 
 /** DS3DLISTENER, as d3dtypes lays it out: three-float vectors, then floats. */
 export const DS3DLISTENER = Object.freeze({
@@ -191,7 +186,7 @@ export function createSpatial({ guest }){
     };
 
     /** @param {number} at @param {number} size */
-    const sized = (at, size)=>(at >>> 0) !== 0 && guest.u32(at) === size;
+    const sized = (at, size)=>at !== 0 && guest.u32(at) === size;
 
     /** @type {Record<string, (target: any, args: number[]) => number>} */
     const listenerMethods = {
@@ -212,7 +207,7 @@ export function createSpatial({ guest }){
             return answerFloat(at, listenerOf(primary).doppler);
         },
         GetOrientation(primary, [front, top]){
-            if ((front >>> 0) === 0 || (top >>> 0) === 0)
+            if (front === 0 || top === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -290,7 +285,7 @@ export function createSpatial({ guest }){
 
     /** @param {number} at @param {number} value */
     function answerFloat(at, value){
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return DSERR_INVALIDPARAM;
         }
@@ -299,7 +294,7 @@ export function createSpatial({ guest }){
     }
     /** @param {number} at @param {Vector} value */
     function getVector(at, value){
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return DSERR_INVALIDPARAM;
         }
@@ -308,7 +303,7 @@ export function createSpatial({ guest }){
     }
     /** @param {number} at @param {number} value */
     function answerDword(at, value){
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return DSERR_INVALIDPARAM;
         }
@@ -334,15 +329,15 @@ export function createSpatial({ guest }){
         },
         GetConeAngles(buffer, [inside, outside]){
             const state = placementOf(buffer);
-            if ((inside >>> 0) === 0 && (outside >>> 0) === 0)
+            if (inside === 0 && outside === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
-            if ((inside >>> 0) !== 0)
+            if (inside !== 0)
             {
                 write(inside, [state.inside], false);
             }
-            if ((outside >>> 0) !== 0)
+            if (outside !== 0)
             {
                 write(outside, [state.outside], false);
             }

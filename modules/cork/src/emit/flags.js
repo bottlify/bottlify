@@ -48,7 +48,7 @@ export const Kind = Object.freeze({
     DEC: 7,    // res = op1 - 1; CF stays in the word
     NEG: 8,    // res = -op2; CF = op2 != 0
     SHIFT: 9,  // res; CF and OF stay in the word; AF undefined
-    FCMP: 10,  // a float compare's operands, as bits (`floatOperands`): comiss, fcomi
+    FCMP: 10,  // a float compare's operands, as bits (`recordFloat`): comiss, fcomi
 });
 
 /**
@@ -135,37 +135,29 @@ const F = Object.freeze({
 });
 
 /**
- * How an FCMP record's two operands are pushed as the floats they were, from
- * the fields their bits were left in (`floatBits`).
+ * Pushes an operand of an FCMP record as the float it was, from the fields its bits were
+ * left in (`floatBits`).
  *
- * @param {Body} b @param {FlagLocals} l @param {number} width  2 singles, 3 doubles
- * @returns {{ a: () => void, c: () => void, double: boolean }}
+ * @param {Body} b @param {FlagLocals} l @param {number} which  0 the first, 1 the second
+ * @param {boolean} double
  */
-function floatOperands(b, l, width){
-    const double = width === 3;
-    const wide = l.wide === true;
-    /** @type {(low: number, high: number) => () => void} */
-    const operand = (low, high)=>()=>{
-        if (!double)
+function recordFloat(b, l, which, double){
+    b.localGet(which === 0 ? l.op1 : l.op2);
+    if (!double)
+    {
+        if (l.wide === true)
         {
-            b.localGet(low);
-            if (wide)
-            {
-                b.op(I64.wrap);
-            }
-            b.op(F.reinterpretI32);
+            b.op(I64.wrap);
         }
-        else if (wide)
-        {
-            b.localGet(low).op(F.reinterpretI64);
-        }
-        else
-        {
-            b.localGet(low).op(I64.extendU).localGet(high).op(I64.extendU).i64const(32n)
-                .op(I64.shl).op(I64.or).op(F.reinterpretI64);
-        }
-    };
-    return { a: operand(l.op1, l.res), c: operand(l.op2, l.cin), double };
+        b.op(F.reinterpretI32);
+        return;
+    }
+    if (l.wide !== true)
+    {
+        b.op(I64.extendU).localGet(which === 0 ? l.res : l.cin).op(I64.extendU).i64const(32n)
+            .op(I64.shl).op(I64.or);
+    }
+    b.op(F.reinterpretI64);
 }
 
 /**
@@ -173,39 +165,43 @@ function floatOperands(b, l, width){
  * `fcomi` and `comiss` set the flags: CF less or unordered, ZF equal or
  * unordered, PF unordered, OF SF AF clear.
  *
- * @param {Body} b @param {() => void} a  pushes the first operand
- * @param {() => void} c  pushes the second @param {boolean} double @param {number} cc
+ * @template T
+ * @param {Body} b @param {(b: Body, from: T, which: number, double: boolean) => void} push
+ *     pushes an operand of `from`: 0 the first, 1 the second
+ * @param {T} from @param {boolean} double @param {number} cc
  */
-export function floatConditionOf(b, a, c, double, cc){
+export function floatConditionOf(b, push, from, double, cc){
     const { ne, lt, gt, ge } = double ? F.double : F.single;
-    /** @type {(op: number) => void} */
-    const compare = op=>{
-        a();
-        c();
-        b.op(op);
-    };
     switch (cc >> 1)
     {
         case 1: // b: CF
-            compare(ge);
+            push(b, from, 0, double);
+            push(b, from, 1, double);
+            b.op(ge);
             b.op(OP.eqz);
             break;
         case 2: // e: ZF
         case 7: // le: ZF, SF and OF being equal
-            compare(lt);
-            compare(gt);
+            push(b, from, 0, double);
+            push(b, from, 1, double);
+            b.op(lt);
+            push(b, from, 0, double);
+            push(b, from, 1, double);
+            b.op(gt);
             b.op(OP.or).op(OP.eqz);
             break;
         case 3: // be: CF or ZF
-            compare(gt);
+            push(b, from, 0, double);
+            push(b, from, 1, double);
+            b.op(gt);
             b.op(OP.eqz);
             break;
         case 5: // p: PF
-            a();
-            a();
+            push(b, from, 0, double);
+            push(b, from, 0, double);
             b.op(ne);
-            c();
-            c();
+            push(b, from, 1, double);
+            push(b, from, 1, double);
             b.op(ne).op(OP.or);
             break;
         default: // o, s, l: OF, SF, SF != OF
@@ -219,6 +215,30 @@ export function floatConditionOf(b, a, c, double, cc){
 
 /** The condition code that is each flag a float compare can set, read alone. */
 const FLOAT_FLAG_CC = new Map([[CF, 2], [ZF, 4], [PF, 10]]);
+
+/**
+ * Pushes a field of the record as an i32: long mode's i64 one holds a narrower value in
+ * its low half.
+ * @param {Body} b @param {FlagLocals} l @param {number} local
+ */
+function dwordOf(b, l, local){
+    b.localGet(local);
+    return l.wide === true ? b.op(I64.wrap) : b;
+}
+
+/** Pushes both operands sign-extended from their width, for a signed compare.
+ * @param {Body} b @param {FlagLocals} l @param {number} width */
+function signedOperands(b, l, width){
+    const shift = 32 - 8 * (1 << width);
+    for (let k = 0; k < 2; k++)
+    {
+        dwordOf(b, l, k === 0 ? l.op1 : l.op2);
+        if (shift > 0)
+        {
+            b.i32const(shift).op(OP.shl).i32const(shift).op(OP.shrS);
+        }
+    }
+}
 
 /**
  * Emits the value 0/1 of one flag from a record whose kind is known
@@ -246,8 +266,7 @@ export function emitFlag(b, l, kind, width, flag){
             b.i32const(0);
             return;
         }
-        const { a, c, double } = floatOperands(b, l, width);
-        floatConditionOf(b, a, c, double, cc);
+        floatConditionOf(b, recordFloat, l, width === 3, cc);
         return;
     }
     if (width === 3)
@@ -256,20 +275,17 @@ export function emitFlag(b, l, kind, width, flag){
         return;
     }
     const sign = SIGN_BITS[width];
-    // A narrower result in long mode's i64 record: its low half, the value itself.
-    /** @type {(local: number) => Body} */
-    const get = l.wide === true ? local=>b.localGet(local).op(I64.wrap) : local=>b.localGet(local);
     switch (flag)
     {
         case ZF:
-            get(l.res).op(OP.eqz);
+            dwordOf(b, l, l.res).op(OP.eqz);
             return;
         case SF:
-            get(l.res).i32const(sign).op(OP.and).i32const(0).op(OP.ne);
+            dwordOf(b, l, l.res).i32const(sign).op(OP.and).i32const(0).op(OP.ne);
             return;
         case PF:
             // Even parity of the low byte: an even number of ones.
-            get(l.res).i32const(0xff).op(OP.and).op(OP.popcnt).i32const(1).op(OP.and)
+            dwordOf(b, l, l.res).i32const(0xff).op(OP.and).op(OP.popcnt).i32const(1).op(OP.and)
                 .op(OP.eqz);
             return;
         case AF:
@@ -281,48 +297,48 @@ export function emitFlag(b, l, kind, width, flag){
             // (op1 ^ op2 ^ res) & 0x10, with op2 = 1 for INC/DEC and 0 for NEG's op1.
             if (kind === Kind.INC || kind === Kind.DEC)
             {
-                get(l.op1).i32const(1).op(OP.xor);
+                dwordOf(b, l, l.op1).i32const(1).op(OP.xor);
             }
             else if (kind === Kind.NEG)
             {
-                get(l.op2);
+                dwordOf(b, l, l.op2);
             }
             else
             {
-                get(l.op1);
-                get(l.op2).op(OP.xor);
+                dwordOf(b, l, l.op1);
+                dwordOf(b, l, l.op2).op(OP.xor);
             }
-            get(l.res).op(OP.xor).i32const(0x10).op(OP.and).i32const(0).op(OP.ne);
+            dwordOf(b, l, l.res).op(OP.xor).i32const(0x10).op(OP.and).i32const(0).op(OP.ne);
             return;
         case CF:
             switch (kind)
             {
                 case Kind.ADD:
                     // Unsigned overflow: the sum wrapped below its first operand.
-                    get(l.res);
-                    get(l.op1).op(OP.ltU);
+                    dwordOf(b, l, l.res);
+                    dwordOf(b, l, l.op1).op(OP.ltU);
                     return;
                 case Kind.ADC:
                     // Wrapped, or equal with a carry in (op2 was all ones).
-                    get(l.res);
-                    get(l.op1).op(OP.ltU);
-                    get(l.res);
-                    get(l.op1).op(OP.eq).localGet(l.cin).op(OP.and);
+                    dwordOf(b, l, l.res);
+                    dwordOf(b, l, l.op1).op(OP.ltU);
+                    dwordOf(b, l, l.res);
+                    dwordOf(b, l, l.op1).op(OP.eq).localGet(l.cin).op(OP.and);
                     b.op(OP.or);
                     return;
                 case Kind.SUB:
-                    get(l.op1);
-                    get(l.op2).op(OP.ltU);
+                    dwordOf(b, l, l.op1);
+                    dwordOf(b, l, l.op2).op(OP.ltU);
                     return;
                 case Kind.SBB:
-                    get(l.op1);
-                    get(l.op2).op(OP.ltU);
-                    get(l.op1);
-                    get(l.op2).op(OP.eq).localGet(l.cin).op(OP.and);
+                    dwordOf(b, l, l.op1);
+                    dwordOf(b, l, l.op2).op(OP.ltU);
+                    dwordOf(b, l, l.op1);
+                    dwordOf(b, l, l.op2).op(OP.eq).localGet(l.cin).op(OP.and);
                     b.op(OP.or);
                     return;
                 case Kind.NEG:
-                    get(l.op2).i32const(0).op(OP.ne);
+                    dwordOf(b, l, l.op2).i32const(0).op(OP.ne);
                     return;
                 default: // LOGIC
                     b.i32const(0);
@@ -333,27 +349,27 @@ export function emitFlag(b, l, kind, width, flag){
             {
                 case Kind.ADD: case Kind.ADC:
                     // The operands agree in sign and the result disagrees.
-                    get(l.op1);
-                    get(l.res).op(OP.xor);
-                    get(l.op2);
-                    get(l.res).op(OP.xor);
+                    dwordOf(b, l, l.op1);
+                    dwordOf(b, l, l.res).op(OP.xor);
+                    dwordOf(b, l, l.op2);
+                    dwordOf(b, l, l.res).op(OP.xor);
                     b.op(OP.and).i32const(sign).op(OP.and).i32const(0).op(OP.ne);
                     return;
                 case Kind.SUB: case Kind.SBB:
-                    get(l.op1);
-                    get(l.op2).op(OP.xor);
-                    get(l.op1);
-                    get(l.res).op(OP.xor);
+                    dwordOf(b, l, l.op1);
+                    dwordOf(b, l, l.op2).op(OP.xor);
+                    dwordOf(b, l, l.op1);
+                    dwordOf(b, l, l.res).op(OP.xor);
                     b.op(OP.and).i32const(sign).op(OP.and).i32const(0).op(OP.ne);
                     return;
                 case Kind.INC:
-                    get(l.res).i32const(sign).op(OP.eq);
+                    dwordOf(b, l, l.res).i32const(sign).op(OP.eq);
                     return;
                 case Kind.DEC:
-                    get(l.res).i32const((sign - 1) >>> 0).op(OP.eq);
+                    dwordOf(b, l, l.res).i32const((sign - 1) >>> 0).op(OP.eq);
                     return;
                 case Kind.NEG:
-                    get(l.res).i32const(sign).op(OP.eq);
+                    dwordOf(b, l, l.res).i32const(sign).op(OP.eq);
                     return;
                 default: // LOGIC
                     b.i32const(0);
@@ -468,8 +484,7 @@ function quadFlag(b, l, kind, flag){
 export function emitCondition(b, l, kind, width, cc){
     if (kind === Kind.FCMP)
     {
-        const { a, c, double } = floatOperands(b, l, width);
-        floatConditionOf(b, a, c, double, cc);
+        floatConditionOf(b, recordFloat, l, width === 3, cc);
         return;
     }
     const test = cc >> 1;
@@ -493,36 +508,22 @@ export function emitCondition(b, l, kind, width, cc){
             default: break;
         }
     }
-    const shift = 32 - 8 * (1 << width);
-    /** @type {(local: number) => Body} */
-    const get = l.wide === true ? local=>b.localGet(local).op(I64.wrap) : local=>b.localGet(local);
-    /** Both operands sign-extended from their width, for a signed compare. */
-    const signedOperands = ()=>{
-        for (const local of [l.op1, l.op2])
-        {
-            get(local);
-            if (shift > 0)
-            {
-                b.i32const(shift).op(OP.shl).i32const(shift).op(OP.shrS);
-            }
-        }
-    };
     if (kind === Kind.SUB && width < 3)
     {
         // cmp a, b: every condition is a compare of the operands themselves.
         switch (test)
         {
-            case 1: get(l.op1); get(l.op2).op(negate ? OP.geU : OP.ltU); return;
+            case 1: dwordOf(b, l, l.op1); dwordOf(b, l, l.op2).op(negate ? OP.geU : OP.ltU); return;
             case 2:
-                get(l.res).op(OP.eqz);
+                dwordOf(b, l, l.res).op(OP.eqz);
                 if (negate)
                 {
                     b.op(OP.eqz);
                 }
                 return;
-            case 3: get(l.op1); get(l.op2).op(negate ? OP.gtU : OP.leU); return;
-            case 6: signedOperands(); b.op(negate ? OP.geS : OP.ltS); return;
-            case 7: signedOperands(); b.op(negate ? OP.gtS : OP.leS); return;
+            case 3: dwordOf(b, l, l.op1); dwordOf(b, l, l.op2).op(negate ? OP.gtU : OP.leU); return;
+            case 6: signedOperands(b, l, width); b.op(negate ? OP.geS : OP.ltS); return;
+            case 7: signedOperands(b, l, width); b.op(negate ? OP.gtS : OP.leS); return;
             default: break;
         }
     }
@@ -653,18 +654,16 @@ export function addMaterialiseHelper(m, wide = false){
  */
 function floatWord(b, l){
     const a = 6, c = 7;
-    const single = floatOperands(b, l, 2);
-    const double = floatOperands(b, l, 3);
-    for (const [local, which] of /** @type {[number, 'a' | 'c'][]} */ ([[a, 'a'], [c, 'c']]))
+    for (let which = 0; which < 2; which++)
     {
         b.localGet(l.kind).i32const(1).op(OP.and);
         b.if(ValType.f64);
-        double[which]();
+        recordFloat(b, l, which, true);
         b.else();
-        single[which]();
+        recordFloat(b, l, which, false);
         b.op(0xbb); // f64.promote_f32
         b.end();
-        b.localSet(local);
+        b.localSet(a + which);
     }
     const { ne, lt, gt, ge } = F.double;
     // CF: less or unordered
@@ -722,9 +721,10 @@ function foldWide(){
  *
  * @param {{ bits?: 32 | 64 }} layout
  */
-export const recordOffsets = layout=>(layout.bits === 64
-    ? { kind: 0, res: 8, op1: 16, op2: 24, cin: 4 }
-    : { kind: 0, res: 4, op1: 8, op2: 12, cin: 16 });
+export const recordOffsets = layout=>(layout.bits === 64 ? WIDE_OFFSETS : OFFSETS);
+
+const OFFSETS = Object.freeze({ kind: 0, res: 4, op1: 8, op2: 12, cin: 16 });
+const WIDE_OFFSETS = Object.freeze({ kind: 0, res: 8, op1: 16, op2: 24, cin: 4 });
 
 /**
  * The flags word of a state block, whole. A layout with a `flagRecord` keeps

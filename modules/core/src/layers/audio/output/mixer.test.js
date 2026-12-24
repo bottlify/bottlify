@@ -45,6 +45,10 @@ const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
     };
 };
 
+/** What makes a voice's bytes, all `value`. @param {number} value */
+const filled = value=>(/** @type {number} */ _from, /** @type {number} */ bytes,
+    /** @type {Uint8Array} */ into, /** @type {number} */ at)=>into.fill(value, at, at + bytes);
+
 test('with a shared table, write puts the guest\'s own bytes into the slot', ()=>{
     // There is no `convert` in this backend's own module for a spy to catch --
     // its absence is the point -- so the assertion is on the observable
@@ -460,7 +464,7 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
         const played = playedTable(old.table);
         const before = arena.spans.figures().usedBytes;
         const playing = /** @type {any} */ (old.openVoice(voice));
-        playing.write(0, new Uint8Array(voice.bytes).fill(0x10));
+        playing.writeMade(0, voice.bytes, filled(0x10));
         playing.play(true);
         assert.equal(playAlone(played, playing.slot).heard, true, 'it plays');
         const at = arena.at(old, playing);
@@ -482,7 +486,7 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
 
         const next = /** @type {any} */ (other.openVoice(voice));
         assert.equal(arena.at(other, next), at, 'the next voice placed in its bytes');
-        next.write(0, new Uint8Array(voice.bytes).fill(0x70));
+        next.writeMade(0, voice.bytes, filled(0x70));
         next.play(true);
         if (next.slot !== playing.slot)
         {
@@ -530,6 +534,43 @@ test('a mixer pumps its own fill, once a mix', ()=>{
     assert.equal(fills, 2);
 });
 
+test('a pump looks at the slots while a voice closed waits for the device, else ten times a second:'
+    + ' the mirror goes back at the pump after it is freed, a thread\'s left behind within 100 ms',
+t=>{
+    let now = 1000;
+    t.mock.method(performance, 'now', ()=>now);
+    const voice = { ...DIRECT, bytes: 4096 };
+    const mixer = createMixer({ made: soundMemory() });
+    const other = createMixer({ memory: mixer.memory, run: soundRun, beside: true });
+    const arena = arenaOf(mixer);
+    const played = playedTable(mixer.table);
+    const before = arena.spans.figures().usedBytes;
+    const used = ()=>arena.spans.figures().usedBytes - before;
+    const mine = /** @type {any} */ (mixer.openVoice(voice));
+    const theirs = /** @type {any} */ (other.openVoice(voice));
+    mine.close();
+    mixer.pump();
+    assert.ok(used() > voice.bytes, 'the device reads it still');
+    playAlone(played, mine.slot);
+    mixer.pump();
+    assert.ok(used() >= voice.bytes && used() < 2 * voice.bytes, 'freed: back at the next pump');
+    // Another mixer's, closed and freed, no pump of its own coming.
+    theirs.close();
+    playAlone(played, theirs.slot);
+    let looks = 0;
+    const load = Atomics.load;
+    t.mock.method(Atomics, 'load', (/** @type {any} */ words, /** @type {number} */ at)=>{
+        looks++;
+        return load(words, at);
+    });
+    mixer.pump();
+    assert.equal(looks, 0, 'nothing waits: no slot looked at');
+    now += 100;
+    mixer.pump();
+    assert.ok(looks >= 64);
+    assert.equal(used(), 0);
+});
+
 test('the open tracks are counted without building the report', async()=>{
     // The run loop asks every turn whether a track is open, to look at the
     // device in time: through diagnostics() that was the whole report,
@@ -547,6 +588,18 @@ test('the open tracks are counted without building the report', async()=>{
     assert.equal(open, 1);
 });
 
+test('a producer fills a slot without making a view for each write', async()=>{
+    const mixer = createMixer({ made: soundMemory() });
+    const track = mixer.open(DIRECT);
+    const { ring } = slotView(mixer, track.slot);
+    const fill = ()=>{};
+    const made = await bytesPerCall(()=>{
+        track.writeMade(64, fill);
+        ring.consume(64);
+    });
+    assert.ok(made < 4, `${made} bytes a write`);
+});
+
 test('direct slot production rounds once, even on wrap, and cancels a failed fill', ()=>{
     const mixer = createMixer({ made: soundMemory() });
     const track = mixer.open(DIRECT);
@@ -554,23 +607,25 @@ test('direct slot production rounds once, even on wrap, and cancels a failed fil
     const end = pcm.length - 1;
     track.write(new Uint8Array(end));
     ring.consume(end);
-    assert.throws(()=>track.writeMade(6, (dst, offset)=>{
+    assert.throws(()=>track.writeMade(6, (offset, bytes, dst, at)=>{
         if (offset > 0)
         {
             throw new Error('second part');
         }
-        dst.fill(42);
+        dst.fill(42, at, at + bytes);
     }), /second part/);
     assert.equal(ring.available(), 0);
-    const frames = track.writeMade(6, (dst, offset)=>{
-        for (let i = 0; i < dst.length; i++)
+    const frames = track.writeMade(6, (offset, bytes, dst, at)=>{
+        for (let i = 0; i < bytes; i++)
         {
-            dst[i] = offset + i;
+            dst[at + i] = offset + i;
         }
-    });
+    }, 17);
     assert.equal(frames, 2);
     assert.equal(ring.available(), 6);
-    assert.deepEqual([pcm[end], ...pcm.subarray(0, 5)], [0, 1, 2, 3, 4, 5]);
-    assert.equal(track.writeMade(pcm.length, dst=>dst.fill(8)), Math.round((pcm.length - 6) / 4));
+    assert.deepEqual([pcm[end], ...pcm.subarray(0, 5)], [17, 18, 19, 20, 21, 22]);
+    assert.equal(track.writeMade(pcm.length, (_, bytes, dst, at)=>dst.fill(8, at, at + bytes)),
+        Math.round((pcm.length - 6) / 4));
+    assert.equal(pcm[end], 17, 'the unread bytes survive a short write');
     assert.equal(ring.available(), pcm.length);
 });

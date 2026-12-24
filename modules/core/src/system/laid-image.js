@@ -21,7 +21,7 @@ const PAGE = 0x1000;
  *
  * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
  *     wait?: () => boolean | string,
- *     arrival?: () => true | Promise<boolean> | null }} FileReader
+ *     arrival?: () => true | string | Promise<boolean> | null }} FileReader
  */
 
 /**
@@ -250,6 +250,7 @@ export function laidSource(file, layout){
             : /** @type {const} */ ('later')),
         /** @param {number} frame */
         writable: frame=>writable.has(frame),
+        owned: writable,
         wait: ()=>file.wait?.() ?? false,
         arrival: ()=>file.arrival?.() ?? null,
     };
@@ -315,7 +316,7 @@ export function writeMapped(words, at, room, image){
 export function readMapped(words, at){
     let k = at;
     const base = whole(words, k);
-    const size = words[k + 2];
+    const size = words[k + 2] >>> 0;
     const imageBase = whole(words, k + 3);
     const address = words[k + 5];
     const relocations = address < 0 ? null : { address, size: words[k + 6] };
@@ -326,13 +327,13 @@ export function readMapped(words, at){
     const runs = [];
     for (let count = words[k++]; count > 0; count--, k += 3)
     {
-        runs.push([words[k], words[k + 1], words[k + 2]]);
+        runs.push([words[k] >>> 0, words[k + 1] >>> 0, words[k + 2] >>> 0]);
     }
     /** @type {[number, number][]} */
     const writable = [];
     for (let count = words[k++]; count > 0; count--, k += 2)
     {
-        writable.push([words[k], words[k + 1]]);
+        writable.push([words[k] >>> 0, words[k + 1] >>> 0]);
     }
     const [firstBlock, blockSize] = [words[k], words[k + 1]];
     const fileSize = whole(words, k + 2);
@@ -370,7 +371,9 @@ const BODY_WAIT_MS = 5000;
  * missing is asked back (`warm`), and waited for by name where another thread fetches it
  * (`waits`), or fetched and waited for here (`bring`: here now; null, it cannot be).
  * @param {BodiesReader} reader  the place's space @param {BodiesPlace} place
- * @param {(name: string) => boolean} [warm] @param {boolean} [waits]
+ * @param {(name: string) => boolean | string | Promise<void>} [warm]  asked back: true here now,
+ *     why where it cannot be had, a promise settled once it is here or refused
+ * @param {boolean} [waits]
  * @param {(name: string) => boolean | null} [bring] @returns {FileReader}
  */
 export function bodiesFile(reader, place, warm, waits = false, bring = undefined){
@@ -418,9 +421,10 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
             {
                 return brought || `block ${name} was not fetched again`;
             }
-            if (warm !== undefined && warm(name))
+            const warmed = warm?.(name) ?? false;
+            if (warmed === true || typeof warmed === 'string')
             {
-                return true;
+                return warmed;
             }
             if (waits)
             {
@@ -431,7 +435,7 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                     + ' access holds';
         },
         // Where the body comes through this thread's own event loop: true where it is
-        // here now, else a promise of its commit to park the access's thread on; null where
+        // here now, why it cannot be had, else a promise of its commit to park on; null where
         // it is waited for here (`wait`) or nothing is missing.
         arrival(){
             const name = missing;
@@ -440,7 +444,13 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                 return null;
             }
             missing = null;
-            return warm(name) ? true : reader.waitForAsync(name, BODY_WAIT_MS);
+            const warmed = warm(name);
+            if (warmed === true || typeof warmed === 'string')
+            {
+                return warmed;
+            }
+            const commit = reader.waitForAsync(name, BODY_WAIT_MS);
+            return warmed === false ? commit : Promise.race([commit, warmed.then(()=>false)]);
         },
     };
 }

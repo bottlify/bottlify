@@ -180,13 +180,16 @@ function checkDescriptor(descriptor){
  * controlling unknown's, called through it, rather than this object's own.
  */
 const DELEGATING_UNKNOWN = Object.freeze([
-    Object.freeze({ name: 'QueryInterface', argBytes: 12,
+    Object.freeze({ sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
+        name: 'QueryInterface',
         invoke: (/** @type {ComObject} */ object, /** @type {number[]} */ args)=>
             /** @type {Aggregation} */ (object.aggregation).call(0, args) }),
-    Object.freeze({ name: 'AddRef', argBytes: 4,
+    Object.freeze({ sig: 'ULONG AddRef(void)',
+        name: 'AddRef',
         invoke: (/** @type {ComObject} */ object)=>
             /** @type {Aggregation} */ (object.aggregation).call(1, []) }),
-    Object.freeze({ name: 'Release', argBytes: 4,
+    Object.freeze({ sig: 'ULONG Release(void)',
+        name: 'Release',
         invoke: (/** @type {ComObject} */ object)=>
             /** @type {Aggregation} */ (object.aggregation).call(2, []) }),
 ]);
@@ -373,11 +376,12 @@ export function createComObject(clsid, definition, aggregation = null){
  * @property {(clsid: string, aggregation: Aggregation) =>
  *     ComObject | null | false} createAggregated
  *           Made inside a controlling unknown; false where the class may not be.
- * @property {() => number} count  How many classes are registered.
- * @property {(provide: () => void) => void} whenMissing
- *           What is asked once a CLSID is not found: the libraries whose
- *           factories register classes are made then, not at the start, and the
- *           search goes on - as Windows loads a class's server only when asked.
+ * @property {() => string[]} registered  The classes registered, in the order they were.
+ * @property {(provide: (clsid: string) => Promise<void> | null) => void} whenMissing
+ *           What is asked for a CLSID not registered: its server is brought and
+ *           made then, as Windows loads one only when asked; null for nothing to wait for.
+ * @property {(clsid: string) => Promise<void> | null} bring
+ *           Has a class's server registered, before the class is looked for.
  * @property {{ enter: () => void, leave: () => void, readonly users: number }} mtaUsage
  *           Holds the multithreaded apartment open with no thread in it, as
  *           CoIncrementMTAUsage does -- and as a system object with worker
@@ -397,27 +401,10 @@ export function createComObject(clsid, definition, aggregation = null){
 export function createComRegistry(){
     /** @type {Map<string, () => ComClassDefinition | null>} */
     const classes = new Map();
-    /** @type {(() => void) | null} */
+    /** @type {((clsid: string) => Promise<void> | null) | null} */
     let provide = null;
-    /**
-     * The factory of a canonical CLSID, the providers asked once when it is
-     * not known yet.
-     *
-     * @param {string | null} key
-     */
-    const factoryOf = key=>{
-        if (key === null)
-        {
-            return undefined;
-        }
-        if (!classes.has(key) && provide)
-        {
-            const asked = provide;
-            provide = null;
-            asked();
-        }
-        return classes.get(key);
-    };
+    /** @param {string | null} key  A canonical CLSID. */
+    const factoryOf = key=>(key === null ? undefined : classes.get(key));
     /**
      * The one object of a class that has one per process: made the first time
      * it is asked for, holding a reference of its own for good, every later
@@ -452,10 +439,15 @@ export function createComRegistry(){
             }
         },
 
-        count: ()=>classes.size,
+        registered: ()=>[...classes.keys()],
 
         whenMissing(asked){
             provide = asked;
+        },
+
+        bring(clsid){
+            const key = canonicalGuid(clsid);
+            return key === null || classes.has(key) ? null : provide?.(key) ?? null;
         },
 
         mtaUsage: {
@@ -535,3 +527,10 @@ export function createComRegistry(){
         },
     };
 }
+
+/**
+ * The key of the table's channel diagnostics: the calls this process sends,
+ * runs and has queued across processes (`remote.js`), null before any
+ * crossed.
+ */
+export const COM_DIAGNOSTICS = Symbol('com diagnostics');

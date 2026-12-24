@@ -127,7 +127,7 @@
    "read uses": 5
   },
   "layers/win32/gdi32/drawing.js": {
-   "read uses": 2
+   "read uses": 1
   },
   "layers/win32/gdi32/functions.js": {
    "read branched": 2,
@@ -253,8 +253,7 @@
   "layers/win32/ole32/propset.js": {
    "read branched": 2,
    "read kept": 2,
-   "read stored": 1,
-   "read uses": 5
+   "read uses": 4
   },
   "layers/win32/ole32/propvariant.js": {
    "read stored": 2,

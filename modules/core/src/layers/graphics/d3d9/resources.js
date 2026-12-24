@@ -456,6 +456,8 @@ export const countedBuffer = body=>Object.setPrototypeOf(body, COUNTED_BUFFER);
  */
 export function createVideoMemory(total){
     let used = 0;
+    /** The textures alive, by pool and whether the program may lock them. @type {Map<string, { count: number, bytes: number }>} */
+    const textures = new Map();
     return {
         /**
          * A resource made in `pool`, holding `bytes`; what it answers gives
@@ -471,6 +473,30 @@ export function createVideoMemory(total){
                 used -= held;
             };
         },
+        /**
+         * A texture's bytes in the program's memory, where every pool's lie, counted for a
+         * report until what it answers is called. One of the default pool not made dynamic is
+         * never locked.
+         *
+         * @param {number} pool @param {number} usage @param {number} bytes
+         * @returns {() => void}
+         */
+        takeTexture(pool, usage, bytes){
+            const name = pool !== D3DPOOL.DEFAULT ? pool === D3DPOOL.MANAGED ? 'managed' : 'system'
+                : (usage & D3DUSAGE.DYNAMIC) !== 0 ? 'default, dynamic'
+                    : (usage & (D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL)) !== 0
+                        ? 'default, drawn into' : 'default, never locked';
+            const held = textures.get(name) ?? { count: 0, bytes: 0 };
+            textures.set(name, held);
+            held.count++;
+            held.bytes += bytes;
+            return ()=>{
+                held.count--;
+                held.bytes -= bytes;
+            };
+        },
+        /** `takeTexture`'s, for a report. */
+        textures: ()=>Object.fromEntries([...textures].map(([name, held])=>[name, { ...held }])),
         /** In whole megabytes, as drivers answer, and never below nothing. */
         available: ()=>Math.max(0, total - used) & ~0xfffff,
     };
@@ -1318,7 +1344,7 @@ export function levelExtent(size, level){
 export function createTexture(options){
     const cube = options.cube === true;
     const faces = cube ? 6 : 1;
-    /** @type {Map<string, Surface>} */
+    /** @type {Map<number, Surface>} */
     const surfaces = new Map();
     // Each face's levels lie one after another, and a cube's faces one after
     // another, each from a 16-byte boundary, in one block, as Windows lays a
@@ -1402,7 +1428,8 @@ export function createTexture(options){
         {
             return null;
         }
-        const key = `${face}:${level}`;
+        // A texture has sixteen levels at most.
+        const key = face * 32 + level;
         const existing = surfaces.get(key);
         if (existing)
         {

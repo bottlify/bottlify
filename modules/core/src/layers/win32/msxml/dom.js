@@ -30,7 +30,8 @@ import {
     decodeDocument, makeNode, NODE, NODE_TYPE_STRINGS, parseXml, serializeXml, textOf, XmlError,
 } from './xml.js';
 import { selectNodes, XPathError } from './xpath.js';
-import { VARIANT } from '../common/variant.js';
+import { addressIn, VARIANT } from '../common/variant.js';
+import { partsOf } from '../../../system/signature.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf8 } from '../../../system/text.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
@@ -158,52 +159,163 @@ export const DOCUMENT_CLASSES = Object.freeze([
 const NO_ERROR = Object.freeze({ code: 0, reason: '', line: 0, column: 0, at: 0, source: '',
     url: '' });
 
-const DISPATCH_SLOTS = /** @type {[string, number][]} */ ([['GetTypeInfoCount', 1],
-    ['GetTypeInfo', 3], ['GetIDsOfNames', 5], ['Invoke', 8]]);
-const NODE_SLOTS = /** @type {[string, number][]} */ ([['get_nodeName', 1], ['get_nodeValue', 1],
-    ['put_nodeValue', 4], ['get_nodeType', 1], ['get_parentNode', 1], ['get_childNodes', 1],
-    ['get_firstChild', 1], ['get_lastChild', 1], ['get_previousSibling', 1],
-    ['get_nextSibling', 1], ['get_attributes', 1], ['insertBefore', 6], ['replaceChild', 3],
-    ['removeChild', 2], ['appendChild', 2], ['hasChildNodes', 1], ['get_ownerDocument', 1],
-    ['cloneNode', 2], ['get_nodeTypeString', 1], ['get_text', 1], ['put_text', 1],
-    ['get_specified', 1], ['get_definition', 1], ['get_nodeTypedValue', 1],
-    ['put_nodeTypedValue', 4], ['get_dataType', 1], ['put_dataType', 1], ['get_xml', 1],
-    ['transformNode', 2], ['selectNodes', 2], ['selectSingleNode', 2], ['get_parsed', 1],
-    ['get_namespaceURI', 1], ['get_prefix', 1], ['get_baseName', 1],
-    ['transformNodeToObject', 5]]);
-const DOCUMENT_SLOTS = /** @type {[string, number][]} */ ([['get_doctype', 1],
-    ['get_implementation', 1], ['get_documentElement', 1], ['putref_documentElement', 1],
-    ['createElement', 2], ['createDocumentFragment', 1], ['createTextNode', 2],
-    ['createComment', 2], ['createCDATASection', 2], ['createProcessingInstruction', 3],
-    ['createAttribute', 2], ['createEntityReference', 2], ['getElementsByTagName', 2],
-    ['createNode', 7], ['nodeFromID', 2], ['load', 5], ['get_readyState', 1],
-    ['get_parseError', 1], ['get_url', 1], ['get_async', 1], ['put_async', 1], ['abort', 0],
-    ['loadXML', 2], ['save', 4], ['get_validateOnParse', 1], ['put_validateOnParse', 1],
-    ['get_resolveExternals', 1], ['put_resolveExternals', 1], ['get_preserveWhiteSpace', 1],
-    ['put_preserveWhiteSpace', 1], ['put_onreadystatechange', 4], ['put_ondataavailable', 4],
-    ['put_ontransformnode', 4]]);
-const DOCUMENT2_SLOTS = /** @type {[string, number][]} */ ([['get_namespaces', 1],
-    ['get_schemas', 1], ['putref_schemas', 4], ['validate', 1], ['setProperty', 5],
-    ['getProperty', 2]]);
-const ELEMENT_SLOTS = /** @type {[string, number][]} */ ([['get_tagName', 1],
-    ['getAttribute', 2], ['setAttribute', 5], ['removeAttribute', 1], ['getAttributeNode', 2],
-    ['setAttributeNode', 2], ['removeAttributeNode', 2], ['getElementsByTagName', 2],
-    ['normalize', 0]]);
-const ATTRIBUTE_SLOTS = /** @type {[string, number][]} */ ([['get_name', 1], ['get_value', 1],
-    ['put_value', 4]]);
-const CHARACTER_SLOTS = /** @type {[string, number][]} */ ([['get_data', 1], ['put_data', 1],
-    ['get_length', 1], ['substringData', 3], ['appendData', 1], ['insertData', 2],
-    ['deleteData', 2], ['replaceData', 3]]);
-const PI_SLOTS = /** @type {[string, number][]} */ ([['get_target', 1], ['get_data', 1],
-    ['put_data', 1]]);
-const LIST_SLOTS = /** @type {[string, number][]} */ ([['get_item', 2], ['get_length', 1],
-    ['nextNode', 1], ['reset', 0], ['get__newEnum', 1]]);
-const MAP_SLOTS = /** @type {[string, number][]} */ ([['getNamedItem', 2], ['setNamedItem', 2],
-    ['removeNamedItem', 2], ['get_item', 2], ['get_length', 1], ['getQualifiedItem', 3],
-    ['removeQualifiedItem', 3], ['nextNode', 1], ['reset', 0], ['get__newEnum', 1]]);
-const ERROR_SLOTS = /** @type {[string, number][]} */ ([['get_errorCode', 1], ['get_url', 1],
-    ['get_reason', 1], ['get_srcText', 1], ['get_line', 1], ['get_linepos', 1],
-    ['get_filepos', 1]]);
+/** The interfaces' methods as msxml.h and msxml2.h declare them, after those each extends. */
+const DISPATCH_SLOTS = Object.freeze([
+    'HRESULT GetTypeInfoCount(UINT *pctinfo)',
+    'HRESULT GetTypeInfo(UINT iTInfo, LCID lcid, ITypeInfo **ppTInfo)',
+    'HRESULT GetIDsOfNames(REFIID riid, LPOLESTR *rgszNames, UINT cNames, LCID lcid, DISPID '
+        + '*rgDispId)',
+    'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, DISPPARAMS '
+        + '*pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, UINT *puArgErr)',
+]);
+const NODE_SLOTS = Object.freeze([
+    'HRESULT get_nodeName(BSTR *name)',
+    'HRESULT get_nodeValue(VARIANT *value)',
+    'HRESULT put_nodeValue(VARIANT value)',
+    'HRESULT get_nodeType(DOMNodeType *type)',
+    'HRESULT get_parentNode(IXMLDOMNode **parent)',
+    'HRESULT get_childNodes(IXMLDOMNodeList **childList)',
+    'HRESULT get_firstChild(IXMLDOMNode **firstChild)',
+    'HRESULT get_lastChild(IXMLDOMNode **lastChild)',
+    'HRESULT get_previousSibling(IXMLDOMNode **previousSibling)',
+    'HRESULT get_nextSibling(IXMLDOMNode **nextSibling)',
+    'HRESULT get_attributes(IXMLDOMNamedNodeMap **attributeMap)',
+    'HRESULT insertBefore(IXMLDOMNode *newChild, VARIANT refChild, IXMLDOMNode **outNewChild)',
+    'HRESULT replaceChild(IXMLDOMNode *newChild, IXMLDOMNode *oldChild, IXMLDOMNode '
+        + '**outOldChild)',
+    'HRESULT removeChild(IXMLDOMNode *childNode, IXMLDOMNode **oldChild)',
+    'HRESULT appendChild(IXMLDOMNode *newChild, IXMLDOMNode **outNewChild)',
+    'HRESULT hasChildNodes(VARIANT_BOOL *hasChild)',
+    'HRESULT get_ownerDocument(IXMLDOMDocument **DOMDocument)',
+    'HRESULT cloneNode(VARIANT_BOOL deep, IXMLDOMNode **cloneRoot)',
+    'HRESULT get_nodeTypeString(BSTR *nodeType)',
+    'HRESULT get_text(BSTR *text)',
+    'HRESULT put_text(BSTR text)',
+    'HRESULT get_specified(VARIANT_BOOL *isSpecified)',
+    'HRESULT get_definition(IXMLDOMNode **definitionNode)',
+    'HRESULT get_nodeTypedValue(VARIANT *typedValue)',
+    'HRESULT put_nodeTypedValue(VARIANT typedValue)',
+    'HRESULT get_dataType(VARIANT *dataTypeName)',
+    'HRESULT put_dataType(BSTR dataTypeName)',
+    'HRESULT get_xml(BSTR *xmlString)',
+    'HRESULT transformNode(IXMLDOMNode *stylesheet, BSTR *xmlString)',
+    'HRESULT selectNodes(BSTR queryString, IXMLDOMNodeList **resultList)',
+    'HRESULT selectSingleNode(BSTR queryString, IXMLDOMNode **resultNode)',
+    'HRESULT get_parsed(VARIANT_BOOL *isParsed)',
+    'HRESULT get_namespaceURI(BSTR *namespaceURI)',
+    'HRESULT get_prefix(BSTR *prefixString)',
+    'HRESULT get_baseName(BSTR *nameString)',
+    'HRESULT transformNodeToObject(IXMLDOMNode *stylesheet, VARIANT outputObject)',
+]);
+const DOCUMENT_SLOTS = Object.freeze([
+    'HRESULT get_doctype(IXMLDOMDocumentType **documentType)',
+    'HRESULT get_implementation(IXMLDOMImplementation **impl)',
+    'HRESULT get_documentElement(IXMLDOMElement **DOMElement)',
+    'HRESULT putref_documentElement(IXMLDOMElement *DOMElement)',
+    'HRESULT createElement(BSTR tagName, IXMLDOMElement **element)',
+    'HRESULT createDocumentFragment(IXMLDOMDocumentFragment **docFrag)',
+    'HRESULT createTextNode(BSTR data, IXMLDOMText **text)',
+    'HRESULT createComment(BSTR data, IXMLDOMComment **comment)',
+    'HRESULT createCDATASection(BSTR data, IXMLDOMCDATASection **cdata)',
+    'HRESULT createProcessingInstruction(BSTR target, BSTR data, IXMLDOMProcessingInstruction '
+        + '**pi)',
+    'HRESULT createAttribute(BSTR name, IXMLDOMAttribute **attribute)',
+    'HRESULT createEntityReference(BSTR name, IXMLDOMEntityReference **entityRef)',
+    'HRESULT getElementsByTagName(BSTR tagName, IXMLDOMNodeList **resultList)',
+    'HRESULT createNode(VARIANT Type, BSTR name, BSTR namespaceURI, IXMLDOMNode **node)',
+    'HRESULT nodeFromID(BSTR idString, IXMLDOMNode **node)',
+    'HRESULT load(VARIANT xmlSource, VARIANT_BOOL *isSuccessful)',
+    'HRESULT get_readyState(long *value)',
+    'HRESULT get_parseError(IXMLDOMParseError **errorObj)',
+    'HRESULT get_url(BSTR *urlString)',
+    'HRESULT get_async(VARIANT_BOOL *isAsync)',
+    'HRESULT put_async(VARIANT_BOOL isAsync)',
+    'HRESULT abort(void)',
+    'HRESULT loadXML(BSTR bstrXML, VARIANT_BOOL *isSuccessful)',
+    'HRESULT save(VARIANT destination)',
+    'HRESULT get_validateOnParse(VARIANT_BOOL *isValidating)',
+    'HRESULT put_validateOnParse(VARIANT_BOOL isValidating)',
+    'HRESULT get_resolveExternals(VARIANT_BOOL *isResolving)',
+    'HRESULT put_resolveExternals(VARIANT_BOOL isResolving)',
+    'HRESULT get_preserveWhiteSpace(VARIANT_BOOL *isPreserving)',
+    'HRESULT put_preserveWhiteSpace(VARIANT_BOOL isPreserving)',
+    'HRESULT put_onreadystatechange(VARIANT readystatechangeSink)',
+    'HRESULT put_ondataavailable(VARIANT ondataavailableSink)',
+    'HRESULT put_ontransformnode(VARIANT ontransformnodeSink)',
+]);
+const DOCUMENT2_SLOTS = Object.freeze([
+    'HRESULT get_namespaces(IXMLDOMSchemaCollection **namespaceCollection)',
+    'HRESULT get_schemas(VARIANT *otherCollection)',
+    'HRESULT putref_schemas(VARIANT otherCollection)',
+    'HRESULT validate(IXMLDOMParseError **errorObj)',
+    'HRESULT setProperty(BSTR name, VARIANT value)',
+    'HRESULT getProperty(BSTR name, VARIANT *value)',
+]);
+const ELEMENT_SLOTS = Object.freeze([
+    'HRESULT get_tagName(BSTR *tagName)',
+    'HRESULT getAttribute(BSTR name, VARIANT *value)',
+    'HRESULT setAttribute(BSTR name, VARIANT value)',
+    'HRESULT removeAttribute(BSTR name)',
+    'HRESULT getAttributeNode(BSTR name, IXMLDOMAttribute **attributeNode)',
+    'HRESULT setAttributeNode(IXMLDOMAttribute *DOMAttribute, IXMLDOMAttribute '
+        + '**attributeNode)',
+    'HRESULT removeAttributeNode(IXMLDOMAttribute *DOMAttribute, IXMLDOMAttribute '
+        + '**attributeNode)',
+    'HRESULT getElementsByTagName(BSTR tagName, IXMLDOMNodeList **resultList)',
+    'HRESULT normalize(void)',
+]);
+const ATTRIBUTE_SLOTS = Object.freeze([
+    'HRESULT get_name(BSTR *attributeName)',
+    'HRESULT get_value(VARIANT *attributeValue)',
+    'HRESULT put_value(VARIANT attributeValue)',
+]);
+const CHARACTER_SLOTS = Object.freeze([
+    'HRESULT get_data(BSTR *data)',
+    'HRESULT put_data(BSTR data)',
+    'HRESULT get_length(long *dataLength)',
+    'HRESULT substringData(long offset, long count, BSTR *data)',
+    'HRESULT appendData(BSTR data)',
+    'HRESULT insertData(long offset, BSTR data)',
+    'HRESULT deleteData(long offset, long count)',
+    'HRESULT replaceData(long offset, long count, BSTR data)',
+]);
+const TEXT_SLOTS = Object.freeze([
+    'HRESULT splitText(long offset, IXMLDOMText **rightHandTextNode)',
+]);
+const PI_SLOTS = Object.freeze([
+    'HRESULT get_target(BSTR *name)',
+    'HRESULT get_data(BSTR *value)',
+    'HRESULT put_data(BSTR value)',
+]);
+const LIST_SLOTS = Object.freeze([
+    'HRESULT get_item(long index, IXMLDOMNode **listItem)',
+    'HRESULT get_length(long *listLength)',
+    'HRESULT nextNode(IXMLDOMNode **nextItem)',
+    'HRESULT reset(void)',
+    'HRESULT get__newEnum(IUnknown **ppUnk)',
+]);
+const MAP_SLOTS = Object.freeze([
+    'HRESULT getNamedItem(BSTR name, IXMLDOMNode **namedItem)',
+    'HRESULT setNamedItem(IXMLDOMNode *newItem, IXMLDOMNode **nameItem)',
+    'HRESULT removeNamedItem(BSTR name, IXMLDOMNode **namedItem)',
+    'HRESULT get_item(long index, IXMLDOMNode **listItem)',
+    'HRESULT get_length(long *listLength)',
+    'HRESULT getQualifiedItem(BSTR baseName, BSTR namespaceURI, IXMLDOMNode **qualifiedItem)',
+    'HRESULT removeQualifiedItem(BSTR baseName, BSTR namespaceURI, IXMLDOMNode '
+        + '**qualifiedItem)',
+    'HRESULT nextNode(IXMLDOMNode **nextItem)',
+    'HRESULT reset(void)',
+    'HRESULT get__newEnum(IUnknown **ppUnk)',
+]);
+const ERROR_SLOTS = Object.freeze([
+    'HRESULT get_errorCode(long *errorCode)',
+    'HRESULT get_url(BSTR *urlString)',
+    'HRESULT get_reason(BSTR *reasonString)',
+    'HRESULT get_srcText(BSTR *sourceString)',
+    'HRESULT get_line(long *lineNumber)',
+    'HRESULT get_linepos(long *linePosition)',
+    'HRESULT get_filepos(long *filePosition)',
+]);
 
 /**
  * Registers every DOMDocument class.
@@ -228,27 +340,28 @@ export function registerMsxmlClasses(host){
     };
 
     /**
-     * Methods in vtable order, `words` the arguments each takes after `this`.
+     * Methods in vtable order, by their signatures.
      *
-     * @param {[string, number][]} slots
+     * @param {readonly string[]} slots
      * @param {Record<string, (args: number[], self: any) => number | Promise<number>>} handlers
      * @param {(name: string) => number} refused
      * @returns {ComMethod[]}
      */
-    const methods = (slots, handlers, refused)=>slots.map(([name, words])=>({
-        name, argBytes: 4 + words * 4,
-        invoke: (/** @type {any} */ object, /** @type {number[]} */ args)=>{
+    const methods = (slots, handlers, refused)=>slots.map(sig=>({ sig, name: partsOf(sig).name }))
+        .map(({ sig, name })=>({
+            sig, name,
+            invoke: (/** @type {any} */ object, /** @type {number[]} */ args)=>{
             // MSXML finds its thread's state through TlsGetValue on every call,
             // which leaves the last error ERROR_SUCCESS: a caller that reads
             // GetLastError after a call that succeeded (WiX's ExitOnLastError)
             // finds no error there, not one an earlier call left.
-            host.setLastError?.(0);
-            // A document CoCreateInstance made is known by its node from its first call.
-            object?.state?.adopt?.(object);
-            const handler = handlers[name];
-            return handler ? handler(args, object) : refused(name);
-        },
-    }));
+                host.setLastError?.(0);
+                // A document CoCreateInstance made is known by its node from its first call.
+                object?.state?.adopt?.(object);
+                const handler = handlers[name];
+                return handler ? handler(args, object) : refused(name);
+            },
+        }));
 
     const { guest } = host;
     const V = VARIANT.at(guest.pointerSize);
@@ -335,7 +448,7 @@ export function registerMsxmlClasses(host){
         ? guest.snapshot(guest.ptr(array + SA.DATA), guest.u32(array + SA.BOUNDS))
         : new Uint8Array(0));
     /**
-     * A VARIANT passed by value, as its four words: a string, a number, an
+     * A VARIANT passed by value, as its first four dwords: a string, a number, an
      * interface pointer, an array of bytes, or null for empty.
      *
      * @param {number[]} words
@@ -344,19 +457,25 @@ export function registerMsxmlClasses(host){
      *     | { kind: 'empty' }}
      */
     const readVariant = words=>{
-        let type = words[0] & 0xffff;
-        let low = words[2] >>> 0;
+        const type = words[0] & 0xffff;
+        return valueOf(type, holdsAddress(type) ? addressIn(words, guest.pointerSize)
+            : words[2] >>> 0);
+    };
+    /** @param {number} type  a VARIANT's */
+    const holdsAddress = type=>(type & VT_BYREF) !== 0 || POINTERS.has(type);
+    /**
+     * What a VARIANT of `type` holds, `low` its value: a dword or an address.
+     *
+     * @param {number} type @param {number} low @returns {ReturnType<typeof readVariant>}
+     */
+    const valueOf = (type, low)=>{
         if ((type & VT_BYREF) !== 0)
         {
-            const pointed = low;
-            type &= ~VT_BYREF;
-            if (type === VT_VARIANT)
-            {
-                const inner = guest.u16(pointed + V.vt);
-                return readVariant([inner, 0, POINTERS.has(inner)
-                    ? guest.ptr(pointed + V.value) : guest.u32(pointed + V.value)]);
-            }
-            low = POINTERS.has(type) ? guest.ptr(pointed) : guest.u32(pointed);
+            const to = type & ~VT_BYREF;
+            const whole = to === VT_VARIANT;
+            const inner = whole ? guest.u16(low + V.vt) : to;
+            const at = whole ? low + V.value : low;
+            return valueOf(inner, holdsAddress(inner) ? guest.ptr(at) : guest.u32(at));
         }
         switch (type)
         {
@@ -464,7 +583,7 @@ export function registerMsxmlClasses(host){
     const answerTyped = (out, node)=>answerNode(out, node, node ? KIND_IIDS[node.type] ?? IID.NODE
         : IID.NODE);
     /** The node behind a pointer a program passed, if it is one of ours. @param {number} pointer */
-    const nodeAt = pointer=>nodesByPointer.get(pointer >>> 0) ?? null;
+    const nodeAt = pointer=>nodesByPointer.get(pointer) ?? null;
 
     /** @param {XmlNode} node */
     const detach = node=>{
@@ -1178,6 +1297,10 @@ export function registerMsxmlClasses(host){
                 {
                     return E_INVALIDARG;
                 }
+                if (readBstr(args[5]) !== '')
+                {
+                    diverge('IXMLDOMDocument::createNode', 'the node\'s namespace is not kept');
+                }
                 return answerNode(args[6], createIn(root, made, names[made] ?? name));
             },
             nodeFromID: (/** @type {number[]} */ [, out])=>answerNode(out, null),
@@ -1363,7 +1486,7 @@ export function registerMsxmlClasses(host){
                 }
                 else
                 {
-                    const text = [...character, ...methods([['splitText', 2]], handlers, refuse)];
+                    const text = [...character, ...methods(TEXT_SLOTS, handlers, refuse)];
                     add(IID.TEXT, text);
                     if (node.type === NODE.CDATA)
                     {

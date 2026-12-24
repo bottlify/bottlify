@@ -120,6 +120,26 @@ class WindowMemory {
         return error;
     }
 
+    /** @param {bigint} address @param {number} size */
+    probeStore(address, size){
+        const at = this.place(address, size);
+        if (at < 0)
+        {
+            for (let offset = 0; offset < size; offset++)
+            {
+                this.probeStore(address + BigInt(offset), 1);
+            }
+            return;
+        }
+        try
+        {
+            this.blockOf(at).probeStore(at % BLOCK, size);
+        }
+        catch (e){
+            throw this.spaceFault(e, at);
+        }
+    }
+
     /** @param {bigint} address @param {number} size @returns {bigint} */
     read(address, size){
         const at = this.place(address, size);
@@ -452,7 +472,7 @@ BlockState64.prototype.storeVector = storeVector;
 /**
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
- *     writeTrace?: import('./runtime/write-trace.js').WriteTrace,
+ *     writeTrace?: import('./runtime/write-trace.js').StoreObserver,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir64.js').State64['ports'],
  *     readThrough?: [number, number][], atomic?: boolean }} what

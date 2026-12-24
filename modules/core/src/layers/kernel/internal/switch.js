@@ -25,6 +25,8 @@
  * nothing for the thread already on the CPU.
  */
 
+import { noteRing } from '../../../system/note-ring.js';
+
 /**
  * @param {Object} options
  * @param {any} options.cpu  The cpu layer's API.
@@ -34,24 +36,29 @@
 export function createSwitcher({ cpu, memory = null }){
     let switches = 0;
     let selfSwitches = 0;
-    /** The last resumes applied at a switch, newest last: which thread went where.
-     * @type {string[]} */
-    const applied = [];
+    /** The last resumes applied at a switch: which thread went where, on what stack. */
+    const applied = noteRing(16);
+    /** No stack pointer given with a resume (`applied`). */
+    const NO_STACK = -1;
+    /** Where the thread being resumed goes on: one record, read by the cpu layer at once. */
+    const where = { eip: 0, esp: /** @type {number | null} */ (null),
+        returnValue: /** @type {any} */ (0), registers: /** @type {any} */ (null) };
 
     /**
-     * A call parked before its stub's `ret` ran returns through that `ret`:
-     * the return address put back where the park loop's stood, and the thread
-     * at the `ret` itself. The thread retires the `ret` as a call answered at
-     * once does, so what a thread retires does not depend on whether its call
-     * waited -- which on several executors is the executors' timing. A stub
-     * whose `ret` has run, or a resume elsewhere, goes where it says.
+     * A call parked before its stub's `ret` ran returns through that `ret`, its return
+     * address put back where the park loop's stood: the thread retires what a call answered
+     * at once does, whether or not it waited. One past it goes where it says. Answers `where`.
      *
      * @param {any} context @param {any} resume
      */
-    const throughStub = (context, { inStub = false, ...resume })=>{
-        if (!inStub || memory === null || typeof context?.eip !== 'number')
+    const throughStub = (context, resume)=>{
+        where.eip = resume.eip;
+        where.esp = resume.esp ?? null;
+        where.returnValue = resume.returnValue;
+        where.registers = resume.registers ?? null;
+        if (resume.inStub !== true || memory === null || typeof context?.eip !== 'number')
         {
-            return resume;
+            return where;
         }
         const at = context.eip >>> 0;
         const esp = context.reg32[4] >>> 0;
@@ -60,10 +67,9 @@ export function createSwitcher({ cpu, memory = null }){
         // A return address is a quadword in long mode.
         const slot = cpu.bits() === 64 ? 8 : 4;
         if (pops < 0 || memory.readU32(esp) !== cpu.parkAddress()
-            || (resume.esp !== null && resume.esp !== undefined
-                && esp + slot + pops !== resume.esp >>> 0))
+            || (where.esp !== null && esp + slot + pops !== where.esp >>> 0))
         {
-            return resume;
+            return where;
         }
         memory.writeU32(esp, resume.eip >>> 0);
         if (slot === 8)
@@ -71,7 +77,9 @@ export function createSwitcher({ cpu, memory = null }){
             // Whole: where the thread goes on may be an image past 4 GiB.
             memory.writeU32(esp + 4, resume.eip >= 2 ** 32 ? Math.floor(resume.eip / 2 ** 32) : 0);
         }
-        return { ...resume, eip: at, esp };
+        where.eip = at;
+        where.esp = esp;
+        return where;
     };
 
     return {
@@ -82,7 +90,7 @@ export function createSwitcher({ cpu, memory = null }){
          * @param {any} outgoing  The thread currently on the CPU, or null at start-up.
          * @param {any} incoming  The thread to run.
          * @param {{ eip: number, esp?: number | null, returnValue?: number,
-         *     inStub?: boolean } | null} [resume]
+         *     inStub?: boolean, registers?: Record<string, number> | null } | null} [resume]
          *     Where it continues, if not where it stopped. `inStub`: a call parked
          *     in the stub that made it (`parkThread`).
          * @returns {boolean} whether the CPU actually moved
@@ -110,15 +118,8 @@ export function createSwitcher({ cpu, memory = null }){
             }
             if (resume)
             {
-                const where = throughStub(incoming.context, resume);
-                cpu.resumeContextAt(incoming.context, where);
-                applied.push(`${incoming.name}<-0x${(where.eip >>> 0).toString(16)}`
-                    + (where.esp !== null && where.esp !== undefined
-                        ? `/0x${(where.esp >>> 0).toString(16)}` : ''));
-                if (applied.length > 16)
-                {
-                    applied.shift();
-                }
+                cpu.resumeContextAt(incoming.context, throughStub(incoming.context, resume));
+                applied.note('', incoming.name, where.eip, where.esp ?? NO_STACK);
             }
             cpu.restoreContext(incoming.context, incoming.tebAddress);
             switches++;
@@ -126,7 +127,9 @@ export function createSwitcher({ cpu, memory = null }){
         },
 
         diagnostics(){
-            return { switches, selfSwitches, recentResumes: applied.slice() };
+            return { switches, selfSwitches, recentResumes: applied.read((_, name, eip, esp)=>
+                `${name}<-0x${(eip >>> 0).toString(16)}${esp === NO_STACK ? ''
+                    : `/0x${(esp >>> 0).toString(16)}`}`) };
         },
     };
 }

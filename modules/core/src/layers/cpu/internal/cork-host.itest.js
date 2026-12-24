@@ -312,4 +312,7 @@ test('in a space past 4 GiB the host reaches the image through its low dword', a
     assert.equal(h.readPhysical(image + 0x20000, 1)[0], 0, 'the image untouched past its span');
     assert.equal(h.readPhysical(0x40020000, 1)[0], 9);
     assert.equal(h.ramView(), null, 'no view in place to miss the alias');
+    // One who looks up each place has it: a lock's word is swapped there.
+    const ram = /** @type {Uint8Array} */ (h.ramView(0, true));
+    assert.deepEqual([image + 0x1200, 0x40001200].map(at=>ram[h.placed(at)]), [1, 1]);
 });

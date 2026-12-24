@@ -19,9 +19,16 @@ import {
     MCM_SETCALENDARBORDER, MCM_GETCALENDARBORDER, GDTR_MIN, GDTR_MAX, GMR_VISIBLE, GMR_DAYSTATE,
     MCSC_TRAILINGTEXT, MCHT_TITLE, MCHT_TITLEBTNPREV, MCHT_TITLEBTNNEXT, MCHT_TITLEMONTH,
     MCHT_TITLEYEAR, MCHT_NOWHERE, MCHT_CALENDARDATE, MCHT_CALENDARDATEPREV,
-    MCHT_CALENDARDATENEXT, MCHT_TODAYLINK, MCHITTESTINFO_V1_SIZE, MCHITTESTINFO_SIZE,
+    MCHT_CALENDARDATENEXT, MCHT_TODAYLINK, createMonthCalProcedure,
     MCN_SELECT, MCN_SELCHANGE, MCN_GETDAYSTATE, daysIn, isDate, titlePieces,
 } from './monthcal.js';
+
+import { MCHITTESTINFO } from './structs.js';
+import { wideControl } from './wide.fixture.js';
+
+/** MCHITTESTINFO's size, and version 5's. */
+const [MCHITTESTINFO_SIZE, MCHITTESTINFO_V1_SIZE] = [MCHITTESTINFO.sizeOf(),
+    MCHITTESTINFO.at().rc];
 
 /**
  * The expectations are the month calendar's documented contract and what
@@ -437,3 +444,26 @@ test('version 6 says where a hit is, how many calendars there are and their bord
             && context.memory.i32(OUT + 8) > rect.right * 2, 'three across, shrunk to them');
         assert.equal(context.send([hwnd, MCM_SIZERECTTOMIN, 0, 0]), 0);
     });
+
+test('in a 64-bit process a parent answers the day states where the calendar points', async()=>{
+    // NMDAYSTATE at 64 bits: NMHDR 24, stStart 16, cDayState at 40, prgDayState at 48.
+    /** @type {number[]} */
+    const pointed = [];
+    const control = wideControl(createMonthCalProcedure, (_hwnd, message, _wParam, lParam)=>{
+        if (message === 0x4e && control.guest.i32(lParam + 16) >>> 0 === MCN_GETDAYSTATE)
+        {
+            const array = control.guest.ptr(lParam + 48);
+            pointed.push(array - lParam);
+            Array.from({ length: control.guest.u32(lParam + 40) }, (_, at)=>
+                control.guest.set32(array + at * 4, 0x100 + at));
+        }
+        return 0;
+    });
+    control.record.style = MCS_DAYSTATE;
+    [2006, 5, 0, 10].forEach((value, at)=>control.guest.set16(0x1000 + at * 2, value));
+    await control.send(0x0001, 0, 0);
+    await control.send(MCM_SETCURSEL, 0, 0x1000);
+    assert.notEqual(pointed.length, 0);
+    assert.deepEqual([...new Set(pointed)], [56], 'its own array, after the structure');
+    assert.deepEqual([... /** @type {any} */ (control.record.held).dayStates.values()].slice(-3), [0x100, 0x101, 0x102]);
+});

@@ -26,7 +26,7 @@
  * and read by the log's reader (`zones`).
  */
 
-import { ACCOUNTED_ZONES, NOT_MEASURED } from './layers/log/internal/metrics.js';
+import { ACCOUNTED_ZONES, NOT_MEASURED } from './layers/log/internal/metric-names.js';
 
 export { NOT_MEASURED };
 

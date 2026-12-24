@@ -21,7 +21,9 @@
  *
  * A record's arguments are the program's own dwords, decoded here as the
  * entry point's handler decodes them: an unsigned or signed integer, a
- * float's bits, a GLboolean's low byte, a double's two words.
+ * float's bits, a GLboolean's low byte, a double's two words. A pointer is one of
+ * them: only a 32-bit program has these routines (`commandCode`), and a 64-bit one's
+ * calls are the host's, its pointers whole.
  *
  * OpenGL 2.0's calls a frame makes most -- the program in use and its
  * uniforms, the attribute arrays, the buffer and framebuffer bindings,
@@ -39,93 +41,42 @@
  * each of its entries (`drawSources`).
  */
 
-import { commandSet, commandWord, recordWords, wordBase } from '../d3d8/commands.js';
+import { commandSet, commandWord, recordWords, walkWords, wordBase } from '../d3d8/commands.js';
+import { SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
-import { BytePieces, ByteWindow } from '../internal/guest-span.js';
+import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
 
-const bits = new DataView(new ArrayBuffer(8));
-
-/** @param {number} word */
-const asFloat = word=>{
-    bits.setUint32(0, word >>> 0, true);
-    return bits.getFloat32(0, true);
-};
-/** @param {number} low @param {number} high */
-const asDouble = (low, high)=>{
-    bits.setUint32(0, low >>> 0, true);
-    bits.setUint32(4, high >>> 0, true);
-    return bits.getFloat64(0, true);
-};
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
 /** A signed integer a colour parameter is given as, onto 0..1. @param {number} word */
 const normaliseInt = word=>(2 * (word | 0) + 1) / 4294967295;
 
 /**
- * How one argument is decoded: `u` an unsigned integer, `i` a signed one,
- * `f` a float, `b` a GLboolean, `d` a double (two words), `n` an unsigned
- * byte onto 0..1.
+ * How one argument is decoded: `u` an unsigned integer, `i` a signed one, `b` a GLboolean.
  *
- * @typedef {'u' | 'i' | 'f' | 'b' | 'd' | 'n'} Kind
+ * @type {Record<string, (word: number) => number>}
  */
-
-/** @param {string} kinds @returns {number} the dwords they take */
-const wordsOf = kinds=>[...kinds].reduce((sum, kind)=>sum + (kind === 'd' ? 2 : 1), 0);
-
-/**
- * The arguments of a record as `kinds` decodes them.
- *
- * @param {import('../d3d8/commands.js').CommandArgs} c @param {string} kinds
- * @returns {number[]}
- */
-const decode = (c, kinds)=>{
-    /** @type {number[]} */
-    const out = [];
-    let word = 0;
-    for (const kind of kinds)
-    {
-        const value = c.arg(word++);
-        switch (kind)
-        {
-            case 'u': out.push(value >>> 0); break;
-            case 'i': out.push(value | 0); break;
-            case 'f': out.push(asFloat(value)); break;
-            case 'b': out.push(asBoolean(value)); break;
-            case 'n': out.push((value & 0xff) / 255); break;
-            default: out.push(asDouble(value, c.arg(word++)));
-        }
-    }
-    return out;
-};
-
-/** How each one-word kind is decoded. @type {Record<string, (word: number) => number>} */
 const DECODERS = {
     u: word=>word >>> 0,
     i: word=>word | 0,
-    f: asFloat,
     b: asBoolean,
-    n: word=>(word & 0xff) / 255,
 };
 
 /**
- * A call whose arguments go to the context method of the same name, decoded.
- * Up to six one-word arguments are passed one by one: an array and a spread
- * per call cost more than most of the calls do.
+ * A call whose arguments go to the context method of the same name, decoded, one by one:
+ * an array and a spread per call cost more than most of the calls do. Integers alone: a
+ * fraction handed to a method found by its name is made on the heap (`listed`).
  *
- * @param {string} kinds @param {string} method
+ * @param {string} kinds  a letter an argument, up to six @param {string} method
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
 const same = (kinds, method)=>{
-    const args = wordsOf(kinds);
+    const args = kinds.length;
     const [a, b, c, d, e, f] = [...kinds].map(kind=>DECODERS[kind]);
-    if (args !== kinds.length || args > 6)
-    {
-        return { args, make: (context, call)=>context[method](...decode(call, kinds)) };
-    }
     /** @type {((context: any, call: import('../d3d8/commands.js').CommandArgs) => any)[]} */
     const byCount = [
         context=>context[method](),
@@ -143,21 +94,53 @@ const same = (kinds, method)=>{
 };
 
 /**
- * One of a typed family -- `glColor3f`, `glVertex2f` -- made as the four-
- * component call the family comes down to, the missing components its
- * defaults.
+ * A call of floats alone, made as the context's list form of it (`glRotatefv` of
+ * `glRotatef`), which reads them where the run holds the record's arguments.
  *
- * @param {string} kinds @param {string} method @param {readonly number[]} defaults
+ * @param {number} count @param {string} method
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const widened = (kinds, method, defaults)=>{
-    const [a, b, c = ()=>defaults[2], d = ()=>defaults[3]] = [...kinds].map(kind=>DECODERS[kind]);
-    return {
-        args: kinds.length,
-        make: (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
-            d(call.arg(3))),
-    };
-};
+const listed = (count, method)=>({
+    args: count, make: (context, c)=>context[method](c.argFloats),
+});
+
+/**
+ * The same of doubles, two words each.
+ *
+ * @param {number} count @param {string} method
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const listedDoubles = (count, method)=>({
+    args: count * 2, make: (context, c)=>context[method](c.argDoubles),
+});
+
+/**
+ * One of a typed family - `glColor3f`, `glVertex2f` - made as the four-component list the
+ * family comes down to, the missing components its defaults.
+ *
+ * @param {number} count @param {string} method @param {readonly number[]} defaults
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const widened = (count, method, defaults)=>({
+    args: count, make: (context, c)=>context[method](completed(c.argFloats, count, defaults)),
+});
+
+/**
+ * The same of unsigned bytes, each an argument, onto 0..1.
+ *
+ * @param {number} count @param {string} method @param {readonly number[]} defaults
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const widenedBytes = (count, method, defaults)=>({
+    args: count,
+    make: (context, c)=>{
+        for (let i = 0; i < defaults.length; i++)
+        {
+            NUMBERS[i] = i < count ? (c.argInts[i] & 0xff) / 255 : defaults[i];
+        }
+        return context[method](NUMBERS);
+    },
+});
 
 /**
  * The vector form of a typed family: `count` floats copied from the pointer.
@@ -165,45 +148,56 @@ const widened = (kinds, method, defaults)=>{
  * @param {number} count @param {string} method @param {readonly number[]} defaults
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const vectored = (count, method, defaults)=>{
-    const vector = `${method}v`;
-    return {
-        args: 1, pointer: 0, bytes: count * 4,
-        // Through the context's vector form, the values in `VECTOR`: four floats handed to a
-        // method found by its name were four numbers boxed at every call.
-        make: (context, c)=>{
-            const floats = c.floats;
-            for (let i = 0; i < defaults.length; i++)
-            {
-                VECTOR[i] = i < count ? floats[i] : defaults[i];
-            }
-            return context[vector](VECTOR);
-        },
-    };
+const vectored = (count, method, defaults)=>({
+    args: 1, pointer: 0, bytes: count * 4,
+    make: (context, c)=>context[method](completed(c.floats, count, defaults)),
+});
+
+/**
+ * `count` of `floats` from `at`, the rest of the four `defaults`, in `NUMBERS`.
+ *
+ * @param {Float32Array} floats @param {number} count @param {readonly number[]} defaults
+ * @param {number} [at]
+ */
+const completed = (floats, count, defaults, at = 0)=>{
+    for (let i = 0; i < defaults.length; i++)
+    {
+        NUMBERS[i] = i < count ? floats[at + i] : defaults[i];
+    }
+    return NUMBERS;
 };
 
 /**
- * A parameter call's scalar form, made as the vector form with one value;
- * an integer form normalises a colour parameter, as the entry point does.
+ * The floats after the enums are the vector itself. A display list keeps
+ * its own copy, just as it does for a pointer parameter.
  *
- * @param {number} leading  the enums before the value
- * @param {'f' | 'i'} type @param {string} method @param {ReadonlySet<number>} colours
+ * @param {number} leading @param {string} method @param {number} [count]
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const parameter = (leading, type, method, colours)=>({
-    args: leading + 1,
-    make: (context, c)=>{
-        const name = c.arg(leading - 1) >>> 0;
-        const word = c.arg(leading);
-        ONE_VALUE[0] = type === 'f' ? asFloat(word)
-            : colours.has(name) ? normaliseInt(word) : word | 0;
-        return leading === 1 ? context[method](name, ONE_VALUE)
-            : context[method](c.arg(0) >>> 0, name, ONE_VALUE);
-    },
+const inlineFloats = (leading, method, count = 1)=>({
+    args: leading + count, inline: count,
+    make: (context, c)=>leading === 1 ? context[method](c.arg(0), c.first('floats', count))
+        : context[method](c.arg(0), c.arg(1), c.first('floats', count)),
 });
 
-/** The one value a parameter call hands its vector form, read before it returns. */
-const ONE_VALUE = [0];
+/**
+ * An integer colour is normalised at the entry point, without rounding it to a float.
+ * @param {string} method @param {number} [colour]
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const integerParameter = (method, colour)=>({
+    args: 3, inline: 1,
+    make: (context, c)=>{
+        const name = c.arg(1);
+        if (name === colour)
+        {
+            const value = c.first('doubles', 1);
+            value[0] = normaliseInt(c.ints[0]);
+            return context[method](c.arg(0), name, value);
+        }
+        return context[method](c.arg(0), name, c.first('ints', 1));
+    },
+});
 
 /**
  * A parameter call's float vector form, as many values as its parameter
@@ -217,7 +211,7 @@ const ONE_VALUE = [0];
 const parameterVector = (method, fours)=>({
     args: 3, pointer: 2, choose: { arg: 1, cases: fours.map(name=>[name, 16]), otherwise: 4 },
     make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0,
-        c.floats.subarray(0, fours.includes(c.arg(1) >>> 0) ? 4 : 1)),
+        c.first('floats', fours.includes(c.arg(1) >>> 0) ? 4 : 1)),
 });
 
 /**
@@ -233,53 +227,26 @@ const sizedVector = (leading, method, sizes)=>({
     choose: { arg: leading - 1, cases: [...sizes].map(([name, count])=>[name, count * 4]),
         otherwise: 4 },
     make: (context, c)=>{
-        const head = leading === 1 ? [c.arg(0) >>> 0] : [c.arg(0) >>> 0, c.arg(1) >>> 0];
-        return context[method](...head,
-            c.floats.subarray(0, sizes.get(c.arg(leading - 1) >>> 0) ?? 1));
+        const values = c.first('floats', sizes.get(c.arg(leading - 1) >>> 0) ?? 1);
+        return leading === 1 ? context[method](c.arg(0) >>> 0, values)
+            : context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, values);
     },
 });
 
 const COLOURED = [GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR];
 
-/**
- * The vector and the matrix a call is given, made once: the context copies
- * what it keeps of either, as it must of the program's own memory, and a
- * typed array made per call is an allocation outside the heap.
- */
-const VECTOR = new Float32Array(4);
-const MATRIX = new Float32Array(16);
-
-/** @param {Float32Array} to @param {Float32Array} from */
-const filled = (to, from)=>{
-    for (let i = 0; i < to.length; i++)
-    {
-        to[i] = from[i];
-    }
-    return to;
-};
-
+/** Four numbers a list form is given, a byte's 255th among them, which a float would round. */
+const NUMBERS = new Float64Array(4);
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const programParameterVector = method=>({
     args: 3, pointer: 2, bytes: 16,
-    make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, filled(VECTOR, c.floats)),
+    make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, c.first('floats', 4)),
 });
-
-/**
- * A four-float call's words 2 to 5 as `VECTOR`, the one the vector forms hand on.
- * @param {import('../d3d8/commands.js').CommandArgs} c
- */
-const immediateVector = c=>{
-    VECTOR[0] = asFloat(c.arg(2));
-    VECTOR[1] = asFloat(c.arg(3));
-    VECTOR[2] = asFloat(c.arg(4));
-    VECTOR[3] = asFloat(c.arg(5));
-    return VECTOR;
-};
 
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const matrix = method=>({
     args: 1, pointer: 0, bytes: 64,
-    make: (context, c)=>context[method](filled(MATRIX, c.floats)),
+    make: (context, c)=>context[method](c.first('floats', 16)),
 });
 
 /**
@@ -365,7 +332,6 @@ const ringed = (context, c, name, count, type, indices)=>{
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
     copy: undefined, from: 0 });
 
-const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];
 const COLOUR = [0, 0, 0, 1];
 
@@ -397,24 +363,24 @@ const TABLE = {
     glDepthMask: same('b', 'glDepthMask'),
     glColorMask: same('bbbb', 'glColorMask'),
     glBlendFunc: same('uu', 'glBlendFunc'),
-    glAlphaFunc: same('uf', 'glAlphaFunc'),
+    glAlphaFunc: inlineFloats(1, 'glAlphaFuncv'),
     glStencilOp: same('uuu', 'glStencilOp'),
     glStencilFunc: same('uiu', 'glStencilFunc'),
     glStencilMask: same('u', 'glStencilMask'),
     glClearStencil: same('i', 'glClearStencil'),
-    glClearColor: same('ffff', 'glClearColor'),
-    glClearDepth: same('d', 'glClearDepth'),
-    glDepthRange: same('dd', 'glDepthRange'),
+    glClearColor: listed(4, 'glClearColorv'),
+    glClearDepth: listedDoubles(1, 'glClearDepthv'),
+    glDepthRange: listedDoubles(2, 'glDepthRangev'),
     glPolygonMode: same('uu', 'glPolygonMode'),
-    glPolygonOffset: same('ff', 'glPolygonOffset'),
-    glPolygonOffsetClamp: same('fff', 'glPolygonOffsetClamp'),
+    glPolygonOffset: listed(2, 'glPolygonOffsetv'),
+    glPolygonOffsetClamp: listed(3, 'glPolygonOffsetClampv'),
     glShadeModel: same('u', 'glShadeModel'),
     glScissor: same('iiii', 'glScissor'),
     glViewport: same('iiii', 'glViewport'),
     glDrawBuffer: same('u', 'glDrawBuffer'),
     glReadBuffer: same('u', 'glReadBuffer'),
-    glLineWidth: same('f', 'glLineWidth'),
-    glPointSize: same('f', 'glPointSize'),
+    glLineWidth: listed(1, 'glLineWidthv'),
+    glPointSize: listed(1, 'glPointSizev'),
     glClear: same('u', 'glClear'),
     // --- where arrays are drawn from: the pointer is kept, not read ---
     glVertexPointer: { ...same('iuiu', 'glVertexPointer'), mirror: GL_MIRRORS.vertexPointer },
@@ -454,56 +420,56 @@ const TABLE = {
     glPopMatrix: same('', 'glPopMatrix'),
     glLoadMatrixf: matrix('glLoadMatrixf'),
     glMultMatrixf: matrix('glMultMatrixf'),
-    glTranslatef: same('fff', 'glTranslatef'),
-    glRotatef: same('ffff', 'glRotatef'),
-    glScalef: same('fff', 'glScalef'),
-    glOrtho: same('dddddd', 'glOrtho'),
-    glFrustum: same('dddddd', 'glFrustum'),
+    glTranslatef: listed(3, 'glTranslatefv'),
+    glRotatef: listed(4, 'glRotatefv'),
+    glScalef: listed(3, 'glScalefv'),
+    glOrtho: listedDoubles(6, 'glOrthov'),
+    glFrustum: listedDoubles(6, 'glFrustumv'),
     // --- program parameters ---
     glProgramEnvParameter4fvARB: programParameterVector('glProgramEnvParameter4fARB'),
     glProgramLocalParameter4fvARB: programParameterVector('glProgramLocalParameter4fARB'),
-    glProgramEnvParameter4fARB: { args: 6,
-        make: (context, c)=>context.glProgramEnvParameter4fARB(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            immediateVector(c)) },
-    glProgramLocalParameter4fARB: { args: 6,
-        make: (context, c)=>context.glProgramLocalParameter4fARB(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            immediateVector(c)) },
+    glProgramEnvParameter4fARB: inlineFloats(2, 'glProgramEnvParameter4fARB', 4),
+    glProgramLocalParameter4fARB: inlineFloats(2, 'glProgramLocalParameter4fARB', 4),
     // --- lights and fog: a frame sets them per object ---
     glLightfv: sizedVector(2, 'glLightfv', new Map([...COLOURED, GL.POSITION]
         .map(name=>/** @type {[number, number]} */ ([name, 4])).concat([[GL.SPOT_DIRECTION, 3]]))),
-    glLightf: parameter(2, 'f', 'glLightfv', NONE),
+    glLightf: inlineFloats(2, 'glLightfv'),
     glFogfv: sizedVector(1, 'glFogfv', new Map([[GL.FOG_COLOR, 4]])),
-    glFogf: parameter(1, 'f', 'glFogfv', NONE),
+    glFogf: inlineFloats(1, 'glFogfv'),
     glLightModelfv: sizedVector(1, 'glLightModelfv', new Map([[GL.LIGHT_MODEL_AMBIENT, 4]])),
     // --- texture environment, generation and parameters ---
-    glTexEnvf: parameter(2, 'f', 'glTexEnvfv', new Set([GL.TEXTURE_ENV_COLOR])),
-    glTexEnvi: parameter(2, 'i', 'glTexEnvfv', new Set([GL.TEXTURE_ENV_COLOR])),
+    glTexEnvf: inlineFloats(2, 'glTexEnvfv'),
+    glTexEnvi: integerParameter('glTexEnvfv', GL.TEXTURE_ENV_COLOR),
     glTexEnvfv: parameterVector('glTexEnvfv', [GL.TEXTURE_ENV_COLOR]),
-    glTexGenf: parameter(2, 'f', 'glTexGenfv', NONE),
-    glTexGeni: parameter(2, 'i', 'glTexGenfv', NONE),
-    glTexParameterf: parameter(2, 'f', 'glTexParameterfv', new Set([GL.TEXTURE_BORDER_COLOR])),
-    glTexParameteri: parameter(2, 'i', 'glTexParameterfv', new Set([GL.TEXTURE_BORDER_COLOR])),
+    glTexGenf: inlineFloats(2, 'glTexGenfv'),
+    glTexGeni: integerParameter('glTexGenfv'),
+    glTexParameterf: inlineFloats(2, 'glTexParameterfv'),
+    glTexParameteri: integerParameter('glTexParameterfv', GL.TEXTURE_BORDER_COLOR),
     // --- immediate mode: the values themselves, a draw at glEnd ---
     glBegin: same('u', 'glBegin'),
     glEnd: same('', 'glEnd'),
-    glVertex2f: widened('ff', 'glVertex4f', VERTEX),
-    glVertex3f: widened('fff', 'glVertex4f', VERTEX),
-    glVertex2fv: vectored(2, 'glVertex4f', VERTEX),
-    glVertex3fv: vectored(3, 'glVertex4f', VERTEX),
-    glColor3f: widened('fff', 'glColor4f', COLOUR),
-    glColor4f: widened('ffff', 'glColor4f', COLOUR),
-    glColor3ub: widened('nnn', 'glColor4f', COLOUR),
-    glColor4ub: widened('nnnn', 'glColor4f', COLOUR),
+    glVertex2f: widened(2, 'glVertex4fv', VERTEX),
+    glVertex3f: widened(3, 'glVertex4fv', VERTEX),
+    glVertex2fv: vectored(2, 'glVertex4fv', VERTEX),
+    glVertex3fv: vectored(3, 'glVertex4fv', VERTEX),
+    glColor3f: widened(3, 'glColor4fv', COLOUR),
+    glColor4f: widened(4, 'glColor4fv', COLOUR),
+    glColor3ub: widenedBytes(3, 'glColor4fv', COLOUR),
+    glColor4ub: widenedBytes(4, 'glColor4fv', COLOUR),
     glColor4ubv: { args: 1, pointer: 0, bytes: 4,
-        make: (context, c)=>context.glColor4f((c.words[0] & 0xff) / 255,
-            (c.words[0] >>> 8 & 0xff) / 255, (c.words[0] >>> 16 & 0xff) / 255,
-            (c.words[0] >>> 24) / 255) },
-    glColor3fv: vectored(3, 'glColor4f', COLOUR),
-    glColor4fv: vectored(4, 'glColor4f', COLOUR),
-    glTexCoord2f: widened('ff', 'glTexCoord4f', VERTEX),
-    glTexCoord2fv: vectored(2, 'glTexCoord4f', VERTEX),
-    glNormal3f: same('fff', 'glNormal3f'),
-    glNormal3fv: vectored(3, 'glNormal3f', [0, 0, 0]),
+        make: (context, c)=>{
+            for (let i = 0; i < 4; i++)
+            {
+                NUMBERS[i] = (c.words[0] >>> i * 8 & 0xff) / 255;
+            }
+            return context.glColor4fv(NUMBERS);
+        } },
+    glColor3fv: vectored(3, 'glColor4fv', COLOUR),
+    glColor4fv: vectored(4, 'glColor4fv', COLOUR),
+    glTexCoord2f: widened(2, 'glTexCoord4fv', VERTEX),
+    glTexCoord2fv: vectored(2, 'glTexCoord4fv', VERTEX),
+    glNormal3f: listed(3, 'glNormal3fv'),
+    glNormal3fv: vectored(3, 'glNormal3fv', [0, 0, 0]),
 };
 
 /**
@@ -513,7 +479,7 @@ const TABLE = {
 TABLE.glTexGenfv = {
     args: 3, pointer: 2, choose: { arg: 1, cases: [[GL.TEXTURE_GEN_MODE, 4]], otherwise: 16 },
     make: (context, c)=>context.glTexGenfv(c.arg(0) >>> 0, c.arg(1) >>> 0,
-        c.floats.subarray(0, (c.arg(1) >>> 0) === GL.TEXTURE_GEN_MODE ? 1 : 4)),
+        c.first('floats', (c.arg(1) >>> 0) === GL.TEXTURE_GEN_MODE ? 1 : 4)),
 };
 
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
@@ -529,12 +495,12 @@ Object.assign(TABLE, {
     glBlendFuncSeparate: same('uuuu', 'glBlendFuncSeparate'),
     glBlendEquation: same('u', 'glBlendEquation'),
     glBlendEquationSeparate: same('uu', 'glBlendEquationSeparate'),
-    glBlendColor: same('ffff', 'glBlendColor'),
     glStencilFuncSeparate: same('uuiu', 'glStencilFuncSeparate'),
     glStencilOpSeparate: same('uuuu', 'glStencilOpSeparate'),
     glStencilMaskSeparate: same('uu', 'glStencilMaskSeparate'),
     glUseProgram: same('u', 'glUseProgram'),
 });
+TABLE.glBlendColor = listed(4, 'glBlendColorv');
 TABLE.glBindFramebuffer = { args: 2,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, false) };
 TABLE.glBindFramebufferEXT = { args: 2,
@@ -549,44 +515,49 @@ const UNIFORM_ELEMENTS = 256;
 /** And of a matrix form. */
 const UNIFORM_MATRICES = 64;
 
-for (const n of [1, 2, 3, 4])
-{
-    for (const kind of /** @type {const} */ (['f', 'i']))
+/** The calls that set a program's uniforms. */
+function addUniforms(){
+    for (const n of [1, 2, 3, 4])
     {
-        const valueOf = kind === 'f' ? asFloat : (/** @type {number} */ word)=>word | 0;
-        TABLE[`glUniform${n}${kind}`] = {
-            args: 1 + n,
-            make: (context, c)=>{
-                const values = [];
-                for (let k = 0; k < n; k++)
-                {
-                    values.push(valueOf(c.arg(1 + k)));
-                }
-                return context.uniform(c.arg(0) | 0, 1, values, kind, n);
-            },
-        };
-        if (n === 3)
+        for (const kind of /** @type {const} */ (['f', 'i']))
         {
-            continue;
+            // The values as the vector form's are given: a view of that many, filled again.
+            const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
+            TABLE[`glUniform${n}${kind}`] = {
+                args: 1 + n,
+                make: (context, c)=>{
+                    const given = kind === 'f' ? c.argFloats : c.argInts;
+                    for (let k = 0; k < n; k++)
+                    {
+                        values[k] = given[1 + k];
+                    }
+                    return context.uniform(c.arg(0) | 0, 1, values, kind, n);
+                },
+            };
+            if (n === 3)
+            {
+                continue;
+            }
+            TABLE[`glUniform${n}${kind}v`] = {
+                args: 3, pointer: 2,
+                count: { arg: 1, shift: Math.log2(n * 4), most: UNIFORM_ELEMENTS },
+                make: (context, c)=>context.uniform(c.arg(0) | 0, c.arg(1) | 0,
+                    kind === 'f' ? c.first('floats', (c.arg(1) | 0) * n)
+                        : c.first('ints', (c.arg(1) | 0) * n), kind, n),
+            };
         }
-        TABLE[`glUniform${n}${kind}v`] = {
-            args: 3, pointer: 2,
-            count: { arg: 1, shift: Math.log2(n * 4), most: UNIFORM_ELEMENTS },
-            make: (context, c)=>context.uniform(c.arg(0) | 0, c.arg(1) | 0,
-                kind === 'f' ? c.first('floats', (c.arg(1) | 0) * n)
-                    : c.first('ints', (c.arg(1) | 0) * n), kind, n),
+    }
+    for (const size of [2, 4])
+    {
+        TABLE[`glUniformMatrix${size}fv`] = {
+            args: 4, pointer: 3,
+            count: { arg: 1, shift: Math.log2(size * size * 4), most: UNIFORM_MATRICES },
+            make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
+                c.first('floats', (c.arg(1) | 0) * size * size), size, size),
         };
     }
 }
-for (const size of [2, 4])
-{
-    TABLE[`glUniformMatrix${size}fv`] = {
-        args: 4, pointer: 3,
-        count: { arg: 1, shift: Math.log2(size * size * 4), most: UNIFORM_MATRICES },
-        make: (context, c)=>context.uniformMatrix(c.arg(0) | 0, c.arg(1) | 0, c.arg(2) & 0xff,
-            c.first('floats', (c.arg(1) | 0) * size * size), size, size),
-    };
-}
+addUniforms();
 TABLE.glUniformMatrix2x4fv = {
     args: 4, pointer: 3,
     count: { arg: 1, shift: 5, most: UNIFORM_MATRICES },
@@ -604,24 +575,26 @@ TABLE.glUniformMatrix4x2fv = {
 // and the core's: a multitextured program makes one a vertex for each unit (a
 // lightmap's beside the surface's), as many as its glVertex calls. Components
 // not given are r 0 and q 1.
-for (const count of [2, 3, 4])
-{
-    /** @param {(i: number) => number} at */
-    const coordinates = at=>[at(0), at(1), count > 2 ? at(2) : 0, count > 3 ? at(3) : 1];
-    /** @type {import('../d3d8/commands.js').CommandEntry} */
-    const given = { args: 1 + count,
-        make: (context, c)=>context.glMultiTexCoord4fARB(c.arg(0) >>> 0,
-            ...coordinates(i=>asFloat(c.arg(1 + i)))) };
-    /** @type {import('../d3d8/commands.js').CommandEntry} */
-    const pointed = { args: 2, pointer: 1, bytes: count * 4,
-        make: (context, c)=>context.glMultiTexCoord4fARB(c.arg(0) >>> 0,
-            ...coordinates(i=>c.floats[i])) };
-    for (const suffix of ['ARB', ''])
+function addCoordinates(){
+    for (const count of [2, 3, 4])
     {
-        TABLE[`glMultiTexCoord${count}f${suffix}`] = given;
-        TABLE[`glMultiTexCoord${count}fv${suffix}`] = pointed;
+        /** @param {any} context @param {number} unit @param {Float32Array} from @param {number} at */
+        const coordinates = (context, unit, from, at)=>
+            context.glMultiTexCoord4fvARB(unit, completed(from, count, VERTEX, at));
+        /** @type {import('../d3d8/commands.js').CommandEntry} */
+        const given = { args: 1 + count,
+            make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.argFloats, 1) };
+        /** @type {import('../d3d8/commands.js').CommandEntry} */
+        const pointed = { args: 2, pointer: 1, bytes: count * 4,
+            make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.floats, 0) };
+        for (const suffix of ['ARB', ''])
+        {
+            TABLE[`glMultiTexCoord${count}f${suffix}`] = given;
+            TABLE[`glMultiTexCoord${count}fv${suffix}`] = pointed;
+        }
     }
 }
+addCoordinates();
 
 /** The calls, numbered as the ring records them: their order here. */
 const NAMES = /** @type {[string, number][]} */ (Object.keys(TABLE).map(name=>[name, 0]));
@@ -630,13 +603,16 @@ export const GL_COMMANDS = commandSet(NAMES, TABLE);
 
 /** The elements draws by their record's slot: an array, read for every record played. */
 const ELEMENTS = /** @type {(import('../d3d8/commands.js').CommandEntry | undefined)[]} */ ([]);
-for (const [name, entry] of Object.entries(TABLE))
-{
-    if (entry.elements)
+function indexElements(){
+    for (const [name, entry] of Object.entries(TABLE))
     {
-        ELEMENTS[GL_COMMANDS.commandSlot(name)] = entry;
+        if (entry.elements)
+        {
+            ELEMENTS[GL_COMMANDS.commandSlot(name)] = entry;
+        }
     }
 }
+indexElements();
 
 /** How a ring's elements draw names its indices by the program's address (`markRing`). */
 export const RING_KEPT = 1;
@@ -660,7 +636,7 @@ export function markRing(records, since, keep){
     {
         return MARKED;
     }
-    const all = recordWords(records);
+    const all = walkWords(records, WALKED);
     const base = wordBase(records);
     const words = records.length >>> 2;
     for (let at = 0; at < words;)
@@ -698,6 +674,10 @@ export function markRing(records, since, keep){
     }
     return MARKED;
 }
+
+/** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
+const WALKED = new SpanWords();
+const PIECES = new SpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
@@ -751,6 +731,18 @@ export function playRing(context, records, since, named){
 }
 
 /**
+ * `RUN.copies` of a nested run. Apart from `ringRun`: the closure there had every run make a
+ * scope for it.
+ *
+ * @param {import('../internal/guest-span.js').ByteSource} records
+ * @param {number[]} whole  as `RUN`'s
+ */
+const copiesOf = (records, whole)=>({
+    /** @param {number} piece */
+    record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
+});
+
+/**
  * `playRing`'s run.
  *
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
@@ -784,7 +776,7 @@ function ringRun(context, records, since, named){
         pieces.count = 1;
         return context.commands(pieces, null);
     }
-    const all = recordWords(records);
+    const all = walkWords(records, WALKED);
     const base = wordBase(records);
     const words = records.length >>> 2;
     /** @type {number[]} */
@@ -832,10 +824,7 @@ function ringRun(context, records, since, named){
     pieces.count = count;
     if (nested)
     {
-        return context.commands(pieces, {
-            /** @param {number} piece */
-            record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
-        });
+        return context.commands(pieces, copiesOf(records, whole));
     }
     RUN.records = records;
     return context.commands(pieces, RUN.copies);
@@ -853,6 +842,9 @@ function ringRun(context, records, since, named){
 export function playPieces(context, pieces, copies, refused){
     let made = 0;
     const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
+    // Its own where a run is made inside another, which walks its words on after it.
+    const near = records instanceof GuestSpan
+        ? (RUN.playing > 1 ? new SpanWords() : PIECES).of(records) : null;
     for (let piece = 0; piece < pieces.count; piece++)
     {
         const from = base + cuts[cutsAt + piece * 2];
@@ -863,7 +855,7 @@ export function playPieces(context, pieces, copies, refused){
             made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to);
             continue;
         }
-        const all = recordWords(records);
+        const all = near ?? recordWords(records);
         const at = wordBase(records) + (from >>> 2);
         const entry = ELEMENTS[commandWord(all, at)];
         const elements = entry?.elements;

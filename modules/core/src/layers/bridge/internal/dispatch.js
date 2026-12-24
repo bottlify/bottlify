@@ -58,6 +58,9 @@ import { isDriven } from './drive.js';
  *     largest dword (0xFFFFFFFF) - a request no handler can meet, which it
  *     refuses as it refuses any too large - never as its low half, which
  *     would answer a request of 4 GiB + 16 bytes with sixteen.
+ * @property {Record<number, 'iptr' | 'uptr'>} [numbers]  The dwords that carry any other
+ *     pointer-sized integer (a LONG_PTR, a WPARAM), by its sign: a 64-bit caller's comes
+ *     whole, a bigint where a number would drop its low bits.
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -135,11 +138,13 @@ import { isDriven } from './drive.js';
  * @property {{ calls: number, handled: number, fellThrough: number,
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
- * @property {number[]} args        The argument array, reused while answers are prompt.
+ * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
  *     resolved here once so the crossing stores a number and looks nothing up.
+ * @property {((e: unknown) => number | Promise<number>) | null} raisesLate  What raises a
+ *     guest fault met after its handler waited (`lateRaise`), once one has.
  * @property {number} sinkRevision  The journal revision `sinkOn` was asked at.
  * @property {boolean} sinkOn       Whether the sink wants this function's calls.
  * @property {number} calls        Calls made to it.
@@ -152,7 +157,6 @@ import { isDriven } from './drive.js';
  * @property {boolean} zeroExtends  `zeroExtendsOf(fn)`: RAX takes the answer zero-extended.
  * @property {import('./arguments.js').ArgumentPlan} plan  Each x64 slot's kind and the
  *     dwords of `args` it fills (`argumentPlan`).
- * @property {number[] | null} highs  A 64-bit call's high halves, by dword (`args.high`).
  * @property {Set<number> | null} cutSkip  Its dwords that are no address of their own
  *     (`skippedWords`), made at its first watched call.
  * @property {boolean} cutSaid  An address past 4 GiB it took as its low dword was said.
@@ -166,6 +170,7 @@ import { isDriven } from './drive.js';
  *     is here and the stack arguments above it.
  * @property {number} restingStack Where the stack will be once the stub returns.
  * @property {number} hostReturn
+ * @property {number} at           When the call suspended, for diagnostics.
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
@@ -257,6 +262,10 @@ const hookClock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && typeof performan
  *     waiting call's answer is reported while another thread runs.
  */
 
+/** An answer as the trace shows it, a 64-bit one whole. @param {number | bigint} value */
+const answerText = value=>`0x${(typeof value === 'bigint' ? BigInt.asUintN(64, value)
+    : value >>> 0).toString(16)}`;
+
 /**
  * @param {CallRecord} record
  * @returns {string}
@@ -340,25 +349,21 @@ const skippedWords = entry=>{
 };
 
 /**
- * A call's argument array, made to hold each word as a value from the start.
- *
- * V8 keeps an array of small integers unboxed and moves it, the first time it
- * is given a number past them -- a word from 0x40000000 up, which a handle, a
- * flag or a high pointer is -- to doubles for good; from then on a handler
- * that destructures its arguments, as nearly every one does, boxes every
- * element at every call. A game polling PeekMessage and recvfrom made a
- * hundred megabytes of garbage a second that way. An array that has once held
- * something other than a number never goes to doubles: a small word stays
- * unboxed, and a large one is boxed once when it is written.
+ * Give a call exactly its argument words. A non-number first
+ * keeps V8 from turning the whole list into doubles on a high address
+ * and boxing every argument a handler reads.
  *
  * @param {number} count @returns {number[]}
  */
-const argumentArray = count=>{
-    const words = /** @type {any[]} */ ([null]);
-    words.length = 0;
+export const argumentArray = count=>{
+    const words = new Array(count);
+    if (count > 0)
+    {
+        words[0] = null;
+    }
     for (let index = 0; index < count; index++)
     {
-        words.push(0);
+        words[index] = 0;
     }
     return words;
 };
@@ -941,7 +946,7 @@ class Dispatcher {
         }
         // Text that runs to the end of the read is a long path or message
         // cut short, and is shown as that rather than as nothing.
-        return text.length >= 2 && span === PEEK_LIMIT ? `${text}…` : null;
+        return text.length >= 2 && span === PEEK_LIMIT ? `${text}\u2026` : null;
     }
 
     /**
@@ -1104,8 +1109,7 @@ class Dispatcher {
      */
     readLongCall(entry, rsp){
         const args = entry.args;
-        const high = entry.highs ??= argumentArray(entry.plan.count);
-        /** @type {any} */ (args).high = high;
+        const high = args.high ??= argumentArray(entry.plan.count);
         readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
         this.watchCut(entry, args, high, entry.plan.count);
         return this.longReturn(rsp);
@@ -1160,7 +1164,7 @@ class Dispatcher {
     settleCut(){
         const watch = /** @type {NonNullable<Dispatcher['cutWatch']>} */ (this.cutWatch);
         this.cutWatch = null;
-        /** @type {any} */ (watch.entry.args).high = watch.high;
+        watch.entry.args.high = watch.high;
         const lost = watch.at.filter(i=>!watch.read.has(i));
         if (lost.length > 0)
         {
@@ -1294,10 +1298,8 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // The handler still holds these and will read them after whatever it
-        // is waiting for: they are its now, and the next call gets fresh
-        // ones. Paid only by a call that already costs a wait, never by the
-        // prompt ones.
+        // The handler can still read its arguments and frame after another
+        // thread has entered the same function.
         entry.args = argumentArray(args.length);
         this.frames[this.depth] = undefined;
         // A parked call's EAX belongs to whatever wakes the thread, and it
@@ -1312,37 +1314,50 @@ class Dispatcher {
             throw new Error(
                 `bridge: ${entry.name} answered asynchronously with nowhere to wait`);
         }
-        // The trace says "waiting" and nothing after it, which for a read of
-        // a game's own archive is the whole question: whether it eventually
-        // delivered, and how much. Recorded when the answer arrives, as a
-        // line of its own -- the first line is already written and in order,
-        // and moving it would put the call somewhere it did not happen.
-        const onCall = this.onCall;
-        if (onCall !== null && this.sinks(entry))
+        if (this.onCall !== null && this.sinks(entry))
         {
-            const asked = { ...this.recordAt(at), thread: frame.thread?.name ?? null };
-            if (isDriven(result))
-            {
-                result.onDone = (/** @type {number} */ value)=>{
-                    asked.result = `0x${(value >>> 0).toString(16)} (was waiting)`;
-                    onCall(asked);
-                };
-                this.suspend(result, frame);
-                return;
-            }
-            result.then((/** @type {number} */ value)=>{
-                asked.result = `0x${(value >>> 0).toString(16)} (was waiting)`;
-                onCall(asked);
-            }, ()=>{
-                // The failure itself is whoever suspended the call's to
-                // report; a rejection nobody listened to here would bring the
-                // host down before it could.
-                asked.kind = 'threw';
-                asked.result = 'threw (was waiting)';
-                onCall(asked);
-            });
+            this.traceAnswer(this.onCall, at, result, frame);
         }
         this.suspend(result, frame);
+    }
+
+    /**
+     * Only a trace holds the question until its answer arrives. Keep the
+     * closures and what they capture out of every other wait.
+     *
+     * @param {(record: any) => void} onCall @param {number} at
+     * @param {any} result @param {CallFrame} frame
+     */
+    traceAnswer(onCall, at, result, frame){
+        const asked = { ...this.recordAt(at), thread: frame.thread?.name ?? null };
+        /** @param {number | bigint} value */
+        const answered = value=>{
+            asked.result = `${answerText(value)} (was waiting)`;
+            onCall(asked);
+        };
+        if (isDriven(result))
+        {
+            result.onDone = answered;
+            return;
+        }
+        result.then(answered, ()=>{
+            asked.kind = 'threw';
+            asked.result = 'threw (was waiting)';
+            onCall(asked);
+        });
+    }
+
+    /**
+     * What raises a guest fault met after a function's handler waited, as one met at once:
+     * made once a function, and not in `cross`, where a variable a closure holds costs a
+     * context at every call, whether the closure is made or not.
+     *
+     * @param {string} call @returns {(e: unknown) => number | Promise<number>}
+     */
+    lateRaise(call){
+        return e=>(isGuestRaise(e)
+            ? /** @type {NonNullable<Dispatcher['guestFault']>} */ (this.guestFault)(
+                Object.assign(e, { call })) : Promise.reject(e));
     }
 
     /**
@@ -1419,7 +1434,7 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null,
+            zeroExtends: false, thread: null, at: 0,
         };
         frame.name = entry.name;
         frame.freeStack = pushed;
@@ -1476,7 +1491,10 @@ class Dispatcher {
         const argWords = this.argWords;
         for (let i = 0; i < kept; i++)
         {
-            argWords[at * KEPT_ARGS + i] = args[i];
+            // A pointer-sized number past 2^53 is a bigint, kept by its low dword as any is.
+            const word = /** @type {number | bigint} */ (args[i]);
+            argWords[at * KEPT_ARGS + i] = typeof word === 'bigint'
+                ? Number(BigInt.asIntN(32, word)) : word;
         }
         this.argCounts[at] = kept;
         // Read now rather than later when asked for: a string a program
@@ -1489,7 +1507,7 @@ class Dispatcher {
             strings.length = kept;
             for (let i = 0; i < kept; i++)
             {
-                strings[i] = this.peekString(args[i]);
+                strings[i] = typeof args[i] === 'bigint' ? null : this.peekString(args[i]);
             }
         }
         const kinds = this.kinds;
@@ -1613,13 +1631,10 @@ class Dispatcher {
             {
                 kinds[at] = WAITING;
                 late = true;
-                const raise = this.guestFault;
-                if (raise !== null && !entry.hook)
+                if (this.guestFault !== null && !entry.hook)
                 {
-                    // The same fault, met after the handler waited.
-                    result = /** @type {Promise<number>} */ (result).catch(
-                        (/** @type {unknown} */ e)=>(isGuestRaise(e)
-                            ? raise(Object.assign(e, { call: entry.name })) : Promise.reject(e)));
+                    result = /** @type {Promise<number>} */ (result)
+                        .catch(entry.raisesLate ??= this.lateRaise(entry.name));
                 }
             }
             else
@@ -1789,7 +1804,7 @@ class Dispatcher {
         }
         this.pending[id] = undefined;
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, words } = this.shape(fn);
+            addresses, sizes, numbers, words } = this.shape(fn);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1816,14 +1831,15 @@ class Dispatcher {
             addresses,
             sizes,
             zeroExtends: zeroExtendsOf(fn),
-            plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes }),
+            plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
+                numbers }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
-            highs: null,
             cutSkip: null,
             cutSaid: false,
             writer: this.memory.writer(fn.name),
+            raisesLate: null,
             sinkRevision: -1,
             sinkOn: true,
             calls: 0,
@@ -1909,8 +1925,22 @@ class Dispatcher {
             throw new Error(`bridge: ${fn.name}'s sizes ${sizes.join(', ')} are not dwords`
                 + ' of its arguments that hold one value each');
         }
+        const numbers = fn.numbers !== undefined && Object.keys(fn.numbers).length > 0
+            ? { ...fn.numbers } : null;
+        for (const [at, kind] of Object.entries(numbers ?? {}))
+        {
+            const word = Number(at);
+            if (!Number.isInteger(word) || word < 0 || word >= words
+                || (kind !== 'iptr' && kind !== 'uptr') || quadwords?.includes(word)
+                || quadwords?.includes(word - 1) || floats?.[word] || addresses?.includes(word)
+                || sizes?.includes(word))
+            {
+                throw new Error(`bridge: ${fn.name}'s number at dword ${at} is not among its`
+                    + ' arguments');
+            }
+        }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, words };
+            addresses, sizes, numbers, words };
     }
 
     /** @param {number} id */

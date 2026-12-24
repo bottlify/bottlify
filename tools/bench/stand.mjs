@@ -47,11 +47,20 @@ async function armOf(root){
     const { createCorkHost } = await import(pathToFileURL(
         join(root, 'modules/core/src/layers/cpu/internal/cork-host.js')).href);
     const engine = await import(pathToFileURL(join(root, 'modules/cork/src/index.js')).href);
+    // A tree from before the interpreter's builds were loaded apart has them already.
+    await engine.loadInterpreter?.();
     const account = join(root, 'modules/core/src/layers/cache/account.js');
     const made = existsSync(account)
         ? (await import(pathToFileURL(account).href)).createRunAccount : undefined;
     // The run's memory its accounts lie in, and a space's frames are pages of.
     const run = await createMemory({ memory: { hot: 2 ** 31 } });
+    // A checkout translates in its own copy of the workspace: a flat host places none.
+    const workspace = join(root, 'modules/cork/src/emit/workspace.js');
+    if (existsSync(workspace))
+    {
+        const { placeWorkspaceIn } = await import(pathToFileURL(workspace).href);
+        placeWorkspaceIn?.(run);
+    }
     return { createCorkHost, createRunAccount: made && (()=>made(run)), engine, label: root,
         run };
 }

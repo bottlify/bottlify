@@ -15,6 +15,7 @@
 import { signed } from '../../../system/signature.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
+import { describe } from '../common/com-interface.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -85,6 +86,38 @@ const KNOWN_FOLDERS = Object.freeze({
 });
 
 const IID_IIMAGELIST = '{46EB5926-582E-4017-9FDF-E8998DAA0950}';
+/** IImageList's methods after IUnknown's three. */
+const IMAGE_LIST = Object.freeze([
+    'HRESULT Add(HBITMAP hbmImage, HBITMAP hbmMask, int *pi)',
+    'HRESULT ReplaceIcon(int i, HICON hicon, int *pi)',
+    'HRESULT SetOverlayImage(int iImage, int iOverlay)',
+    'HRESULT Replace(int i, HBITMAP hbmImage, HBITMAP hbmMask)',
+    'HRESULT AddMasked(HBITMAP hbmImage, COLORREF crMask, int *pi)',
+    'HRESULT Draw(IMAGELISTDRAWPARAMS *pimldp)',
+    'HRESULT Remove(int i)',
+    'HRESULT GetIcon(int i, UINT flags, HICON *picon)',
+    'HRESULT GetImageInfo(int i, IMAGEINFO *pImageInfo)',
+    'HRESULT Copy(int iDst, IUnknown *punkSrc, int iSrc, UINT uFlags)',
+    'HRESULT Merge(int i1, IUnknown *punk2, int i2, int dx, int dy, REFIID riid, void **ppv)',
+    'HRESULT Clone(REFIID riid, void **ppv)',
+    'HRESULT GetImageRect(int i, RECT *prc)',
+    'HRESULT GetIconSize(int *cx, int *cy)',
+    'HRESULT SetIconSize(int cx, int cy)',
+    'HRESULT GetImageCount(int *pi)',
+    'HRESULT SetImageCount(UINT uNewCount)',
+    'HRESULT SetBkColor(COLORREF clrBk, COLORREF *pclr)',
+    'HRESULT GetBkColor(COLORREF *pclr)',
+    'HRESULT BeginDrag(int iTrack, int dxHotspot, int dyHotspot)',
+    'HRESULT EndDrag(void)',
+    'HRESULT DragEnter(HWND hwndLock, int x, int y)',
+    'HRESULT DragLeave(HWND hwndLock)',
+    'HRESULT DragMove(int x, int y)',
+    'HRESULT SetDragCursorImage(IUnknown *punk, int iDrag, int dxHotspot, int dyHotspot)',
+    'HRESULT DragShowNolock(BOOL fShow)',
+    'HRESULT GetDragImage(POINT *ppt, POINT *pptHotspot, REFIID riid, void **ppv)',
+    'HRESULT GetItemFlags(int i, DWORD *dwFlags)',
+    'HRESULT GetOverlayImage(int iOverlay, int *piIndex)',
+]);
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 const IID_IPROPERTYSTORE = '{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}';
@@ -152,9 +185,16 @@ export function createShellExtras(host, parts){
     };
     /** A DWORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOut = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
+        }
+    };
+    /** An address or a handle, the same way. @param {number} address @param {number} value */
+    const answerPtr = (address, value)=>{
+        if (address !== 0)
+        {
+            guest.setPtr(address, value);
         }
     };
 
@@ -281,22 +321,14 @@ export function createShellExtras(host, parts){
 
     /** An image list's methods: only its size answers, nothing is drawn into it. */
     /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
-    const imageListMethods = Object.freeze([
-        ...IUNKNOWN_METHODS,
-        ...['Add', 'ReplaceIcon', 'SetOverlayImage', 'Replace', 'AddMasked', 'Draw', 'Remove',
-            'GetIcon', 'GetImageInfo', 'Copy', 'Merge', 'Clone', 'GetImageRect']
-            .map(name=>({ name, argBytes: 4, invoke: ()=>E_NOTIMPL })),
-        { sig: 'HRESULT GetIconSize(int *cx, int *cy)',
-            name: 'GetIconSize', invoke: (/** @type {any} */ object, /** @type {number[]} */ [cx, cy])=>{
-                answerOut(cx, object.state.size);
-                answerOut(cy, object.state.size);
+    const imageListMethods = Object.freeze([...IUNKNOWN_METHODS,
+        ...describe(IID_IIMAGELIST, IMAGE_LIST, {
+            GetIconSize: (/** @type {{ size: number }} */ { size }, [cx, cy])=>{
+                answerOut(cx, size);
+                answerOut(cy, size);
                 return S_OK;
-            } },
-        ...['SetIconSize', 'GetImageCount', 'SetImageCount', 'SetBkColor', 'GetBkColor',
-            'BeginDrag', 'EndDrag', 'DragEnter', 'DragLeave', 'DragMove', 'SetDragCursorImage',
-            'DragShowNolock', 'GetDragImage', 'GetItemFlags', 'GetOverlayImage']
-            .map(name=>({ name, argBytes: 4, invoke: ()=>E_NOTIMPL })),
-    ]);
+            },
+        }).methods]);
     /**
      * @type {{ pointer: number, adapter: { addRef: () => number } }[]}
      * The system image lists, made the first time one is asked for.
@@ -337,7 +369,7 @@ export function createShellExtras(host, parts){
     const taskString = async text=>{
         const alloc = host.library?.('ole32.dll')?.CoTaskMemAlloc;
         const bytes = utf16z(text);
-        const at = alloc ? /** @type {number} */ (await alloc.handler([bytes.length])) >>> 0 : 0;
+        const at = alloc ? wholeAddress(await alloc.handler([bytes.length])) : 0;
         if (at)
         {
             guest.setBytes(at, bytes);
@@ -354,7 +386,7 @@ export function createShellExtras(host, parts){
         ...IUNKNOWN_METHODS,
         { sig: 'HRESULT GetCount(DWORD *cProps)',
             name: 'GetCount', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -364,7 +396,7 @@ export function createShellExtras(host, parts){
         { sig: 'HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey)',
             name: 'GetAt', invoke: (object, [index, key])=>{
                 const found = [...object.state.values.values()][index >>> 0];
-                if (!found || (key >>> 0) === 0)
+                if (!found || key === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -373,7 +405,7 @@ export function createShellExtras(host, parts){
             } },
         { sig: 'HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)',
             name: 'GetValue', invoke: async(object, [key, value])=>{
-                if ((key >>> 0) === 0 || (value >>> 0) === 0)
+                if (key === 0 || value === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -394,7 +426,7 @@ export function createShellExtras(host, parts){
             } },
         { sig: 'HRESULT SetValue(REFPROPERTYKEY key, REFPROPVARIANT propvar)',
             name: 'SetValue', invoke: (object, [key, value])=>{
-                if ((key >>> 0) === 0 || (value >>> 0) === 0)
+                if (key === 0 || value === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -527,13 +559,13 @@ export function createShellExtras(host, parts){
                     return E_INVALIDARG;
                 }
                 const found = parse(guest.optionalText(path, true, 0x8000) ?? '');
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 if (found === null)
                 {
                     return fromWin32(2);
                 }
                 const list = listFor(found.text);
-                answerOut(out, list);
+                answerPtr(out, list);
                 if (wholeAddress(attributes) !== 0)
                 {
                     answerOut(attributes, guest.u32(attributes) & found.attributes);
@@ -555,7 +587,7 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 answerOut(attributesOut, 0);
                 const text = guest.optionalText(name, true, 0x8000);
                 if (text === null)
@@ -568,7 +600,7 @@ export function createShellExtras(host, parts){
                     return fromWin32(2);
                 }
                 const list = listFor(found.text);
-                answerOut(out, list);
+                answerPtr(out, list);
                 answerOut(attributesOut, (found.attributes & wanted) >>> 0);
                 return list === 0 ? E_OUTOFMEMORY : S_OK;
             },
@@ -591,7 +623,7 @@ export function createShellExtras(host, parts){
                     guest.guid(id))];
                 if (csidl === undefined)
                 {
-                    answerOut(out, 0);
+                    answerPtr(out, 0);
                     return E_INVALIDARG;
                 }
                 return parts.table.SHGetFolderLocation.handler([0, csidl, token, 0, out]);
@@ -611,7 +643,7 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const csidl = (id >>> 0) === 0 ? undefined
                     : KNOWN_FOLDERS[/** @type {keyof typeof KNOWN_FOLDERS} */ (
                         guest.guid(id))];
@@ -631,7 +663,7 @@ export function createShellExtras(host, parts){
                     return found.hr;
                 }
                 const at = await taskString(found.path);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             },
         },
@@ -695,13 +727,13 @@ export function createShellExtras(host, parts){
             sig: 'HRESULT GetCurrentProcessExplicitAppUserModelID(PWSTR *AppID)',
             /** @param {number[]} args */
             handler: async([out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 if (appUserModelId === null)
                 {
                     return E_FAIL;
                 }
                 const at = await taskString(appUserModelId);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             },
         },
@@ -720,7 +752,7 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const iid = (riid >>> 0) === 0 ? null : guest.guid(riid);
                 if (iid !== IID_IUNKNOWN && iid !== IID_IPROPERTYSTORE)
                 {
@@ -742,7 +774,7 @@ export function createShellExtras(host, parts){
                         values.clear();
                     });
                 const pointer = host.publish(adapter, IID_IPROPERTYSTORE);
-                answerOut(out, pointer);
+                answerPtr(out, pointer);
                 return pointer ? S_OK : E_OUTOFMEMORY;
             },
         },
@@ -799,7 +831,7 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const iid = (riid >>> 0) === 0 ? null : guest.guid(riid);
                 if ((index >>> 0) >= IMAGE_SIZES.length)
                 {
@@ -819,7 +851,7 @@ export function createShellExtras(host, parts){
                     toldImageLists = true;
                     host.divergence?.('SHGetImageList', 'the system image lists hold no icons');
                 }
-                answerOut(out, list);
+                answerPtr(out, list);
                 return S_OK;
             },
         },
@@ -828,8 +860,8 @@ export function createShellExtras(host, parts){
             sig: 'BOOL Shell_GetImageLists(HIMAGELIST *phiml, HIMAGELIST *phimlSmall)',
             /** @param {number[]} args */
             handler: ([large, small])=>{
-                answerOut(large, imageList(0));
-                answerOut(small, imageList(1));
+                answerPtr(large, imageList(0));
+                answerPtr(small, imageList(1));
                 return imageList(0) && imageList(1) ? 1 : 0;
             },
         },
@@ -865,7 +897,7 @@ export function createShellExtras(host, parts){
                 + 'PIDLIST_ABSOLUTE **pppidl, LONG *plEvent)',
             /** @param {number[]} args */
             handler: ([, , lists, event])=>{
-                answerOut(lists, 0);
+                answerPtr(lists, 0);
                 answerOut(event, 0);
                 return 0;
             },
@@ -902,7 +934,7 @@ export function createShellExtras(host, parts){
             sig: 'HRESULT SHCreateShellFolderView(const SFV_CREATE *pcsfv, IShellView **ppsv)',
             /** @param {number[]} args */
             handler: ([create, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 return wholeAddress(create) === 0 || wholeAddress(out) === 0
                     ? E_INVALIDARG : E_NOTIMPL;
             },

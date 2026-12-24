@@ -16,19 +16,27 @@ import { cacheSpace, createCacheModule } from './module.js';
 
 /**
  * @param {{ budget?: number, segmentBytes?: number, coldAfterMs?: number,
- *     memory?: import('@bottlify/cellar').MemoryHandle['arena'] }} [made]
+ *     memory?: import('@bottlify/cellar').MemoryHandle['arena'],
+ *     disk?: import('@bottlify/cellar').Disk }} [made]
+ *     `disk`: where idle bodies go that may, brought back at the next look; none by default
  */
 export async function testCache(made = {}){
     const { budget = 64 << 20, segmentBytes = 16 << 20, coldAfterMs = 1000 } = made;
     const clock = { time: 0 };
     const keeper = await openKeeper({ budget, segmentBytes, coldAfterMs,
-        memory: made.memory, now: ()=>clock.time });
+        memory: made.memory, now: ()=>clock.time, ...made.disk ? { disk: made.disk } : {} });
+    await keeper.ready();
     const openReader = ()=>createReader({ shared: keeper.shared,
         keeper: {
             ownThread: true,
             reserve: keeper.reserve,
             raise: name=>keeper.raise(name),
-            raiseLater: ()=>{},
+            raiseLater: name=>{
+                if (made.disk)
+                {
+                    keeper.raise(name);
+                }
+            },
             drop: name=>{
                 keeper.drop(name);
             },

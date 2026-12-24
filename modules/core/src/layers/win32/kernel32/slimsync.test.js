@@ -15,6 +15,7 @@ import {
     createSlimSync, executeOnceCode, executeOnceLongCode, sleepCsCode, sleepCsLongCode,
     sleepSrwCode, sleepSrwLongCode,
 } from './slimsync.js';
+import { SRW } from './lock-code.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /** What the bridge hands back for a call that cannot answer yet. */
@@ -27,21 +28,20 @@ const SECTION = 0x180;
 /**
  * A kernel that records what blocks and what wakes, with a timeout the test
  * delivers itself, and a guest memory the words live in.
+ *
+ * @param {4 | 8} [pointerSize]
  */
-/**
- * @param {{ between?: () => void }} [race]  run once inside the first
- *     compare-and-swap, before it compares: another thread's store meanwhile
- */
-function setup(race = {}){
+function setup(pointerSize = 4){
     const bytes = new Uint8Array(0x1000);
     /** @type {any[]} */
     const blocked = [];
     /** @type {{ thread: any, result: number | undefined }[]} */
     const woken = [];
+    const clock = { now: 1000 };
     /** @type {((thread: any) => void)[]} */
     const timeouts = [];
     /** @type {number[]} */
-    const sectionWakes = [];
+    const sectionsLeft = [];
     /** @type {number[]} */
     const errors = [];
     const threads = { a: { id: 1, name: 'a' }, b: { id: 2, name: 'b' }, c: { id: 3, name: 'c' } };
@@ -49,12 +49,18 @@ function setup(race = {}){
     let current = threads.a;
     const kernel = {
         /** @param {any} thread @param {string} reason @param {any} [timed] */
-        block: (thread, reason, timed)=>blocked.push({ thread, reason, timed }),
+        block: (thread, reason, timed)=>{
+            blocked.push({ thread, reason, timed });
+        },
         /** @param {any} thread @param {number} [result] */
-        wake: (thread, result)=>woken.push({ thread, result }),
+        wake: (thread, result)=>{
+            woken.push({ thread, result });
+        },
         /** @param {(thread: any) => void} handler */
         onTimeout: handler=>timeouts.push(handler),
-        clock: { virtualTime: ()=>1000 },
+        timeNow: ()=>clock.now,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>clock.now - 3 },
     };
     let free = 0x800;
     /** @type {{ label: string, trap: any }[]} */
@@ -68,13 +74,10 @@ function setup(race = {}){
     };
     const fns = createSlimSync({
         kernel,
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         compareExchangeU32: (/** @type {number} */ address, /** @type {number} */ expected,
             /** @type {number} */ value)=>
         {
-            const between = race.between;
-            race.between = undefined;
-            between?.();
             const view = new DataView(bytes.buffer);
             const held = view.getUint32(address, true);
             if (held === expected)
@@ -91,14 +94,15 @@ function setup(race = {}){
             return at;
         },
         setLastError: code=>errors.push(code),
-        critical: { wake: address=>sectionWakes.push(address) },
+        critical: { leave: address=>sectionsLeft.push(address) },
     }, ()=>0x106000);
     return {
-        bytes, fns, threads, blocked, woken, timeouts, sectionWakes, errors, builder, registered,
+        bytes, fns, threads, blocked, woken, timeouts, sectionsLeft, errors, builder, registered,
         /** @param {any} thread */
         run: thread=>{
             current = thread;
         },
+        clock,
         /** @param {number} address */
         word: address=>new DataView(bytes.buffer).getUint32(address, true),
         /** @param {string} label */
@@ -106,24 +110,32 @@ function setup(race = {}){
     };
 }
 
-test('an SRW lock is taken, shared, and handed on to its waiters in arrival order', ()=>{
-    const { fns, threads, blocked, woken, run, word } = setup();
+test('an SRW lock is taken, shared, and let go of to its waiters in arrival order', ()=>{
+    const { fns, threads, blocked, woken, run, word, builder, trap } = setup();
+    fns.AcquireSRWLockExclusive.guest(builder);
+    const exclusive = trap('<srw-waitExclusive>');
+    const shared = trap('<srw-waitShared>');
 
-    assert.equal(fns.AcquireSRWLockExclusive.handler([LOCK]), 0, 'free, it is taken at once');
+    assert.equal(fns.AcquireSRWLockExclusive.handler([LOCK]), 1, 'free, it is taken at once');
     assert.equal(word(LOCK), 1, 'and the word says it is held');
     run(threads.b);
-    assert.equal(fns.AcquireSRWLockExclusive.handler([LOCK]), PARKED);
+    assert.equal(exclusive.handler([LOCK, 0]), PARKED);
     run(threads.c);
-    assert.equal(fns.AcquireSRWLockShared.handler([LOCK]), PARKED);
+    assert.equal(shared.handler([LOCK, 0]), PARKED);
     assert.deepEqual(blocked.map(entry=>entry.thread), [threads.b, threads.c]);
 
     run(threads.a);
     fns.ReleaseSRWLockExclusive.handler([LOCK]);
     assert.deepEqual(woken, [{ thread: threads.b, result: 0 }], 'the writer that came first');
+    assert.equal(word(LOCK), 0x6, 'free, one waiting and one on its way');
     run(threads.b);
+    assert.equal(exclusive.handler([LOCK, 1]), 1);
+    assert.equal(word(LOCK), 0x3);
     assert.equal(fns.TryAcquireSRWLockShared.handler([LOCK]), 0, 'held, nobody else gets in');
     fns.ReleaseSRWLockExclusive.handler([LOCK]);
     assert.deepEqual(woken.at(-1), { thread: threads.c, result: 0 });
+    run(threads.c);
+    assert.equal(shared.handler([LOCK, 1]), 1);
     assert.equal(word(LOCK), 0x11, 'one reader inside');
 
     run(threads.a);
@@ -137,6 +149,76 @@ test('an SRW lock is taken, shared, and handed on to its waiters in arrival orde
     assert.equal(fns.TryAcquireSRWLockExclusive.handler([LOCK]), 1);
 });
 
+test('a lock let go of is the first asker\'s, until a waiter was passed over too long', ()=>{
+    for (const [ask, letGo] of /** @type {const} */ ([
+        ['AcquireSRWLockExclusive', 'ReleaseSRWLockExclusive'],
+        ['AcquireSRWLockShared', 'ReleaseSRWLockShared']]))
+    {
+        const { fns, threads, woken, clock, run, word, builder, trap } = setup();
+        fns.AcquireSRWLockExclusive.guest(builder);
+        const wait = trap('<srw-waitExclusive>');
+        fns.AcquireSRWLockExclusive.handler([LOCK]);
+        for (const thread of [threads.b, threads.c])
+        {
+            run(thread);
+            wait.handler([LOCK, 0]);
+        }
+        run(threads.a);
+        fns.ReleaseSRWLockExclusive.handler([LOCK]);
+        for (let round = 0; round < 10; round++)
+        {
+            assert.equal(fns[ask].handler([LOCK]), 1, 'no turn given away');
+            fns[letGo].handler([LOCK]);
+        }
+        assert.equal(woken.length, 1, 'one on its way is enough');
+
+        fns[ask].handler([LOCK]);
+        run(threads.b);
+        assert.equal(wait.handler([LOCK, 1]), PARKED, 'it lost');
+        clock.now += 100;
+        run(threads.a);
+        fns[letGo].handler([LOCK]);
+        assert.deepEqual(woken.at(-1), { thread: threads.b, result: 1 }, 'first, and handed it');
+        assert.equal(word(LOCK), 0x3, 'its own, with c waiting');
+        assert.equal(fns[ask].handler([LOCK]), PARKED);
+    }
+});
+
+test('readers are woken together, and handed the lock together', ()=>{
+    for (const late of [false, true])
+    {
+        const { fns, threads, woken, clock, run, word, builder, trap } = setup();
+        fns.AcquireSRWLockExclusive.guest(builder);
+        const wait = trap('<srw-waitShared>');
+        fns.AcquireSRWLockExclusive.handler([LOCK]);
+        for (const reader of [threads.b, threads.c])
+        {
+            run(reader);
+            wait.handler([LOCK, 0]);
+        }
+        clock.now += late ? 100 : 0;
+        run(threads.a);
+        fns.ReleaseSRWLockExclusive.handler([LOCK]);
+        assert.deepEqual(woken.map(({ thread })=>thread), [threads.b, threads.c]);
+        assert.equal(word(LOCK), late ? 0x21 : 0x4);
+        if (late)
+        {
+            continue;
+        }
+        // A writer gets in between the two: the second waits on, and is woken again.
+        run(threads.b);
+        assert.equal(wait.handler([LOCK, 1]), 1);
+        fns.ReleaseSRWLockShared.handler([LOCK]);
+        run(threads.a);
+        assert.equal(fns.AcquireSRWLockExclusive.handler([LOCK]), 1);
+        run(threads.c);
+        assert.equal(wait.handler([LOCK, 1]), PARKED);
+        run(threads.a);
+        fns.ReleaseSRWLockExclusive.handler([LOCK]);
+        assert.deepEqual(woken.at(-1), { thread: threads.c, result: 0 });
+    }
+});
+
 test('releasing a lock the program set by hand clears the word', ()=>{
     // Wine's kernel32 sync test_srwlock_quirk: a word of 1 released
     // exclusively is 0, though no acquire was ever seen.
@@ -147,7 +229,8 @@ test('releasing a lock the program set by hand clears the word', ()=>{
 });
 
 test('a reader does not overtake a writer already waiting', ()=>{
-    const { fns, threads, woken, run } = setup();
+    const { fns, threads, woken, run, builder, trap } = setup();
+    fns.AcquireSRWLockExclusive.guest(builder);
     fns.AcquireSRWLockShared.handler([LOCK]);
     run(threads.b);
     assert.equal(fns.AcquireSRWLockExclusive.handler([LOCK]), PARKED);
@@ -159,6 +242,7 @@ test('a reader does not overtake a writer already waiting', ()=>{
     fns.ReleaseSRWLockShared.handler([LOCK]);
     assert.deepEqual(woken.map(entry=>entry.thread), [threads.b]);
     run(threads.b);
+    assert.equal(trap('<srw-waitExclusive>').handler([LOCK, 1]), 1);
     fns.ReleaseSRWLockExclusive.handler([LOCK]);
     assert.deepEqual(woken.map(entry=>entry.thread), [threads.b, threads.c]);
 });
@@ -176,8 +260,8 @@ test('sleeping on a condition variable queues, then lets go of the lock, in one 
     assert.equal(blocked.at(-1).thread, threads.a);
     assert.equal(blocked.at(-1).timed, undefined, 'INFINITE has no deadline');
     assert.deepEqual(woken, [{ thread: threads.b, result: 0 }],
-        'the lock went to the thread waiting for it');
-    assert.equal(word(LOCK), 1);
+        'the lock was let go of to the thread waiting for it');
+    assert.equal(word(LOCK), SRW.WAKING);
 
     run(threads.b);
     fns.WakeConditionVariable.handler([VARIABLE]);
@@ -211,47 +295,12 @@ test('a sleep that runs out of time leaves the queue, and every sleeper can be w
 });
 
 test('sleeping on a condition variable with a critical section leaves the section', ()=>{
-    const { bytes, fns, sectionWakes, builder, trap } = setup();
+    const { fns, blocked, sectionsLeft, builder, trap } = setup();
     fns.SleepConditionVariableCS.guest(builder);
-    const sleep = trap('<cv-sleep-cs>');
-    const view = new DataView(bytes.buffer);
-    view.setInt32(SECTION + 4, 0, true);
-    view.setInt32(SECTION + 8, 1, true);
-    view.setInt32(SECTION + 12, 1, true);
-
-    assert.equal(sleep.handler([VARIABLE, SECTION, INFINITE]), PARKED);
-    assert.deepEqual([view.getInt32(SECTION + 4, true), view.getInt32(SECTION + 8, true),
-        view.getInt32(SECTION + 12, true)], [-1, 0, 0], 'free, with nobody owed a wake');
-    assert.deepEqual(sectionWakes, []);
-
-    view.setInt32(SECTION + 4, 1, true);
-    view.setInt32(SECTION + 8, 1, true);
-    sleep.handler([VARIABLE, SECTION, INFINITE]);
-    assert.deepEqual(sectionWakes, [SECTION], 'one waiting for the section is handed it');
+    assert.equal(trap('<cv-sleep-cs>').handler([VARIABLE, SECTION, INFINITE]), PARKED);
+    assert.deepEqual(sectionsLeft, [SECTION]);
+    assert.equal(blocked.length, 1);
 });
-
-test('a thread entering the section on another executor as the sleeper leaves it is handed it',
-    ()=>{
-        // The sleeper holds the section alone (LockCount 0); between the host's
-        // read of the count and its store, another thread's `lock inc` takes it
-        // to 1 and that thread goes to wait. Leaving brings it to 0, not -1, and
-        // wakes the waiter.
-        const race = {};
-        const { bytes, fns, sectionWakes, builder, trap } = setup(race);
-        fns.SleepConditionVariableCS.guest(builder);
-        const sleep = trap('<cv-sleep-cs>');
-        const view = new DataView(bytes.buffer);
-        view.setInt32(SECTION + 4, 0, true);
-        view.setInt32(SECTION + 8, 1, true);
-        view.setInt32(SECTION + 12, 1, true);
-        Object.assign(race, { between: ()=>view.setInt32(SECTION + 4,
-            view.getInt32(SECTION + 4, true) + 1, true) });
-
-        assert.equal(sleep.handler([VARIABLE, SECTION, INFINITE]), PARKED);
-        assert.equal(view.getInt32(SECTION + 4, true), 0,
-            'one waiting, as the other\'s inc left it');
-        assert.deepEqual(sectionWakes, [SECTION], 'and it is handed the section');
-    });
 
 test('the guest code around a sleep takes the lock back, and says when the time ran out', ()=>{
     /** @param {Uint8Array} code @param {number} at @param {number} offset */
@@ -358,6 +407,33 @@ test('a caller that finds initialisation under way waits for it, and is told how
     assert.deepEqual(woken.at(-1), { thread: threads.c, result: 1 });
     assert.equal(word(PENDING + 8), 0, 'done: not pending');
     assert.equal(word(CONTEXT + 8), 0x5550, 'and here is the context');
+});
+
+test('a 64-bit program has its context back whole, past 4 GiB as below it', ()=>{
+    const { fns, threads, run, builder, trap, bytes } = setup(8);
+    const view = new DataView(bytes.buffer);
+    /** @param {number} address */
+    const quad = address=>Number(view.getBigUint64(address, true));
+    const HIGH = 0x7ff6_dead_bee0;
+
+    assert.equal(fns.InitOnceBeginInitialize.handler([ONCE, 0, PENDING, CONTEXT]), 1);
+    assert.equal(fns.InitOnceComplete.handler([ONCE, 0, HIGH]), 1);
+    assert.equal(quad(ONCE), HIGH + 2, 'done, with its context above the state');
+    assert.equal(fns.InitOnceBeginInitialize.handler([ONCE, 0, PENDING, CONTEXT]), 1);
+    assert.equal(quad(CONTEXT), HIGH);
+
+    fns.InitOnceInitialize.handler([ONCE]);
+    fns.InitOnceExecuteOnce.guest(builder);
+    const begin = trap('<init-once-begin>');
+    assert.equal(begin.handler([ONCE, CONTEXT]), 1);
+    run(threads.b);
+    assert.equal(begin.handler([ONCE, CONTEXT + 8]), PARKED);
+    run(threads.a);
+    view.setBigUint64(CONTEXT, BigInt(HIGH), true);
+    assert.equal(trap('<init-once-end>').handler([ONCE, 1, CONTEXT]), 1);
+    assert.equal(quad(CONTEXT + 8), HIGH, 'the one that waited');
+    assert.equal(begin.handler([ONCE, CONTEXT + 16]), 0);
+    assert.equal(quad(CONTEXT + 16), HIGH, 'and the one that came after');
 });
 
 test('ExecuteOnce runs the function in the first caller only, and hands out its context', ()=>{
@@ -569,7 +645,7 @@ test('the sleeps and ExecuteOnce make the same calls and answer the same at 64 b
                 /** @type {Record<string, number>} */
                 const answers = { sleep: next() & 1, begin: [0, 1, 2][next() % 3],
                     [INIT_FN]: [0, 1, next()][next() % 3], end: next() & 1,
-                    timedOut: 0, shared: 0, exclusive: 0, enter: 0 };
+                    timedOut: 0, shared: 1, exclusive: 1, enter: 1 };
                 const answer = (/** @type {Call} */ call)=>answers[call.name];
                 const narrow = runI386(routine.i386, routine.names, routine.bytes, args, answer);
                 const wide = runX64(routine.x64, routine.bytes, args, answer);
@@ -579,3 +655,19 @@ test('the sleeps and ExecuteOnce make the same calls and answer the same at 64 b
             }
         }
     });
+
+test('a 64-bit routine asks for its lock again until it has it, saying it lost', ()=>{
+    const bytes = { sleep: 0, timedOut: 0, shared: 8, exclusive: 8, enter: 8 };
+    for (const [routine, args, trap, lock] of /** @type {const} */ ([
+        [sleepSrwLongCode(), [VARIABLE, LOCK, INFINITE, 0], 'exclusive', LOCK],
+        [sleepSrwLongCode(), [VARIABLE, LOCK, INFINITE, 1], 'shared', LOCK],
+        [sleepCsLongCode(), [VARIABLE, SECTION, INFINITE, 0], 'enter', SECTION]]))
+    {
+        let asked = 0;
+        const { calls, result } = runX64(routine, bytes, [...args],
+            ({ name })=>(name === 'sleep' ? 1 : ++asked > 2 ? 1 : 0));
+        assert.deepEqual(calls.filter(({ name })=>name === trap).map(call=>call.args),
+            [[lock, 0], [lock, 1], [lock, 1]], trap);
+        assert.equal(result, 1);
+    }
+});

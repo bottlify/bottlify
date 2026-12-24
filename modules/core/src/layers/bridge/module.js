@@ -93,12 +93,12 @@ const named = (thrown, call)=>{
     return error;
 };
 
-/** The bridge layer's module for one graph; see `defaultModules`. */
+/** The bridge layer's module for one graph; see `bringLayers`. */
 export function createBridgeModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so
@@ -172,12 +172,8 @@ export function createBridgeModule(){
             /** @type {any[]} */
             const events = [];
             const recording = config?.record ?? 0;
-            /** @param {any} event */
-            const record = event=>{
-                if (recording === 0)
-                {
-                    return;
-                }
+            /** @type {((event: any) => void) | undefined} */
+            const record = recording === 0 ? undefined : event=>{
                 events.push(event);
                 if (events.length > recording)
                 {
@@ -187,10 +183,7 @@ export function createBridgeModule(){
 
             state.parking = createParking({
                 kernel,
-                // Wired only when recording: the event is built before it is
-                // kept or dropped, and building one per call for nobody was an
-                // allocation on every crossing.
-                onBegin: recording === 0
+                onBegin: record === undefined
                     ? undefined
                     : /** @param {any} frame */ frame=>record({
                         t: 'call', name: frame.name, thread: frame.thread?.name,
@@ -206,7 +199,8 @@ export function createBridgeModule(){
             const reserveTrap = (name, popBytes, options)=>
                 cpu.registerTrap(name, popBytes, options);
 
-            state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap });
+            state.callbacks = createCallbacks({ cpu, kernel, memory, reserveTrap,
+                regionAt: memory.find });
 
             /**
              * An answer that comes after its call returned to the dispatcher, as
@@ -234,18 +228,16 @@ export function createBridgeModule(){
                     return;
                 }
                 const thread = kernel.currentThread();
-                // Everything wanted of the frame is taken now: it describes this
-                // call only until the dispatcher's next one.
-                const { name, restingStack, hostReturn, zeroExtends } = frame;
-                record({ t: 'park', name, thread: thread?.name });
+                const { name, zeroExtends } = frame;
+                record?.({ t: 'park', name, thread: thread?.name });
                 // Where it returns to was read before the handler ran: a handler
                 // that called the guest back has since written over that part of
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
-                state.callbacks.suspended(thread, { name, restingStack, hostReturn });
+                state.callbacks.suspended(thread, frame);
                 answer.then(
                     value=>{
-                        record({ t: 'finish', name, thread: thread?.name });
+                        record?.({ t: 'finish', name, thread: thread?.name });
                         if (isContinuation(value))
                         {
                             state.callbacks.transfer(thread, value.registers, value.below);
@@ -281,13 +273,13 @@ export function createBridgeModule(){
              */
             const driveNow = (token, frame)=>{
                 const thread = kernel.currentThread();
-                const { name, restingStack, hostReturn, freeStack, zeroExtends } = frame;
-                record({ t: 'drive', name, thread: thread?.name });
+                const { name, freeStack, zeroExtends } = frame;
+                record?.({ t: 'drive', name, thread: thread?.name });
                 state.drive.call = name;
                 // From the call's first guest routine to its answer: the steps'
                 // own time (`ms`) and the guest's between them.
                 const driveBegan = performance.now();
-                state.callbacks.suspended(thread, { name, restingStack, hostReturn });
+                state.callbacks.suspended(thread, frame);
                 /**
                  * @param {import('./internal/drive.js').GuestCall} call
                  * @param {number} [stackAtRest]
@@ -341,7 +333,7 @@ export function createBridgeModule(){
                         drive.worstCallMs = callMs;
                         drive.worstCall = name;
                     }
-                    record({ t: 'finish', name, thread: thread?.name });
+                    record?.({ t: 'finish', name, thread: thread?.name });
                     token.onDone?.(isReturning(value) ? value.value : value);
                     if (isContinuation(value) || isReturning(value))
                     {
@@ -457,9 +449,53 @@ export function createBridgeModule(){
                 comMissing.set(label, count);
                 if (count === 1 || count % 256 === 0)
                 {
-                    /** @type {any} */ (host.requireApi('log')).write('warn', 'unimplemented',
+                    /** @type {any} */ (host.requireApi('log')).warn('unimplemented',
                         '{0} answered E_NOTIMPL, call {1}', label, count);
                 }
+            };
+
+            /**
+             * `register`'s work (below): the trap taken and the function put behind it.
+             *
+             * @param {string} name @param {any} spec
+             * @returns {number}
+             */
+            const registered = (name, spec)=>{
+                const {
+                    convention = Convention.STDCALL, handler,
+                    preserveResult = false, lastError = true,
+                } = spec;
+                const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
+                    numbers } = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
+                    // `library!export`: a C++ export's decorated name is a declaration.
+                    name: name.slice(name.indexOf('!') + 1) });
+                if (argBytes === undefined)
+                {
+                    throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                }
+                if (convention === Convention.FASTCALL)
+                {
+                    // Only `hook`'s stub pushes EDX before it traps; a
+                    // `register` stub built for FASTCALL would hand a handler
+                    // the return address as its second argument instead.
+                    throw new Error('bridge: register does not support FASTCALL, use hook');
+                }
+                if (!live())
+                {
+                    return 0;
+                }
+                // Before the first import, so the slot a callback returns to is
+                // in the table that gets written into guest memory.
+                state.callbacks.reserve();
+                const { id, address } = cpu.registerTrap(
+                    name, calleeCleanup(convention, argBytes), { preserveResult });
+                state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
+                    ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
+                    ...structs ? { structs } : {}, ...returns ? { returns } : {},
+                    ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
+                    ...numbers ? { numbers } : {} });
+                state.dispatcher.placed(address, name);
+                return address;
             };
 
             // Claimed here rather than by whoever assembles the process: a trap that
@@ -476,7 +512,7 @@ export function createBridgeModule(){
                     {
                         // A routine steps sent the thread into: the next step
                         // runs here, and the thread goes on in this slice.
-                        record({ t: 'returned', thread: thread?.name });
+                        record?.({ t: 'returned', thread: thread?.name });
                         // The handler's next step runs here, as host work in
                         // the guest's slice: its own phase, or a report reads
                         // it as the guest's.
@@ -505,7 +541,7 @@ export function createBridgeModule(){
                     // its answer: the sentinel stub is about to `ret` into whatever
                     // the callback left on the stack, which is not code.
                     kernel.holdThread();
-                    record({ t: 'returned', thread: kernel.currentThread()?.name });
+                    record?.({ t: 'returned', thread: kernel.currentThread()?.name });
                     state.callbacks.returned(kernel.currentThread());
                     return;
                 }
@@ -558,43 +594,18 @@ export function createBridgeModule(){
                  *     this instance is disposed -- there is no guest left to place
                  *     one in.
                  */
-                register(
-                    name, /** @type {any} */ spec)
-                {
-                    const {
-                        convention = Convention.STDCALL, handler,
-                        preserveResult = false, lastError = true,
-                    } = spec;
-                    const { argBytes, quadwords, floats, structs, returns, addresses, sizes } =
-                        shapeOf(spec, { thiscall: convention === Convention.THISCALL,
-                            // `library!export`: a C++ export's decorated name is a declaration.
-                            name: name.slice(name.indexOf('!') + 1) });
-                    if (argBytes === undefined)
+                register(name, /** @type {any} */ spec){
+                    try
                     {
-                        throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                        return registered(name, spec);
                     }
-                    if (convention === Convention.FASTCALL)
-                    {
-                        // Only `hook`'s stub pushes EDX before it traps; a
-                        // `register` stub built for FASTCALL would hand a handler
-                        // the return address as its second argument instead.
-                        throw new Error('bridge: register does not support FASTCALL, use hook');
+                    catch (e){
+                        // It ends the program that imports the function, so it is said here:
+                        // from a worker its death alone is seen.
+                        log.error('refused', 'a function was not registered: {0}',
+                            String(/** @type {Error} */ (e).message));
+                        throw e;
                     }
-                    if (!live())
-                    {
-                        return 0;
-                    }
-                    // Before the first import, so the slot a callback returns to is
-                    // in the table that gets written into guest memory.
-                    state.callbacks.reserve();
-                    const { id, address } = cpu.registerTrap(
-                        name, calleeCleanup(convention, argBytes), { preserveResult });
-                    state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                        ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
-                        ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                        ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {} });
-                    state.dispatcher.placed(address, name);
-                    return address;
                 },
 
                 /**
@@ -868,7 +879,7 @@ export function createBridgeModule(){
                         throw new Error('bridge: a guest callback made after an await must name'
                             + ' the thread whose call it answers');
                     }
-                    record({
+                    record?.({
                         t: 'guest', entry: entry >>> 0, thread: runOn?.name,
                         by: state.parking.chain().at(-1) ?? null, named: thread !== undefined,
                     });
@@ -984,11 +995,11 @@ export function createBridgeModule(){
                         return;
                     }
                     cpu.writeReg32('eip', cpu.parkAddress());
-                    record({ t: 'park', name: where.name, thread: thread?.name });
+                    record?.({ t: 'park', name: where.name, thread: thread?.name });
                     state.callbacks.suspended(thread, where);
                     answer.then(
                         value=>{
-                            record({ t: 'finish', name: where.name, thread: thread?.name });
+                            record?.({ t: 'finish', name: where.name, thread: thread?.name });
                             if (isContinuation(value))
                             {
                                 state.callbacks.transfer(thread, value.registers, value.below);
@@ -1090,6 +1101,22 @@ export function createBridgeModule(){
 
                 /** The host call that suspended last, or '' when none has. */
                 lastSuspended: ()=>live() ? state.callbacks.lastSuspended() : '',
+
+                /** The host call `thread` is in, by name. @param {any} thread */
+                hostCallOf: thread=>live() ? state.callbacks.hostCallOf(thread) : '',
+                /**
+                 * Whether `call` was last answered from outside this thread, by another, and
+                 * not in microtasks as one that runs guest code is.
+                 * @param {string} call
+                 */
+                answeredOutside: call=>live() && state.callbacks.answeredOutside(call),
+                /** @param {string} call @param {boolean} fromOutside */
+                noteAnswer: (call, fromOutside)=>{
+                    if (live())
+                    {
+                        state.callbacks.noteAnswer(call, fromOutside);
+                    }
+                },
 
                 /**
                  * Settles when the next suspended call answers: what a driver loop

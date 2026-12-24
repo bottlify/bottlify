@@ -40,6 +40,7 @@ import {
 import { D3DINDEXBUFFER_DESC9, D3DVERTEXBUFFER_DESC9 } from '../d3d9/structs.js';
 import { REFRESH_HZ } from '../../win32/user32/display.js';
 import { createSystemFunctions } from '../../win32/user32/system.js';
+import { guestOver } from '../../win32/common/guest.fixture.js';
 import {
     D3DCAPS8, D3DDISPLAYMODE, D3DLIGHT7, D3DLOCKED_RECT, D3DPRESENT_PARAMETERS8,
     D3DSURFACE_DESC8, D3DVIEWPORT8, D3DVOLUME_DESC8, POINT, RECT, createFields,
@@ -73,7 +74,7 @@ const BEHAVIOUR = 0x40;
  */
 const DEVICE_STORAGE = 0x40000000;
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);
@@ -543,7 +544,8 @@ test('the adapter answers what it can make, from the tables that make it', ()=>{
     // An HMONITOR, not an HRESULT: the one user32 names for every window, so
     // it goes straight into GetMonitorInfo (Wine's d3d8 device.c requires
     // !!monitor). An adapter that does not exist has none.
-    const user32 = createSystemFunctions({ host: {}, live: ()=>null, windows: new Map() });
+    const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
+        live: ()=>null, windows: new Map() });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);

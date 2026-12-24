@@ -107,6 +107,13 @@ const DISPATCHER64 = Object.freeze({
 /** CONTEXT_AMD64 | CONTROL | INTEGER | FLOATING_POINT: what a captured one says it holds. */
 const CONTEXT_FULL64 = 0x0010000b;
 
+/**
+ * Where a routine's return address is in the bridge's frame of its call, past the quadwords
+ * of the four argument registers, and the stack once it has returned.
+ */
+const RETURN_AT = 4 * 8;
+const PAST_RETURN = RETURN_AT + 8;
+
 /** Frames a walk takes at most before the stack is taken as damaged. */
 const WALK_LIMIT = 4096;
 
@@ -303,6 +310,9 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     The same for a funclet that runs on after the frames below its function
  *     are unwound -- a catch block: a walk from inside it goes on at `resume`.
  *     Answers RAX whole: where the thread goes on after it.
+ * @property {number} pointers  The exception's EXCEPTION_POINTERS, above the
+ *     floor: its record and the context at the raise, the same for everyone
+ *     asked about it. Zero for an unwind no exception's dispatch began.
  * @property {(target: { frame: number, ip: number, state?: number }) => Promise<void>} unwindTo
  *     Runs the termination handlers of every frame from the raise up to the
  *     frame whose establisher is `frame`, that frame's own included.
@@ -334,10 +344,18 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  *     Runs a funclet or filter with the x64 argument registers set and its
  *     stack at `stack`; answers RAX whole, as a catch block answers where its
  *     function goes on.
- * @property {(registers: { rip: number, rsp: number,
+ * @property {(registers: { rip: number, rsp: number, below?: number,
  *     long: { gpr: bigint[], xmm: Uint8Array, mxcsr: number } }) => any} continueAt
- *     Sends the thread on at a whole 64-bit context, abandoning the calls below.
+ *     Sends the thread on at a whole 64-bit context, abandoning the calls below it, or
+ *     below `below`.
+ * @property {(call: { entry: number, args: (number | bigint)[], thread: any,
+ *     stackAtRest: number }) => Promise<number>} callGuest
+ * @property {(thread: any) => number} stackPointer  Where the thread's stack is free from.
+ * @property {(thread: any) => number} callbackFrame  Where the frame of the last call made on
+ *     the thread by `callGuest` begins.
  * @property {() => any} currentThread
+ * @property {{ exception: { entry: number }[], continue: { entry: number }[] }} [vectored]
+ *     The process's vectored handlers, first in line first (`createSeh`'s).
  * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
@@ -391,6 +409,23 @@ export function createSeh64(host){
         }
         return list;
     };
+
+    /**
+     * A call of the host's whose exceptions stop at it (`guarded`): where the bridge built
+     * its frame, the address its routine returns to, and what its caller is answered when
+     * the routine raised.
+     *
+     * @typedef {{ frame: number, returnTo: number, failed: number,
+     *     report?: (code: string, address: string) => void }} Guard
+     */
+    /**
+     * What a walk's step came to; at a `guard` the context is the guarded routine's
+     * return, not moved on.
+     *
+     * @typedef {{ visit?: FrameVisit, nested?: NestedCall, guard?: Guard }} Step
+     */
+    /** Each thread's guarded calls, innermost first. @type {WeakMap<object, Guard[]>} */
+    const guards = new WeakMap();
 
     /**
      * The dispatcher contexts of the program's own language handlers being
@@ -460,11 +495,15 @@ export function createSeh64(host){
         return context;
     };
 
-    /** @param {UnwindContext} context  registers handed to the thread */
-    const resumeOwned = context=>host.continueAt({
+    /**
+     * @param {UnwindContext} context  registers handed to the thread
+     * @param {number} [below]  what the calls under it are abandoned below, where not its RSP
+     */
+    const resumeOwned = (context, below)=>host.continueAt({
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
         long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        ...below === undefined ? {} : { below },
     });
 
     /**
@@ -586,7 +625,7 @@ export function createSeh64(host){
      * @param {UnwindContext} context @param {any} thread @param {number} type
      *     UNW_FLAG.EHANDLER for the exception pass, UHANDLER for the unwind.
      * @param {Map<string, any>} memo
-     * @returns {Promise<{ visit?: FrameVisit, nested?: NestedCall } | null>}
+     * @returns {Promise<Step | null>}
      */
     const step = async(context, thread, type, memo)=>{
         const fn = await unwinder.resolve(context.rip);
@@ -617,6 +656,12 @@ export function createSeh64(host){
                 return { nested };
             }
         }
+        const guard = guards.get(thread)?.find(({ frame, returnTo })=>
+            stack === frame + PAST_RETURN && wholeAddress(context.rip) === returnTo);
+        if (guard)
+        {
+            return { guard };
+        }
         // A routine the host called back -- a comparator, a window
         // procedure -- returns into the guest code that called the host.
         const caller = host.callbackCaller?.(thread, stack);
@@ -631,8 +676,9 @@ export function createSeh64(host){
 
     /**
      * Calls the program's own language handler for a frame, as the system
-     * does: the record, the establisher frame, the context and a dispatcher
-     * context; answers its disposition.
+     * does: the record, the establisher frame, the context - the exception's,
+     * in its dispatch - and a dispatcher context, whose own is the frame's;
+     * answers its disposition.
      *
      * @param {FrameVisit} visit @param {Pass} pass
      * @param {{ at: boolean, ip: number, state?: number } | null} unwinding
@@ -658,15 +704,16 @@ export function createSeh64(host){
         quad(DISPATCHER64.HANDLER_DATA, visit.handlerData);
         guest.setBytes(scratch.dispatcher, bytes);
         dispatching.set(scratch.dispatcher, { visit,
-            pass: passFor(pass.record, pass.faultContext, pass.thread, scratch.top), unwinding });
+            pass: passFor(pass.record, pass.faultContext, pass.thread, scratch.top,
+                pass.pointers), unwinding });
         try
         {
             const answer = await host.callFunclet({
                 entry: visit.handler, rcx: scratch.record, rdx: visit.establisher,
-                r8: scratch.context, r9: scratch.dispatcher, stack: scratch.top,
-                thread: pass.thread,
+                r8: unwinding ? scratch.context : guest.ptr(pass.pointers + 8),
+                r9: scratch.dispatcher, stack: scratch.top, thread: pass.thread,
             });
-            return { answer: eaxOf(answer) >>> 0, context: scratch.context };
+            return eaxOf(answer) >>> 0;
         }
         finally
         {
@@ -680,9 +727,10 @@ export function createSeh64(host){
      * unwind takes off the stack are told they will not return.
      *
      * @param {Pass} pass
-     * @param {{ frame: number, ip: number, state?: number }} target
+     * @param {{ frame: number, ip: number, state?: number, guard?: Guard }} target
      *     The target's establisher frame -- zero to unwind every frame -- and
-     *     the address and C++ state the thread goes on at there.
+     *     the address and C++ state the thread goes on at there; or a guarded
+     *     call, its stack the frame.
      * @returns {Promise<UnwindContext>} the target frame's own registers, or
      *     where the walk ended when it never met the target
      */
@@ -702,6 +750,16 @@ export function createSeh64(host){
             if (!taken)
             {
                 break;
+            }
+            if (taken.guard)
+            {
+                if (taken.guard === target.guard)
+                {
+                    return context;
+                }
+                // Past a guarded call, which will not return: a longjmp out of its routine.
+                forgetGuard(pass.thread, taken.guard);
+                continue;
             }
             if (taken.nested)
             {
@@ -751,19 +809,76 @@ export function createSeh64(host){
     };
 
     /**
+     * An exception's record and context in the guest, under one
+     * EXCEPTION_POINTERS: what every handler and filter asked about it is
+     * handed, so what one writes in the context the next one reads, and the
+     * thread goes on with.
+     *
+     * @typedef {{ context: number, pointers: number, floor: number }} LaidException
+     *     `floor`: the stack below them, for what is called next.
+     */
+    /**
+     * @param {ExceptionRecord} record @param {UnwindContext} faultContext
+     * @returns {LaidException}
+     */
+    const layException = (record, faultContext)=>{
+        const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
+        writeRecord(scratch.record, record);
+        writeContext(scratch.context, faultContext);
+        guest.setPtr(scratch.pointers, scratch.record);
+        guest.setPtr(scratch.pointers + 8, scratch.context);
+        return { context: scratch.context, pointers: scratch.pointers, floor: scratch.top };
+    };
+
+    /**
+     * The process's vectored handlers in `list` offered an exception in order, over a copy as
+     * one may add or remove another, up to the first that answers
+     * EXCEPTION_CONTINUE_EXECUTION.
+     *
+     * @param {{ entry: number }[]} list @param {number} pointers @param {number} stack
+     * @param {any} thread @returns {Promise<boolean>}  whether one did
+     */
+    const offered = async(list, pointers, stack, thread)=>{
+        for (const { entry } of [...list])
+        {
+            const answer = await host.callFunclet({ entry, rcx: pointers, stack, thread })
+                .then(eaxOf);
+            if (answer === EXCEPTION_CONTINUE_EXECUTION)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /**
+     * On from the exception's context as its handlers left it, once the vectored
+     * continue handlers were told.
+     *
+     * @param {number} pointers @param {number} stack @param {any} thread
+     */
+    const goOn = async(pointers, stack, thread)=>{
+        await offered(host.vectored?.continue ?? [], pointers, stack, thread);
+        return resumeOwned(readContext(guest.ptr(pointers + 8)));
+    };
+
+    /**
      * A dispatch's pass object, from the record and the registers at the raise.
      *
      * @param {ExceptionRecord} record @param {UnwindContext} faultContext @param {any} thread
-     * @param {number} [floor]
+     * @param {number} [floor] @param {number} [pointers]  Where the exception is laid.
      * @returns {Pass}
      */
-    const passFor = (record, faultContext, thread, floor = floorBelow(stackOf(faultContext)))=>{
+    const passFor = (record, faultContext, thread,
+        floor = floorBelow(stackOf(faultContext)), pointers = 0)=>
+    {
         /** @type {Pass} */
         const pass = {
             record,
             faultContext,
             thread,
             floor,
+            pointers,
             call: (entry, registers = {})=>host.callFunclet({
                 entry, ...registers, stack: pass.floor, thread,
             }).then(eaxOf),
@@ -857,17 +972,8 @@ export function createSeh64(host){
                 let answer = EXCEPTION_EXECUTE_HANDLER;
                 if (scope.handler !== 1)
                 {
-                    const scratch = scratchBelow(pass.floor);
-                    writeRecord(scratch.record, pass.record);
-                    writeContext(scratch.context, visit.context);
-                    // EXCEPTION_POINTERS: the record and the context.
-                    guest.setPtr(scratch.pointers, scratch.record);
-                    guest.setPtr(scratch.pointers + 8, scratch.context);
-                    answer = await host.callFunclet({
-                        entry: visit.fn.imageBase + scope.handler,
-                        rcx: scratch.pointers, rdx: establisher, stack: scratch.top,
-                        thread: pass.thread,
-                    }).then(eaxOf);
+                    answer = await pass.call(visit.fn.imageBase + scope.handler,
+                        { rcx: pass.pointers, rdx: establisher });
                 }
                 if (answer === EXCEPTION_CONTINUE_SEARCH)
                 {
@@ -875,7 +981,7 @@ export function createSeh64(host){
                 }
                 if (answer === EXCEPTION_CONTINUE_EXECUTION)
                 {
-                    return pass.continueAt(pass.faultContext);
+                    return goOn(pass.pointers, pass.floor, pass.thread);
                 }
                 // Accepted: unwind the frames below the __except to it and jump in.
                 const targetIp = visit.fn.imageBase + scope.target;
@@ -965,7 +1071,7 @@ export function createSeh64(host){
      * @param {{ code: number, flags?: number, address: number,
      *     parameters?: (number | bigint)[] }} what
      * @param {UnwindContext} faultContext
-     * @returns {Promise<{ handled: boolean, continuation?: any }>}
+     * @returns {Promise<{ handled: boolean, continuation?: any, laid?: LaidException }>}
      */
     const dispatch = async(what, faultContext)=>{
         /** @type {ExceptionRecord} */
@@ -992,7 +1098,8 @@ export function createSeh64(host){
             return { handled: false };
         }
         const thread = host.currentThread();
-        const pass = passFor(record, faultContext, thread);
+        const laid = layException(record, faultContext);
+        const pass = passFor(record, faultContext, thread, laid.floor, laid.pointers);
         // A dispatcher context below this raise belongs to a walk a handler
         // left by sending the thread on: nothing will hand it on again.
         for (const address of dispatching.keys())
@@ -1003,6 +1110,12 @@ export function createSeh64(host){
             }
         }
         const context = copyContext(faultContext);
+        // The vectored handlers before any frame, and before it is known there is one.
+        if (await offered(host.vectored?.exception ?? [], pass.pointers, pass.floor, thread))
+        {
+            return { handled: true,
+                continuation: await goOn(pass.pointers, pass.floor, thread) };
+        }
         /** @type {Map<string, any>} */
         const memo = new Map();
         // An error's frames, traced before any handler runs -- a filter may
@@ -1033,6 +1146,17 @@ export function createSeh64(host){
             {
                 break;
             }
+            if (taken.guard)
+            {
+                // Taken here: the frames below are unwound, and the routine returns `failed`.
+                const { failed, report, frame } = taken.guard;
+                report?.(record.code.toString(16), record.address.toString(16));
+                const resume = copyContext(await unwindFrames(pass,
+                    { frame: frame + PAST_RETURN, ip: 0, guard: taken.guard }));
+                resume.gpr[0] = quadOf(failed);
+                return { handled: true,
+                    continuation: resumeOwned(resume, frame) };
+            }
             const visit = taken.visit;
             if (visit && visit.handler !== 0)
             {
@@ -1047,12 +1171,12 @@ export function createSeh64(host){
                 }
                 else
                 {
-                    const { answer, context: written } = await callGuestHandler(visit, pass, null);
+                    const answer = await callGuestHandler(visit, pass, null);
                     if (answer === Disposition.CONTINUE_EXECUTION
                         && (record.flags & EXCEPTION_NONCONTINUABLE) === 0)
                     {
                         return { handled: true,
-                            continuation: resumeOwned(readContext(written, context)) };
+                            continuation: await goOn(pass.pointers, pass.floor, thread) };
                     }
                 }
             }
@@ -1061,41 +1185,29 @@ export function createSeh64(host){
                 break;
             }
         }
-        return { handled: false };
+        return { handled: false, laid };
     };
 
     /**
      * An exception nothing took: the last-chance filter, then the process
      * ends with the exception's code.
      *
-     * @param {{ code: number, flags?: number, address: number,
-     *     parameters?: (number | bigint)[] }} what
-     * @param {UnwindContext} faultContext
+     * @param {{ code: number, flags?: number, address: number }} what
+     * @param {LaidException} [laid]  As the dispatch laid it; none where the
+     *     thread had no stack left for it.
      * @returns {Promise<{ handled: boolean, continuation?: any }>}
      */
-    const lastChance = async(what, faultContext)=>{
-        if (topLevelFilter !== 0)
+    const lastChance = async(what, laid)=>{
+        if (topLevelFilter !== 0 && laid)
         {
-            const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
-            writeRecord(scratch.record, { code: what.code >>> 0, flags: what.flags ?? 0,
-                address: wholeAddress(what.address),
-                ...what.parameters ? { parameters: what.parameters } : {} });
-            writeContext(scratch.context, faultContext);
-            // EXCEPTION_POINTERS: the record and the context.
-            guest.setPtr(scratch.pointers, scratch.record);
-            guest.setPtr(scratch.pointers + 8, scratch.context);
-            const answer = await host.callFunclet({
-                entry: topLevelFilter, rcx: scratch.pointers, stack: scratch.top,
-                thread: host.currentThread(),
-            }).then(eaxOf);
+            const thread = host.currentThread();
+            const answer = await host.callFunclet({ entry: topLevelFilter, rcx: laid.pointers,
+                stack: laid.floor, thread }).then(eaxOf);
             if (answer === EXCEPTION_CONTINUE_EXECUTION
                 && ((what.flags ?? 0) & EXCEPTION_NONCONTINUABLE) === 0)
             {
-                return { handled: true, continuation: host.continueAt({
-                    rip: faultContext.rip, rsp: stackOf(faultContext),
-                    long: { gpr: faultContext.gpr.slice(), xmm: faultContext.xmm.slice(),
-                        mxcsr: faultContext.mxcsr },
-                }) };
+                return { handled: true,
+                    continuation: resumeOwned(readContext(laid.context)) };
             }
         }
         host.trace?.(`unhandled exception ${hex(what.code)} at ${hex(what.address)}`);
@@ -1116,7 +1228,7 @@ export function createSeh64(host){
         {
             return result;
         }
-        return lastChance(what, faultContext);
+        return lastChance(what, result.laid);
     };
 
     /**
@@ -1220,11 +1332,40 @@ export function createSeh64(host){
         }
         const { pass } = found;
         const floor = Math.min(pass.floor, floorBelow(stackOf(captureContext())));
-        return { ...found, pass: passFor(pass.record, pass.faultContext, pass.thread, floor) };
+        return { ...found, pass: passFor(pass.record, pass.faultContext, pass.thread, floor,
+            pass.pointers) };
+    };
+
+    /** @param {any} thread @param {Guard} guard */
+    const forgetGuard = (thread, guard)=>{
+        guards.set(thread, (guards.get(thread) ?? []).filter(one=>one !== guard));
+    };
+
+    /**
+     * A routine called inside a frame of the host's own, as `createGuardedCaller`'s of a
+     * 32-bit process (`dllentry.js`): what it raises and does not handle ends it, and its
+     * caller is answered `failed`.
+     *
+     * @param {{ entry: number, args: (number | bigint)[], thread?: any, failed: number,
+     *     report?: (code: string, address: string) => void }} call
+     * @returns {Promise<number>}
+     */
+    const guarded = ({ entry, args, thread: given, failed, report })=>{
+        // Named by none, a call is made on the thread that is running, as the bridge has it.
+        const thread = given ?? host.currentThread();
+        const called = host.callGuest({ entry, args, thread,
+            stackAtRest: floorBelow(host.stackPointer(thread)) });
+        // Built by now: the bridge writes the frame before the call is sent.
+        const frame = host.callbackFrame(thread);
+        /** @type {Guard} */
+        const guard = { frame, returnTo: addressAt(frame + RETURN_AT), failed, report };
+        guards.set(thread, [guard, ...guards.get(thread) ?? []]);
+        return called.finally(()=>forgetGuard(thread, guard));
     };
 
     return {
         dispatch,
+        guarded,
         unwindEx,
         captureContext,
         writeContext,
@@ -1255,14 +1396,15 @@ export function createSeh64(host){
          * becomes a failure.
          *
          * @param {{ vector: number, eip: number, errorCode: number | null,
-         *     address?: number }} fault
+         *     address?: number, inPage?: number }} fault
          * @param {UnwindContext} faultContext  The faulting code's registers,
          *        RIP among them.
          * @returns {Promise<{ handled: boolean, continuation?: any }>}
          */
         async onFault(fault, faultContext){
-            const code = VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
-                (fault.vector)];
+            const code = fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
+                : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
+                    (fault.vector)];
             if (code === undefined)
             {
                 return { handled: false };
@@ -1270,7 +1412,8 @@ export function createSeh64(host){
             const parameters = code === STATUS.ACCESS_VIOLATION
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     fault.vector === 13 ? 0xffffffff : wholeAddress(fault.address ?? 0)]
-                : [];
+                : code === STATUS.IN_PAGE_ERROR ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
+                    wholeAddress(fault.address ?? 0), fault.inPage ?? 0] : [];
             const result = await dispatch({ code, address: faultContext.rip, parameters },
                 faultContext);
             if (result.handled)
@@ -1281,7 +1424,7 @@ export function createSeh64(host){
             {
                 return { handled: false };
             }
-            return lastChance({ code, address: faultContext.rip, parameters }, faultContext);
+            return lastChance({ code, address: faultContext.rip }, result.laid);
         },
 
         /**

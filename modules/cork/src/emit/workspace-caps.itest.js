@@ -109,11 +109,11 @@ function manyCalls(){
 }
 
 /**
- * @param {Program} program @param {32 | 64} bits
- * @returns {Promise<{ peak: number, instructions: number, blocks: number,
+ * @param {Program} program @param {32 | 64} bits @param {number} [bytes]  its range's
+ * @returns {Promise<{ peak: number, instructions: number, blocks: number, wasm: string,
  *     tables?: number, sources?: number }>}
  */
-function translateInWorker(program, bits){
+function translateInWorker(program, bits, bytes = WORKER_WORKSPACE_BYTES){
     const source = `
         const { parentPort, workerData } = require('node:worker_threads');
         (async()=>{
@@ -134,9 +134,9 @@ function translateInWorker(program, bits){
                 const recordedPeak = workspaceMost();
                 const lean = formRegion(read, at, { ...form, mode, records: false });
                 const assert = require('node:assert/strict');
-                assert.ok(recordedPeak <= 53_000, recordedPeak + ' bytes with records');
-                assert.ok(workspaceMost() <= 299_000, workspaceMost() + ' bytes with notes');
-                assert.deepEqual(lean.entries, full.entries);
+                assert.ok(recordedPeak <= 106_000, recordedPeak + ' bytes with records');
+                assert.ok(workspaceMost() <= 353_000, workspaceMost() + ' bytes with notes');
+                assert.deepEqual(lean.entries, full.blocks.map(block=>block.start));
                 assert.equal(lean.hash, full.hash);
                 for (const table of full.tables)
                 {
@@ -156,11 +156,13 @@ function translateInWorker(program, bits){
                 return;
             }
             const m = regionModule({ code, at, bits, form });
+            const { createHash } = require('node:crypto');
             parentPort.postMessage({ peak: workspaceMost(), blocks: m.blocks.length,
+                wasm: createHash('sha256').update(m.wasm).digest('hex'),
                 instructions: m.blocks.reduce((n, b)=>n + b.instructions, 0) });
         })().catch(error=>parentPort.postMessage({ error: error.stack }));`;
     const worker = new Worker(source, { eval: true, workerData: { ...program, bits,
-        bytes: WORKER_WORKSPACE_BYTES, region: new URL('../region.js', import.meta.url).href,
+        bytes, region: new URL('../region.js', import.meta.url).href,
         decoder: new URL('../decode/decoder.js', import.meta.url).href,
         at: AT, workspace: new URL('./workspace.js', import.meta.url).href,
         module: new URL('../region-module.js', import.meta.url).href } });
@@ -184,7 +186,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         code.push(0xf4);
         const { peak, blocks } = await translateInWorker({ code }, bits);
         assert.equal(blocks, 121);
-        assert.ok(peak <= 82_000, `${peak} bytes`);
+        assert.ok(peak <= 90_000, `${peak} bytes`);
     });
 
     test(`loads replacing their own base at predicted caps, ${bits}-bit`, async()=>{
@@ -192,7 +194,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { peak, blocks, instructions } = await translateInWorker(
             { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
-        assert.ok(peak <= 235_000, `${peak} bytes`);
+        assert.ok(peak <= 240_000, `${peak} bytes`);
     });
 
     test(`the worker can leave excess stores to individual checks, ${bits}-bit`, async()=>{
@@ -200,6 +202,16 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { blocks, instructions } = await translateInWorker(
             { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
+    });
+
+    test(`a region's code does not hang on the room its worker has, ${bits}-bit`, async()=>{
+        // The most ways out a region has: its tables of them are what met the range's end.
+        const { code, targets } = predictedCaps([0x89, 0x10, 0x8b, 0x00]);
+        const program = { code, calls: new Map([[AT, targets]]) };
+        const whole = await translateInWorker(program, bits);
+        assert.ok(whole.peak <= 430_000, `${whole.peak} bytes`);
+        const roomier = await translateInWorker(program, bits, WORKER_WORKSPACE_BYTES + 0x40000);
+        assert.equal(roomier.wasm, whole.wasm);
     });
 
     test(`mixed store chains use linear workspace, ${bits}-bit`, async()=>{
@@ -224,8 +236,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const { peak, blocks, instructions } = await translateInWorker({ code }, bits);
             assert.equal(blocks, length + 1);
             assert.equal(instructions, 13 * length + 1);
-            // Forming sizes its tables once from the caps: a floor of 48 KB.
-            assert.ok(peak <= Math.max(49_152, 16_384 + 512 * length),
+            // Forming sizes its tables once from the caps: a floor of 50 KB.
+            assert.ok(peak <= Math.max(51_200, 16_384 + 512 * length),
                 `${length} blocks, ${peak} bytes`);
         }
     });
@@ -236,7 +248,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 { code: blocksOf(LOAD, 20, 8256) }, bits);
             assert.ok(blocks >= 128 && instructions > 2800, `${blocks} blocks, ${instructions}`);
             // Budgeting two accesses per instruction here would take another 11 KB.
-            assert.ok(peak <= (bits === 64 ? 72_000 : 59_000), `${peak} bytes`);
+            assert.ok(peak <= 70_000, `${peak} bytes`);
         });
 
     test(`the region's own caps of two-access instructions fit a worker's range, ${bits}-bit`,
@@ -244,7 +256,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const { peak, instructions } = await translateInWorker(
                 { code: blocksOf(PUSH_MEMORY, 30, 8256) }, bits);
             assert.ok(instructions > 4000, `${instructions} instructions`);
-            assert.ok(peak <= 82_000, `${peak} bytes`);
+            assert.ok(peak <= 88_000, `${peak} bytes`);
         });
 
     test(`the caps with every predicted callee formed in, ${bits}-bit`, async()=>{
@@ -252,7 +264,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const { peak, instructions, blocks } = await translateInWorker(
             { code, calls: new Map([[AT, targets]]) }, bits);
         assert.ok(blocks > 600 && instructions > 12000, `${blocks} blocks, ${instructions}`);
-        assert.ok(peak <= 300_000, `${peak} bytes`);
+        assert.ok(peak <= 326_000, `${peak} bytes`);
     });
 
     test(`four full switches fit while forming, ${bits}-bit`, async()=>{

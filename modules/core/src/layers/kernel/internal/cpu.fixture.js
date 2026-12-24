@@ -5,7 +5,7 @@
  */
 
 import { createTableMemory, openTable } from '@bottlify/cellar';
-import { SCHEDULER_COUNTERS, createScheduler } from './threads.js';
+import { SCHEDULER_COUNTERS, SCHEDULER_COUNTING, createScheduler } from './threads.js';
 
 /**
  * What the scheduler asks of the cpu layer past running a slice, for a test
@@ -33,6 +33,7 @@ export const oneExecutorCpu = Object.freeze({
     raiseFault: ()=>{},
     remoteFault: ()=>{},
     useGuestClock: ()=>{},
+    virtualNow: ()=>null,
     prepareContext: ()=>{},
     cancelContext: ()=>{},
     releaseContext: ()=>{},
@@ -47,7 +48,8 @@ export const oneExecutorCpu = Object.freeze({
 export const schedulerTables = ()=>({
     pages: openTable(createTableMemory({ rows: (16 << 20) / 0x10000 + 1,
         columns: ['instructions'], counting: ['instructions'] })),
-    counters: openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS })),
+    counters: openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS,
+        counting: SCHEDULER_COUNTING })),
 });
 
 /**

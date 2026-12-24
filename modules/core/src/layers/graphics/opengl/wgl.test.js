@@ -166,7 +166,7 @@ test('a stale device context fails every entry point with ERROR_INVALID_HANDLE',
     assert.equal(f.wgl.DescribePixelFormat(STALE_DC, 0, 0), 0);
     assert.equal(f.wgl.getLastError(), WIN32_ERROR.INVALID_HANDLE);
 
-    assert.equal(f.wgl.SwapBuffers(STALE_DC), false);
+    assert.equal(f.wgl.SwapBuffers(STALE_DC), null);
     assert.equal(f.wgl.getLastError(), WIN32_ERROR.INVALID_HANDLE);
 
     assert.equal(f.wgl.wglCreateContext(STALE_DC), null);
@@ -543,8 +543,8 @@ test('SwapBuffers counts against the drawable, not the device context', ()=>{
     const context = f.wgl.wglCreateContext(WINDOW_DC);
     assert.equal(f.wgl.wglMakeCurrent(WINDOW_DC, context), true);
 
-    assert.equal(f.wgl.SwapBuffers(WINDOW_DC), true);
-    assert.equal(f.wgl.SwapBuffers(OTHER_WINDOW_DC), true);
+    assert.equal(f.wgl.SwapBuffers(WINDOW_DC)?.key, 'window:1');
+    assert.notEqual(f.wgl.SwapBuffers(OTHER_WINDOW_DC), null);
 
     assert.equal(f.wgl.swapCount(WINDOW_DC), 2);
     assert.equal(f.wgl.swapCount(MEMORY_DC), 0);
@@ -584,4 +584,29 @@ test('wglCopyContext copies the groups asked for, into a context current nowhere
     f.wgl.wglDeleteContext(source);
     f.wgl.wglDeleteContext(destination);
     f.assertAllReleased(source, destination);
+});
+
+test('a window destroyed takes its pixel format and its surfaces with it; one of another process,'
+    + ' which this one does not list, keeps both', ()=>{
+    /** @type {Set<number>} */
+    const listed = new Set([1]);
+    let window = 1;
+    /** @type {string[]} */
+    const gone = [];
+    const wgl = createWgl({ currentThread: ()=>1,
+        gdi: { describeDrawable: ()=>({ key: `window:${window}`, window, width: 8, height: 8,
+            memory: false }), windowLives: id=>listed.has(id) },
+        drawableGone: key=>gone.push(key) });
+    assert.equal(wgl.SetPixelFormat(0x10, 1), true);
+    window = 2;
+    assert.equal(wgl.SetPixelFormat(0x10, 1), true);
+    assert.deepEqual(gone, [], 'the first is there still, the second is another process\'s');
+    listed.delete(1);
+    window = 3;
+    assert.equal(wgl.SetPixelFormat(0x10, 1), true);
+    assert.deepEqual(gone, ['window:1']);
+    window = 1;
+    assert.equal(wgl.GetPixelFormat(0x10), 0, 'a window made later under the handle has none');
+    window = 2;
+    assert.equal(wgl.GetPixelFormat(0x10), 1);
 });

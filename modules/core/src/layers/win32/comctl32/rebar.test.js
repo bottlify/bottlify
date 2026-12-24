@@ -16,8 +16,8 @@ import {
     RB_SHOWBAND, RB_PUSHCHEVRON, RB_GETTEXTCOLOR, RB_GETBKCOLOR, RBN_HEIGHTCHANGE,
     RBN_CHEVRONPUSHED, RBBIM_STYLE, RBBIM_COLORS, RBBIM_TEXT, RBBIM_CHILD, RBBIM_CHILDSIZE,
     RBBIM_SIZE, RBBIM_IDEALSIZE, RBBIM_HEADERSIZE, RBBS_CHILDEDGE, RBBS_HIDDEN,
-    RBBS_VARIABLEHEIGHT, RBBS_USECHEVRON, RBBS_NOGRIPPER, RBS_BANDBORDERS, CCS_VERT,
-    CCS_NODIVIDER, createRebarProcedure,
+    RBBS_VARIABLEHEIGHT, RBBS_USECHEVRON, RBBS_NOGRIPPER, RBS_BANDBORDERS,
+    createRebarProcedure,
 } from './rebar.js';
 import { HIGH, wideControl } from './wide.fixture.js';
 import { TOOLBAR_CLASS } from './toolbar.js';
@@ -26,6 +26,7 @@ const setupBars = ()=>setupWith({ createGdiDrawing, createScreen, ...surfaces })
 
 const WM_NOTIFY = 0x004e;
 const WM_MEASUREITEM = 0x002c;
+import { CCS_NODIVIDER, CCS_VERT } from './placement.js';
 /** A REBARBANDINFOA of version 6, in the fixture's item buffer. */
 const INFO = ITEM;
 const INFO_SIZE = 80;

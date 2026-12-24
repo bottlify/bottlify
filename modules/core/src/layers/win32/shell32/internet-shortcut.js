@@ -20,10 +20,11 @@
  */
 
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { IPERSIST_FILE, describe } from '../common/com-interface.js';
 import { saveFile } from '../common/save-file.js';
 import { utf16z } from '../common/utf16.js';
 
-const CLSID_INTERNET_SHORTCUT = '{FBF23B40-E3F0-101B-8488-00AA003E56F8}';
+export const CLSID_INTERNET_SHORTCUT = '{FBF23B40-E3F0-101B-8488-00AA003E56F8}';
 export const IID_IURL_A = '{FBF23B80-E3F0-101B-8488-00AA003E56F8}';
 export const IID_IURL_W = '{CABB0DA0-DA57-11CF-9974-0020AFD79762}';
 export const IID_IPERSIST_FILE = '{0000010B-0000-0000-C000-000000000046}';
@@ -51,14 +52,14 @@ const MAX_STRING = 2048;
 /** A scheme as RFC 3986 spells one, then its colon. */
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
-/** IUniformResourceLocator's slots after IUnknown's three. @type {[string, number][]} */
-const IURL_SLOTS = [['SetURL', 2], ['GetURL', 1], ['InvokeCommand', 1]];
-
-/** IPersistFile's slots after IUnknown's three; GetClassID is IPersist's. @type {[string, number][]} */
-const IPERSIST_FILE_SLOTS = [
-    ['GetClassID', 1], ['IsDirty', 0], ['Load', 2], ['Save', 2], ['SaveCompleted', 1],
-    ['GetCurFile', 1],
+/** IUniformResourceLocator's methods after IUnknown's three. @param {string} T  its TCHAR */
+const uniformResourceLocator = T=>[
+    `HRESULT SetURL(LPC${T}STR pcszURL, DWORD dwInFlags)`,
+    `HRESULT GetURL(LP${T}STR *ppszURL)`,
+    'HRESULT InvokeCommand(PURLINVOKECOMMANDINFO purlici)',
 ];
+const URL_LOCATOR_A = uniformResourceLocator('');
+const URL_LOCATOR_W = uniformResourceLocator('W');
 
 /**
  * @typedef {Object} ShortcutState
@@ -138,18 +139,18 @@ export function createInternetShortcut(host){
         }
         if (text === null)
         {
-            guest.set32(slot, 0);
+            guest.setPtr(slot, 0);
             return S_FALSE;
         }
         const bytes = wide ? utf16z(text) : encodeAnsi(`${text}\0`);
         const block = host.allocate(bytes.length);
         if (block === 0)
         {
-            guest.set32(slot, 0);
+            guest.setPtr(slot, 0);
             return E_OUTOFMEMORY;
         }
         guest.setBytes(block, bytes);
-        guest.set32(slot, block);
+        guest.setPtr(slot, block);
         return S_OK;
     };
 
@@ -162,7 +163,7 @@ export function createInternetShortcut(host){
          * supplied; the default, and the guess for a bare host name, is http.
          */
         SetURL: (state, [address, flags])=>{
-            if ((address >>> 0) === 0)
+            if (address === 0)
             {
                 state.url = null;
                 state.dirty = true;
@@ -186,7 +187,7 @@ export function createInternetShortcut(host){
             return S_OK;
         },
         /** HRESULT GetURL(LPTSTR *ppszURL) */
-        GetURL: (state, [out])=>handBack(out >>> 0, state.url, wide),
+        GetURL: (state, [out])=>handBack(out, state.url, wide),
         /**
          * HRESULT InvokeCommand(PURLINVOKECOMMANDINFO purlici)
          *
@@ -250,7 +251,7 @@ export function createInternetShortcut(host){
          * Writes the file at the path, or at the current file for a null one.
          */
         Save: (state, [name, remember])=>{
-            const given = (name >>> 0) === 0 ? null
+            const given = name === 0 ? null
                 : guest.wstr(name, MAX_STRING * 2);
             const path = given ?? state.curFile;
             if (path === null)
@@ -282,34 +283,20 @@ export function createInternetShortcut(host){
             return S_OK;
         },
         SaveCompleted: (state, [name])=>{
-            state.curFile = (name >>> 0) === 0 ? null
+            state.curFile = name === 0 ? null
                 : guest.wstr(name, MAX_STRING * 2);
             state.dirty = false;
             return S_OK;
         },
-        GetCurFile: (state, [out])=>handBack(out >>> 0, state.curFile, true),
+        GetCurFile: (state, [out])=>handBack(out, state.curFile, true),
     };
-
-    /**
-     * @param {string} id @param {[string, number][]} slots @param {Record<string, Method>} methods
-     * @returns {import('../ole32/objects.js').ComInterfaceDescriptor}
-     */
-    const describe = (id, slots, methods)=>({
-        id,
-        methods: slots.map(([name, dwords])=>({
-            name,
-            argBytes: 4 + dwords * 4,
-            invoke: (/** @type {any} */ object, /** @type {number[]} */ args)=>
-                methods[name](object.state, args),
-        })),
-    });
 
     return ()=>({
         state: /** @type {ShortcutState} */ ({ url: null, curFile: null, dirty: false }),
         interfaces: [
-            describe(IID_IURL_A, IURL_SLOTS, locator(false)),
-            describe(IID_IURL_W, IURL_SLOTS, locator(true)),
-            describe(IID_IPERSIST_FILE, IPERSIST_FILE_SLOTS, persistFile),
+            describe(IID_IURL_A, URL_LOCATOR_A, locator(false)),
+            describe(IID_IURL_W, URL_LOCATOR_W, locator(true)),
+            describe(IID_IPERSIST_FILE, IPERSIST_FILE, persistFile),
         ],
     });
 }

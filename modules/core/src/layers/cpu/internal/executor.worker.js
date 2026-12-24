@@ -19,11 +19,12 @@
  */
 
 import { joinedSpace } from '../../cache/module.js';
-import { createCorkHost } from './cork-host.js';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
-import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor, signalStopped } from './executor-channel.js';
+import { ANSWER_BOUNDS_US, Bell, FRAME_CALLS, Said, Word, framesPrefix, lookFor, signalStopped }
+    from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
@@ -165,6 +166,39 @@ let opened = null;
 const calls = { look: ()=>0, interrupt: ()=>{} };
 
 /**
+ * The process's page file by numbers, asked across `link` (`FRAME_CALLS`).
+ *
+ * @param {import('@bottlify/cellar').Link} link
+ * @returns {import('@bottlify/cellar').PageFileByFrame}
+ */
+function framesAcross(link){
+    // A thread puts out one space's frames after another's: the last one's number is kept.
+    let last = '';
+    let space = 0;
+    /** @param {string} prefix */
+    const spaceOf = prefix=>{
+        if (prefix !== last)
+        {
+            space = Number(prefix.split('/')[1]);
+            if (framesPrefix(space) !== prefix)
+            {
+                throw new Error(`executor: ${prefix} names no space's frames`);
+            }
+            last = prefix;
+        }
+        return space;
+    };
+    return {
+        evict: (prefix, frame, generation, at, length)=>link.ask('frames', 'evict',
+            [spaceOf(prefix), frame, generation, at, length]) === 1,
+        restore: (prefix, frame, generation, at, length)=>link.ask('frames', 'restore',
+            [spaceOf(prefix), frame, generation, at, length]) === 1,
+        drop: (prefix, frame, generation)=>link.ask('frames', 'drop',
+            [spaceOf(prefix), frame, generation]),
+    };
+}
+
+/**
  * @param {ExecutorStart} start
  * @param {import('@bottlify/cellar').MemoryHandle
  *     & { parent: import('@bottlify/cellar').Link, extra: ExecutorStart }}
@@ -175,13 +209,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 {
     const link = side.open(here.parent);
     opened = link;
-    storeRelay = storeClient({ ask: (method, args)=>link.ask('store', method, args),
-        call: (method, args)=>link.call('store', method, args),
-        tell: (method, args)=>link.tell('store', method, args) });
-    storeRelay.join(cache, records);
     const engine = await import(engineUrl);
-    // The run's cache the translator keeps its functions in, read here in place.
-    const kept = storeRelay?.kept() ?? null;
+    await loadHostEngine({ ...config, engine, run: here }, interpreter ?? null);
+    storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
+        tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);
+    storeRelay.join(cache, records);
     // Its takes of the run's account ask the process across the link, which
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
     const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>
@@ -198,6 +230,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
                 across('restore', [name, view.byteOffset, view.length]) === true,
             drop: (/** @type {string} */ name)=>across('drop', [name]),
+            byFrame: framesAcross(link),
         },
         onLoss: (/** @type {string} */ detail)=>{
             across('lost', [detail]);
@@ -206,12 +239,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // cache; a cold body is brought back by the process, which reaches the keeper.
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
         warmBody: (/** @type {string} */ space, /** @type {string} */ key)=>
-            across('warm', [space, key]) === true,
+            across('warm', [space, key]),
         // The process fetches what it is asked back: this thread waits for it by name.
         waitForBodies: true,
         cork: { ...config.cork,
-            ...store === true && storeRelay !== null ? { store: storeRelay.store } : {},
-            ...kept === null ? {} : { kept } } });
+            ...store === true && storeRelay !== null ? { store: storeRelay.store } : {} } });
     if (interpreter)
     {
         interpreterReused = host.reuseInterpreter(interpreter);
@@ -460,7 +492,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 function bind(listen){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
     joined({ handlers: side.handlers,
-        calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
+        calls: { methods: FRAME_CALLS, spinMs: ()=>calls.look(),
+            afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here).catch(e=>{
             // Said on the link ahead of its close: the process reads why as it
             // finds the link closed.

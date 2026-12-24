@@ -4,9 +4,10 @@
  * See LICENSE for details
  */
 
-import { criticalLayout } from './critical.js';
+import { PASSED_OVER_MS } from './critical.js';
 import { wholeAddress } from '../common/pointers.js';
-import { imm32 } from '../../../system/x86.js';
+import { imm32, layOut, linkedAt } from '../../../system/x86.js';
+import { SRW, srwCode } from './lock-code.js';
 
 /**
  * Slim reader/writer locks, condition variables and one-time initialisation:
@@ -26,13 +27,6 @@ import { imm32 } from '../../../system/x86.js';
  * wait returns -- exactly what the wait promises, and something that may
  * itself have to wait.
  */
-
-/**
- * An SRW lock's word, Windows' own layout: held; someone waits, and then every
- * release comes to the host to hand it on and only the host changes the word;
- * and the readers inside, counted from bit 4.
- */
-export const SRW = Object.freeze({ HELD: 0x1, WAITING: 0x2, SHARED: 0x10 });
 
 /** InitOnceBeginInitialize's and InitOnceComplete's flags. */
 const INIT_ONCE_CHECK_ONLY = 0x1;
@@ -113,154 +107,6 @@ export function sleepSrwCode(at, { sleep, timedOut, shared, exclusive }){
 }
 
 /**
- * A near jump from `at` to `target`.
- *
- * @param {number} at @param {number} target
- * @returns {number[]}
- */
-const jump = (at, target)=>[0xe9, ...imm32(target - (at + 5))];
-
-/**
- * The SRW lock's six exports as 32-bit guest code: what takes or lets go of a
- * lock nobody waits for is the program's own `lock cmpxchg` on the word
- * (`SRW`), and only what has to wait or wake jumps to the host's trap with the
- * caller's stack as it came. The tries never trap. A .NET runtime loading took
- * and let go of one some 1 300 times a second, each a crossing.
- *
- *   AcquireSRWLockExclusive:          ReleaseSRWLockExclusive:
- *     mov ecx, [esp+4]                  mov ecx, [esp+4]
- *     xor eax, eax                      mov eax, HELD
- *     mov edx, HELD                     xor edx, edx
- *     lock cmpxchg [ecx], edx           lock cmpxchg [ecx], edx
- *     jnz trap                          jnz trap      ; shared, or someone waits
- *     ret 4                             ret 4
- *
- *   AcquireSRWLockShared:             ReleaseSRWLockShared:
- *     mov ecx, [esp+4]                  mov ecx, [esp+4]
- *     mov eax, [ecx]                    mov eax, [ecx]
- *   again:                            again:
- *     test al, WAITING; jnz trap        test al, WAITING; jnz trap
- *     cmp eax, HELD; je trap            xor edx, edx
- *     lea edx, [eax+SHARED]             cmp eax, HELD|SHARED; je swap   ; the last reader
- *     test eax, eax; jnz swap           jb trap                         ; not held shared
- *     mov edx, HELD|SHARED              lea edx, [eax-SHARED]
- *   swap:                             swap:
- *     lock cmpxchg [ecx], edx           lock cmpxchg [ecx], edx
- *     jnz again                         jnz again
- *     ret 4                             ret 4
- *
- * TryAcquireSRWLockExclusive is the first with `sete al; movzx eax, al` for
- * the jump, TryAcquireSRWLockShared the third answering 1, or 0 where it
- * would trap.
- *
- * @param {number} at  Where the six are placed, one after another.
- * @param {{ acquireExclusive: number, releaseExclusive: number,
- *     acquireShared: number, releaseShared: number }} traps
- * @returns {{ code: Uint8Array, entries: { acquireExclusive: number,
- *     releaseExclusive: number, acquireShared: number, releaseShared: number,
- *     tryExclusive: number, tryShared: number } }}
- */
-export function srwCode(at, traps){
-    const HELD = SRW.HELD;
-    const WAITING = SRW.WAITING;
-    const ONE_READER = SRW.HELD | SRW.SHARED;
-    /** @type {number[]} */
-    const bytes = [];
-    /** @type {Record<string, number>} */
-    const entries = {};
-    /** @param {string} name @param {(start: number) => number[]} routine */
-    const add = (name, routine)=>{
-        entries[name] = at + bytes.length;
-        bytes.push(...routine(at + bytes.length));
-    };
-    add('acquireExclusive', start=>[
-        0x8b, 0x4c, 0x24, 0x04, //                mov ecx, [esp+4]
-        0x31, 0xc0, //                            xor eax, eax
-        0xba, ...imm32(HELD), //                  mov edx, HELD
-        0xf0, 0x0f, 0xb1, 0x11, //                lock cmpxchg [ecx], edx
-        0x75, 0x03, //                            jnz trap (+3)
-        0xc2, 0x04, 0x00, //                      ret 4
-        ...jump(start + 20, traps.acquireExclusive),
-    ]);
-    add('tryExclusive', ()=>[
-        0x8b, 0x4c, 0x24, 0x04, //                mov ecx, [esp+4]
-        0x31, 0xc0, //                            xor eax, eax
-        0xba, ...imm32(HELD), //                  mov edx, HELD
-        0xf0, 0x0f, 0xb1, 0x11, //                lock cmpxchg [ecx], edx
-        0x0f, 0x94, 0xc0, //                      sete al
-        0x0f, 0xb6, 0xc0, //                      movzx eax, al
-        0xc2, 0x04, 0x00, //                      ret 4
-    ]);
-    add('releaseExclusive', start=>[
-        0x8b, 0x4c, 0x24, 0x04, //                mov ecx, [esp+4]
-        0xb8, ...imm32(HELD), //                  mov eax, HELD
-        0x31, 0xd2, //                            xor edx, edx
-        0xf0, 0x0f, 0xb1, 0x11, //                lock cmpxchg [ecx], edx
-        0x75, 0x03, //                            jnz trap (+3)
-        0xc2, 0x04, 0x00, //                      ret 4
-        ...jump(start + 20, traps.releaseExclusive),
-    ]);
-    add('acquireShared', start=>[
-        0x8b, 0x4c, 0x24, 0x04, //          00    mov ecx, [esp+4]
-        0x8b, 0x01, //                      04    mov eax, [ecx]
-        // again:
-        0xa8, WAITING, //                   06    test al, WAITING
-        0x75, 0x1a, //                      08    jnz trap (0x24)
-        0x83, 0xf8, HELD, //                0a    cmp eax, HELD
-        0x74, 0x15, //                      0d    je trap (0x24)
-        0x8d, 0x50, SRW.SHARED, //          0f    lea edx, [eax+SHARED]
-        0x85, 0xc0, //                      12    test eax, eax
-        0x75, 0x05, //                      14    jnz swap (0x1b)
-        0xba, ...imm32(ONE_READER), //      16    mov edx, HELD|SHARED
-        // swap:
-        0xf0, 0x0f, 0xb1, 0x11, //          1b    lock cmpxchg [ecx], edx
-        0x75, 0xe5, //                      1f    jnz again (0x06)
-        0xc2, 0x04, 0x00, //                21    ret 4
-        ...jump(start + 0x24, traps.acquireShared),
-    ]);
-    add('tryShared', ()=>[
-        0x8b, 0x4c, 0x24, 0x04, //          00    mov ecx, [esp+4]
-        0x8b, 0x01, //                      04    mov eax, [ecx]
-        // again:
-        0xa8, WAITING, //                   06    test al, WAITING
-        0x75, 0x1f, //                      08    jnz fail (0x29)
-        0x83, 0xf8, HELD, //                0a    cmp eax, HELD
-        0x74, 0x1a, //                      0d    je fail (0x29)
-        0x8d, 0x50, SRW.SHARED, //          0f    lea edx, [eax+SHARED]
-        0x85, 0xc0, //                      12    test eax, eax
-        0x75, 0x05, //                      14    jnz swap (0x1b)
-        0xba, ...imm32(ONE_READER), //      16    mov edx, HELD|SHARED
-        // swap:
-        0xf0, 0x0f, 0xb1, 0x11, //          1b    lock cmpxchg [ecx], edx
-        0x75, 0xe5, //                      1f    jnz again (0x06)
-        0xb8, ...imm32(1), //               21    mov eax, 1
-        0xc2, 0x04, 0x00, //                26    ret 4
-        // fail:
-        0x31, 0xc0, //                      29    xor eax, eax
-        0xc2, 0x04, 0x00, //                2b    ret 4
-    ]);
-    add('releaseShared', start=>[
-        0x8b, 0x4c, 0x24, 0x04, //          00    mov ecx, [esp+4]
-        0x8b, 0x01, //                      04    mov eax, [ecx]
-        // again:
-        0xa8, WAITING, //                   06    test al, WAITING
-        0x75, 0x15, //                      08    jnz trap (0x1f)
-        0x31, 0xd2, //                      0a    xor edx, edx
-        0x83, 0xf8, ONE_READER, //          0c    cmp eax, HELD|SHARED
-        0x74, 0x05, //                      0f    je swap (0x16)
-        0x72, 0x0c, //                      11    jb trap (0x1f)
-        0x8d, 0x50, 0x100 - SRW.SHARED, //  13    lea edx, [eax-SHARED]
-        // swap:
-        0xf0, 0x0f, 0xb1, 0x11, //          16    lock cmpxchg [ecx], edx
-        0x75, 0xea, //                      1a    jnz again (0x06)
-        0xc2, 0x04, 0x00, //                1c    ret 4
-        ...jump(start + 0x1f, traps.releaseShared),
-    ]);
-    return { code: new Uint8Array(bytes),
-        entries: /** @type {any} */ (entries) };
-}
-
-/**
  * BOOL SleepConditionVariableCS(PCONDITION_VARIABLE, PCRITICAL_SECTION, DWORD),
  * the same shape, taking the section back through EnterCriticalSection.
  *
@@ -336,7 +182,7 @@ export function executeOnceCode(at, { begin, end }){
  * owed, and eight bytes of its own, RSP a multiple of 16 at every call -- and
  * keeps its arguments in its own home space across the calls.
  *
- * @typedef {{ code: Uint8Array, jumps: { at: number, trap: string }[] }} LongRoutine
+ * @typedef {import('../../../system/x86.js').Routine} LongRoutine
  */
 
 /** The four argument registers into the home space, then `sub rsp, 40`. */
@@ -353,85 +199,72 @@ const HOME = [0x30, 0x38, 0x40, 0x48];
 const KEPT = 0x20;
 
 /**
- * Lays out a routine of byte runs and `call`/`jmp` to named traps.
- *
- * @param {(number[] | { call: string } | { jmp: string })[]} parts
- * @returns {LongRoutine}
- */
-const longRoutine = parts=>{
-    /** @type {number[]} */
-    const code = [];
-    /** @type {{ at: number, trap: string }[]} */
-    const jumps = [];
-    for (const part of parts)
-    {
-        if (Array.isArray(part))
-        {
-            code.push(...part);
-            continue;
-        }
-        const calls = 'call' in part;
-        code.push(calls ? 0xe8 : 0xe9);
-        jumps.push({ at: code.length, trap: calls ? part.call : part.jmp });
-        code.push(0, 0, 0, 0);
-    }
-    return { code: new Uint8Array(code), jumps };
-};
-
-/**
  * SleepConditionVariableSRW in a 64-bit process, as `sleepSrwCode` is at 32
- * bits: the variable, lock, time and flags in RCX, RDX, R8 and R9.
+ * bits: the variable, lock, time and flags in RCX, RDX, R8 and R9. The lock is
+ * taken back as `srwCode` takes it.
  *
  *     (entry)
  *     call <cv-sleep-srw>                 ; the four as they came
  *     mov [rsp+32], eax
  *     test eax, eax; jnz back; call <cv-timed-out>
  *   back:
+ *     xor edx, edx
+ *   lost:
  *     mov rcx, [rsp+56]                   ; lock
  *     test byte [rsp+72], LOCKMODE_SHARED ; flags
  *     jz exclusive
- *     call <srw-acquire-shared>; jmp done
+ *     call <srw-wait-shared>; jmp tried
  *   exclusive:
- *     call <srw-acquire-exclusive>
- *   done:
+ *     call <srw-wait-exclusive>
+ *   tried:
+ *     mov edx, 1
+ *     test eax, eax; jz lost
  *     mov eax, [rsp+32]; add rsp, 40; ret
  *
  * @returns {LongRoutine}
  */
-export const sleepSrwLongCode = ()=>longRoutine([
+export const sleepSrwLongCode = ()=>layOut([
     LONG_ENTRY,
     { call: 'sleep' },
     [0x89, 0x44, 0x24, KEPT], //                 mov [rsp+32], eax
     [0x85, 0xc0, 0x75, 0x05], //                 test eax, eax; jnz back (+5)
     { call: 'timedOut' },
     // back:
+    [0x31, 0xd2], //                             xor edx, edx
+    // lost:
     [0x48, 0x8b, 0x4c, 0x24, HOME[1]], //        mov rcx, [rsp+56]
     [0xf6, 0x44, 0x24, HOME[3], CONDITION_VARIABLE_LOCKMODE_SHARED], // test byte [rsp+72], 1
     [0x74, 0x07], //                             jz exclusive (+7)
     { call: 'shared' },
-    [0xeb, 0x05], //                             jmp done (+5)
+    [0xeb, 0x05], //                             jmp tried (+5)
     // exclusive:
     { call: 'exclusive' },
-    // done:
+    // tried:
+    [0xba, ...imm32(1)], //                      mov edx, 1
+    [0x85, 0xc0, 0x74, 0xdf], //                 test eax, eax; jz lost (-33)
     [0x8b, 0x44, 0x24, KEPT], //                 mov eax, [rsp+32]
     [0x48, 0x83, 0xc4, 0x28, 0xc3], //           add rsp, 40; ret
 ]);
 
 /**
  * SleepConditionVariableCS in a 64-bit process: the same shape, taking the
- * section back through EnterCriticalSection's trap.
+ * section back through EnterCriticalSection's trap, again until it has it.
  *
  * @returns {LongRoutine}
  */
-export const sleepCsLongCode = ()=>longRoutine([
+export const sleepCsLongCode = ()=>layOut([
     LONG_ENTRY,
     { call: 'sleep' },
     [0x89, 0x44, 0x24, KEPT], //                 mov [rsp+32], eax
     [0x85, 0xc0, 0x75, 0x05], //                 test eax, eax; jnz back (+5)
     { call: 'timedOut' },
     // back:
+    [0x31, 0xd2], //                             xor edx, edx
+    // lost:
     [0x48, 0x8b, 0x4c, 0x24, HOME[1]], //        mov rcx, [rsp+56]   critical section
     { call: 'enter' },
+    [0xba, ...imm32(1)], //                      mov edx, 1
+    [0x85, 0xc0, 0x74, 0xed], //                 test eax, eax; jz lost (-19)
     [0x8b, 0x44, 0x24, KEPT], //                 mov eax, [rsp+32]
     [0x48, 0x83, 0xc4, 0x28, 0xc3], //           add rsp, 40; ret
 ]);
@@ -455,7 +288,7 @@ export const sleepCsLongCode = ()=>longRoutine([
  *
  * @returns {LongRoutine}
  */
-export const executeOnceLongCode = ()=>longRoutine([
+export const executeOnceLongCode = ()=>layOut([
     LONG_ENTRY,
     [0x4c, 0x89, 0xca], //                       mov rdx, r9
     { call: 'begin' },
@@ -485,7 +318,7 @@ export const executeOnceLongCode = ()=>longRoutine([
  * @property {(bytes: number) => number} allocate
  * @property {(bytes: number) => number} [allocateCode]
  * @property {(code: number) => void} [setLastError]
- * @property {{ wake: (address: number) => number }} critical
+ * @property {{ leave: (address: number) => number }} critical
  * @property {number} [pointerSize]  8 in a 64-bit process; absent, 4.
  */
 
@@ -507,18 +340,20 @@ export const executeOnceLongCode = ()=>longRoutine([
 export function createSlimSync(host, enterCritical, enterSection){
     const { guest } = host;
     const { kernel } = host;
-    const CS = criticalLayout(host.pointerSize);
     /** An SRW lock, condition variable, INIT_ONCE or context: a pointer's width. */
     const WORD = host.pointerSize ?? 4;
 
+    /** @typedef {{ thread: any, exclusive: boolean, since: number }} Waiter */
     /**
      * The threads waiting for each SRW lock, in arrival order. The word itself
      * is the lock (`SRW`): the guest's own instructions take and let go of one
      * nobody waits for, and only what they cannot do comes here.
      *
-     * @type {Map<number, { thread: any, exclusive: boolean }[]>}
+     * @type {Map<number, Waiter[]>}
      */
     const locks = new Map();
+    /** A thread as it was woken to try for a lock, for when it loses. @type {WeakMap<any, Waiter>} */
+    const woken = new WeakMap();
     /** @type {Map<number, any[]>} */
     const conditions = new Map();
 
@@ -546,19 +381,19 @@ export function createSlimSync(host, enterCritical, enterSection){
 
     /**
      * What a word taken now becomes, or null when it cannot be taken: free
-     * for a writer; free or shared for a reader with nobody waiting, or a
-     * stream of readers would keep a waiting writer out for ever.
+     * for whoever comes; shared for a reader with nobody waiting, or a stream
+     * of readers would keep a waiting writer out for ever.
      *
      * @param {number} word @param {boolean} exclusive
      * @returns {number | null}
      */
     const takenAs = (word, exclusive)=>{
-        if (word === 0)
+        if ((word & SRW.HELD) === 0)
         {
-            return exclusive ? SRW.HELD : SRW.HELD | SRW.SHARED;
+            return (word | SRW.HELD) + (exclusive ? 0 : SRW.SHARED);
         }
-        return !exclusive && (word & SRW.WAITING) === 0 && (word & SRW.HELD) !== 0
-            && word >= SRW.SHARED ? word + SRW.SHARED : null;
+        return !exclusive && (word & SRW.WAITING) === 0 && word >= SRW.SHARED
+            ? word + SRW.SHARED : null;
     };
 
     /**
@@ -583,72 +418,86 @@ export function createSlimSync(host, enterCritical, enterSection){
     };
 
     /**
-     * Hands a lock its last holder let go of to whoever waits first: one
-     * writer, or every reader queued before the next writer. The word says
-     * someone waits until the queue is empty, and while it does no guest code
-     * changes it.
+     * Takes the lock, answering 1, or waits for it, answered 0 once woken to
+     * call again with `again` set: such a one waits on as the first, since
+     * when it first waited.
      *
-     * @param {number} address @param {number} word
+     * @param {number} address @param {boolean} exclusive @param {boolean} [again]
      */
-    const handOn = (address, word)=>{
-        const waiters = locks.get(address) ?? [];
-        let next;
-        if (waiters[0]?.exclusive === true)
-        {
-            kernel.wake(waiters[0].thread, 0);
-            waiters.shift();
-            next = SRW.HELD;
-        }
-        else
-        {
-            let readers = 0;
-            while (waiters.length > 0 && !waiters[0].exclusive)
-            {
-                kernel.wake(waiters[0].thread, 0);
-                waiters.shift();
-                readers++;
-            }
-            next = readers > 0 ? SRW.HELD | readers * SRW.SHARED : 0;
-        }
-        if (waiters.length > 0)
-        {
-            next |= SRW.WAITING;
-        }
-        else
-        {
-            locks.delete(address);
-        }
-        swapWord(address, word, next);
-    };
-
-    /** @param {number} address @param {boolean} exclusive */
-    const acquire = (address, exclusive)=>{
+    const acquire = (address, exclusive, again = false)=>{
         const thread = host.currentThread();
         for (;;)
         {
             const word = lockWord(address);
-            const next = takenAs(word, exclusive);
-            if (next !== null)
+            const seen = again ? word & ~SRW.WAKING : word;
+            const taken = takenAs(seen, exclusive);
+            // Marked as waited for in one step with seeing it held: its
+            // release then wakes, and finds the caller queued.
+            if (swapWord(address, word, taken ?? seen | SRW.WAITING) !== word)
             {
-                if (swapWord(address, word, next) === word)
-                {
-                    return 0;
-                }
                 continue;
             }
-            // Marked as waited for first: from then on a release cannot be
-            // the guest's own and comes here to hand the lock on.
-            if ((word & SRW.WAITING) === 0
-                && swapWord(address, word, word | SRW.WAITING) !== word)
+            if (taken !== null)
             {
-                continue;
+                return 1;
             }
             const waiters = locks.get(address) ?? [];
-            waiters.push({ thread, exclusive });
             locks.set(address, waiters);
+            const before = again ? woken.get(thread) : undefined;
+            if (before)
+            {
+                waiters.unshift(before);
+            }
+            else
+            {
+                waiters.push({ thread, exclusive, since: kernel.clock.virtualTime() });
+            }
             kernel.block(thread, `${exclusive ? 'exclusive' : 'shared'} SRW lock`
                 + ` 0x${address.toString(16)}`);
             return host.park(thread);
+        }
+    };
+
+    /** A word free, waited for, with nobody woken on the way. @param {number} word */
+    const owesWake = word=>(word & (SRW.HELD | SRW.WAITING | SRW.WAKING)) === SRW.WAITING;
+
+    /**
+     * A lock let go of with somebody waiting: whoever waits first - one writer,
+     * or every reader queued before the next writer - is woken to try for it, or,
+     * passed over for `PASSED_OVER_MS`, handed it. One taken again meanwhile is
+     * left to the release that comes.
+     *
+     * @param {number} address
+     */
+    const wakeNext = address=>{
+        const waiters = locks.get(address) ?? [];
+        const writer = waiters.findIndex(waiter=>waiter.exclusive);
+        const count = writer === 0 ? 1 : writer < 0 ? waiters.length : writer;
+        const handed = count > 0
+            && kernel.clock.virtualTime() - waiters[0].since >= PASSED_OVER_MS;
+        const next = (count === 0 ? 0 : !handed ? SRW.WAKING
+            : writer === 0 ? SRW.HELD : SRW.HELD | count * SRW.SHARED)
+            | (waiters.length > count ? SRW.WAITING : 0);
+        for (;;)
+        {
+            const word = lockWord(address);
+            if (!owesWake(word))
+            {
+                return;
+            }
+            if (swapWord(address, word, next) === word)
+            {
+                break;
+            }
+        }
+        for (const waiter of waiters.splice(0, count))
+        {
+            woken.set(waiter.thread, waiter);
+            kernel.wake(waiter.thread, handed ? 1 : 0);
+        }
+        if (waiters.length === 0)
+        {
+            locks.delete(address);
         }
     };
 
@@ -657,24 +506,17 @@ export function createSlimSync(host, enterCritical, enterSection){
         for (;;)
         {
             const word = lockWord(address);
-            // A writer, or the last reader: free, or handed on. A word the
-            // program set by hand, no acquire ever seen, is released the same
-            // way (Wine's kernel32 sync test_srwlock_quirk).
-            const last = exclusive || word < 2 * SRW.SHARED;
-            if ((word & SRW.WAITING) !== 0)
+            // A writer, or the last reader. A word the program set by hand, no
+            // acquire ever seen, is released the same way (Wine's kernel32
+            // sync test_srwlock_quirk).
+            const next = exclusive || word < 2 * SRW.SHARED
+                ? word & (SRW.WAITING | SRW.WAKING) : word - SRW.SHARED;
+            if (swapWord(address, word, next) === word)
             {
-                if (last)
+                if (owesWake(next))
                 {
-                    handOn(address, word);
+                    wakeNext(address);
                 }
-                else
-                {
-                    swapWord(address, word, word - SRW.SHARED);
-                }
-                return;
-            }
-            if (swapWord(address, word, last ? 0 : word - SRW.SHARED) === word)
-            {
                 return;
             }
         }
@@ -691,7 +533,7 @@ export function createSlimSync(host, enterCritical, enterSection){
                 queue.splice(at, 1);
             }
         }
-    });
+    }, conditions);
 
     /**
      * Queues the caller on a condition variable, then lets go of the lock,
@@ -717,7 +559,7 @@ export function createSlimSync(host, enterCritical, enterSection){
         kernel.block(thread, `condition variable 0x${variable.toString(16)}`,
             wait === INFINITE
                 ? undefined
-                : { deadline: kernel.clock.virtualTime() + wait, result: 0 });
+                : { deadline: kernel.timeNow() + wait, result: 0 });
         letGo();
         return host.park(thread);
     };
@@ -728,42 +570,6 @@ export function createSlimSync(host, enterCritical, enterSection){
         for (const thread of queue.splice(0, Math.min(count, queue.length)))
         {
             kernel.wake(thread, 1);
-        }
-    };
-
-    /**
-     * Leaves a critical section the caller entered once, as LeaveCriticalSection
-     * would, from the host: the owner and its count cleared, then the count of
-     * those wanting it lowered, and a waiter handed it when there is one.
-     *
-     * @param {number} section
-     */
-    const leaveSection = section=>{
-        guest.set32(section + CS.RECURSION_COUNT, 0);
-        guest.set32(section + CS.OWNING_THREAD, 0);
-        // The count goes down as LeaveCriticalSection's `lock dec` takes it:
-        // a thread on another executor entering meanwhile takes it up with
-        // `lock inc`, and a plain store of the count read before lost that --
-        // the section read free with the thread parked on it, never woken.
-        const at = section + CS.LOCK_COUNT;
-        let lockCount;
-        for (;;)
-        {
-            const was = guest.i32(at);
-            lockCount = (was - 1) | 0;
-            if (host.compareExchangeU32 === undefined)
-            {
-                guest.set32(at, lockCount);
-                break;
-            }
-            if ((host.compareExchangeU32(at, was >>> 0, lockCount >>> 0) | 0) === was)
-            {
-                break;
-            }
-        }
-        if (lockCount >= 0)
-        {
-            host.critical.wake(section);
         }
     };
 
@@ -780,96 +586,30 @@ export function createSlimSync(host, enterCritical, enterSection){
             },
         },
         shared: {
-            argBytes: 4,
+            sig: 'DWORD WaitShared(PSRWLOCK lock, BOOL again)',
             /** @param {number[]} args */
-            handler: ([lock])=>acquire(lock >>> 0, false),
+            handler: ([lock, again])=>acquire(wholeAddress(lock), false, again === 1),
         },
         exclusive: {
-            argBytes: 4,
+            sig: 'DWORD WaitExclusive(PSRWLOCK lock, BOOL again)',
             /** @param {number[]} args */
-            handler: ([lock])=>acquire(lock >>> 0, true),
+            handler: ([lock, again])=>acquire(wholeAddress(lock), true, again === 1),
         },
         sleepSrw: {
-            argBytes: 16,
+            sig: 'BOOL SleepSrw(PCONDITION_VARIABLE variable, PSRWLOCK lock, '
+                + 'DWORD milliseconds, ULONG flags)',
             /** @param {number[]} args */
-            handler: ([variable, lock, milliseconds, flags])=>sleep(variable >>> 0,
-                milliseconds, ()=>release(lock >>> 0,
+            handler: ([variable, lock, milliseconds, flags])=>sleep(wholeAddress(variable),
+                milliseconds, ()=>release(wholeAddress(lock),
                     (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) === 0)),
         },
         sleepCs: {
-            argBytes: 12,
+            sig: 'BOOL SleepCs(PCONDITION_VARIABLE variable, PCRITICAL_SECTION section, '
+                + 'DWORD milliseconds)',
             /** @param {number[]} args */
-            handler: ([variable, section, milliseconds])=>sleep(variable >>> 0,
-                milliseconds, ()=>leaveSection(section >>> 0)),
+            handler: ([variable, section, milliseconds])=>sleep(wholeAddress(variable),
+                milliseconds, ()=>host.critical.leave(wholeAddress(section))),
         },
-    };
-
-    /** @type {ReturnType<typeof srwCode>['entries'] | null} */
-    let srwEntries = null;
-    /**
-     * The SRW lock's guest code, placed on first use; what it cannot do
-     * itself reaches these traps, each answering as the export's handler.
-     *
-     * @param {any} builder
-     */
-    const srwPlaced = builder=>{
-        if (srwEntries)
-        {
-            return srwEntries;
-        }
-        /** @param {(lock: number) => any} answer */
-        const trap = answer=>({ argBytes: 4,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [lock])=>answer(lock >>> 0) });
-        const traps = {
-            acquireExclusive: builder.register('<srw-wait-exclusive>',
-                trap(lock=>acquire(lock, true))),
-            acquireShared: builder.register('<srw-wait-shared>', trap(lock=>acquire(lock, false))),
-            releaseExclusive: builder.register('<srw-wake-exclusive>', trap(lock=>{
-                release(lock, true);
-                return 0;
-            })),
-            releaseShared: builder.register('<srw-wake-shared>', trap(lock=>{
-                release(lock, false);
-                return 0;
-            })),
-        };
-        const size = srwCode(0, traps).code.length;
-        const at = (host.allocateCode ?? host.allocate)(size);
-        const { code, entries } = srwCode(at, traps);
-        guest.setBytes(at, code);
-        srwEntries = entries;
-        return entries;
-    };
-
-    /** @type {{ srw: number, cs: number } | null} */
-    let stubs = null;
-    /** @param {any} builder */
-    const placed = builder=>{
-        if (stubs)
-        {
-            return stubs;
-        }
-        const timedOut = builder.register('<cv-timed-out>', sleepTraps.timedOut);
-        const traps = {
-            timedOut,
-            shared: builder.register('<srw-acquire-shared>', sleepTraps.shared),
-            exclusive: builder.register('<srw-acquire-exclusive>', sleepTraps.exclusive),
-        };
-        const sleepSrw = builder.register('<cv-sleep-srw>', sleepTraps.sleepSrw);
-        const sleepCs = builder.register('<cv-sleep-cs>', sleepTraps.sleepCs);
-        /** @param {(at: number) => Uint8Array} code */
-        const place = code=>{
-            const at = (host.allocateCode ?? host.allocate)(code(0).length);
-            guest.setBytes(at, code(at));
-            return at;
-        };
-        stubs = {
-            srw: place(at=>sleepSrwCode(at, { ...traps, sleep: sleepSrw })),
-            cs: place(at=>sleepCsCode(at,
-                { sleep: sleepCs, timedOut, enter: enterCritical(builder) })),
-        };
-        return stubs;
     };
 
     /**
@@ -889,6 +629,95 @@ export function createSlimSync(host, enterCritical, enterSection){
         return routine.code;
     };
 
+    /** What the SRW lock's guest code calls (`srwCode`), by name. */
+    const srwTraps = {
+        waitExclusive: sleepTraps.exclusive,
+        waitShared: sleepTraps.shared,
+        wake: {
+            sig: 'VOID Wake(PSRWLOCK lock)',
+            /** @param {number[]} args */
+            handler: ([lock])=>{
+                wakeNext(wholeAddress(lock));
+                return 0;
+            },
+        },
+        releaseExclusive: {
+            sig: 'VOID ReleaseExclusive(PSRWLOCK lock)',
+            /** @param {number[]} args */
+            handler: ([lock])=>{
+                release(wholeAddress(lock), true);
+                return 0;
+            },
+        },
+        releaseShared: {
+            sig: 'VOID ReleaseShared(PSRWLOCK lock)',
+            /** @param {number[]} args */
+            handler: ([lock])=>{
+                release(wholeAddress(lock), false);
+                return 0;
+            },
+        },
+    };
+    const srwLong = srwCode(true);
+    /** @typedef {keyof typeof srwLong} SrwRoutine */
+    /** Where the 32-bit routines are. @type {Record<SrwRoutine, number> | null} */
+    let srwEntries = null;
+    /**
+     * The SRW lock's guest code, placed on first use.
+     *
+     * @param {any} builder
+     */
+    const srwPlaced = builder=>{
+        if (srwEntries === null)
+        {
+            const targets = Object.fromEntries(Object.entries(srwTraps).map(([name, trap])=>
+                [name, builder.register(`<srw-${name}>`, trap)]));
+            srwEntries = /** @type {any} */ (Object.fromEntries(Object.entries(srwCode(false))
+                .map(([name, routine])=>{
+                    const at = (host.allocateCode ?? host.allocate)(routine.code.length);
+                    guest.setBytes(at, linkedAt(routine, at, targets));
+                    return [name, at];
+                })));
+        }
+        return /** @type {Record<SrwRoutine, number>} */ (srwEntries);
+    };
+    /**
+     * An export of the SRW lock at both widths.
+     *
+     * @param {SrwRoutine} name
+     */
+    const srwExport = name=>({
+        guest: (/** @type {any} */ builder)=>srwPlaced(builder)[name],
+        long: bindLong(srwLong[name], srwTraps),
+    });
+
+    /** @type {{ srw: number, cs: number } | null} */
+    let stubs = null;
+    /** @param {any} builder */
+    const placed = builder=>{
+        if (stubs)
+        {
+            return stubs;
+        }
+        const timedOut = builder.register('<cv-timed-out>', sleepTraps.timedOut);
+        const { acquireShared: shared, acquireExclusive: exclusive } = srwPlaced(builder);
+        const sleepSrw = builder.register('<cv-sleep-srw>', sleepTraps.sleepSrw);
+        const sleepCs = builder.register('<cv-sleep-cs>', sleepTraps.sleepCs);
+        /** @param {(at: number) => Uint8Array} code */
+        const place = code=>{
+            const at = (host.allocateCode ?? host.allocate)(code(0).length);
+            guest.setBytes(at, code(at));
+            return at;
+        };
+        stubs = {
+            srw: place(at=>sleepSrwCode(at,
+                { sleep: sleepSrw, timedOut, shared, exclusive })),
+            cs: place(at=>sleepCsCode(at,
+                { sleep: sleepCs, timedOut, enter: enterCritical(builder) })),
+        };
+        return stubs;
+    };
+
     /** @param {number} address */
     const clear = address=>guest.fill(address, 0, WORD);
 
@@ -900,10 +729,15 @@ export function createSlimSync(host, enterCritical, enterSection){
     const publishOnce = (address, value)=>{
         if (address !== 0)
         {
-            // Below 4 GiB, as every address is.
-            guest.setPtr(address, value >>> 0);
+            guest.setPtr(address, value);
         }
     };
+    /**
+     * The context in an INIT_ONCE's word: the pointer whole, its state bits clear.
+     *
+     * @param {number} word
+     */
+    const contextOf = word=>word - word % 4;
     /**
      * A BOOL: fPending.
      *
@@ -942,11 +776,11 @@ export function createSlimSync(host, enterCritical, enterSection){
         const waiters = onceWaiters.get(once) ?? [];
         if (succeeded)
         {
-            publishOnce(once, (context & ~3) | ONCE_DONE);
+            publishOnce(once, contextOf(context) + ONCE_DONE);
             onceWaiters.delete(once);
             for (const waiter of waiters)
             {
-                publishOnce(waiter.context, context & ~3);
+                publishOnce(waiter.context, contextOf(context));
                 if (!waiter.execute)
                 {
                     writeBool(waiter.pending, 0);
@@ -984,22 +818,22 @@ export function createSlimSync(host, enterCritical, enterSection){
     /** The traps ExecuteOnce's guest code calls, by the names its x86-64 gives them. */
     const onceTraps = {
         begin: {
-            argBytes: 8,
+            sig: 'DWORD Begin(PINIT_ONCE once, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, context])=>{
                 const once = wholeAddress(pointer);
-                const word = guest.u32(once);
+                const word = guest.ptr(once);
                 switch (word & 3)
                 {
                     case ONCE_DONE:
-                        publishOnce(wholeAddress(context), word & ~3);
+                        publishOnce(wholeAddress(context), contextOf(word));
                         return 0;
                     case ONCE_FRESH:
                         publishOnce(once, ONCE_RUNNING);
                         return 1;
                     case ONCE_RUNNING:
                         return awaitOnce(once,
-                            { execute: true, pending: 0, context: context >>> 0 });
+                            { execute: true, pending: 0, context: wholeAddress(context) });
                     default:
                         // Begun without waiting by someone who will finish it
                         // the same way; a caller that waits has no part in it.
@@ -1009,11 +843,11 @@ export function createSlimSync(host, enterCritical, enterSection){
             },
         },
         end: {
-            argBytes: 12,
+            sig: 'BOOL End(PINIT_ONCE once, BOOL succeeded, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, succeeded, context])=>{
-                const value = (context >>> 0) === 0 ? 0 : guest.u32(wholeAddress(context));
-                settle(pointer >>> 0, succeeded !== 0, value);
+                const from = wholeAddress(context);
+                settle(wholeAddress(pointer), succeeded !== 0, from === 0 ? 0 : guest.ptr(from));
                 return succeeded !== 0 ? 1 : 0;
             },
         },
@@ -1047,36 +881,31 @@ export function createSlimSync(host, enterCritical, enterSection){
         },
         AcquireSRWLockExclusive: {
             sig: 'VOID AcquireSRWLockExclusive(PSRWLOCK)',
-            /** @param {any} builder */
-            guest: builder=>srwPlaced(builder).acquireExclusive,
+            ...srwExport('acquireExclusive'),
             /** @param {number[]} args */
             handler: ([lock])=>acquire(wholeAddress(lock), true),
         },
         AcquireSRWLockShared: {
             sig: 'VOID AcquireSRWLockShared(PSRWLOCK)',
-            /** @param {any} builder */
-            guest: builder=>srwPlaced(builder).acquireShared,
+            ...srwExport('acquireShared'),
             /** @param {number[]} args */
             handler: ([lock])=>acquire(wholeAddress(lock), false),
         },
         TryAcquireSRWLockExclusive: {
             sig: 'BOOLEAN TryAcquireSRWLockExclusive(PSRWLOCK)',
-            /** @param {any} builder */
-            guest: builder=>srwPlaced(builder).tryExclusive,
+            ...srwExport('tryExclusive'),
             /** @param {number[]} args */
             handler: ([lock])=>(take(wholeAddress(lock), true) ? 1 : 0),
         },
         TryAcquireSRWLockShared: {
             sig: 'BOOLEAN TryAcquireSRWLockShared(PSRWLOCK)',
-            /** @param {any} builder */
-            guest: builder=>srwPlaced(builder).tryShared,
+            ...srwExport('tryShared'),
             /** @param {number[]} args */
             handler: ([lock])=>(take(wholeAddress(lock), false) ? 1 : 0),
         },
         ReleaseSRWLockExclusive: {
             sig: 'VOID ReleaseSRWLockExclusive(PSRWLOCK)',
-            /** @param {any} builder */
-            guest: builder=>srwPlaced(builder).releaseExclusive,
+            ...srwExport('releaseExclusive'),
             /** @param {number[]} args */
             handler: ([lock])=>{
                 release(wholeAddress(lock), true);
@@ -1085,8 +914,7 @@ export function createSlimSync(host, enterCritical, enterSection){
         },
         ReleaseSRWLockShared: {
             sig: 'VOID ReleaseSRWLockShared(PSRWLOCK)',
-            /** @param {any} builder */
-            guest: builder=>srwPlaced(builder).releaseShared,
+            ...srwExport('releaseShared'),
             /** @param {number[]} args */
             handler: ([lock])=>{
                 release(wholeAddress(lock), false);
@@ -1133,7 +961,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             guest: builder=>placed(builder).cs,
             ...enterSection ? {
                 long: bindLong(sleepCsLongCode(), { ...sleepTraps, sleep: sleepTraps.sleepCs,
-                    enter: { argBytes: 4, handler: enterSection } }),
+                    enter: { sig: 'DWORD Enter(PCRITICAL_SECTION section, BOOL again)',
+                        handler: enterSection } }),
             } : {},
         },
 
@@ -1166,12 +995,12 @@ export function createSlimSync(host, enterCritical, enterSection){
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 const async = (asked & INIT_ONCE_ASYNC) !== 0;
-                const word = guest.u32(once);
+                const word = guest.ptr(once);
                 const state = word & 3;
                 if (state === ONCE_DONE)
                 {
                     writeBool(wholeAddress(pending), 0);
-                    publishOnce(wholeAddress(context), word & ~3);
+                    publishOnce(wholeAddress(context), contextOf(word));
                     return 1;
                 }
                 if ((asked & INIT_ONCE_CHECK_ONLY) !== 0)

@@ -14,19 +14,25 @@
  * localeconv's structure and CommandLineToArgvW's array, critical sections
  * three threads take at once, whose uncontended entries and leaves stay in the
  * guest, and the heaps three threads allocate from at once, whose small blocks
- * stay in the guest too.
+ * stay in the guest too. And the same with its relocations stripped, its image past 4 GiB:
+ * the module handle, the thread's calls and every callback at the image's whole address.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/win64.exe', import.meta.url);
 
-test('an x86-64 program finds its blocks, thread-local storage and answers at 64 bits',
+for (const fixed of [false, true])
+{
+    test(`an x86-64 program finds its blocks, thread-local storage and answers at 64 bits${
+        fixed ? ', its image past 4 GiB' : ''}`,
     { timeout: 120000 }, async t=>{
-        const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
+        const bytes = new Uint8Array(await readFile(FIXTURE));
+        const app = await createApp({ executable: fixed ? fixedPastFourGiB(bytes) : bytes,
             commandLine: '"C:\\win64.exe" one two' });
         t.after(()=>app.dispose());
         /** @type {string[]} */
@@ -47,11 +53,18 @@ test('an x86-64 program finds its blocks, thread-local storage and answers at 64
         // 1 804 the program's own (the loader lock's at each thread's start and end besides).
         assert.ok(sections.entered >= 1804 && sections.left === sections.entered,
             JSON.stringify(sections));
-        assert.ok(sections.waits > 0 && sections.wakes === sections.waits,
-            JSON.stringify(sections));
-        assert.equal(hot.get('KERNEL32.dll!EnterCriticalSection'), sections.waits,
-            'an entry crosses only to wait');
-        assert.equal(hot.get('KERNEL32.dll!LeaveCriticalSection'), sections.wakes,
+        const woken = sections.wakes + sections.handoffs;
+        assert.ok(sections.waits > 0 && woken === sections.waits, JSON.stringify(sections));
+        if (fixed)
+        {
+            // Strings past 4 GiB are the host's, and `hot` counts the last calls alone:
+            // theirs put the sections' out of it.
+            return;
+        }
+        const asked = hot.get('KERNEL32.dll!EnterCriticalSection') ?? 0;
+        assert.ok(asked >= sections.waits && asked <= 2 * sections.waits + 1,
+            `an entry crosses only to wait, and once woken: ${asked}`);
+        assert.equal(hot.get('KERNEL32.dll!LeaveCriticalSection'), woken,
             'a leave only to wake');
         // Three threads turn 3 000 times each, every turn one to three calls of the
         // heaps: what crosses is a block past a kilobyte, a move, a cache to fill.
@@ -62,6 +75,7 @@ test('an x86-64 program finds its blocks, thread-local storage and answers at 64
             .reduce((sum, name)=>sum + (hot.get(name) ?? 0), 0);
         assert.ok(heapCalls < 4500, `${heapCalls} heap calls crossed into the host`);
         assert.ok(!hot.has('KERNEL32.dll!lstrlenA') && !hot.has('KERNEL32.dll!lstrlenW')
-            && !hot.has('KERNEL32.dll!lstrcpyA'),
+                && !hot.has('KERNEL32.dll!lstrcpyA'),
         'the strings are counted and copied in the guest');
     });
+}

@@ -71,6 +71,30 @@ function machineMemory(size = 0x10000){
     };
 }
 
+test('a write from a larger source checks, holds and charges the destination span', ()=>{
+    const machine = fakeMemory();
+    const source = Uint8Array.of(1, 2, 3, 4, 5);
+    /** @type {number[]} */
+    const told = [];
+    /** @type {import('../../../system/port.js').WriteFrom} */
+    const writePhysicalFrom = (address, bytes, from, length)=>{
+        assert.equal(bytes, source);
+        told.push(address, from, length);
+        machine.writePhysical(address, bytes.slice(from, from + length));
+    };
+    for (const raw of [machine, { ...machine, writePhysicalFrom }])
+    {
+        told.length = 0;
+        const memory = createAccessors({ raw, regions: mapWithPages(),
+            holds: { writing: (at, length)=>void told.push(at, length) },
+            charge: length=>void told.push(length) });
+        memory.writeFrom(0x8ffd, source, 1, 3);
+        assert.deepEqual([...machine.bytes.slice(0x8ffd, 0x9001)], [2, 3, 4, 0]);
+        assert.throws(()=>memory.writeFrom(0x8ffe, source, 1, 3));
+        assert.deepEqual(told, raw === machine ? [0x8ffd, 3, 3] : [0x8ffd, 3, 3, 0x8ffd, 1, 3]);
+    }
+});
+
 /** A region of several pages, for a fill that has to cross one. */
 function mapWithPages(){
     const regions = createRegionMap();
@@ -281,7 +305,7 @@ test('a span runs on into a region beside it that permits it too, as on Windows,
         /Unmapped read at 0x1300/.test(e.message) && e.address === 0x1300);
     assert.equal(regions.extent(0x1010, 'read'), 0x1300);
     assert.equal(regions.extent(0x1010, 'write'), 0x1200);
-    assert.equal(regions.executable(0x10f0, 0x20), false);
+    assert.equal(regions.assertWrite(0x10f0, 0x20), false);
 });
 
 test('typed accessors round-trip little-endian values', ()=>{
@@ -641,6 +665,26 @@ test('a fill covers exactly its range, unaligned and across a page boundary', ()
     assert.equal(raw.bytes[from], 0xa5, 'an empty range writes nothing');
 });
 
+test('a range of no bytes touches no memory: where nothing is mapped, or not for this', ()=>{
+    const raw = machineMemory();
+    const regions = mapWithPages();
+    const accessors = createAccessors({ raw, regions });
+    assert.equal(regions.find(0), undefined);
+    for (const address of [0, 0x7fff0000])
+    {
+        for (const mode of /** @type {const} */ (['read', 'write', 'execute']))
+        {
+            regions.assert(address, 0, mode);
+            assert.throws(()=>regions.assert(address, 1, mode));
+        }
+        assert.equal(accessors.contiguous(address, 0)?.length ?? 0, 0);
+        assert.throws(()=>accessors.contiguous(address, 1));
+        assert.equal(accessors.readBytes(address, 0).length, 0);
+        accessors.writeBytes(address, new Uint8Array(0));
+        accessors.copyBytes(address, address, 0);
+    }
+});
+
 test('a fill is charged once, for the bytes the equivalent write would be', ()=>{
     const raw = machineMemory();
     /** @type {number[]} */
@@ -993,6 +1037,46 @@ test('a dword the host stores into data goes as one word, no bytes made; into co
     assert.equal(words.length, 1);
     assert.throws(()=>accessors.writeU32(0x1010, 1), /write/i, 'a read-only region still refuses');
     assert.equal(words.length, 1);
+});
+
+test('a store checks each region once, including a partial word crossing into code', ()=>{
+    const regions = mapWithPages();
+    const find = regions.find.bind(regions);
+    let looks = 0;
+    regions.find = at=>{
+        looks++;
+        return find(at);
+    };
+    const raw = machineMemory();
+    /** @type {number[][]} */
+    const words = [];
+    let claims = 0;
+    let charged = 0;
+    const accessors = createAccessors({
+        regions,
+        raw: { ...raw, writeU32Data: (at, value)=>words.push([at, value]) },
+        holds: { writing: ()=>{ claims++; } },
+        charge: bytes=>{ charged += bytes; },
+    });
+    accessors.writeU32(0x7000, 7);
+    assert.equal(looks, 1);
+    accessors.writeU32(0x7ffe, 0x12345678);
+    assert.equal(looks, 3);
+    assert.deepEqual(raw.took, ['writePhysical']);
+    assert.equal(claims, 2);
+    assert.equal(charged, 8);
+    assert.deepEqual(words, [[0x7000, 7]]);
+    assert.deepEqual([...raw.bytes.subarray(0x7ffe, 0x8002)], [0x78, 0x56, 0x34, 0x12]);
+    regions.protect('generated', Access.READ_EXECUTE);
+    assert.throws(()=>accessors.writeU32(0x7ffe, 1), /does not permit write/);
+    assert.equal(claims, 2);
+    assert.equal(charged, 8);
+
+    const changed = createAccessors({ regions, raw,
+        holds: { writing: ()=>regions.protect('heap', Access.READ_WRITE_EXECUTE) } });
+    changed.writeU32(0x7000, 9);
+    assert.deepEqual(raw.took, ['writePhysical', 'writePhysical'],
+        'claiming a page can change what must reach the translator');
 });
 
 test('a string is decoded where it lies in shared memory, ANSI and UTF-16, with no copy of'

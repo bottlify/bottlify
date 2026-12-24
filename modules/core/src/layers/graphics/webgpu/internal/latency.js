@@ -95,6 +95,39 @@ export function createFrameLatency(options = {}){
         Promise.resolve(lost).then(close, close);
     }
 
+    // The device fence covers only work already submitted when it is asked.
+    // The two times belong to this fence until it finishes. Its failure or
+    // a failed replay releases the ticket without crediting GPU time.
+    /** @param {number} queuedAt */
+    const submittedAt = queuedAt=>{
+        const onQueueAt = now();
+        try
+        {
+            queue.onSubmittedWorkDone().then(()=>{
+                const doneAt = now();
+                timedFrames++;
+                toQueueMs += onQueueAt - queuedAt;
+                gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
+                lastDoneAt = Math.max(lastDoneAt, doneAt);
+                done();
+            }, done);
+        }
+        catch {
+            done();
+        }
+    };
+    /** @param {PromiseLike<unknown>} submitted @param {number} queuedAt */
+    const afterReplay = (submitted, queuedAt)=>{
+        Promise.resolve(submitted).then(()=>submittedAt(queuedAt), done);
+    };
+    /** @param {number} ticket @returns {Promise<void>} */
+    const waitFor = ticket=>{
+        held++;
+        return new Promise(release=>{
+            waiting.push({ ticket, since: now(), release });
+        });
+    };
+
     return {
         /** @type {FrameQueued} */
         queued(submitted){
@@ -106,43 +139,31 @@ export function createFrameLatency(options = {}){
             // with a bound, one more than the bound at most.
             const ticket = ++queued;
             peak = Math.max(peak, queued - finished);
-            // Asked once the frame is on the queue and not before, since
-            // `onSubmittedWorkDone` speaks for the work submitted before the
-            // call: now, for a frame already there. A frame that never gets
-            // there -- its replay threw -- is finished as soon as that is known.
-            const queuedAt = now();
-            let onQueueAt = queuedAt;
-            const whenFinished = ()=>{
-                onQueueAt = now();
-                return queue.onSubmittedWorkDone();
-            };
-            const work = submitted
-                ? Promise.resolve(submitted).then(whenFinished)
-                : new Promise(resolve=>resolve(whenFinished()));
-            const timed = ()=>{
-                const doneAt = now();
-                timedFrames++;
-                toQueueMs += onQueueAt - queuedAt;
-                gpuMs += Math.max(0, doneAt - Math.max(onQueueAt, lastDoneAt));
-                lastDoneAt = Math.max(lastDoneAt, doneAt);
-                done();
-            };
-            work.then(timed, done);
+            if (submitted)
+            {
+                afterReplay(submitted, now());
+            }
+            else
+            {
+                submittedAt(now());
+            }
             if (limit === 0 || finished >= ticket - limit)
             {
                 return null;
             }
-            held++;
-            return new Promise(release=>{
-                waiting.push({ ticket, since: now(), release });
-            });
+            return waitFor(ticket);
         },
 
         /**
          * The finished frames' time so far, unrounded: a reader takes the
          * difference between two readings to place it in its own frames.
+         * @param {(value: number) => void} write
          */
-        times: ()=>({ frames: timedFrames, toQueueMs, gpuMs }),
+        times(write){
+            write(timedFrames);
+            write(toQueueMs);
+            write(gpuMs);
+        },
 
         /** Counts and holds nothing from here on, and lets whoever waits go. */
         close,

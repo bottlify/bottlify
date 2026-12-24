@@ -963,7 +963,7 @@ export function createStringFunctions(host, { A, W }){
                         return hr;
                     }
                     const text = width.read(scratch) ?? '';
-                    const ole32 = host.library?.('OLE32.dll') ?? host.library?.('ole32.dll');
+                    const ole32 = host.library?.('ole32.dll');
                     const size = (text.length + 1) * width.unit;
                     const block = ole32?.CoTaskMemAlloc
                         ? /** @type {number} */ (ole32.CoTaskMemAlloc.handler([size])) >>> 0 : 0;

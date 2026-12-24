@@ -84,7 +84,7 @@ const u32 = value=>[value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff,
     (value >>> 24) & 0xff];
 
 /** The tables the program's calls go through, by the kind of object. */
-const SLOTS = /** @type {Record<string, [string, number][]>} */ ({
+const SLOTS = /** @type {Record<string, readonly [string, number, string?][]>} */ ({
     device: ID3D10DEVICE_SLOTS,
     buffer: ID3D10BUFFER_SLOTS,
     chain: IDXGISWAPCHAIN_SLOTS,

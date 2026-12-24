@@ -18,7 +18,8 @@
  */
 
 import {
-    clientReads, createSlotPlan, indexBounds, instanceElements, lockedFor, LockedReads, planSlots,
+    clientAddress, clientLength, firstClientVertex,
+    createSlotPlan, indexBounds, instanceElements, lockedFor, LockedReads, planSlots,
     vertexRange,
 } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
@@ -43,10 +44,8 @@ const readInstances = (request, slot)=>{
 };
 
 export function createModelRenderer(){
-    /** @type {WeakMap<object, { width: number, height: number }>} */
-    const drawables = new WeakMap();
+    const drawables = new WeakSet();
     let frames = 0;
-    const settled = Promise.resolve();
     /**
      * The locked ranges read this frame, as `gpu.js` keeps their copies: a
      * pass drawn from one reads nothing more, and nothing more is sent.
@@ -57,17 +56,14 @@ export function createModelRenderer(){
     const assembled = { draws: 0, vertices: 0, byReason: /** @type {Record<string, number>} */ ({}) };
     /** The draw's slots, planned again by each draw (`planSlots`). */
     const plan = createSlotPlan();
-    /** A draw's index bounds, vertex range and client reads, written over by the next. */
+    /** A draw's index bounds and vertex range, written over by the next. */
     const boundsNow = { min: 0, max: 0, format: /** @type {'uint16' | 'uint32'} */ ('uint16') };
     const rangeNow = { min: 0, max: 0 };
-    /** @type {{ from: number, reads: ({ at: number, length: number } | null)[] }} */
-    const readsNow = { from: 0, reads: [] };
 
     return {
-        /** @param {object} context @param {{ width: number, height: number }} drawable */
-        attach(context, drawable){
-            drawables.set(context, { width: Math.max(1, drawable.width),
-                height: Math.max(1, drawable.height) });
+        /** @param {object} context */
+        attach(context){
+            drawables.add(context);
         },
 
         /** @param {object} context */
@@ -133,38 +129,40 @@ export function createModelRenderer(){
                 readInstances(request, slot);
             }
             const lock = lockedFor(request, min, max);
-            const { reads } = lock
-                ? clientReads(slots, lock.first, lock.first + lock.count - 1, readsNow, plan.count)
-                : clientReads(slots, min, max, readsNow, plan.count);
+            const from = firstClientVertex(slots, lock?.first ?? min, plan.count);
+            const last = lock ? lock.first + lock.count - 1 : max;
             for (let index = 0; index < plan.count; index++)
             {
                 const slot = slots[index];
-                const read = reads[index];
-                if (!read)
+                if (slot.buffer !== 0 || slot.divisor > 0)
                 {
                     continue;
                 }
+                const at = clientAddress(slot, from);
+                const length = clientLength(slot, from, last);
                 if (lock)
                 {
                     if (!lockedRead.get(lock.epoch, slot.base, slot.stride))
                     {
                         lockedRead.set(slot.base, slot.stride, true);
-                        request.read(read.at, read.length);
+                        request.read(at, length);
                     }
                 }
                 else if (request.keep)
                 {
-                    request.keep('v', read.at, read.length);
+                    request.keep('v', at, length);
                 }
                 else
                 {
-                    request.read(read.at, read.length);
+                    request.read(at, length);
                 }
             }
             return true;
         },
 
         draw(){},
+        /** Its twin draws the vertices: here they are only counted. */
+        drawImmediate: null,
 
         /** @param {string} why @param {number} vertices */
         noteAssembled(why, vertices){
@@ -181,20 +179,19 @@ export function createModelRenderer(){
 
         /**
          * @param {object} context
-         * @returns {{ width: number, height: number } | null}
+         * @returns {boolean} whether a drawable received the frame
          */
         present(context){
-            const target = drawables.get(context);
-            if (!target)
+            if (!drawables.has(context))
             {
-                return null;
+                return false;
             }
             frames++;
             lockedRead.clear();
-            return { width: target.width, height: target.height };
+            return true;
         },
 
-        settled: ()=>settled,
+        settled: ()=>null,
 
         diagnostics: ()=>({ frames, assembled }),
     };

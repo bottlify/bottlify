@@ -20,13 +20,15 @@ import { imagePlace } from './controls.js';
 import { PBM_SETRANGE, PBM_SETPOS } from '../comctl32/progress.js';
 import {
     TVM_INSERTITEMA, TVM_EXPAND, TVM_SELECTITEM, TVS_HASBUTTONS, TVS_HASLINES,
-    TVS_LINESATROOT, TVS_CHECKBOXES, TVS_SHOWSELALWAYS, TVITEM, TVINSERTSTRUCT,
+    TVS_LINESATROOT, TVS_CHECKBOXES, TVS_SHOWSELALWAYS,
     TVIF_TEXT, TVIF_STATE, TVIF_CHILDREN, TVIS_STATEIMAGEMASK,
 } from '../comctl32/treeview.js';
+import * as structs from '../comctl32/structs.js';
 import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 /**
  * These tests assemble the window manager over the real drawing engine: a
@@ -295,17 +297,8 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
     /** The window manager, once it has said: what the screen is composed of. @type {any} */
     let windowService = null;
     // The screen as the engine composes it, its surfaces in memory of their own.
-    /** @type {Map<number, Uint8Array>} */
-    const pixels = new Map();
-    let pixelsNext = 0x10000000;
     const screen = createScreen({
-        allocate: bytes=>{
-            const at = pixelsNext;
-            pixelsNext += (bytes + 15) & ~15;
-            pixels.set(at, new Uint8Array(bytes));
-            return at;
-        },
-        bytesAt: (at, length)=>(pixels.get(at) ?? new Uint8Array(0)).subarray(0, length),
+        ...pixelMemory(),
         size: ()=>SCREEN,
         surfaceOf: hwnd=>windowService?.surfaceOf(hwnd) ?? null,
         windows: ()=>windowService?.surfaces() ?? [],
@@ -586,6 +579,7 @@ test('byte-exact: a dialog with a push button, a static and a check box paints a
         assert.notEqual(tree, 0);
         /** @param {number} parent @param {string} text @param {any} [opts] */
         const insertTree = (parent, text, opts = {})=>{
+            const [TVITEM, TVINSERTSTRUCT] = [structs.TVITEM.at(4), structs.TVINSERTSTRUCT.at(4)];
             put32(INS2 + TVINSERTSTRUCT.hParent, parent);
             put32(INS2 + TVINSERTSTRUCT.hInsertAfter, 0xffff0002);
             const item = INS2 + TVINSERTSTRUCT.item;
@@ -2212,15 +2206,11 @@ test('the thumb of a window\'s own scroll bar is dragged, and the window scrolls
         await context.pump(dialog);
         context.fns.GetWindowRect.handler([edit, OUT]);
         const [top, right] = [4, 8].map(at=>context.memory.u32(OUT + at));
-        // The press on the thumb, at the top of the track inside the edge;
-        // then what the pointer does while the edit holds the mouse, in its
-        // client coordinates, as the input layer hands it on.
+        // The press on the thumb, at the top of the track inside the edge; then the pointer at
+        // the foot of the text, which is past the track's end for the thumb, and let go there.
         context.mouse(WM_LBUTTONDOWN, right - 10, top + 2 + 16 + 2);
-        for (const [message, y] of [[WM_MOUSEMOVE, 400], [WM_LBUTTONUP, 400]])
-        {
-            context.queue.post({ hwnd: edit, message, wParam: 0, lParam: (y << 16 | 100) >>> 0,
-                time: 0 });
-        }
+        context.mouse(WM_MOUSEMOVE, right - 100, top + 76);
+        context.mouse(WM_LBUTTONUP, right - 100, top + 76);
         await context.pump(dialog);
         const first = context.fns.SendMessageA.handler([edit, EM_GETFIRSTVISIBLELINE, 0, 0]);
         const lines = context.fns.SendMessageA.handler([edit, EM_GETLINECOUNT, 0, 0]);
@@ -2792,6 +2782,33 @@ test('a rich edit shows a scroll bar only while it has something to scroll', asy
     assert.equal(bars(await make(ES_DISABLENOSCROLL, 'Welcome.')), WS_VSCROLL | WS_HSCROLL,
         'kept, disabled, when the style asks');
 });
+
+test('a rich edit answers its selection and a range of its text into the program\'s memory',
+    async()=>{
+        const WM_USER = 0x0400;
+        const EM_EXGETSEL = WM_USER + 52;
+        const EM_EXSETSEL = WM_USER + 55;
+        const EM_GETTEXTRANGE = WM_USER + 75;
+        const RANGE = TEXT + 0x80;
+        const context = setup();
+        const dialog = await openDialog(context);
+        context.memory.putString(TEXT, 'RichEdit20A');
+        context.memory.putString(TEXT + 0x40, 'I accept');
+        const hwnd = context.fns.CreateWindowExA.handler([0, TEXT, TEXT + 0x40,
+            WS_CHILD | WS_VISIBLE | ES_MULTILINE, 8, 8, 200, 60, dialog, 0, HINSTANCE, 0]);
+        await context.pump(dialog);
+        const send = (/** @type {number} */ message, /** @type {number[]} */ fields)=>{
+            context.memory.writeMemory(RANGE, new Uint8Array(Uint32Array.from(fields).buffer));
+            return context.fns.SendMessageA.handler([hwnd, message, 0, RANGE]);
+        };
+        const words = ()=>[...new Uint32Array(context.memory.readMemory(RANGE, 8).slice().buffer)];
+        await send(EM_EXSETSEL, [2, 8]);
+        await send(EM_EXGETSEL, [0, 0]);
+        assert.deepEqual(words(), [2, 8]);
+        assert.equal(await send(EM_GETTEXTRANGE, [2, 8, RANGE + 0x20]), 6);
+        assert.equal(new TextDecoder().decode(context.memory.readMemory(RANGE + 0x20, 7)),
+            'accept\0');
+    });
 
 test('LB_SELECTSTRING selects by prefix in a sorted list, CB_SELECTSTRING shows it in the field',
     async()=>{

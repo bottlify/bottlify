@@ -7,10 +7,10 @@
 /**
  * One translation for every executor of a process past its own:
  * their translations are made for the process's shared layout, the
- * same bytes on each, and the functions emitted are bodies of the run's cache
- * every one of them and their translators read in place. A routine made hot by
- * a thread on one of them and then run by a thread on another is not emitted
- * there again: the second takes the first's functions from the run's cache.
+ * same bytes on each, and kept in the store of the run's cache every one of
+ * them reads. A routine made hot by a thread on one of them and then run by a
+ * thread on another is not emitted there again: the second takes the first's
+ * translation from the store.
  * (The process's own executor translates for a layout of its own, its state at
  * constant addresses.)
  */
@@ -95,8 +95,7 @@ function expected(){
 test('a routine a thread made hot on one executor is taken from the run\'s cache on another',
     { timeout: 120_000 }, async()=>{
         const app = await createApp({ executable: buildExecutable(),
-            // Block whole-module reuse so the second executor must request the function.
-            cpu: { cores: 3 }, cork: { config: { store: null } } });
+            cpu: { cores: 3 } });
         try
         {
             const code = await app.run({ timeoutMs: 60_000 });
@@ -108,15 +107,14 @@ test('a routine a thread made hot on one executor is taken from the run\'s cache
             const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
             const metrics = cpu?.metrics;
             assert.equal(code >>> 0, expected());
-            assert.ok(metrics?.cork?.kept, 'the process keeps its functions in the run\'s cache');
             // Emitted on the first, taken on the second: one emission for the two.
-            // Each executor's runtime counts what it took; the process's counts
-            // say nothing of another executor's.
-            const executors = metrics.executors ?? [];
-            const hits = executors.reduce((/** @type {number} */ sum, /** @type {any} */ one)=>sum
-                + (one?.cork?.kept?.hits ?? 0), metrics.cork.kept.hits);
-            assert.ok(hits > 0, `the run's cache: process ${JSON.stringify(metrics.cork.kept)}, `
-                + `executors ${JSON.stringify(executors.map((/** @type {any} */ one)=>one?.cork?.kept))}`);
+            const [first, second] = (metrics?.executors ?? []).map((/** @type {any} */ one)=>
+                one?.cork);
+            assert.deepEqual([first?.regions, second?.regions], [1, 1], 'each ran it translated');
+            assert.deepEqual([first.takenUnformed, first.moduleBytes > 0], [0, true],
+                'the first emitted it');
+            assert.deepEqual([second.takenUnformed, second.moduleBytes], [1, 0],
+                'the second formed and emitted nothing');
         }
         finally
         {

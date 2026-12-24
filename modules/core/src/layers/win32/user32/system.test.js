@@ -25,6 +25,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { displayModes } from './display.js';
 import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
+import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -63,12 +64,12 @@ const DISP_CHANGE_BADMODE = -2;
 /** Fills a buffer so that "wrote nothing" is distinguishable from "wrote zero". */
 const UNTOUCHED = 0xa5a5a5a5;
 
-function fakeMemory(size = 0x14000){
+function fakeMemory(size = 0x14000, pointerSize = /** @type {4 | 8} */ (4)){
     const bytes = new Uint8Array(size);
     const memory = {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         /** @type {((address: number) => { base: number, size: number } | null) | null} */
         regionAt: null,
         /** @param {number} address @param {number} length */
@@ -201,6 +202,9 @@ function fakeContexts(){
  *        Where a module is mapped, for a resource read in place.
  * @param {(info: number, bits: number) => number} [options.bitmapFromDib]
  *        The bitmap a packed DIB in guest memory is made into.
+ * @param {(width: number, height: number, depth: number, pixels: Uint8Array) => number}
+ *     [options.bitmapFromBits]  The bitmap made of an icon's plane.
+ * @param {4 | 8} [options.pointerSize]
  * @param {any} [options.files]  The volume, for an image loaded from a file.
  * @param {(bytes: number) => number} [options.allocate]
  * @param {(address: number) => void} [options.release]
@@ -215,10 +219,10 @@ function setup(
     { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
-        processExists, registry, memorySize } = {})
+        processExists, registry, memorySize, pointerSize, bitmapFromBits } = {})
 {
     screen ??= { ...SCREEN, displayWidth: SCREEN.width, displayHeight: SCREEN.height };
-    const memory = fakeMemory(memorySize);
+    const memory = fakeMemory(memorySize, pointerSize);
     const clock = { at: 0 };
     // The same key-state thunk the real host hands to both, as in module.js:
     // a hot key fires on a combination, and the queue is what reads it.
@@ -257,6 +261,7 @@ function setup(
         findResource,
         moduleBase,
         bitmapFromDib,
+        bitmapFromBits,
         files,
         allocate,
         release,
@@ -2875,6 +2880,73 @@ test('a cursor or icon the image carries is loaded, one it does not is null', ()
     assert.equal(fns.LoadCursorA.handler([0, IDC_ARROW]), IDC_ARROW,
         'a standard cursor is its own handle and needs no image');
 });
+
+for (const pointerSize of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    test(`an icon out of a ${pointerSize * 8}-bit program's resources has the size it was loaded at`
+        + ' and its own pixels', ()=>{
+        // A group of three images: 16 pixels, green with a transparent first pixel; 32, red;
+        // 48, blue with a transparent first pixel and a PNG file.
+        const [GROUP, SMALL, LARGE, PNG] = [0x13000, 0x13100, 0x14000, 0x16000];
+        const file = png({ width: 48, height: 48, depth: 8, colour: 6 }, Array.from(
+            { length: 48 * (1 + 48 * 4) }, (_, at)=>{
+                const byte = at % (1 + 48 * 4) - 1;
+                return byte < 0 ? 0 : byte % 4 === 2 ? 255 : byte % 4 === 3 && at > 4 ? 255 : 0;
+            }));
+        /** @type {{ width: number, height: number, depth: number, pixels: Uint8Array }[]} */
+        const made = [];
+        const { fns, memory } = setup({
+            pointerSize, memorySize: 0x20000,
+            moduleBase: ()=>0x1000,
+            findResource: (_instance, type, name)=>({
+                14: { rva: GROUP - 0x1000, size: 6 + 3 * 14 },
+                3: name === 1 ? { rva: SMALL - 0x1000, size: 40 + 16 * 16 * 4 + 64 }
+                    : name === 2 ? { rva: LARGE - 0x1000, size: 40 + 32 * 32 * 4 + 128 }
+                        : { rva: PNG - 0x1000, size: file.length },
+            })[type] ?? null,
+            bitmapFromBits: (width, height, depth, pixels)=>made.push({ width, height, depth,
+                pixels: Uint8Array.from(pixels) }),
+        });
+        const { guest } = memory;
+        guest.setBytes(PNG, file);
+        [0, 1, 3].forEach((word, at)=>guest.set16(GROUP + at * 2, word));
+        [[16, 1], [32, 2], [48, 3]].forEach(([side, id], index)=>{
+            const entry = GROUP + 6 + index * 14;
+            guest.set8(entry, side);
+            guest.set8(entry + 1, side);
+            guest.set16(entry + 6, 32);
+            guest.set16(entry + 12, id);
+        });
+        for (const [at, side, colour] of [[SMALL, 16, 0xff00ff00], [LARGE, 32, 0xffff0000]])
+        {
+            guest.set32s(at, [40, side, side * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]);
+            for (let index = 0; index < side * side; index++)
+            {
+                // Bottom-up: the top row is the last, and its first pixel is clear.
+                guest.set32(at + 40 + index * 4,
+                    side === 16 && index === side * (side - 1) ? 0 : colour);
+            }
+        }
+        const [IMAGE_ICON, INFO, HBM_COLOR] = [1, 0x15000, pointerSize === 8 ? 24 : 16];
+        /** @param {number} icon */
+        const colourOf = icon=>{
+            assert.equal(fns.GetIconInfo.handler([icon, INFO]), 1);
+            const mask = made[guest.u32(INFO + HBM_COLOR - pointerSize) - 1];
+            const { width, height, pixels } = made[guest.u32(INFO + HBM_COLOR) - 1];
+            return [width, height, [...pixels.subarray(4, 7)], mask.pixels[0] >>> 7];
+        };
+        const small = fns.LoadImageA.handler([0x400000, 101, IMAGE_ICON, 16, 16, 0]);
+        assert.deepEqual(colourOf(small), [16, 16, [0, 255, 0], 1], 'the small image');
+        assert.deepEqual(colourOf(fns.LoadIconA.handler([0x400000, 101])),
+            [32, 32, [0, 0, 255], 0], 'the standard size');
+        assert.deepEqual(colourOf(fns.LoadImageA.handler([0x400000, 101, IMAGE_ICON, 30, 28, 0])),
+            [30, 28, [0, 0, 255], 0], 'no image of that size: the nearest, made it');
+        assert.deepEqual(colourOf(fns.LoadImageA.handler([0x400000, 101, IMAGE_ICON, 48, 48, 0])),
+            [48, 48, [255, 0, 0], 1], 'the PNG');
+        assert.deepEqual(colourOf(fns.CopyImage.handler([small, IMAGE_ICON, 0, 0, 0])),
+            [16, 16, [0, 255, 0], 1], 'a copy');
+    });
+}
 
 // --- timers ---
 

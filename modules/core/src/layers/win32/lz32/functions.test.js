@@ -38,7 +38,7 @@ function setup(initial, size = 0x4000, full = false){
     const heap = heapOver(0x2000, size);
     /** The longest run of bytes one write carried. */
     const writes = { largest: 0 };
-    const fns = createLzFunctions({
+    const host = {
         guest: heapGuest(memory),
         heap,
         files: {
@@ -82,7 +82,8 @@ function setup(initial, size = 0x4000, full = false){
             /** @param {string} path */
             remove: path=>store.delete(path.toLowerCase()),
         },
-    });
+    };
+    const fns = createLzFunctions(host);
     let next = 0x100;
     /** @param {string} text */
     const plant = text=>{
@@ -95,7 +96,7 @@ function setup(initial, size = 0x4000, full = false){
         next = at + text.length + 1;
         return at;
     };
-    return { fns, memory, store, plant, heap, writes };
+    return { fns, memory, store, plant, heap, writes, files: host.files };
 }
 
 test('a compressed source is copied expanded into a created destination', ()=>{
@@ -206,4 +207,19 @@ test('LZCopy reports LZERROR_WRITE on a full disk and takes no memory of the pro
     const target = fns.LZOpenFileA.handler([plant('C:\\setup.dll'), 0x1000, OF_CREATE]);
     assert.equal(fns.LZCopy.handler([source, target]), -4 >>> 0);
     assert.equal(heap.live.size, 0);
+});
+
+test('LZCopy of a source that ends before its size is LZERROR_READ, not a padded copy', ()=>{
+    for (const bytes of [PACKED, Uint8Array.of(1, 2, 3, 4)])
+    {
+        const { fns, plant, files } = setup({ 'C:\\a.dl_': bytes });
+        const { stat } = files;
+        files.stat = path=>{
+            const entry = stat(path);
+            return entry && { ...entry, size: entry.size + 5 };
+        };
+        const source = fns.LZOpenFileA.handler([plant('C:\\a.dl_'), 0x1000, OF_READ]);
+        const target = fns.LZOpenFileA.handler([plant('C:\\a.dll'), 0x1000, OF_CREATE]);
+        assert.equal(fns.LZCopy.handler([source, target]), -3 >>> 0);
+    }
 });

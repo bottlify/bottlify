@@ -7,6 +7,7 @@
 import { createPort, observed } from '../../system/port.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { MEMORY_COUNTERS, REGION_COLUMNS, memoryModule } from './module.js';
 import { openTable } from '@bottlify/cellar';
 import { cpuForMemory } from './cpu.fixture.js';
@@ -155,6 +156,46 @@ test('a write is charged to whoever is in flight, and the frame names the busies
     assert.equal(log.words[closed.frameWriter], 'LockRect');
     assert.equal(closed.frameWriterBytes, 304);
     await memoryModule.dispose();
+});
+
+test('a DWORD write and a frame sample publish the writer directly', async t=>{
+    const log = await fakeLog();
+    let stored = 0;
+    const memory = await open(log, {
+        /** @param {number} address @param {number} value */
+        writeU32Data: (address, value)=>{ stored = value; },
+    });
+    t.after(()=>memoryModule.dispose());
+    memory.register({ name: 'data', base: 0x1000, size: 0x1000, kind: 'thunk-data',
+        access: 'rw' });
+    memory.charging(memory.writer('LockRect'));
+    const made = await bytesPerCall(()=>{
+        memory.writeU32(0x1100, 7);
+        log.metrics.sample();
+    });
+    const row = openTable(log.metrics.describe().memory.counters).row(0);
+    assert.equal(stored, 7);
+    assert.equal(log.words[row.frameWriter], 'LockRect');
+    assert.equal(row.frameWriterBytes, 4);
+    assert.ok(made < 24, `${made} bytes a sampled write`);
+});
+
+test('publishing a command block writes its five words in place', async t=>{
+    const log = await fakeLog();
+    const words = new Uint32Array(5);
+    const memory = await open(log, {
+        /** @param {number} address @param {number} value */
+        writeU32Data: (address, value)=>{ words[(address - 0x1100) >>> 2] = value; },
+    });
+    t.after(()=>memoryModule.dispose());
+    memory.register({ name: 'data', base: 0x1000, size: 0x1000, kind: 'thunk-data',
+        access: 'rw' });
+    memory.charging(memory.writer('glDrawArrays'));
+    const guest = createPort(memory);
+    const sources = Uint32Array.of(7, 8, 2, 0x30000007, 0xfffffff8);
+    const made = await bytesPerCall(()=>{ guest.set32s(0x1100, sources); });
+    assert.deepEqual(words, sources);
+    assert.ok(made < 12, `${made} bytes a block`);
 });
 
 test('a write no writer is charged for still writes', async()=>{
@@ -450,6 +491,7 @@ test('a word past 4 GiB is never taken from the shared word `>>>` wraps it onto'
     memory.writeU32(0x10, 0x11111111);
     memory.writeU32(high, 0x22222222);
     assert.equal(memory.wordsOver(high, 4), null, 'no view over the RAM reaches it');
+    assert.equal(memory.placedWords(high, 1, { words: new Int32Array(0), at: 0 }), false);
     // Twice: the second read finds the span validated and takes the fast path.
     assert.equal(memory.readU32(high), 0x22222222);
     assert.equal(memory.readU32(high), 0x22222222, 'the fast path keeps the whole address');
@@ -460,6 +502,62 @@ test('a word past 4 GiB is never taken from the shared word `>>>` wraps it onto'
     assert.equal(memory.compareExchangeU64(high, 0x33333333n, 0x44n), 0x33333333n);
     assert.equal(memory.readU32(0x10), 0x11111111);
     assert.equal(memory.readU32(high), 0x44);
+    await memoryModule.dispose();
+});
+
+test('a lock\'s word is swapped in one step where the RAM is only for who looks up each place',
+    async()=>{
+        // A program's image past 4 GiB: read, then written, another executor's leave of
+        // a lock between the two was undone, and everyone waited for it for ever.
+        const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+        const machine = wideMachine();
+        const memory = await open(await testLog(), { ...machine.cpu,
+            ramView: (/** @type {number} */ _end, byPlace = false)=>(byPlace ? ram : null),
+            placed: (/** @type {number} */ address)=>address - 2 ** 32 });
+        memory.register({ name: 'image', base: 2 ** 32, size: 0x1000, kind: 'thunk-data',
+            access: 'rw' });
+        const words = new Int32Array(ram.buffer);
+        words[4] = -2;
+        assert.equal(memory.compareExchangeU32(2 ** 32 + 0x10, 0xfffffffe, 0xfffffffa), 0xfffffffe);
+        assert.equal(words[4], -6);
+        assert.equal(memory.compareExchangeU32(2 ** 32 + 0x10, 0xfffffffe, 0), 0xfffffffa);
+        assert.equal(memory.loadU32(2 ** 32 + 0x10), 0xfffffffa);
+        await memoryModule.dispose();
+    });
+
+test('beside another executor a swap is one step or an error, never a read and a write', async()=>{
+    const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+    const view = new DataView(ram.buffer);
+    const machine = { ...wideMachine().cpu, executorBell: ()=>({}) };
+    /** @param {any} shown */
+    const opened = async shown=>{
+        const memory = await open(await testLog(), { ...machine, ramView: ()=>shown,
+            placed: (/** @type {number} */ address)=>address });
+        memory.register({ name: 'low', base: 0x1000, size: 0x1000, kind: 'thunk-data',
+            access: 'rw' });
+        return memory;
+    };
+    const memory = await opened(ram);
+    // A section in a packed structure: its dword inside an aligned quadword is one step.
+    for (const at of [0x1001, 0x1002, 0x1004])
+    {
+        view.setBigUint64(0x1000, 0x8877665544332211n, true);
+        const held = view.getUint32(at, true);
+        assert.equal(memory.compareExchangeU32(at, held ^ 1, 5), held, 'refused');
+        assert.equal(view.getBigUint64(0x1000, true), 0x8877665544332211n);
+        assert.equal(memory.compareExchangeU32(at, held, 0xfffffffa), held);
+        assert.equal(view.getUint32(at, true), 0xfffffffa);
+        view.setUint32(at, held, true);
+        assert.equal(view.getBigUint64(0x1000, true), 0x8877665544332211n, 'its neighbours stay');
+    }
+    // Across two quadwords no one access reaches it.
+    assert.throws(()=>memory.compareExchangeU32(0x1005, 0, 1), /one step/);
+    assert.throws(()=>memory.compareExchangeU64(0x1004, 0n, 1n), /one step/);
+    await memoryModule.dispose();
+    // And where the RAM is shown to nobody.
+    const hidden = await opened(null);
+    assert.throws(()=>hidden.compareExchangeU32(0x1000, 0, 1), /one step/);
+    assert.throws(()=>hidden.compareExchangeU64(0x1000, 0n, 1n), /one step/);
     await memoryModule.dispose();
 });
 
@@ -560,6 +658,13 @@ test('a shared word is loaded and swapped where the frame table puts it', async(
         assert.equal(memory.readU32(at), 0x77);
     }
     assert.equal(memory.wordsOver(0x1fff8, 16), null, 'no view over two frames apart');
+    const lie = { words: new Int32Array(0), at: 0 };
+    memory.writeU32(0x1fffc, 0x4321);
+    assert.equal(memory.placedWords(0x1fff0, 4, lie), true);
+    assert.equal(lie.words[lie.at + 3], 0x4321, 'the words by their place in the RAM');
+    assert.equal(memory.placedWords(0x1fff8, 4, lie), false, 'two frames apart');
+    assert.equal(memory.placedWords(0x10002, 1, lie), false, 'no dword of the RAM\'s');
+    assert.equal(memory.placedWords(0x2fff8, 4, lie), false, 'past the RAM');
     await memoryModule.dispose();
 });
 
@@ -725,6 +830,7 @@ test('ordered words renew a short shared view up to the placed end before a swap
     const bytes = new Uint8Array(new SharedArrayBuffer(0x40000));
     let offset = 0;
     const memory = await open(await testLog(), {
+        wordsLent: ()=>{},
         placed: (/** @type {number} */ address)=>address + offset,
         ramView: (end = 0)=>bytes.subarray(0, Math.max(0x20000, Math.ceil(end / 65536) * 65536)),
         readU32: ()=>assert.fail('an ordered read fell back to an ordinary read'),
@@ -975,6 +1081,7 @@ test('engine words pin their frame before translation and refuse a failed pin', 
             pinned = room;
             return room;
         },
+        wordsLent: ()=>{},
         placed: (/** @type {number} */ at)=>pinned ? at + 0x10000 : at,
         ramView: ()=>bytes,
     });

@@ -42,11 +42,13 @@ import {
 } from './iids.js';
 import { D3DPRIMCAPS, D3DRECT, D3DVERTEXBUFFERDESC, createFields } from './structs.js';
 import {
-    D3DDEVICEDESC, D3DEXECUTEBUFFERDESC, D3DEXECUTEDATA, D3DFINDDEVICERESULT,
+    D3DDEVICEDESC, D3DEXECUTEDATA, D3DFINDDEVICERESULT,
     D3DFINDDEVICESEARCH, D3DLIGHT, D3DMATERIAL, D3DSTATS, D3DVIEWPORT, D3DVIEWPORT2,
+    EXECUTEBUFFERDESC, TRANSFORMDATA,
 } from './structs-legacy.js';
 import { readGuid } from '../../../system/guid.js';
-import { DDSURFACEDESC, writeSurfaceDesc } from '../ddraw/structs.js';
+import { SURFACE_DESC, writeSurfaceDesc } from '../ddraw/structs.js';
+import { createEnumerations } from '../../../system/enumerations.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
     D3DCOLOR_MONO, D3DCOLOR_RGB, D3DDD, D3DDEVCAPS_FLOATTLVERTEX,
@@ -58,7 +60,7 @@ import {
     DDERR_ALREADYINITIALIZED, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from '../d3d7/constants.js';
 import {
-    CLASS_E_NOAGGREGATION, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
+    CLASS_E_NOAGGREGATION, DDERR_NOPALETTEATTACHED, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
 } from '../ddraw/constants.js';
 import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from '../d3d7/legacy.js';
 import { deviceTargetRefusal } from '../d3d7/device.js';
@@ -66,8 +68,6 @@ import { loadTexture } from '../d3d7/load.js';
 import { createExecuteBuffer, executeBuffer } from '../d3d7/execute.js';
 import { wholeAddress } from '../../../system/address.js';
 
-/** D3DTRANSFORMDATA's size, which TransformVertices checks its dwSize against. */
-const D3DTRANSFORMDATA_SIZE = 0x34;
 /** D3DTRANSFORM_CLIPPED and D3DTRANSFORM_UNCLIPPED. */
 const D3DTRANSFORM_CLIPPED = 1;
 const D3DTRANSFORM_UNCLIPPED = 2;
@@ -80,7 +80,6 @@ const D3DCLIP_FRONT = 0x10;
 const D3DCLIP_BACK = 0x20;
 
 /** What an enumeration callback answers to stop. */
-const D3DENUMRET_CANCEL = 0;
 
 /** The three sizes a D3DDEVICEDESC has had, oldest first. */
 const DESC_SIZES = /** @type {readonly number[]} */ (
@@ -147,6 +146,10 @@ export function createLegacyDirect3DSeam(
     { publisher, memory, d3d7, callGuest, currentThread, scratch, ownerOf = ()=>null })
 {
     const fields = createFields(memory);
+    const DDSURFACEDESC = SURFACE_DESC.at(memory.guest.pointerSize);
+    const D3DEXECUTEBUFFERDESC = EXECUTEBUFFERDESC.at(memory.guest.pointerSize);
+    const D3DTRANSFORMDATA = TRANSFORMDATA.at(memory.guest.pointerSize);
+    const { guest } = memory;
     // The graphics service owns storage. A bare memory port need not
     // carry process services (for example on the graphics thread).
     const byteRun = memory.run ?? memory.guest.run;
@@ -169,21 +172,13 @@ export function createLegacyDirect3DSeam(
         return made;
     };
 
-    /** Guest memory for what an enumeration callback is shown, taken once. */
-    let block = 0;
-    const scratchBlock = ()=>{
-        if (block === 0 && scratch)
-        {
-            // A GUID, two strings and two descriptions of the largest size.
-            block = scratch.allocate(0x400);
-        }
-        return block;
-    };
-    const canEnumerate = ()=>callGuest !== undefined && scratchBlock() !== 0;
+    const enumerations = createEnumerations({ currentThread,
+        callGuest: callGuest && ((entry, args, thread)=>callGuest({ entry, args, thread })),
+        allocate: scratch && (bytes=>scratch.allocate(bytes)) });
 
     /** @param {number} pointer @param {any} object @param {any[]} interfaces @param {string} id */
     const handBack = (pointer, object, interfaces, id)=>{
-        fields.writeU32(wholeAddress(pointer), publisher.publish(object, interfaces, id));
+        guest.setPtr(pointer, publisher.publish(object, interfaces, id));
     };
 
     /**
@@ -222,10 +217,10 @@ export function createLegacyDirect3DSeam(
                 : method(device, args))]));
 
     /** @param {number} count @param {number} pointer @returns {any[] | null} D3DRECTs, signed */
-    const readRects = (count, pointer)=>((pointer >>> 0) === 0
+    const readRects = (count, pointer)=>(pointer === 0
         ? null
         : Array.from({ length: count >>> 0 }, (_, index)=>{
-            const raw = fields.readStruct((pointer >>> 0) + index * D3DRECT.SIZE, D3DRECT);
+            const raw = fields.readStruct(pointer + index * D3DRECT.SIZE, D3DRECT);
             return { x1: raw.x1 | 0, y1: raw.y1 | 0, x2: raw.x2 | 0, y2: raw.y2 | 0 };
         }));
 
@@ -253,14 +248,13 @@ export function createLegacyDirect3DSeam(
     /**
      * One D3DDEVICEDESC: `size` bytes of it, whose own dwSize says `declared`.
      *
-     * @param {number} pointer
+     * @param {number} at
      * @param {number} size
      * @param {number} declared
      * @param {DescriptionKind} kind
      * @param {any} device  A Direct3D 7 device description.
      */
-    const writeDescription = (pointer, size, declared, kind, device)=>{
-        const at = pointer >>> 0;
+    const writeDescription = (at, size, declared, kind, device)=>{
         memory.writeMemory(at, new Uint8Array(size));
         fields.writeU32(at + D3DDEVICEDESC.dwSize, declared);
         fields.writeU32(at + TRANSFORM_CAPS, D3DTRANSFORMCAPS_SIZE);
@@ -399,23 +393,13 @@ export function createLegacyDirect3DSeam(
      * @param {any} root @param {number} callback @param {number} context @param {number} size
      */
     const enumerateDevices = (root, callback, context, size)=>{
-        if ((callback >>> 0) === 0)
+        if (callback === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
-        if (!canEnumerate())
-        {
-            return D3D_OK;
-        }
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        // Whose call this is, before the loop awaits anything: only the first
-        // callback of an enumeration runs on the thread standing here.
-        const asked = currentThread?.();
-        const devices = devicesOf(root, size);
-        return (async()=>{
-            for (const device of devices)
-            {
-                const at = scratchBlock();
+        // A GUID, two strings and two descriptions of the largest size.
+        return enumerations.run(callback, 0x80 + 2 * D3DDEVICEDESC.SIZE, devicesOf(root, size),
+            (device, at)=>{
                 const text = at + 0x10;
                 const name = at + 0x60;
                 const hal = at + 0x80;
@@ -424,15 +408,8 @@ export function createLegacyDirect3DSeam(
                 d3d7.writeString(text, device.text);
                 d3d7.writeString(name, device.name);
                 writeDescriptions(device, hal, size, hel, size, size);
-                const answer = await call({ entry: callback >>> 0,
-                    args: [at, text, name, hal, hel, context >>> 0], thread: asked });
-                if ((answer >>> 0) === D3DENUMRET_CANCEL)
-                {
-                    break;
-                }
-            }
-            return D3D_OK;
-        })();
+                return [at, text, name, hal, hel, context];
+            });
     };
 
     /**
@@ -445,22 +422,22 @@ export function createLegacyDirect3DSeam(
      * @param {any} root @param {number} search @param {number} result @param {number} declared
      */
     const findDevice = (root, search, result, declared)=>{
-        if ((search >>> 0) === 0 || (result >>> 0) === 0)
+        if (search === 0 || result === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
-        const resultSize = fields.readU32(wholeAddress(result));
+        const resultSize = fields.readU32(result);
         const size = DESC_SIZES.find(desc=>findResultSize(desc) === resultSize);
-        if (fields.readU32(wholeAddress(search)) !== D3DFINDDEVICESEARCH.SIZE || size === undefined)
+        if (fields.readU32(search) !== D3DFINDDEVICESEARCH.SIZE || size === undefined)
         {
             return DDERR_INVALIDPARAMS;
         }
-        const flags = fields.readU32(wholeAddress(search) + D3DFINDDEVICESEARCH.dwFlags);
+        const flags = fields.readU32(search + D3DFINDDEVICESEARCH.dwFlags);
         const guid = (flags & D3DFDS_GUID) !== 0
-            ? readGuid(memory.guest, (search >>> 0) + D3DFINDDEVICESEARCH.guid)
+            ? readGuid(memory.guest, search + D3DFINDDEVICESEARCH.guid)
             : null;
         const hardware = (flags & D3DFDS_HARDWARE) !== 0
-            ? fields.readU32(wholeAddress(search) + D3DFINDDEVICESEARCH.bHardware) !== 0
+            ? fields.readU32(search + D3DFINDDEVICESEARCH.bHardware) !== 0
             : null;
         const device = devicesOf(root, declared).find((/** @type {any} */ candidate)=>
             (guid === null || candidate.id === guid)
@@ -469,8 +446,8 @@ export function createLegacyDirect3DSeam(
         {
             return DDERR_NOTFOUND;
         }
-        memory.writeMemory(wholeAddress(result) + D3DFINDDEVICERESULT.guid, guidBytes(device.id));
-        const hal = (result >>> 0) + D3DFINDDEVICERESULT.ddHwDesc;
+        memory.writeMemory(result + D3DFINDDEVICERESULT.guid, guidBytes(device.id));
+        const hal = result + D3DFINDDEVICERESULT.ddHwDesc;
         writeDescriptions(device, hal, size, hal + size, size, declared);
         return D3D_OK;
     };
@@ -485,8 +462,7 @@ export function createLegacyDirect3DSeam(
          *
          * @param {any} light @param {number[]} args
          */
-        SetLight: (light, [pointer])=>{
-            const at = pointer >>> 0;
+        SetLight: (light, [at])=>{
             const size = at === 0 ? 0 : fields.readU32(at);
             if (size !== D3DLIGHT.SIZE && size !== D3DLIGHT.SIZE2)
             {
@@ -509,8 +485,7 @@ export function createLegacyDirect3DSeam(
         },
 
         /** @param {any} light @param {number[]} args */
-        GetLight: (light, [pointer])=>{
-            const at = pointer >>> 0;
+        GetLight: (light, [at])=>{
             const size = at === 0 ? 0 : fields.readU32(at);
             if (size !== D3DLIGHT.SIZE && size !== D3DLIGHT.SIZE2)
             {
@@ -546,8 +521,7 @@ export function createLegacyDirect3DSeam(
         Initialize: ()=>DDERR_ALREADYINITIALIZED,
 
         /** @param {any} material @param {number[]} args */
-        SetMaterial: (material, [pointer])=>{
-            const at = pointer >>> 0;
+        SetMaterial: (material, [at])=>{
             if (at === 0 || fields.readU32(at) !== D3DMATERIAL.SIZE)
             {
                 return DDERR_INVALIDPARAMS;
@@ -564,8 +538,7 @@ export function createLegacyDirect3DSeam(
         },
 
         /** @param {any} material @param {number[]} args */
-        GetMaterial: (material, [pointer])=>{
-            const at = pointer >>> 0;
+        GetMaterial: (material, [at])=>{
             if (at === 0)
             {
                 return DDERR_INVALIDPARAMS;
@@ -590,11 +563,11 @@ export function createLegacyDirect3DSeam(
          */
         GetHandle: (material, [device, out])=>{
             const owner = publisher.objectAt(device);
-            if (!owner || (out >>> 0) === 0)
+            if (!owner || out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), material.getHandle(owner));
+            fields.writeU32(out, material.getHandle(owner));
             return D3D_OK;
         },
 
@@ -617,8 +590,8 @@ export function createLegacyDirect3DSeam(
      *
      * @param {number} pointer
      */
-    const viewportAt = pointer=>((pointer >>> 0) !== 0
-        && fields.readU32(wholeAddress(pointer)) === D3DVIEWPORT.SIZE);
+    const viewportAt = pointer=>(pointer !== 0
+        && fields.readU32(pointer) === D3DVIEWPORT.SIZE);
 
     const VIEWPORT_FLOATS = ['dvScaleX', 'dvScaleY', 'dvMaxX', 'dvMaxY', 'dvMinZ', 'dvMaxZ'];
     const VIEWPORT2_FLOATS = ['dvClipX', 'dvClipY', 'dvClipWidth', 'dvClipHeight', 'dvMinZ',
@@ -631,8 +604,8 @@ export function createLegacyDirect3DSeam(
      * @param {number} valid
      */
     const writeDepth = (pointer, surface, id, valid)=>{
-        fields.writeU32(wholeAddress(pointer), surface ? pointerTo(surface, id) : 0);
-        fields.writeU32(wholeAddress(valid), surface ? 1 : 0);
+        guest.setPtr(pointer, surface ? pointerTo(surface, id) : 0);
+        fields.writeU32(valid, surface ? 1 : 0);
     };
 
     const viewportMethods = {
@@ -647,7 +620,7 @@ export function createLegacyDirect3DSeam(
             const { hr, viewport: v } = viewport.getViewport();
             if (hr === D3D_OK && v)
             {
-                fields.writeStruct(pointer >>> 0, D3DVIEWPORT, {
+                fields.writeStruct(pointer, D3DVIEWPORT, {
                     dwX: v.x, dwY: v.y, dwWidth: v.width, dwHeight: v.height,
                     dvScaleX: v.scaleX, dvScaleY: v.scaleY, dvMaxX: v.maxX, dvMaxY: v.maxY,
                     dvMinZ: v.minZ, dvMaxZ: v.maxZ,
@@ -662,7 +635,7 @@ export function createLegacyDirect3DSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const raw = fields.readStruct(pointer >>> 0, D3DVIEWPORT, VIEWPORT_FLOATS);
+            const raw = fields.readStruct(pointer, D3DVIEWPORT, VIEWPORT_FLOATS);
             return viewport.setViewport({
                 x: raw.dwX, y: raw.dwY, width: raw.dwWidth, height: raw.dwHeight,
                 scaleX: raw.dvScaleX, scaleY: raw.dvScaleY, maxX: raw.dvMaxX, maxY: raw.dvMaxY,
@@ -675,13 +648,13 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} viewport @param {number[]} args */
         GetBackground: (viewport, [out, valid])=>{
-            if ((out >>> 0) === 0 || (valid >>> 0) === 0)
+            if (out === 0 || valid === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const background = viewport.getBackground();
-            fields.writeU32(wholeAddress(out), background.handle);
-            fields.writeU32(wholeAddress(valid), background.valid ? 1 : 0);
+            fields.writeU32(out, background.handle);
+            fields.writeU32(valid, background.valid ? 1 : 0);
             return D3D_OK;
         },
 
@@ -691,7 +664,7 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} viewport @param {number[]} args */
         GetBackgroundDepth: (viewport, [out, valid])=>{
-            if ((out >>> 0) === 0 || (valid >>> 0) === 0)
+            if (out === 0 || valid === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -712,14 +685,14 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} viewport @param {number[]} args */
         NextLight: (viewport, [from, out, flags])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const { hr, found } = viewport.nextLight(publisher.objectAt(from), flags >>> 0);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), pointerTo(found, IID_IDirect3DLight));
+                guest.setPtr(out, pointerTo(found, IID_IDirect3DLight));
             }
             return hr;
         },
@@ -733,9 +706,8 @@ export function createLegacyDirect3DSeam(
          *
          * @param {any} viewport @param {number[]} args
          */
-        TransformVertices: (viewport, [count, pointer, flags, offscreen])=>{
-            const at = pointer >>> 0;
-            if (at === 0 || fields.readU32(at) !== D3DTRANSFORMDATA_SIZE
+        TransformVertices: (viewport, [count, at, flags, offscreen])=>{
+            if (at === 0 || fields.readU32(at) !== D3DTRANSFORMDATA.SIZE
                 || (flags & (D3DTRANSFORM_CLIPPED | D3DTRANSFORM_UNCLIPPED)) === 0)
             {
                 return DDERR_INVALIDPARAMS;
@@ -745,11 +717,8 @@ export function createLegacyDirect3DSeam(
             {
                 return hr;
             }
-            const input = fields.readU32(at + 4);
-            const inSize = fields.readU32(at + 8);
-            const output = fields.readU32(at + 12);
-            const outSize = fields.readU32(at + 16);
-            const homogeneous = fields.readU32(at + 20);
+            const { lpIn: input, dwInSize: inSize, lpOut: output, dwOutSize: outSize,
+                lpHOut: homogeneous } = fields.readStruct(at, D3DTRANSFORMDATA);
             const clipped = (flags & D3DTRANSFORM_CLIPPED) !== 0;
             const clip = clipVolumeMatrix(v);
             let all = clipped ? 0xffffffff : 0;
@@ -791,9 +760,9 @@ export function createLegacyDirect3DSeam(
                     fields.writeU32(to + 16 + 4 * word, fields.readU32(from + 16 + 4 * word));
                 }
             }
-            if ((offscreen >>> 0) !== 0)
+            if (offscreen !== 0)
             {
-                fields.writeU32(wholeAddress(offscreen), all);
+                fields.writeU32(offscreen, all);
             }
             return D3D_OK;
         },
@@ -807,7 +776,7 @@ export function createLegacyDirect3DSeam(
             const { hr, viewport: v } = viewport.getViewport2();
             if (hr === D3D_OK && v)
             {
-                fields.writeStruct(pointer >>> 0, D3DVIEWPORT2, {
+                fields.writeStruct(pointer, D3DVIEWPORT2, {
                     dwX: v.x, dwY: v.y, dwWidth: v.width, dwHeight: v.height,
                     dvClipX: v.clipX, dvClipY: v.clipY, dvClipWidth: v.clipWidth,
                     dvClipHeight: v.clipHeight, dvMinZ: v.minZ, dvMaxZ: v.maxZ,
@@ -822,7 +791,7 @@ export function createLegacyDirect3DSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const raw = fields.readStruct(pointer >>> 0, D3DVIEWPORT2, VIEWPORT2_FLOATS);
+            const raw = fields.readStruct(pointer, D3DVIEWPORT2, VIEWPORT2_FLOATS);
             return viewport.setViewport2({
                 x: raw.dwX, y: raw.dwY, width: raw.dwWidth, height: raw.dwHeight,
                 clipX: raw.dvClipX, clipY: raw.dvClipY, clipWidth: raw.dvClipWidth,
@@ -836,7 +805,7 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} viewport @param {number[]} args */
         GetBackgroundDepth2: (viewport, [out, valid])=>{
-            if ((out >>> 0) === 0 || (valid >>> 0) === 0)
+            if (out === 0 || valid === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -853,8 +822,11 @@ export function createLegacyDirect3DSeam(
     };
     const viewportInterfaces = [
         describe(IID_IDirect3DViewport3, IDIRECT3DVIEWPORT3_SLOTS, viewportMethods),
-        describe(IID_IDirect3DViewport2, IDIRECT3DVIEWPORT2_SLOTS, viewportMethods),
-        describe(IID_IDirect3DViewport, IDIRECT3DVIEWPORT_SLOTS, viewportMethods),
+        // The older two are its front, at one pointer (Wine's d3d ViewportTest).
+        { ...describe(IID_IDirect3DViewport2, IDIRECT3DVIEWPORT2_SLOTS, viewportMethods),
+            sharedWith: IID_IDirect3DViewport3 },
+        { ...describe(IID_IDirect3DViewport, IDIRECT3DVIEWPORT_SLOTS, viewportMethods),
+            sharedWith: IID_IDirect3DViewport3 },
     ];
 
     // --- textures, on surfaces ---
@@ -862,11 +834,11 @@ export function createLegacyDirect3DSeam(
     const textureMethods = {
         /** @param {any} surface @param {number[]} args */
         GetHandle: (surface, [device, out])=>{
-            if (!publisher.objectAt(device) || (out >>> 0) === 0)
+            if (!publisher.objectAt(device) || out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            fields.writeU32(wholeAddress(out), textureHandles.handleOf(surface));
+            fields.writeU32(out, textureHandles.handleOf(surface));
             return D3D_OK;
         },
 
@@ -880,11 +852,14 @@ export function createLegacyDirect3DSeam(
          *
          * @param {any} surface @param {number[]} args
          */
-        Load: (surface, [source])=>loadTexture({
-            guest: memory.guest, dest: surface, destPoint: null, src: publisher.objectAt(source),
-            srcRect: null,
-            keepDestinationKey: true,
-        }),
+        Load: (surface, [source])=>{
+            const from = publisher.objectAt(source);
+            // A palette has to have one to go into (Wine's d3d TextureLoadTest).
+            return from?.palette && !surface.palette ? DDERR_NOPALETTEATTACHED : loadTexture({
+                guest: memory.guest, dest: surface, destPoint: null, src: from, srcRect: null,
+                keepDestinationKey: true,
+            });
+        },
 
         Initialize: ()=>DDERR_ALREADYINITIALIZED,
         Unload: ()=>D3D_OK,
@@ -955,7 +930,7 @@ export function createLegacyDirect3DSeam(
         deviceMethods[name](device.inner, args);
 
     /** @param {number} pointer @param {number} size @returns {boolean} */
-    const descriptionAt = (pointer, size)=>(pointer >>> 0) !== 0 && DESC_SIZES.includes(size);
+    const descriptionAt = (pointer, size)=>pointer !== 0 && DESC_SIZES.includes(size);
 
     /**
      * The methods the second and third generations share: the same names
@@ -983,8 +958,8 @@ export function createLegacyDirect3DSeam(
              * @param {any} device @param {number[]} args
              */
             GetCaps: (device, [hal, hel])=>{
-                const halSize = (hal >>> 0) === 0 ? 0 : fields.readU32(wholeAddress(hal));
-                const helSize = (hel >>> 0) === 0 ? 0 : fields.readU32(wholeAddress(hel));
+                const halSize = hal === 0 ? 0 : fields.readU32(hal);
+                const helSize = hel === 0 ? 0 : fields.readU32(hel);
                 if (!descriptionAt(hal, halSize) || !descriptionAt(hel, helSize))
                 {
                     return DDERR_INVALIDPARAMS;
@@ -999,13 +974,13 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             GetStats: (device, [pointer])=>{
-                if ((pointer >>> 0) === 0
-                    || fields.readU32(wholeAddress(pointer)) !== D3DSTATS.SIZE)
+                if (pointer === 0
+                    || fields.readU32(pointer) !== D3DSTATS.SIZE)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 const stats = device.getStats();
-                fields.writeStruct(pointer >>> 0, D3DSTATS, {
+                fields.writeStruct(pointer, D3DSTATS, {
                     dwTrianglesDrawn: stats.triangles, dwLinesDrawn: stats.lines,
                     dwPointsDrawn: stats.points, dwSpansDrawn: 0,
                     dwVerticesProcessed: stats.vertices,
@@ -1022,14 +997,14 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             NextViewport: (device, [from, out, flags])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 const { hr, found } = device.nextViewport(publisher.objectAt(from), flags >>> 0);
                 if (hr === D3D_OK)
                 {
-                    fields.writeU32(wholeAddress(out), pointerTo(found, ids.viewport));
+                    guest.setPtr(out, pointerTo(found, ids.viewport));
                 }
                 return hr;
             },
@@ -1046,12 +1021,12 @@ export function createLegacyDirect3DSeam(
              * @param {any} device @param {number[]} args
              */
             GetDirect3D: (device, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 device.root.addRef(ids.d3d);
-                fields.writeU32(wholeAddress(out), pointerTo(device.root, ids.d3d));
+                guest.setPtr(out, pointerTo(device.root, ids.d3d));
                 return D3D_OK;
             },
 
@@ -1072,12 +1047,12 @@ export function createLegacyDirect3DSeam(
                 {
                     return hr;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     viewport.release();
                     return DDERR_INVALIDPARAMS;
                 }
-                fields.writeU32(wholeAddress(out), pointerTo(viewport, ids.viewport));
+                guest.setPtr(out, pointerTo(viewport, ids.viewport));
                 return D3D_OK;
             },
 
@@ -1087,14 +1062,14 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             GetRenderTarget: (device, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
                 /** @type {{ surface?: any }} */
                 const held = {};
                 device.inner.GetRenderTarget(held);
-                fields.writeU32(wholeAddress(out), handedSurface(held.surface, ids.surface));
+                guest.setPtr(out, handedSurface(held.surface, ids.surface));
                 return D3D_OK;
             },
 
@@ -1125,9 +1100,9 @@ export function createLegacyDirect3DSeam(
                 /** @type {{ value?: number }} */
                 const held = {};
                 const hr = device.getRenderState(state >>> 0, held);
-                if (hr === D3D_OK && (out >>> 0) !== 0)
+                if (hr === D3D_OK && out !== 0)
                 {
-                    fields.writeU32(wholeAddress(out), held.value ?? 0);
+                    fields.writeU32(out, held.value ?? 0);
                 }
                 return hr;
             },
@@ -1138,7 +1113,7 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             GetLightState: (device, [state, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1147,7 +1122,7 @@ export function createLegacyDirect3DSeam(
                 const hr = device.getLightState(state >>> 0, held);
                 if (hr === D3D_OK)
                 {
-                    fields.writeU32(wholeAddress(out), held.value ?? 0);
+                    fields.writeU32(out, held.value ?? 0);
                 }
                 return hr;
             },
@@ -1157,13 +1132,13 @@ export function createLegacyDirect3DSeam(
                 device.setLightState(state >>> 0, value >>> 0),
 
             /** @param {any} device @param {number[]} args */
-            SetTransform: (device, [type, matrix])=>((matrix >>> 0) === 0
+            SetTransform: (device, [type, matrix])=>(matrix === 0
                 ? DDERR_INVALIDPARAMS
                 : device.setTransform(type >>> 0, readFloats(matrix, 16))),
 
             /** @param {any} device @param {number[]} args */
             GetTransform: (device, [type, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1173,13 +1148,13 @@ export function createLegacyDirect3DSeam(
                 if (hr === D3D_OK && held.matrix)
                 {
                     held.matrix.forEach((value, index)=>
-                        fields.writeF32(wholeAddress(out) + index * 4, value));
+                        fields.writeF32(out + index * 4, value));
                 }
                 return hr;
             },
 
             /** @param {any} device @param {number[]} args */
-            MultiplyTransform: (device, [type, matrix])=>((matrix >>> 0) === 0
+            MultiplyTransform: (device, [type, matrix])=>(matrix === 0
                 ? DDERR_INVALIDPARAMS
                 : device.multiplyTransform(type >>> 0, readFloats(matrix, 16))),
 
@@ -1210,36 +1185,19 @@ export function createLegacyDirect3DSeam(
      * @param {number} callback @param {number} context
      */
     const enumerateTextureDescs = (callback, context)=>{
-        if ((callback >>> 0) === 0)
+        if (callback === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
-        if (!canEnumerate())
-        {
-            return D3D_OK;
-        }
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        // Whose call this is, before the loop awaits anything.
-        const asked = currentThread?.();
-        return (async()=>{
-            for (const format of d3d7.textureFormats)
-            {
-                const at = scratchBlock();
-                memory.writeMemory(at, new Uint8Array(DDSURFACEDESC.SIZE));
-                writeSurfaceDesc(memory.guest, at, DDSURFACEDESC, {
-                    flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 0, height: 0, pitch: 0,
-                    backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_TEXTURE, caps2: 0,
-                    pixelFormat: format,
-                });
-                const answer = await call({ entry: callback >>> 0, args: [at, context >>> 0],
-                    thread: asked });
-                if ((answer >>> 0) === D3DENUMRET_CANCEL)
-                {
-                    break;
-                }
-            }
-            return D3D_OK;
-        })();
+        return enumerations.run(callback, DDSURFACEDESC.SIZE, d3d7.textureFormats, (format, at)=>{
+            memory.writeMemory(at, new Uint8Array(DDSURFACEDESC.SIZE));
+            writeSurfaceDesc(memory.guest, at, DDSURFACEDESC, {
+                flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 0, height: 0, pitch: 0,
+                backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_TEXTURE, caps2: 0,
+                pixelFormat: format,
+            });
+            return [at, context];
+        });
     };
 
     const device3Methods = {
@@ -1268,8 +1226,8 @@ export function createLegacyDirect3DSeam(
         /** @param {any} device @param {number[]} args */
         DrawIndexedPrimitiveVB: (device, [type, buffer, indices, indexCount, flags])=>{
             const vertices = publisher.objectAt(buffer);
-            return device.drawIndexedPrimitiveVB(type >>> 0, vertices, indices >>> 0,
-                indexCount >>> 0, flags >>> 0, d3d7.clippedDraw(vertices, flags));
+            return device.drawIndexedPrimitiveVB(type >>> 0, vertices, indices,
+                indexCount >>> 0, flags, d3d7.clippedDraw(vertices, flags));
         },
 
         // The seventh generation's call, its answer in this one's D3DVIS bits.
@@ -1282,7 +1240,7 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} device @param {number[]} args */
         GetTexture: (device, [stage, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1291,7 +1249,7 @@ export function createLegacyDirect3DSeam(
             const hr = device.inner.GetTexture(stage >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out),
+                guest.setPtr(out,
                     held.surface ? handedSurface(held.surface, IDS[3].texture) : 0);
             }
             return hr;
@@ -1412,14 +1370,14 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} buffer @param {number[]} args */
         Lock: (buffer, [pointer])=>{
-            if ((pointer >>> 0) === 0)
+            if (pointer === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const { hr, desc } = buffer.lock();
             if (hr === D3D_OK && desc)
             {
-                fields.writeStruct(pointer >>> 0, D3DEXECUTEBUFFERDESC, {
+                fields.writeStruct(pointer, D3DEXECUTEBUFFERDESC, {
                     dwFlags: desc.flags, dwCaps: desc.caps, dwBufferSize: desc.size,
                     lpData: desc.data,
                 });
@@ -1432,13 +1390,13 @@ export function createLegacyDirect3DSeam(
 
         /** @param {any} buffer @param {number[]} args */
         SetExecuteData: (buffer, [pointer])=>{
-            if ((pointer >>> 0) === 0
-                || fields.readU32(wholeAddress(pointer)) !== D3DEXECUTEDATA.SIZE)
+            if (pointer === 0
+                || fields.readU32(pointer) !== D3DEXECUTEDATA.SIZE)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const raw = fields.readStruct(pointer >>> 0, D3DEXECUTEDATA);
-            const status = (pointer >>> 0) + D3DEXECUTEDATA.dsStatus;
+            const raw = fields.readStruct(pointer, D3DEXECUTEDATA);
+            const status = pointer + D3DEXECUTEDATA.dsStatus;
             return buffer.setExecuteData({
                 vertexOffset: raw.dwVertexOffset, vertexCount: raw.dwVertexCount,
                 instructionOffset: raw.dwInstructionOffset,
@@ -1457,17 +1415,17 @@ export function createLegacyDirect3DSeam(
          * @param {any} buffer @param {number[]} args
          */
         GetExecuteData: (buffer, [pointer])=>{
-            if ((pointer >>> 0) === 0)
+            if (pointer === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             const data = buffer.getExecuteData();
-            fields.writeStruct(pointer >>> 0, D3DEXECUTEDATA, {
+            fields.writeStruct(pointer, D3DEXECUTEDATA, {
                 dwSize: D3DEXECUTEDATA.SIZE, dwVertexOffset: data.vertexOffset,
                 dwVertexCount: data.vertexCount, dwInstructionOffset: data.instructionOffset,
                 dwInstructionLength: data.instructionLength, dwHVertexOffset: data.hVertexOffset,
             });
-            const status = (pointer >>> 0) + D3DEXECUTEDATA.dsStatus;
+            const status = pointer + D3DEXECUTEDATA.dsStatus;
             [data.status.flags, data.status.status, ...data.status.extent].forEach((value, k)=>
                 fields.writeU32(status + k * 4, value >>> 0));
             return D3D_OK;
@@ -1499,15 +1457,15 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             CreateExecuteBuffer: (device, [pointer, out, outer])=>{
-                if ((pointer >>> 0) === 0 || (out >>> 0) === 0)
+                if (pointer === 0 || out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                if ((outer >>> 0) !== 0)
+                if (outer !== 0)
                 {
                     return CLASS_E_NOAGGREGATION;
                 }
-                const raw = fields.readStruct(pointer >>> 0, D3DEXECUTEBUFFERDESC);
+                const raw = fields.readStruct(pointer, D3DEXECUTEBUFFERDESC);
                 if (raw.dwSize !== D3DEXECUTEBUFFERDESC.SIZE
                     || (raw.dwFlags & D3DDEB_BUFSIZE) === 0 || raw.dwBufferSize === 0)
                 {
@@ -1530,22 +1488,22 @@ export function createLegacyDirect3DSeam(
 
             /** @param {any} device @param {number[]} args */
             CreateMatrix: (device, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                fields.writeU32(wholeAddress(out), device.createMatrix());
+                fields.writeU32(out, device.createMatrix());
                 return D3D_OK;
             },
 
             /** @param {any} device @param {number[]} args */
-            SetMatrix: (device, [handle, pointer])=>((pointer >>> 0) === 0
+            SetMatrix: (device, [handle, pointer])=>(pointer === 0
                 ? DDERR_INVALIDPARAMS
                 : device.setMatrix(handle >>> 0, readFloats(pointer, 16))),
 
             /** @param {any} device @param {number[]} args */
             GetMatrix: (device, [handle, pointer])=>{
-                if ((pointer >>> 0) === 0)
+                if (pointer === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -1555,7 +1513,7 @@ export function createLegacyDirect3DSeam(
                     return D3DERR_MATRIX_GETDATA_FAILED;
                 }
                 matrix.forEach((/** @type {number} */ value, /** @type {number} */ index)=>
-                    fields.writeF32(wholeAddress(pointer) + index * 4, value));
+                    fields.writeF32(pointer + index * 4, value));
                 return D3D_OK;
             },
 
@@ -1609,7 +1567,7 @@ export function createLegacyDirect3DSeam(
      * @param {() => any} make @param {any[]} interfaces @param {string} id
      */
     const create = (out, outer, make, interfaces, id)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
@@ -1628,15 +1586,15 @@ export function createLegacyDirect3DSeam(
      * @param {1 | 2 | 3} version @param {string} id
      */
     const createDevice = (root, riid, surface, out, version, id)=>{
-        if ((riid >>> 0) === 0 || (out >>> 0) === 0)
+        if (riid === 0 || out === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
-        const made = legacyFor(root).createDevice(readGuid(memory.guest, riid >>> 0),
+        const made = legacyFor(root).createDevice(readGuid(memory.guest, wholeAddress(riid)),
             publisher.objectAt(surface), version);
         if (made.hr !== D3D_OK)
         {
-            fields.writeU32(wholeAddress(out), 0);
+            guest.setPtr(wholeAddress(out), 0);
             return made.hr;
         }
         made.device.root = root;
@@ -1681,7 +1639,7 @@ export function createLegacyDirect3DSeam(
             findDevice(root, search, result, D3DDEVICEDESC.SIZE),
 
         /** @param {any} root @param {number[]} args */
-        CreateDevice: (root, [riid, surface, out, outer])=>((outer >>> 0) !== 0
+        CreateDevice: (root, [riid, surface, out, outer])=>(outer !== 0
             ? CLASS_E_NOAGGREGATION
             : createDevice(root, riid, surface, out, 3, IID_IDirect3DDevice3)),
 
@@ -1692,15 +1650,15 @@ export function createLegacyDirect3DSeam(
          * @param {any} root @param {number[]} args
          */
         CreateVertexBuffer: (root, [desc, out, , outer])=>{
-            if ((desc >>> 0) === 0 || (out >>> 0) === 0)
+            if (desc === 0 || out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if ((outer >>> 0) !== 0)
+            if (outer !== 0)
             {
                 return CLASS_E_NOAGGREGATION;
             }
-            const raw = fields.readStruct(desc >>> 0, D3DVERTEXBUFFERDESC);
+            const raw = fields.readStruct(desc, D3DVERTEXBUFFERDESC);
             if (raw.dwSize !== D3DVERTEXBUFFERDESC.SIZE)
             {
                 return DDERR_INVALIDPARAMS;

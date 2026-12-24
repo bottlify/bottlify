@@ -21,15 +21,18 @@
  * writable layer's own pieces -- is not offered: it is the system's to do.
  */
 
+import { LinkRecordRefused } from '@bottlify/cellar';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
+import { ErrorCode, fsError } from './errors.js';
 import { createSharing } from './handles.js';
+import { PIECE_SIZE } from './memory-store.js';
 import { openSharedSharing } from './shared-sharing.js';
 
 /** What a process may ask of a drive. */
 const OPERATIONS = new Set(['stat', 'list', 'size', 'read', 'write', 'truncate', 'createFile',
     'createDirectory', 'moveFile', 'removeFile', 'removeDirectory', 'setModified', 'link',
     'setReparse', 'reparseOf', 'setAttributes', 'namesOf', 'fileId', 'pathOfId',
-    'finalPath', 'placeOf']);
+    'finalPath', 'placeOf', 'sayFull']);
 
 /**
  * What the system answers about the run's volume, as a link's handlers.
@@ -107,6 +110,36 @@ export const CHUNK = 64 << 10;
 const LONG_READ = 1 << 20;
 
 /**
+ * The most of a file one answer carries: longer than a link gathers a record in (1 MiB with
+ * its head), it needs a run of pages, which a machine short of them refuses.
+ */
+const ANSWERED = 512 * 1024;
+
+/**
+ * A range read across threads, handed to `put` in the bytes the system's side answers it in;
+ * how many.
+ *
+ * @param {(operation: string, args: any[]) => any} ask
+ * @param {string[]} components @param {number} offset @param {number} length
+ * @param {import('./memory-store.js').Put} put
+ */
+function readAcross(ask, components, offset, length, put){
+    let count = 0;
+    for (;;)
+    {
+        const wanted = Math.min(length - count, ANSWERED);
+        const bytes = /** @type {Uint8Array} */ (ask('read',
+            [components, offset + count, wanted]));
+        put(bytes, count);
+        count += bytes.length;
+        if (bytes.length < wanted || count >= length)
+        {
+            return count;
+        }
+    }
+}
+
+/**
  * What a process keeps of one drive: answers to reads, valid while the
  * drive's word in `revisions` stands where it stood when they were asked.
  * The word is raised on the system's thread after every change, and every
@@ -158,9 +191,7 @@ function keptDrive(ask, words, index, space){
      */
     const across = (components, offset, length, put)=>{
         counts.misses++;
-        const bytes = /** @type {Uint8Array} */ (ask('read', [components, offset, length]));
-        put(bytes, 0);
-        return bytes.length;
+        return readAcross(ask, components, offset, length, put);
     };
     const kept = {
         /** @param {string} operation @param {any[]} args */
@@ -243,7 +274,7 @@ function keptDrive(ask, words, index, space){
          * @param {string[]} components @param {number} offset @param {number} length
          */
         read(components, offset, length){
-            if (!space || length >= LONG_READ || length <= 0 || offset < 0)
+            if (length <= 0 || offset < 0)
             {
                 counts.misses++;
                 return ask('read', [components, offset, length]);
@@ -266,6 +297,12 @@ function keptDrive(ask, words, index, space){
  * @typedef {{ revisions?: Int32Array | null, sharing?: Int32Array | null,
  *     identity?: import('@bottlify/cellar').Identity,
  *     chunks?: import('./page-file.js').PieceSpace | null }} VolumeMemory
+ */
+
+/**
+ * The memory layer's `makeRuns`: `count` runs of pages, each for a hold of `length` bytes.
+ *
+ * @typedef {(length: number, count: number) => boolean} MakeRuns
  */
 
 /**
@@ -314,18 +351,30 @@ export function remoteVolume(ask, memory = null, tell = null){
             drive.read = (/** @type {string[]} */ components, /** @type {number} */ offset,
                 /** @type {number} */ length)=>kept.read(components, offset, length);
         }
-        // The system's side answers a read across threads in bytes of its
-        // own, handed on as they came.
-        /**
-         * @param {string[]} components @param {number} offset @param {number} length
-         * @param {import('./memory-store.js').Put} put
-         */
-        const readAcross = (components, offset, length, put)=>{
-            const bytes = /** @type {Uint8Array} */ (drive.read(components, offset, length));
-            put(bytes, 0);
-            return bytes.length;
+        // The run's thread fetches a block meanwhile, so a wait here always ends.
+        drive.placeOf = (/** @type {any[]} */ ...args)=>{
+            const place = call('placeOf', args);
+            return place && { ...place, atOnce: true };
         };
-        drive.readInto = kept ? kept.readInto : readAcross;
+        drive.readInto = kept ? kept.readInto : (/** @type {string[]} */ components,
+            /** @type {number} */ offset, /** @type {number} */ length,
+            /** @type {import('./memory-store.js').Put} */ put)=>
+            readAcross(call, components, offset, length, put);
+        drive.write = (/** @type {any[]} */ ...args)=>{
+            try
+            {
+                return call('write', args);
+            }
+            catch (e){
+                // No room for what carries the bytes: nothing was sent, so none was written.
+                throw e instanceof LinkRecordRefused ? fsError(ErrorCode.DISK_FULL, e.message) : e;
+            }
+        };
+        // The run's thread has no frame of this process to put out, and this one stands in
+        // its call meanwhile: the room is made here, by whose the frames are.
+        drive.roomAhead = (/** @type {MakeRuns} */ runs, /** @type {number} */ length)=>
+            runs(PIECE_SIZE, Math.ceil(length / PIECE_SIZE) + 1);
+        drive.makeRoom = (/** @type {MakeRuns} */ runs)=>drive.roomAhead(runs, PIECE_SIZE);
         drives.set(letter, drive);
         if (volume)
         {

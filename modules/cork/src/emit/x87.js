@@ -58,7 +58,7 @@
 import { CF, PF, ZF, AF, SF, OF } from '../decode/table.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
-import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
+import { Local, MMX_WRITTEN_SHIFT, Exit, STATE_PARAMS, controlName } from './region.js';
 import { THROUGH, accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, leftUnwritten, noPlace, noteStore, placedAddress, ram, ramAt }
     from './memory.js';
@@ -1691,6 +1691,12 @@ function floatsAcross(instructions, state, held, numeric, stack){
     ACROSSED.end = state;
 }
 
+/** What a region with no x87 code holds of the plan: one for them all, which nothing writes.
+ * @type {{ list: any[], cut: Set<number>, guarded: Map<number, number>,
+ *     known: ReturnType<typeof unknown>, singles: ReturnType<typeof noSingles> }} */
+const UNUSED = { list: /** @type {any} */ (Object.freeze([])), cut: new Set(),
+    guarded: new Map(), known: Object.freeze(unknown()), singles: Object.freeze(noSingles()) };
+
 /**
  * Sets up the region's x87 emission: decides whether the region uses x87,
  * runs the tracker and allocates the locals. A region with MMX in it keeps
@@ -1714,13 +1720,15 @@ export function prepareX87(e, entryTop, checked = false,
     {
         return {
             active: false, hasMmx: false, base: 0, form: -1, temp: 0, temp2: 0, temp3: 0,
-            states: [], ends: [], cut: new Set(), guarded: new Map(), current: null, landed: null,
-            controlWritten: false, checkedPrecision: -1, precisionIn: null, known: unknown(),
-            shapes: [], needs: [],
+            states: UNUSED.list, ends: UNUSED.list, cut: UNUSED.cut, guarded: UNUSED.guarded,
+            current: null, landed: null,
+            controlWritten: false, checkedPrecision: -1, precisionIn: null,
+            known: UNUSED.known, shapes: UNUSED.list, needs: UNUSED.list,
             stack: NOTHING,
-            guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0, shadow: [],
-            compared: false, carried: null,
-            dyn: -1, singles: noSingles(), single: [], floatTemps: [], floatsIn: null,
+            guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0,
+            shadow: UNUSED.list, compared: false, carried: null,
+            dyn: -1, singles: UNUSED.singles, single: UNUSED.list, floatTemps: UNUSED.list,
+            floatsIn: null,
         };
     }
     const { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs } = analysis;
@@ -1926,7 +1934,7 @@ export function x87Prologue(e){
     if (x.hasMmx)
     {
         b.i32const(0).localSet(x.form);
-        x87LoadRegisters(e, ()=>true);
+        x87LoadRegisters(e, 0xff);
     }
 }
 
@@ -1935,14 +1943,14 @@ export function x87Prologue(e){
  * MMX, every register); the region emitter places these once the body says
  * which locals it uses.
  *
- * @param {E} e @param {(k: number) => boolean} needed
+ * @param {E} e @param {number} needed  the registers, a bit each
  */
 export function x87LoadRegisters(e, needed){
     const { b, layout } = e;
     const x = e.x87;
     for (let k = 0; k < 8; k++)
     {
-        if (!needed(k))
+        if (!(needed & 1 << k))
         {
             continue;
         }
@@ -2047,7 +2055,7 @@ export function x87Epilogue(e){
  * writes: a register dirty without its local written (an exchange with
  * itself) holds what the state block already has.
  *
- * @param {E} e @param {(k: number) => boolean} written
+ * @param {E} e @param {number} written  a bit each
  */
 export function x87StoreRegisters(e, written){
     const { b, layout } = e;
@@ -2061,27 +2069,22 @@ export function x87StoreRegisters(e, written){
         // blocks, whose loops would carry it, and V8 the locals it ties up, around
         // every turn.
         b.i32const(0).localSet(Local.x87Dirty);
-        let stored = 0;
-        for (let k = 0; k < 8; k++)
-        {
-            stored |= written(k) ? 1 << k : 0;
-        }
         const at = exactPlace(layout);
-        if (x.dyn < 0 && at >= 0 && stored !== 0)
+        if (x.dyn < 0 && at >= 0 && written !== 0)
         {
             // What is compared for is the exact marks of the registers stored, and
             // these are seldom up: with none, each register goes back as it is, the
             // ones the run did not write as the block holds them already (every one
             // is loaded at the entry, `x87LoadRegisters`).
-            atState(e.context, b).loadAt(exactLoad(layout), at).i32const(stored)
+            atState(e.context, b).loadAt(exactLoad(layout), at).i32const(written)
                 .op(I32.and);
             e.openGuard('marked', EMPTY);
             x87CompareRegisters(e, written);
-            x87DropExact(e, ()=>b.localGet(Local.x87Dirty));
+            x87DropExact(e, true, false);
             b.else();
             for (let k = 0; k < 8; k++)
             {
-                if (written(k))
+                if (written & 1 << k)
                 {
                     atState(e.context, b).localGet(x.base + k)
                         .storeAt('f64', layout.x87 + k * 16);
@@ -2105,7 +2108,7 @@ export function x87StoreRegisters(e, written){
         }
         return;
     }
-    x87DropExact(e, ()=>b.localGet(Local.x87Dirty));
+    x87DropExact(e, true, false);
 }
 
 /**
@@ -2113,14 +2116,14 @@ export function x87StoreRegisters(e, written){
  * bit with what it holds and each changed one marked in `x87Dirty`
  * (`compared`), or each marked dirty stored.
  *
- * @param {E} e @param {(k: number) => boolean} written
+ * @param {E} e @param {number} written  a bit each
  */
 function x87CompareRegisters(e, written){
     const { b, layout } = e;
     const x = e.x87;
     for (let k = 0; k < 8; k++)
     {
-        if (!written(k))
+        if (!(written & 1 << k))
         {
             continue;
         }
@@ -2148,9 +2151,10 @@ function x87CompareRegisters(e, written){
  * the block, and a register the region wrote holds something else now. The
  * region's own exact quadwords are not left there; it stores them itself.
  *
- * @param {E} e @param {() => void} mask  Pushes the registers stored, a bit each.
+ * @param {E} e @param {boolean} marked  the registers `x87Dirty` marks
+ * @param {boolean} mmx  those an MMX instruction of this run wrote
  */
-export function x87DropExact(e, mask){
+export function x87DropExact(e, marked, mmx){
     const { b, layout } = e;
     const at = exactPlace(layout);
     if (at < 0)
@@ -2158,7 +2162,18 @@ export function x87DropExact(e, mask){
         return;
     }
     atState(e.context, atState(e.context, b)).loadAt(exactLoad(layout), at);
-    mask();
+    if (marked)
+    {
+        b.localGet(Local.x87Dirty);
+    }
+    if (mmx)
+    {
+        b.localGet(Local.mmxTouched).i32const(MMX_WRITTEN_SHIFT).op(I32.shrU);
+    }
+    if (marked && mmx)
+    {
+        b.op(I32.or);
+    }
     b.i32const(-1).op(I32.xor).op(I32.and).storeAt(exactStore(layout), at);
 }
 
@@ -4293,6 +4308,13 @@ function guard(cx, fill = false){
         return;
     }
     x.guards++;
+    // A page an operand lies on faults before the stack does: the processor leaves the x87 as
+    // it was, and the instruction is run again on it once the page is there.
+    const operand = e.current.operands.find(one=>one.kind === 'mem');
+    if (operand !== undefined)
+    {
+        prepare(e, operand);
+    }
     if (((read | (overflowChecked ? into : 0)) & known.stale) !== 0)
     {
         // A bit the check reads is one the block has not written yet.
@@ -4614,8 +4636,13 @@ function keepsCompare(instruction){
  *
  * @param {Body} b @param {FloatCompare} compare @param {number} cc
  */
-export function floatCondition(b, { a, c, double }, cc){
-    floatConditionOf(b, ()=>b.localGet(a), ()=>b.localGet(c), double, cc);
+export function floatCondition(b, compare, cc){
+    floatConditionOf(b, comparedFloat, compare, compare.double, cc);
+}
+
+/** @param {Body} b @param {FloatCompare} compare @param {number} which */
+function comparedFloat(b, compare, which){
+    b.localGet(which === 0 ? compare.a : compare.c);
 }
 
 /** The status word's bits a module that is not `precise` does not keep: the
@@ -5019,7 +5046,7 @@ function storeInt(e, operand, local, truncate){
         b.localGet(rounded).f64const(MAGIC).op(F64.add).op(I64.reinterpretF64)
             .localTee(Local.t64).op(I64.wrap).i32const(operand.size === 2 ? 0x8000 : -0x80000000);
         b.localGet(Local.t64).i64const(MAGIC_BITS - BigInt(limit)).op(I64.sub)
-            .i64const(BigInt(2 * limit)).op(I64.ltU);
+            .i64const(2 * limit).op(I64.ltU);
         b.select();
         b.store(operand.size === 2 ? 'i32_16' : 'i32', ram(e));
         return;

@@ -112,10 +112,14 @@ async function deviceOf(mixer){
     return {
         /** @param {number} frames */
         read(frames){
-            mix.mixBlock(played, new Float32Array(frames * 2), frames);
+            const out = new Float32Array(frames * 2);
+            mix.mixBlock(played, out, frames);
+            return out;
         },
     };
 }
+
+const TIMERR_NOCANDO = 97;
 
 test('the clock a frame loop reads is the guest\'s own', ()=>{
     const m = machine();
@@ -123,6 +127,28 @@ test('the clock a frame loop reads is the guest\'s own', ()=>{
     m.tick(250);
     assert.equal(m.winmm.timeGetTime.handler([]), 1250,
         'it moves with the guest, not with the host');
+});
+
+test('a timer period is granted from a millisecond up, ended as often as begun, and the clock '
+    + 'counts milliseconds with it and without', ()=>{
+    const m = machine();
+    const { timeBeginPeriod: begin, timeEndPeriod: end, timeGetTime } = m.winmm;
+    m.tick(20);
+    assert.equal(timeGetTime.handler([]), 1020);
+    assert.equal(begin.handler([0]), TIMERR_NOCANDO);
+    assert.equal(end.handler([0]), TIMERR_NOCANDO);
+    assert.equal(end.handler([1]), TIMERR_NOCANDO, 'nobody began it');
+    assert.equal(begin.handler([1]), 0);
+    assert.equal(end.handler([2]), TIMERR_NOCANDO, 'another period');
+    assert.equal(end.handler([1]), 0);
+    assert.equal(end.handler([1]), TIMERR_NOCANDO);
+    assert.equal(end.handler([16]), 0, 'the tick and longer: nothing to hold');
+    for (let held = 0; held < 0xffff; held++)
+    {
+        begin.handler([1]);
+    }
+    assert.equal(begin.handler([1]), TIMERR_NOCANDO, 'held as often as it may be');
+    assert.equal(timeGetTime.handler([]), 1020);
 });
 
 test('a buffer just written is queued, and is not yet done', ()=>{
@@ -759,6 +785,32 @@ test('a callback nobody can deliver is reported as owed, not as delivered', ()=>
     assert.equal(m.report()[0].deferred, false);
 });
 
+test('waveOut expands mu-law across the last byte in a mixer slot', async()=>{
+    const { createMixer } = await import('../../audio/output/mixer.js');
+    const { tableViews } = await import('../../audio/output/mix.js');
+    const mixer = createMixer({ made: soundMemory() });
+    const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
+    const { pcm, ring } = tableViews(mixer.table).slots[track.slot];
+    const end = pcm.length - 1;
+    track.write(new Uint8Array(end));
+    ring.consume(end);
+    const m = machine();
+    m.host.output = ()=>({ open: ()=>track });
+    m.put32(0x100, 7 | 1 << 16);
+    m.put32(0x104, 48000);
+    m.put32(0x108, 48000);
+    m.put32(0x10c, 1 | 8 << 16);
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, -1, 0x100, 0, 0, 0]), 0);
+    const device = m.get32(0x200);
+    m.memory.set([0x80, 0], 0x800);
+    m.put32(0x300, 0x800);
+    m.put32(0x304, 2);
+    assert.equal(m.winmm.waveOutPrepareHeader.handler([device, 0x300, 32]), 0);
+    assert.equal(m.winmm.waveOutWrite.handler([device, 0x300, 32]), 0);
+    assert.equal(ring.available(), 4);
+    assert.deepEqual([pcm[end], pcm[0], pcm[1], pcm[2]], [0x7c, 0x7d, 0x84, 0x82]);
+});
+
 test('a device with a real mixer retires even a very small buffer', async()=>{
     // Miles opens a wave device and writes one tiny buffer as a probe, then
     // waits for WOM_DONE before it will write anything else. A device that
@@ -811,6 +863,58 @@ test('a device with a real mixer retires even a very small buffer', async()=>{
     // way to tell this path from the one a page with the sound off takes.
     assert.equal(wave.diagnostics()[0].cursor, 'device');
     assert.equal(wave.diagnostics()[0].retired, 1);
+});
+
+test('a block and a sound longer than the mixer\'s ring are heard whole', async()=>{
+    // A program that plays a whole file from one buffer: 200000 bytes, where a
+    // track holds 65536 at a time.
+    const { createMixer } = await import('../../audio/output/mixer.js');
+    const memory = new Uint8Array(0x100000);
+    let clock = 0;
+    const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    let next = 0x80000;
+    const guest = guestOver(memory);
+    const wave = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>clock,
+        output: ()=>mixer,
+        allocate: bytes=>(next += bytes + 16) - bytes - 16, free: ()=>{} }));
+    const winmm = wave.table;
+    const length = 200000;
+    const speaker = await deviceOf(mixer);
+    /** Frames heard that are not silence, until `done` or three times the sound's length. */
+    const heard = (/** @type {() => boolean} */ done)=>{
+        let count = 0;
+        for (let turn = 0; turn < 3 * length / 2048 && !done(); turn++)
+        {
+            mixer.pump();
+            count += speaker.read(2048).filter((/** @type {number} */ s, /** @type {number} */ i)=>
+                i % 2 === 0 && s !== 0).length;
+            clock += 2048 / 48;
+            wave.tick();
+        }
+        return count;
+    };
+    // WAVEFORMATEX: PCM, mono, 48000 Hz, 8 bits.
+    guest.set32s(0x100, [1 | 1 << 16, 48000, 48000, 1 | 8 << 16]);
+    assert.equal(winmm.waveOutOpen.handler([0x200, 0, 0x100, 0, 0, 0]), 0);
+    const device = guest.ptr(0x200);
+    guest.set32s(0x300, [0x1000, length]);
+    memory.fill(0xc0, 0x1000, 0x1000 + length);
+    winmm.waveOutPrepareHeader.handler([device, 0x300, 32]);
+    assert.equal(winmm.waveOutWrite.handler([device, 0x300, 32]), 0);
+    const played = heard(()=>(guest.u32(0x310) & WHDR_DONE) !== 0);
+    assert.equal(guest.u32(0x310) & WHDR_DONE, WHDR_DONE, 'the block comes back');
+    assert.ok(played >= length - 48 * 100, `${played} frames of ${length} heard`);
+    winmm.waveOutReset.handler([device]);
+
+    const riff = [0x46464952, 36 + length, 0x45564157, 0x20746d66, 16, 1 | 1 << 16, 48000,
+        48000, 1 | 8 << 16, 0x61746164, length];
+    guest.set32s(0x1000 - 44, riff);
+    assert.equal(winmm.PlaySoundA.handler([0x1000 - 44, 0, 4 | 1]), 1);
+    const sound = heard(()=>false);
+    assert.ok(sound >= length && sound < length + 4096, `${sound} frames of ${length} heard`);
+    assert.equal(winmm.PlaySoundA.handler([0x1000 - 44, 0, 4 | 1 | 8]), 1);
+    assert.ok(heard(()=>false) > 2 * length, 'a looped one goes round without a gap');
+    winmm.PlaySoundA.handler([0, 0, 0]);
 });
 
 test('every notice of a burst is delivered on the thread whose call it answers', async()=>{
@@ -955,7 +1059,6 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
 test('the timer reports the periods timeSetEvent accepts', ()=>{
     // timer.c test_timeGetDevCaps.
     const m = machine();
-    const TIMERR_NOCANDO = 97;
     assert.equal(m.winmm.timeGetDevCaps.handler([0x400, 0]), TIMERR_NOCANDO);
     assert.equal(m.winmm.timeGetDevCaps.handler([0, 8]), TIMERR_NOCANDO);
     assert.equal(m.winmm.timeGetDevCaps.handler([0, 0]), TIMERR_NOCANDO);
@@ -1306,7 +1409,8 @@ test('joyConfigChanged takes the notice: no joystick has settings to reread', ()
 
 test('waveOutOpen judges a format by Windows\' rules, through the mapper or straight to the device',
     async()=>{
-        const { judgeWaveFormat, expandG711 } = await import('./functions.js');
+        const { judgeWaveFormat } = await import('./functions.js');
+        const { expandG711 } = await import('./wave.js');
         /** @param {number} tag @param {number} channels @param {number} bits @param {number} [valid] */
         const format = (tag, channels, bits, valid = bits)=>{
             const bytes = new Uint8Array(40);
@@ -1342,7 +1446,8 @@ test('in a 64-bit process waveOutOpen hands its HWAVEOUT out whole and a wavehdr
     const base = 2 ** 32;
     const memory = new Uint8Array(0x1000);
     const guest = guestOver(memory, 8, [], 0, base);
-    const winmm = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>0 })).table;
+    let clock = 0;
+    const winmm = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>clock })).table;
     // WAVEFORMATEX: PCM, mono, 8 kHz, 8 bits.
     guest.set32s(base + 0x100, [1 | 1 << 16, 8000, 8000, 1 | 8 << 16]);
     const out = base + 0x200;
@@ -1351,8 +1456,19 @@ test('in a 64-bit process waveOutOpen hands its HWAVEOUT out whole and a wavehdr
     const device = guest.ptr(out);
     assert.ok(device > 0 && device < 2 ** 32, 'HWAVEOUT, eight bytes');
     const wavehdr = base + 0x300;
-    assert.equal(winmm.waveOutPrepareHeader.handler([device, wavehdr, 32]), 0);
-    assert.equal(guest.u32(wavehdr + 16) & WHDR_PREPARED, WHDR_PREPARED);
-    assert.equal(winmm.waveOutUnprepareHeader.handler([device, wavehdr, 32]), 0);
-    assert.equal(guest.u32(wavehdr + 16) & WHDR_PREPARED, 0);
+    assert.equal(winmm.waveOutPrepareHeader.handler([device, wavehdr, 32]), 11,
+        'a 32-bit WAVEHDR\'s size is short: 48 bytes here');
+    assert.equal(winmm.waveOutPrepareHeader.handler([device, wavehdr, 48]), 0);
+    assert.equal(guest.u32(wavehdr + 24) & WHDR_PREPARED, WHDR_PREPARED);
+    guest.setPtr(wavehdr, base + 0x400);
+    guest.set32(wavehdr + 8, 80);
+    assert.equal(winmm.waveOutWrite.handler([device, wavehdr, 48]), 0);
+    clock += 9;
+    winmm.waveOutGetID.handler([device, base + 0x210]);
+    assert.equal(guest.u32(wavehdr + 24) & WHDR_DONE, 0, 'eighty bytes last ten milliseconds');
+    clock += 1;
+    winmm.waveOutGetID.handler([device, base + 0x210]);
+    assert.equal(guest.u32(wavehdr + 24) & WHDR_DONE, WHDR_DONE);
+    assert.equal(winmm.waveOutUnprepareHeader.handler([device, wavehdr, 48]), 0);
+    assert.equal(guest.u32(wavehdr + 24) & WHDR_PREPARED, 0);
 });

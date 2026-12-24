@@ -9,29 +9,16 @@ import { test } from 'node:test';
 import { Session } from 'node:inspector/promises';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { MODE_64 } from '../decode/decoder.js';
-import { RUNTIME_HELPERS } from '../helpers.js';
 import { formRegion } from '../region.js';
 import { ownLayout } from '../runtime/layout.js';
-import { Writer, valueBytes } from '../runtime/values.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { closeTables, i32Table, openTables } from './workspace.js';
 import { emitRegion, finishModule, prepareModule } from './region.js';
 
-test('a relink signature walks the helper records without making field pairs', async t=>{
-    const form = { helpers: RUNTIME_HELPERS.slice(0, 64) };
-    const bytes = valueBytes(form);
-    const writer = new Writer(bytes, 0, true);
-    const allocated = await bytesPerCall(()=>{
-        writer.at = 0;
-        writer.value(form);
-    }, { calls: 100 });
-    assert.ok(writer.same);
-    assert.equal(writer.at, bytes.length);
-    t.diagnostic(`${allocated} bytes/signature`);
-    assert.ok(allocated < 1024);
-});
-
 test('a repeated workspace layout reuses its table headers', async t=>{
+    // Counted here and asserted after: `assert.equal` itself makes 64 bytes until V8 has
+    // optimised it, which over the 32 tables read as 2 KB a layout, one run in some forty.
+    let dirty = 0;
     const allocated = await bytesPerCall(()=>{
         openTables();
         try
@@ -39,7 +26,7 @@ test('a repeated workspace layout reuses its table headers', async t=>{
             for (let i = 0; i < 32; i++)
             {
                 const words = i32Table(8 + i);
-                assert.equal(words[0], 0);
+                dirty += words[0];
                 words[0] = 1;
             }
         }
@@ -49,6 +36,7 @@ test('a repeated workspace layout reuses its table headers', async t=>{
         }
     }, { calls: 500 });
     t.diagnostic(`${allocated} bytes/layout`);
+    assert.equal(dirty, 0, 'a table taken again is not zeroed');
     assert.ok(allocated < 256);
 });
 

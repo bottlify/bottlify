@@ -21,12 +21,12 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, held: Set<number> }} */
-function fixture(){
+function fixture(base = 0){
     const bytes = new Uint8Array(0x10000);
-    let next = 0x8000;
+    let next = base + 0x8000;
     /** The addresses a map holds. */
     const held = new Set();
-    const guest = portOver(bytes);
+    const guest = portOver(bytes, {}, base ? 8 : 4, base);
     guest.contiguous = ()=>null;
     guest.view = ()=>assert.fail('buffer operations must not join frames');
     const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
@@ -193,6 +193,93 @@ test('a map starts on a 64-byte boundary past its range\'s offset, and gives its
     assert.equal(bytes[whole + 7], 7);
 });
 
+test('a whole map and a partial map take only the store bytes in a larger room', ()=>{
+    const bytes = new Uint8Array(8192);
+    const guest = portOver(bytes);
+    /** @type {Uint8Array[]} */
+    const sources = [];
+    /** @type {import('./kernel.js').ContextMemory} */
+    const memory = {
+        guest, allocate: ()=>64, free: ()=>{},
+        fillMap(at, source, from = 0, length = source.length){
+            sources.push(source);
+            for (let i = 0; i < length; i++)
+            {
+                bytes[at + i] = source[from + i];
+            }
+        },
+    };
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, memory }));
+    filled(gl, 4000);
+    const data = Uint8Array.from({ length: 3000 }, (_, i)=>i + 1);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, data.length, data, GL.DYNAMIC_DRAW);
+    for (const [from, size] of [[0, 3000], [0, 3000], [9, 2500]])
+    {
+        bytes.fill(73);
+        const at = from ? gl.glMapBufferRange(GL.ARRAY_BUFFER, from, size, GL.MAP_READ_BIT)
+            : gl.glMapBufferARB(GL.ARRAY_BUFFER, GL.READ_ONLY);
+        assert.equal(bytes[at - 1], 73);
+        assert.deepEqual(bytes.slice(at, at + size), data.slice(from, from + size));
+        assert.equal(bytes[at + size], 73);
+        assert.equal(gl.glUnmapBufferARB(GL.ARRAY_BUFFER), GL.TRUE);
+    }
+    assert.ok(sources[0].length > data.length, 'the room was handed on whole');
+    assert.equal(new Set(sources).size, 1, 'no view per map');
+});
+
+test('a store defined again holds what it is given, zeros where it is given nothing or less', ()=>{
+    /** What each room asked was asked for: whether its caller writes all of it. @type {boolean[]} */
+    const wholes = [];
+    const bytes = new Uint8Array(0x10000).fill(5);
+    let next = 0x8000;
+    /** @param {string} name @param {number} length @param {boolean} [whole] @returns {any} */
+    const holds = (name, length, whole)=>{
+        const held = /** @type {any} */ (roomy.api).hold(name, length, whole);
+        /** @param {number} size @param {number} was @param {boolean} all */
+        const again = (size, was, all)=>{
+            wholes.push(all);
+            return held.again(size, was, all);
+        };
+        return { bytes: held.bytes, release: held.release, until(){}, again };
+    };
+    const allocate = (/** @type {number} */ size)=>{
+        next += size + 16 & ~15;
+        return next;
+    };
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds,
+        memory: { guest: portOver(bytes, {}, 4, 0), free(){}, allocate } }));
+    filled(gl, 4000);
+    const stored = ()=>{
+        const at = gl.glMapBufferARB(GL.ARRAY_BUFFER, GL.READ_ONLY);
+        const read = bytes.slice(at, at + 3000);
+        gl.glUnmapBufferARB(GL.ARRAY_BUFFER);
+        return read;
+    };
+    const full = Uint8Array.from({ length: 3000 }, (_, i)=>i + 1);
+    for (const [data, expected, whole] of /** @type {[any, Uint8Array, boolean][]} */ ([
+        [full, full, true], [null, new Uint8Array(3000), false],
+        [0x100, bytes.slice(0, 3000), true], [0, new Uint8Array(3000), false]]))
+    {
+        gl.glBufferDataARB(GL.ARRAY_BUFFER, 3000, data, GL.DYNAMIC_DRAW);
+        assert.deepEqual(stored(), expected);
+        assert.equal(wholes.at(-1), whole);
+    }
+    assert.equal(wholes.length, 4, 'its own room each time');
+});
+
+test('a range past 4 GiB keeps the upper address through alignment and write-back', ()=>{
+    const base = 2 ** 33;
+    const { gl, bytes, held } = fixture(base);
+    filled(gl, 32);
+    const at = gl.glMapBufferRange(GL.ARRAY_BUFFER, 3, 5, GL.MAP_WRITE_BIT);
+    assert.equal(at, base + 0x8003);
+    assert.equal(bytes[at - base], 3);
+    bytes[at - base] = 201;
+    assert.equal(gl.glUnmapBufferARB(GL.ARRAY_BUFFER), GL.TRUE);
+    assert.deepEqual([...gl.glGetBufferSubDataARB(GL.ARRAY_BUFFER, 3, 2)], [201, 4]);
+    assert.equal(held.size, 0);
+});
+
 test('glClearBufferData repeats one element made from a pixel, a range or the whole store', ()=>{
     const { gl, bytes } = fixture();
     filled(gl, 32);
@@ -287,6 +374,34 @@ test('buffer uploads own their split ring bytes when the next command replaces t
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
 
+test('the store can change size within one cache grain without another hold', ()=>{
+    const bytes = new Uint8Array(512);
+    let asked = 0;
+    const context = /** @type {any} */ (createGlContext({ run: glRun,
+        memory: { guest: portOver(bytes) }, holds: (name, length)=>{
+            asked++;
+            return roomy.api.hold(name, length);
+        } }));
+    const target = GL.DRAW_INDIRECT_BUFFER;
+    context.glBindBufferARB(target, 1);
+    bytes.fill(9, 0x100, 0x200);
+    for (const size of [72, 0, 96, 36, 12])
+    {
+        context.glBufferDataARB(target, size, 0x100, GL.DYNAMIC_DRAW);
+        assert.equal(context.glGetBufferParameterivARB(target, GL.BUFFER_SIZE)[0], size);
+        assert.equal(context.glGetError(), GL.NO_ERROR);
+    }
+    context.glBufferSubDataARB(target, 10, 3, 0x100);
+    assert.equal(context.glGetError(), GL.INVALID_VALUE);
+    context.glDrawArraysIndirect(GL.TRIANGLES, 0);
+    assert.equal(context.glGetError(), GL.INVALID_OPERATION, 'no command in the spare bytes');
+    context.glBufferDataARB(target, 72, null, GL.DYNAMIC_DRAW);
+    context.glBufferSubDataARB(target, 70, 2, 0x100);
+    assert.deepEqual([...context.glGetBufferSubDataARB(target, 68, 4)], [0, 0, 9, 9]);
+    assert.equal(asked, 1);
+    context.glDeleteBuffersARB([1]);
+});
+
 test('a store made anew at about its size keeps its room, holds what was given or zero, and a '
     + 'larger one asks the cache', ()=>{
     let asked = 0;
@@ -311,6 +426,20 @@ test('a store made anew at about its size keeps its room, holds what was given o
     assert.ok(read(2500).every(byte=>byte === 0), 'a store given no data is zero, as before');
     assert.equal(gl.glGetError(), GL.NO_ERROR);
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 8000, null, GL.STATIC_DRAW);
+    const small = new Uint8Array(100).fill(7);
+    for (let turn = 0; turn < 8; turn++)
+    {
+        gl.glBufferDataARB(GL.ARRAY_BUFFER, 100, small, GL.STATIC_DRAW);
+        assert.deepEqual(read(100), small);
+        gl.glBufferDataARB(GL.ARRAY_BUFFER, 8000, null, GL.STATIC_DRAW);
+        assert.ok(read(8000).every(byte=>byte === 0));
+        gl.glBufferDataARB(GL.ARRAY_BUFFER, 0, null, GL.STATIC_DRAW);
+        assert.equal(gl.glGetBufferParameterivARB(GL.ARRAY_BUFFER, GL.BUFFER_SIZE)[0], 0);
+        gl.glBufferDataARB(GL.ARRAY_BUFFER, 8000, null, GL.STATIC_DRAW);
+    }
+    assert.equal(asked, 2, 'one growth covers alternating sizes');
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 100, null, GL.STATIC_DRAW);
-    assert.equal(asked, 3, 'more than the room, and far less than it: held anew');
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 50, null, GL.STATIC_DRAW);
+    assert.equal(asked, 3, 'two small stores give back the large room');
+    gl.glDeleteBuffersARB([name]);
 });

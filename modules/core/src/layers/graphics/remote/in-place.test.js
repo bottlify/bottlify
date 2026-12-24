@@ -8,36 +8,43 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { createInPlace } from './in-place.js';
-import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
+import { bytesAllocatedBy, settledBytes } from '../opengl/allocation.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { GL } from '../opengl/constants.js';
+import { indexBounds } from '../opengl/gpu-layout.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
  * the lender of a recording side over it and the program's memory as a played device
  * reads it, through the lending's borrower.
  *
- * @param {number} base @param {number} [length]
+ * @param {number} base @param {number} [length] @param {boolean} [takesIn]
  */
-async function inPlaceOver(base, length = 1 << 16){
+async function inPlaceOver(base, length = 1 << 16, takesIn = false){
     const { run, ram, lending, borrowing } = await lendingOver(length);
     /** @type {[number, number[]][]} */
     const forwarded = [];
+    /** @type {string[]} */
+    const lost = [];
     const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
         ramBytes: length, base, lost: detail=>assert.fail(detail) });
     const borrower = createBorrower(lending, (address, bytes)=>(address >= base
-        && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing);
-    const memory = createInPlace({ borrower,
+        && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing,
+    detail=>void lost.push(detail));
+    const memory = createInPlace({ borrower, takesIn,
         forward: (address, bytes)=>void forwarded.push([address, [...bytes]]) });
-    return { ram, memory, forwarded, lender, borrower };
+    return { ram, memory, forwarded, lender, borrower, lost };
 }
 
 test('the played memory is the RAM itself to the port: every width read where it lies and across'
     + ' a page\'s edge, past 4 GiB too', async()=>{
     const base = 2 ** 32 + 0x10000;
-    const { ram, memory } = await inPlaceOver(base);
+    const { ram, memory, lost } = await inPlaceOver(base);
     const port = createPort(memory, 8);
     const edge = base + 0x7ffe;
     ram.set([1, 2, 3, 4, 5, 6, 7, 8], edge - 2 - base);
@@ -50,11 +57,15 @@ test('the played memory is the RAM itself to the port: every width read where it
     // Copied into a caller's array where it says, from where the bytes lie.
     assert.deepEqual([...port.snapshot(edge - 2, 4, new Uint8Array(8), 3)],
         [0, 0, 0, 1, 2, 3, 4, 0]);
-    // Past the RAM's end, zeros: no byte the caller held before is left.
+    assert.deepEqual(lost, []);
+    // Past the RAM's end, zeros, and said: no byte the caller held before is left.
     const past = new Uint8Array(8).fill(0xee);
     ram.set([5, 6], 0xfffe);
     assert.deepEqual([...port.snapshot(base + 0xfffe, 4, past, 2)], [0xee, 0xee, 5, 6, 0, 0, 0xee,
         0xee]);
+    port.snapshot(base + 0x20000, 2);
+    assert.equal(lost.length, 1, 'once');
+    assert.match(lost[0], /2 bytes at 0x100020000 .* read as zeros/);
     ram[edge - base] = 9;
     assert.equal(port.u8(edge), 9, 'what the RAM holds now');
 });
@@ -89,6 +100,15 @@ test('the device\'s own writes outside a call are handed on and watched; during 
     assert.equal(forwarded.length, 2, 'nothing handed on during a call');
     assert.deepEqual([...ram.subarray(0x100, 0x104)], [0, 0, 0, 0], 'nor written');
     assert.deepEqual(watch.take(base, 0x2000), [base / 4096], 'but watched, as written');
+    const room = new Uint8Array(8192);
+    room[17] = 9;
+    memory.playing(true);
+    port.setBytes(base + 0xfff, room, 17, 1);
+    memory.playing(false);
+    assert.deepEqual(watch.take(base, 0x2000), [base / 4096], 'only the mapped byte');
+    assert.equal(forwarded.length, 2);
+    port.setBytes(base + 0xfff, room, 17, 1);
+    assert.deepEqual(forwarded.at(-1), [base + 0xfff, [9]]);
 });
 
 test('a range a call is lent or reads in place, fenced, is watched as written: the device keeps'
@@ -153,6 +173,47 @@ test('a lend a call was given that no read reached is done once the call is play
     memory.readU8(0x1000);
     memory.unlend();
     assert.equal(lender.settled(ahead), true);
+});
+
+test('a range the device took in is done during the call: its lends settled, a store there waits'
+    + ' for nothing, and what a lend beside it holds is read as lent', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0, 1 << 16, true);
+    const watch = memory.watch(0x1000, 0x1000);
+    const lends = [[0x1000, 0x100], [0x1800, 0x100], [0x3000, 0x100]].map(([at, length])=>{
+        const lend = lender.lend(at, length);
+        memory.take(lend, at, length);
+        return lend;
+    });
+    const texels = lender.lend(0x4000, 0x100);
+    const beside = lender.lend(0x4100, 0x100);
+    memory.ahead(texels, 0x4000, 0x100);
+    memory.ahead(beside, 0x4100, 0x100);
+    memory.playing(true);
+    ram.fill(5, 0x3000, 0x3100);
+    memory.readBytes(0x1000, 0x1000);
+    memory.readBytes(0x3000, 0x100);
+    memory.readBytes(0x4000, 0x200);
+    memory.tookIn(0x1000, 0x1000);
+    assert.equal(lender.settled(lends[0]), false, 'not answered as brought yet: still to read');
+    assert.equal(watch.brought?.(0x1000, 0x1000, []), 4);
+    memory.tookIn(0x1000, 0x800);
+    memory.tookIn(0x1080, 0x1000);
+    assert.equal(lender.settled(lends[0]), true, 'the range\'s own');
+    assert.equal(lender.settled(lends[1]), true);
+    memory.tookIn(0x3000, 0x100);
+    assert.equal(lender.settled(lends[2]), false, 'another\'s, not brought');
+    memory.tookIn(0x4000, 0xff);
+    memory.tookIn(0x4001, 0x200);
+    assert.equal(lender.settled(texels), false, 'reaches past the range');
+    memory.tookIn(0x4000, 0x100);
+    assert.deepEqual([lender.settled(texels), lender.settled(beside)], [true, false]);
+    // This thread is the reader too: a claim that had to wait would throw.
+    assert.equal(lender.claim(0x1000, 0x1000) && lender.claim(0x4000, 0x100), true);
+    assert.equal(memory.readU8(0x3000), 5);
+    memory.playing(false);
+    memory.unlend();
+    assert.deepEqual([...lends, texels, beside].map(lend=>lender.settled(lend)),
+        [true, true, true, true, true]);
 });
 
 /** Watches that look at every page, the reference the stamps are held to. */
@@ -399,6 +460,17 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 assert.equal(memory.readInto(address, length, into, 2), length);
                 assert.deepEqual(into.subarray(2, 2 + length), want, `round ${round} readInto`);
                 assert.deepEqual([into[0], into[1], into[length + 2]], [0xee, 0xee, 0xee]);
+                // And handed run by run where they lie, in order and none twice.
+                const folded = new Uint8Array(length);
+                /** @type {Parameters<typeof memory.foldRuns<number>>[2]} */
+                const put = (done, offset, bytes, from = 0, run = bytes.length)=>{
+                    assert.equal(offset, done, `round ${round} foldRuns' order`);
+                    folded.set(bytes.subarray(from, from + run), offset);
+                    return done + run;
+                };
+                const seen = memory.foldRuns(address, length, put, 0);
+                assert.equal(seen, length);
+                assert.deepEqual(folded, want, `round ${round} foldRuns`);
                 // Each width a field is read at, from the same bytes.
                 const word = (/** @type {number} */ k)=>want[k] | want[k + 1] << 8;
                 const width = length >= 4 ? 4 : length >= 2 ? 2 : 1;
@@ -627,9 +699,61 @@ test('a call read in place and asked whether it was handed its range makes nothi
             calls();
         }
         // Lists emptied by their length grew their storage again at each call: 1 MB here.
-        const bytes = await bytesAllocatedBy(calls, { within: 'remote/in-place.js', windows: 5 });
+        const bytes = await bytesMadeIn('remote/in-place.js', calls, { windows: 5 });
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
     });
+
+test('reading a newer lend also retires a lend made ahead beneath it', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(8, 0x100, 0x110);
+    const earlier = lender.lend(0x100, 16);
+    memory.ahead(earlier, 0x100, 16);
+    lender.claim(0x100, 16);
+    ram.fill(9, 0x100, 0x110);
+    memory.take(lender.lend(0x100, 16), 0x100, 16);
+    const into = new Uint8Array(16);
+    memory.readInto(0x100, 16, into, 0);
+    assert.ok(into.every(byte=>byte === 9));
+    memory.unlend();
+    assert.ok(lender.settled(earlier));
+    assert.equal(memory.readU8(0x100), 9);
+});
+
+test('a mapped store reads only the gaps between the lends it was given', async t=>{
+    const { ram, memory, lender, borrower } = await inPlaceOver(0);
+    ram.fill(8, 0x100, 0x110);
+    memory.take(lender.lend(0x102, 8), 0x102, 8);
+    lender.claim(0x102, 8);
+    ram.fill(9, 0x100, 0x110);
+    memory.take(lender.lend(0x106, 6), 0x106, 6);
+    const reads = t.mock.method(borrower.lends, 'readInto');
+    const into = new Uint8Array(18).fill(1);
+    memory.readInto(0x100, 16, into, 1);
+    assert.deepEqual([...into], [1, 9, 9, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 1]);
+    assert.deepEqual(reads.mock.calls.map(call=>call.arguments[1]), [2, 4]);
+    memory.unlend();
+});
+
+test('a mapped range goes straight from its lend into the store', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(19, 0x100, 0x140);
+    const into = new Uint8Array(80).fill(91);
+    const copy = ()=>{
+        for (let n = 0; n < 2000; n++)
+        {
+            memory.take(lender.lend(0x100, 64), 0x100, 64);
+            memory.readInto(0x108, 48, into, 8);
+            memory.unlend();
+        }
+    };
+    copy();
+    copy();
+    const bytes = await bytesMadeIn('remote/in-place.js', copy, { windows: 5 });
+    assert.equal(into[7], 91);
+    assert.ok(into.subarray(8, 56).every(value=>value === 19));
+    assert.equal(into[56], 91);
+    assert.ok(bytes < 16384, `${bytes} bytes for 2000 reads`);
+});
 
 test('a call given lends read in place reads a range they reach in part as the memory, with no'
     + ' record or copy made', async()=>{
@@ -649,8 +773,46 @@ test('a call given lends read in place reads a range they reach in part as the m
     {
         call();
     }
-    // A record a lend, and a copy of the range with a view of each lend laid over it: 537
-    // KB here. The window answered is the lending's (`viewOf`), made outside this file.
-    const bytes = await bytesAllocatedBy(call, { within: 'remote/in-place.js', windows: 5 });
-    assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
+    // The window answered is a view, about 100 bytes a call. A record a lend, and a copy of the
+    // range with a view of each lend laid over it, came to 270 more.
+    const bytes = await bytesMadeIn('remote/in-place.js', call, { windows: 5 });
+    assert.ok(bytes < 2000 * 128, `${bytes} bytes for 2000 calls`);
+});
+
+test('a draw\'s indices read in place on the played side make no view of their pages', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    const indices = new Uint16Array(ram.buffer, ram.byteOffset + 0x1000, 0x1000);
+    indices.forEach((_, at)=>void (indices[at] = 3 + at % 100));
+    const bytes = new GuestSpan(createPort(memory), 0x1002, 0x1800);
+    const bounds = { min: 0, max: 0, format: /** @type {'uint16' | 'uint32'} */ ('uint16') };
+    let right = 0;
+    const calls = ()=>{
+        for (let n = 0; n < 2000; n++)
+        {
+            // Half of them lent with the call, as a client array's are.
+            if (n & 1)
+            {
+                memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
+            }
+            indexBounds(bytes, GL.UNSIGNED_SHORT, 0xc00, 0, bounds);
+            // Counted, for `assert` makes 25 bytes a call of its own.
+            right += bounds.min === 3 && bounds.max === 102 ? 1 : 0;
+            memory.unlend();
+        }
+    };
+    for (let round = 0; round < 5; round++)
+    {
+        calls();
+    }
+    assert.equal(right, 10_000);
+    // Built-in functions' own bytes, `subarray`'s, count too: a view a page was 420 KB here.
+    const lends = await bytesAllocatedBy(()=>{
+        for (let n = 1; n < 2000; n += 2)
+        {
+            memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
+            memory.unlend();
+        }
+    }, { windows: 5 });
+    const made = await settledBytes(calls, lends + 16384) - lends;
+    assert.ok(made <= 16384, `${made} bytes for 2000 draws`);
 });

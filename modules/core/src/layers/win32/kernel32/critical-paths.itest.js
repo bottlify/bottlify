@@ -10,8 +10,8 @@
  * (`sync.js`), over the 24-byte and the 40-byte structure. Seeded sequences
  * of entries, leaves, tries and another thread taking and letting go of the
  * section run down each; after every step the fields, the try's answer and
- * the counters must agree. A sequence never waits or wakes: those go to the
- * same host queues from both paths.
+ * the counters must agree. A sequence never waits or wakes: what a routine does
+ * over a section others wait for is `lock-code.test.js`'s.
  */
 
 import { test } from 'node:test';
@@ -20,12 +20,14 @@ import { guestOver } from '../common/guest.fixture.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { COUNTERS, CS, createCriticalSections, criticalLayout, enterCode, leaveCode,
-    tryEnterCode } from './critical.js';
+import { createCriticalSections } from './critical.js';
+import { COUNTERS, CRITICAL_SECTION, sectionCode } from './lock-code.js';
+import { linkedAt } from '../../../system/x86.js';
 import { createSyncFunctions } from './sync.js';
 import { kernelLayerAnswers } from '../kernel.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 
+const CS = CRITICAL_SECTION.at(4);
 const PROGRAM = 0x10000;
 const ENTER = 0x8100;
 const LEAVE = 0x8200;
@@ -108,7 +110,7 @@ function sequence(seed){
  * @param {string} step
  * @returns {[number, number, number]}  LockCount, RecursionCount, OwningThread
  */
-const strangerFields = step=>(step === 'taken' ? [0, 1, STRANGER] : [-1, 0, 0]);
+const strangerFields = step=>(step === 'taken' ? [-2, 1, STRANGER] : [-1, 0, 0]);
 
 /**
  * @typedef {{ lock: number, recursion: number, owner: number, answer: number,
@@ -129,12 +131,15 @@ function throughGuest(steps){
     });
     try
     {
-        host.writePhysical(ENTER, enterCode(ENTER, TRAP, COUNTERS_AT));
-        host.writePhysical(LEAVE, leaveCode(LEAVE, TRAP, COUNTERS_AT));
-        host.writePhysical(TRY, tryEnterCode(COUNTERS_AT));
+        const { enter, leave, tryEnter } = sectionCode(false, COUNTERS_AT);
+        for (const [at, routine] of /** @type {const} */ ([[ENTER, enter], [LEAVE, leave],
+            [TRY, tryEnter]]))
+        {
+            host.writePhysical(at, linkedAt(routine, at, { wait: TRAP, wake: TRAP }));
+        }
         host.writePhysical(TRAP, new Uint8Array([0xf4]));
         host.writePhysical(THREAD_ID_AT, new Uint8Array(u32(ME)));
-        host.writePhysical(SECTION + CS.LOCK_COUNT, new Uint8Array(u32(-1)));
+        host.writePhysical(SECTION + CS.LockCount, new Uint8Array(u32(-1)));
         /** @type {number[]} */
         const code = [];
         for (const step of steps)
@@ -142,9 +147,9 @@ function throughGuest(steps){
             if (step === 'taken' || step === 'released')
             {
                 const [lock, recursion, owner] = strangerFields(step);
-                code.push(0xc7, 0x05, ...u32(SECTION + CS.LOCK_COUNT), ...u32(lock));
-                code.push(0xc7, 0x05, ...u32(SECTION + CS.RECURSION_COUNT), ...u32(recursion));
-                code.push(0xc7, 0x05, ...u32(SECTION + CS.OWNING_THREAD), ...u32(owner));
+                code.push(0xc7, 0x05, ...u32(SECTION + CS.LockCount), ...u32(lock));
+                code.push(0xc7, 0x05, ...u32(SECTION + CS.RecursionCount), ...u32(recursion));
+                code.push(0xc7, 0x05, ...u32(SECTION + CS.OwningThread), ...u32(owner));
             }
             else
             {
@@ -175,9 +180,9 @@ function throughGuest(steps){
                 runToHalt(host, 1000);
             }
             seen.push({
-                lock: read(SECTION + CS.LOCK_COUNT),
-                recursion: read(SECTION + CS.RECURSION_COUNT),
-                owner: read(SECTION + CS.OWNING_THREAD),
+                lock: read(SECTION + CS.LockCount),
+                recursion: read(SECTION + CS.RecursionCount),
+                owner: read(SECTION + CS.OwningThread),
                 answer: steps[index] === 'try' ? read(ANSWER) : 0,
                 entered: read(COUNTERS_AT + COUNTERS.ENTERED),
                 left: read(COUNTERS_AT + COUNTERS.LEFT),
@@ -216,6 +221,7 @@ function throughTraps(steps, size){
         ...memory, pointerSize: size, currentThread: ()=>thread,
         block: ()=>assert.fail('a sequence never waits'),
         wake: ()=>assert.fail('a sequence never wakes'),
+        now: ()=>0,
         park: ()=>assert.fail('a sequence never parks'),
     });
     /** @type {Record<string, any>} */
@@ -224,7 +230,7 @@ function throughTraps(steps, size){
         currentThread: ()=>thread,
         park: ()=>assert.fail('a sequence never parks'),
     }));
-    const layout = criticalLayout(size);
+    const layout = CRITICAL_SECTION.at(size);
     fns.InitializeCriticalSection.handler([SECTION]);
     const counters = critical.counters();
     return steps.map(step=>{
@@ -232,9 +238,9 @@ function throughTraps(steps, size){
         if (step === 'taken' || step === 'released')
         {
             const [lock, recursion, owner] = strangerFields(step);
-            view.setInt32(SECTION + layout.LOCK_COUNT, lock, true);
-            view.setInt32(SECTION + layout.RECURSION_COUNT, recursion, true);
-            view.setInt32(SECTION + layout.OWNING_THREAD, owner, true);
+            view.setInt32(SECTION + layout.LockCount, lock, true);
+            view.setInt32(SECTION + layout.RecursionCount, recursion, true);
+            view.setInt32(SECTION + layout.OwningThread, owner, true);
         }
         else
         {
@@ -243,9 +249,9 @@ function throughTraps(steps, size){
             answer = fns[name].handler([SECTION]);
         }
         return {
-            lock: view.getInt32(SECTION + layout.LOCK_COUNT, true),
-            recursion: view.getInt32(SECTION + layout.RECURSION_COUNT, true),
-            owner: view.getInt32(SECTION + layout.OWNING_THREAD, true),
+            lock: view.getInt32(SECTION + layout.LockCount, true),
+            recursion: view.getInt32(SECTION + layout.RecursionCount, true),
+            owner: view.getInt32(SECTION + layout.OwningThread, true),
             answer: step === 'try' ? answer : 0,
             entered: view.getInt32(counters + COUNTERS.ENTERED, true),
             left: view.getInt32(counters + COUNTERS.LEFT, true),

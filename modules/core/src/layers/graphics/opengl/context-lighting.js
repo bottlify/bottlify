@@ -18,7 +18,6 @@ import { GL } from './constants.js';
 import { createLight, createMaterial } from './lighting.js';
 import { transform } from './matrix.js';
 import { inverseTransposeOf } from './context-textures.js';
-import { holdsValues } from './state.js';
 
 const LIGHTS = 8;
 const CLIP_PLANES = 6;
@@ -26,11 +25,23 @@ const CLIP_PLANES = 6;
 /** @type {Set<number>} */
 const FOG_MODES = new Set([GL.LINEAR, GL.EXP, GL.EXP2]);
 
-/**
- * @param {ArrayLike<number>} values
- * @returns {number[]}
- */
-const fourOf = values=>[values[0], values[1], values[2], values[3]];
+/** Four values into a list there is: a program lights its frame anew. @param {number[]} into
+ * @param {ArrayLike<number>} values */
+const intoFour = (into, values)=>{
+    into[0] = values[0];
+    into[1] = values[1];
+    into[2] = values[2];
+    into[3] = values[3];
+};
+
+/** A plane as glClipPlane was given it, filled again by each. */
+const EQUATION = new Float64Array(4);
+/** @param {number} value */
+const unit = value=>Math.min(1, Math.max(0, value));
+
+/** A light or a material with lists of its own. @template {object} T @param {T} one @returns {T} */
+const ownCopy = one=>/** @type {T} */ (Object.fromEntries(Object.entries(one)
+    .map(([name, value])=>[name, Array.isArray(value) ? [...value] : value])));
 
 /**
  * How many values each vector-only parameter takes. A scalar form passes one
@@ -60,7 +71,7 @@ const tooShort = (sizes, parameter, values)=>values.length < (sizes.get(paramete
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installLightingCalls(context, kernel){
-    const { enter, setError, record, setState, setValue } = kernel;
+    const { enter, setError, record, scalar, setValue } = kernel;
 
     const lights = Array.from({ length: LIGHTS }, (unused, index)=>createLight(index));
     const materials = { front: createMaterial(), back: createMaterial() };
@@ -72,16 +83,16 @@ export function installLightingCalls(context, kernel){
         materials,
         clipPlanes,
 
-        // A setter replaces a light's, a material's or a plane's array, never
-        // writes into it, so a snapshot copies the fields and shares the arrays.
+        // A setter writes a light's, a material's or a plane's list in place, so a snapshot
+        // has lists of its own, and is put back once.
         /** @param {number} mask @returns {any} */
         saveServerLighting(mask){
             const lit = mask & GL.LIGHTING_BIT;
             return {
-                lights: lit ? lights.map(light=>({ ...light })) : null,
-                materials: lit ? { front: { ...materials.front }, back: { ...materials.back } }
+                lights: lit ? lights.map(ownCopy) : null,
+                materials: lit ? { front: ownCopy(materials.front), back: ownCopy(materials.back) }
                     : null,
-                clipPlanes: mask & GL.TRANSFORM_BIT ? [...clipPlanes] : null,
+                clipPlanes: mask & GL.TRANSFORM_BIT ? clipPlanes.map(plane=>[...plane]) : null,
             };
         },
 
@@ -125,32 +136,32 @@ export function installLightingCalls(context, kernel){
             return;
         }
         const target = lights[index];
-        const four = ()=>fourOf(values);
         switch (parameter)
         {
             case GL.AMBIENT:
-                target.ambient = four();
+                intoFour(target.ambient, values);
                 return;
             case GL.DIFFUSE:
-                target.diffuse = four();
+                intoFour(target.diffuse, values);
                 return;
             case GL.SPECULAR:
-                target.specular = four();
+                intoFour(target.specular, values);
                 return;
             case GL.POSITION:
-                target.position = transform(kernel.matrices.modelview.current, four());
+                transform(kernel.matrices.modelview.current, values, target.position);
                 return;
             case GL.SPOT_DIRECTION:
             {
                 const m = kernel.matrices.modelview.current;
-                const [x, y, z] = [values[0], values[1], values[2]];
+                const x = values[0];
+                const y = values[1];
+                const z = values[2];
+                const to = target.spotDirection;
                 // A direction goes through the upper 3x3 only: it has no
                 // position to translate.
-                target.spotDirection = [
-                    m[0] * x + m[4] * y + m[8] * z,
-                    m[1] * x + m[5] * y + m[9] * z,
-                    m[2] * x + m[6] * y + m[10] * z,
-                ];
+                to[0] = m[0] * x + m[4] * y + m[8] * z;
+                to[1] = m[1] * x + m[5] * y + m[9] * z;
+                to[2] = m[2] * x + m[6] * y + m[10] * z;
                 return;
             }
             case GL.SPOT_EXPONENT:
@@ -209,26 +220,25 @@ export function installLightingCalls(context, kernel){
         }
         const targets = face === GL.FRONT ? [materials.front]
             : face === GL.BACK ? [materials.back] : [materials.front, materials.back];
-        const four = ()=>fourOf(values);
         for (const material of targets)
         {
             switch (parameter)
             {
                 case GL.AMBIENT:
-                    material.ambient = four();
+                    intoFour(material.ambient, values);
                     break;
                 case GL.DIFFUSE:
-                    material.diffuse = four();
+                    intoFour(material.diffuse, values);
                     break;
                 case GL.AMBIENT_AND_DIFFUSE:
-                    material.ambient = four();
-                    material.diffuse = four();
+                    intoFour(material.ambient, values);
+                    intoFour(material.diffuse, values);
                     break;
                 case GL.SPECULAR:
-                    material.specular = four();
+                    intoFour(material.specular, values);
                     break;
                 case GL.EMISSION:
-                    material.emission = four();
+                    intoFour(material.emission, values);
                     break;
                 case GL.SHININESS:
                     if (values[0] < 0 || values[0] > 128)
@@ -287,8 +297,8 @@ export function installLightingCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                setState(GL.FOG_COLOR,
-                    [0, 1, 2, 3].map(k=>Math.min(1, Math.max(0, values[k]))));
+                kernel.setNumbers(GL.FOG_COLOR, 4, unit(values[0]), unit(values[1]),
+                    unit(values[2]), unit(values[3]));
                 return;
             case GL.FOG_COORDINATE_SOURCE:
                 if (value !== GL.FOG_COORDINATE && value !== GL.FRAGMENT_DEPTH)
@@ -306,7 +316,7 @@ export function installLightingCalls(context, kernel){
     Object.assign(context, {
         /** @param {number} light @param {number} parameter @param {number} value */
         glLightf(light, parameter, value){
-            setLight('glLightf', light, parameter, [value]);
+            setLight('glLightfv', light, parameter, scalar(value));
         },
 
         /** @param {number} light @param {number} parameter @param {number[]} values */
@@ -355,7 +365,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} parameter @param {number} value */
         glLightModelf(parameter, value){
-            context.glLightModelfv(parameter, [value]);
+            context.glLightModelfv(parameter, scalar(value));
         },
 
         /** @param {number} parameter @param {number[]} values */
@@ -372,7 +382,8 @@ export function installLightingCalls(context, kernel){
                         setError(GL.INVALID_ENUM);
                         return;
                     }
-                    setState(GL.LIGHT_MODEL_AMBIENT, fourOf(values));
+                    kernel.setNumbers(GL.LIGHT_MODEL_AMBIENT, 4, values[0], values[1], values[2],
+                        values[3]);
                     return;
                 case GL.LIGHT_MODEL_LOCAL_VIEWER:
                 case GL.LIGHT_MODEL_TWO_SIDE:
@@ -393,7 +404,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} face @param {number} parameter @param {number} value */
         glMaterialf(face, parameter, value){
-            setMaterial('glMaterialf', face, parameter, [value]);
+            setMaterial('glMaterialfv', face, parameter, scalar(value));
         },
 
         /** @param {number} face @param {number} parameter @param {number[]} values */
@@ -455,7 +466,7 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} parameter @param {number} value */
         glFogf(parameter, value){
-            setFog('glFogf', parameter, [value]);
+            setFog('glFogfv', parameter, scalar(value));
         },
 
         /** @param {number} parameter @param {number[]} values */
@@ -476,9 +487,11 @@ export function installLightingCalls(context, kernel){
                 return;
             }
             const inverse = inverseTransposeOf(kernel.matrices.modelview.current);
-            const p = [0, 1, 2, 3].map(k=>equation[k] ?? 0);
-            clipPlanes[index] = [0, 1, 2, 3].map(c=>p[0] * inverse[c] + p[1] * inverse[4 + c]
-                + p[2] * inverse[8 + c] + p[3] * inverse[12 + c]);
+            for (let k = 0; k < 4; k++)
+            {
+                EQUATION[k] = equation[k] ?? 0;
+            }
+            transform(inverse, EQUATION, clipPlanes[index]);
         },
 
         /** @param {number} plane @returns {number[] | null} */
@@ -500,10 +513,9 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} red @param {number} green @param {number} blue */
         glSecondaryColor3fEXT(red, green, blue){
-            if (enter('glSecondaryColor3fEXT', red, green, blue)
-                && !holdsValues(record(GL.CURRENT_SECONDARY_COLOR).values, red, green, blue, 1))
+            if (enter('glSecondaryColor3fEXT', red, green, blue))
             {
-                setState(GL.CURRENT_SECONDARY_COLOR, [red, green, blue, 1]);
+                kernel.setNumbers(GL.CURRENT_SECONDARY_COLOR, 4, red, green, blue, 1);
             }
         },
 

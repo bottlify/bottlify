@@ -59,7 +59,9 @@ The order matters in three places.
   them with `DLL_THREAD_ATTACH` before its start routine, and with `DLL_THREAD_DETACH` when it
   ends, under the same loader lock (`kernel32/thread-calls.js`), which `LoadLibrary` and
   `FreeLibrary` hold across a library's load and unload (`library-loader.js`): a thread is never
-  told of a library half attached or on its way out. The process's end and the last
+  told of a library half attached or on its way out. Two threads loading one library at once get
+  one copy of it: a load or a free that has to wait looks the library up and counts it again with
+  the lock held (`inOrder`). The process's end and the last
   `FreeLibrary` tell each image's TLS callbacks `DLL_PROCESS_DETACH` before its `DllMain`
   (`kernel32/dllentry.js`). A static import of a library found nowhere and carried by no Windows
   puts the loader's refusal in that stub's place: ExitProcess with STATUS_DLL_NOT_FOUND, nothing
@@ -82,7 +84,9 @@ The order matters in three places.
   skips it. An install
   that registers no COM server itself leaves `regsvr32 /s` there (`roadmap/decisions.md` A261).
 
-With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead:
+With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead,
+without loading the layers only a process's machine has ([`layers/machine.js`](../../modules/core/src/layers/machine.js);
+`tools/checks/check-engine-thread.mjs` holds the list of what it does load):
 it mounts the bundle, lays the session and the page's files on the volume, makes the registry and
 opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
 the layers to the program's first instruction run in the program's process thread.
@@ -91,7 +95,7 @@ Where to look in the code: `ui/src/engine/session.js` (what the launcher passes)
 [`core/src/host/create.js`](../../modules/core/src/host/create.js) and `remote.js` (the page side), `serve.js` (the engine side),
 [`core/src/app.js`](../../modules/core/src/app.js) (`createApp`, `buildApp`), the process's modules in
 [`core/src/process/`](../../modules/core/src/process/) (`module-table.js`: by name, path and base; `system-modules.js`: the engine's
-libraries made modules; `library-loader.js`: imports resolved, libraries loaded and let go at run time;
+libraries made modules, where `library-layout.js` puts them; `library-loader.js`: imports resolved, libraries loaded and let go at run time;
 `libraries.js`: the names a load is tried under, the directories searched, where a library is placed,
 and a library's file read by offset where it lies (`openImageFile`), never whole into a host array
 (a block it misses waited for across the link where the run's thread fetches the bundle);

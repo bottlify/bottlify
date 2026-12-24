@@ -11,11 +11,14 @@ import { soundMemory } from './sound.fixture.js';
 import {
     resampleInto, createTable, tableViews, playedTable, writerOf,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO,
-    STATE_OPEN, GAIN_SCALE, TABLE_BYTES, KIND, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS,
+    STATE_OPEN, GAIN_SCALE, ARENA_BYTES, TABLE_BYTES, KIND, KIND_DMA, BASE,
+    LENGTH, LOOPING, PLAY, PLAYS,
     FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
-    FLOAT_SAMPLES, pcmSample,
+    FLOAT_SAMPLES, WHOLE, LEFT_CUT, RIGHT_CUT, mixBlock, sampleBytes,
 } from './mix.js';
-import { convert, createMixer } from './mixer.js';
+import { createMixer } from './mixer.js';
+import { convert, pcmSample, sideOf } from './reference.fixture.js';
+import { allocationPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 /** @param {number[]} samples signed 16-bit, interleaved */
 const pcm16 = samples=>{
@@ -41,9 +44,19 @@ function slot(){
     engine.put(GAIN, GAIN_SCALE);
     engine.end();
     /** @param {Float32Array} block @param {number} frames */
-    const mix = (block, frames)=>resampleInto(played.slots[0], played.claims, block, frames,
+    const device = (block, frames)=>resampleInto(played.slots[0], played.claims, block, frames,
         played.arena, 48000);
-    return { engine, ring: parts.ring, played: played.slots[0], mix };
+    /** A block with the queue's lead waited out (`hasLead`): most tests feed a few frames. */
+    const mix = (/** @type {Float32Array} */ block, /** @type {number} */ frames)=>{
+        const heard = device(block, frames);
+        if (heard > 0 || frames === 0)
+        {
+            return heard;
+        }
+        played.slots[0].waited = Infinity;
+        return device(block, frames);
+    };
+    return { engine, ring: parts.ring, played: played.slots[0], arena: played.arena, mix, device };
 }
 
 /** @param {ReturnType<typeof slot>} s @param {Uint8Array} bytes */
@@ -105,7 +118,7 @@ test('a GENERATION change resets the seam', ()=>{
     // Leaves a fractional read position carried in the seam.
     feed(s, pcm16([1000, 2000, 3000]));
     s.mix(block, 8);
-    assert.notEqual(seam.pos, 0, 'the assumption under this test: a carried fraction');
+    assert.notEqual(s.played.row[0], 0, 'the assumption under this test: a carried fraction');
 
     // A generation bump with fresh data must not blend the old carry in.
     s.engine.set(GENERATION, s.engine.words[GENERATION] + 1);
@@ -160,9 +173,85 @@ test('gain scales the samples and a paused slot contributes nothing', ()=>{
     assert.equal(s.ring.consumed(), before, 'and keeps what it had');
 });
 
+test('what arrives at an empty queue plays once 80 ms are behind it, or 80 ms after it came', ()=>{
+    // Played as it arrived, a stream of 10 ms chunks went short whenever its second was late.
+    const [BLOCK, LEAD] = [128, 48 * 80];
+    const open = ()=>{
+        const s = slot();
+        s.engine.set(RATE, 48000);
+        s.engine.set(CHANNELS, 1);
+        s.engine.set(BITS, 16);
+        return s;
+    };
+    const tone = (/** @type {number} */ frames)=>pcm16(new Array(frames).fill(8192));
+    /** Blocks of silence before `s` is heard. @param {ReturnType<typeof slot>} s */
+    const silent = s=>{
+        let blocks = 0;
+        while (s.device(new Float32Array(BLOCK * 2), BLOCK) === 0 && blocks < 1000)
+        {
+            blocks++;
+        }
+        return blocks;
+    };
+    const long = open();
+    feed(long, tone(LEAD));
+    assert.equal(silent(long), 0, 'a whole lead at once: at once');
+
+    const short = open();
+    assert.equal(short.device(new Float32Array(BLOCK * 2), BLOCK), 0, 'empty, it waits for none');
+    feed(short, tone(480));
+    assert.equal(silent(short), LEAD / BLOCK, 'a chunk alone: 80 ms after it came');
+
+    const whole = open();
+    whole.engine.set(WHOLE, 1);
+    feed(whole, tone(480));
+    assert.equal(silent(whole), 0, 'a sound at hand whole waits for nothing');
+
+    // A chunk every 10 ms, the second 40 ms late: heard whole.
+    const late = open();
+    let heard = 0;
+    let gaps = 0;
+    for (let block = 0; block * BLOCK < 48 * 300; block++)
+    {
+        const ms = block * BLOCK / 48;
+        const due = ms < 50 ? 1 : 2 + Math.floor((ms - 50) / 5);
+        while (late.ring.written() / 2 < Math.min(due, 20) * 480)
+        {
+            feed(late, tone(480));
+        }
+        const got = late.device(new Float32Array(BLOCK * 2), BLOCK);
+        gaps += heard > 0 && got < BLOCK && heard + got < 20 * 480 ? 1 : 0;
+        heard += got;
+    }
+    assert.deepEqual([heard, gaps], [20 * 480, 0]);
+
+    // Run dry, it waits for a lead again.
+    while (short.device(new Float32Array(BLOCK * 2), BLOCK) > 0)
+    {
+        // To its end.
+    }
+    feed(short, tone(480));
+    assert.equal(silent(short), LEAD / BLOCK);
+});
+
 test('a mixer over the table stays within TABLE_BYTES', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     assert.equal(mixer.table.byteLength, TABLE_BYTES);
+});
+
+test('a table placed before its memory grew is opened with an arena past what the view of it'
+    + ' reaches', ()=>{
+    const PAGE = 65536;
+    const tablePages = Math.ceil(TABLE_BYTES / PAGE);
+    const memory = new WebAssembly.Memory({ initial: tablePages, maximum: 4096, shared: true });
+    // What the audio thread's look at the memory still is once another thread grew it.
+    const early = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
+    memory.grow(1 + ARENA_BYTES / PAGE);
+    const at = tablePages * PAGE;
+    createTable(new Uint8Array(memory.buffer, 0, TABLE_BYTES), 48000, { at, start: at + PAGE }, 1);
+    tableViews(new Uint8Array(memory.buffer, 0, TABLE_BYTES)).arena[ARENA_BYTES - 1] = 7;
+    assert.throws(()=>playedTable(early), RangeError, 'the view of it alone does not reach');
+    assert.equal(playedTable(early, memory).arena[ARENA_BYTES - 1], 7);
 });
 
 /**
@@ -303,4 +392,158 @@ test('a sample is read at its own width and kind, a float as a float', ()=>{
     new DataView(ring.buffer).setFloat32(0, -1, true);
     const wrapped = new Uint8Array([ring[2], ring[3], ring[0], ring[1]]);
     assert.equal(pcmSample(wrapped, 2, 32 | FLOAT_SAMPLES, 3), -1, 'across the ring\'s end');
+});
+
+/** Whole numbers below `n`, the same in every run. @param {number} seed */
+function numbers(seed){
+    let state = seed;
+    return (/** @type {number} */ n)=>{
+        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+        return (state >>> 8) % n;
+    };
+}
+
+/**
+ * A slot of random sound beside a model of it that reads each side of each frame by itself
+ * (`sideOf`): a voice round its mirror, or a queue fed in pieces.
+ *
+ * @param {(n: number) => number} pick @param {boolean} looped  A voice, else a queue.
+ */
+function beside(pick, looped){
+    const s = slot();
+    const code = [8, 16, 24, 32, 40, 64, 32 | FLOAT_SAMPLES][pick(7)];
+    const channels = 1 + pick(8);
+    const width = sampleBytes(code);
+    const stride = width * channels;
+    const rate = [48000, 44100, 22050, 8000, 96000, 200000, 47999][pick(7)];
+    const cuts = [LEFT_CUT, RIGHT_CUT].map(word=>[word, pick(GAIN_SCALE + 1)]);
+    const gain = pick(GAIN_SCALE + 1);
+    /** @param {number} frames */
+    const noise = frames=>{
+        const bytes = new Uint8Array(frames * stride).map(()=>pick(256));
+        return code < FLOAT_SAMPLES ? bytes : new Uint8Array(Float32Array.from(
+            { length: bytes.length / 4 }, ()=>(pick(65536) - 32768) / 30000).buffer);
+    };
+    const frames = 1 + pick(pick(3) ? 300 : 5);
+    const mirror = looped ? noise(frames) : new Uint8Array(0);
+    s.arena.set(mirror, 64);
+    for (const [word, value] of [[RATE, rate], [CHANNELS, channels], [BITS, code], [GAIN, gain],
+        [WHOLE, 1], ...cuts, ...looped ? [[KIND, KIND_DMA], [BASE, 64], [LOOPING, 1], [PLAY, 1],
+            [LENGTH, mirror.length]] : []])
+    {
+        s.engine.set(word, value);
+    }
+    const step = rate / 48000;
+    const gains = cuts.map(([, cut])=>gain / GAIN_SCALE * (1 - cut / GAIN_SCALE));
+    const read = { bytes: mirror, mask: -1, origin: 0, start: 0, wrap: looped ? frames : 0,
+        limit: 0, stride, width, code, tail: /** @type {Float32Array | null} */ (null) };
+    let at = 0;
+    return {
+        what: `${looped ? 'a voice' : 'a queue'}, ${channels} channels, bits ${code}, ${rate} Hz`,
+        s,
+        feed(){
+            const bytes = noise(pick(260));
+            if (bytes.length > 0 && s.ring.write(bytes))
+            {
+                read.bytes = new Uint8Array([...read.bytes, ...bytes]);
+            }
+        },
+        /** The model's block. @param {number} blockFrames */
+        expected(blockFrames){
+            const out = new Float32Array(blockFrames * 2);
+            const there = read.bytes.length / stride;
+            if (there === 0)
+            {
+                return out;
+            }
+            const plain = !looped && step === 1;
+            const held = looped ? Infinity : there - 1;
+            const last = looped || plain ? held : held - 1;
+            read.limit = there - 1;
+            at = plain ? 0 : at;
+            for (let frame = 0; frame < blockFrames && Math.floor(at) <= last; frame++, at += step)
+            {
+                const whole = Math.floor(at);
+                const blend = at - whole;
+                for (const side of [0, 1])
+                {
+                    const one = sideOf(read, whole, side, channels);
+                    const two = sideOf(read, Math.min(whole + 1, held), side, channels);
+                    out[frame * 2 + side] += (blend === 0 ? one : one * (1 - blend) + two * blend)
+                        * gains[side];
+                }
+            }
+            const dry = !looped && !plain && at >= there - 1;
+            const used = dry ? there : Math.max(0, Math.floor(at));
+            if (dry)
+            {
+                read.tail = new Float32Array([0, 1].map(side=>sideOf(read, there - 1, side,
+                    channels)));
+            }
+            at = plain ? 0 : at - used;
+            if (looped)
+            {
+                read.start = (read.start + used) % frames;
+            }
+            else
+            {
+                read.bytes = read.bytes.subarray(used * stride);
+            }
+            return out;
+        },
+    };
+}
+
+test('every width, kind, fold and rate is mixed as its frames read one by one say, to the sample',
+    ()=>{
+        const pick = numbers(7);
+        let heard = 0;
+        for (let round = 0; round < 240; round++)
+        {
+            const model = beside(pick, round % 2 === 0);
+            for (let turn = 0; turn < 8; turn++)
+            {
+                if (round % 2 === 1)
+                {
+                    model.feed();
+                }
+                const frames = pick(3) ? 128 : 1 + pick(400);
+                const block = new Float32Array(frames * 2);
+                heard += model.s.device(block, frames);
+                assert.deepEqual(block, model.expected(frames), `${model.what}, block ${turn}`);
+            }
+        }
+        assert.ok(heard > 100000, `${heard} frames compared`);
+    });
+
+test('a block of many voices and a queue makes nothing on the audio thread', async()=>{
+    const { table, arena } = soundMemory();
+    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena), 1);
+    const views = tableViews(table);
+    const played = playedTable(table);
+    for (let at = 0; at < 8; at++)
+    {
+        const engine = writerOf(views.slots[at].engine);
+        for (const [word, value] of [[OPENING, at + 1], [RATE, at % 2 ? 48000 : 22050],
+            [CHANNELS, 1 + at], [BITS, 16], [GAIN, GAIN_SCALE - at], [KIND, KIND_DMA],
+            [LENGTH, 4800], [LOOPING, 1], [PLAYS, 1], [PLAY, 1], [STATE, STATE_OPEN]])
+        {
+            engine.words[word] = value;
+        }
+        engine.publish();
+    }
+    const queue = writerOf(views.slots[8].engine);
+    queue.words.set([STATE_OPEN, 9, 1, 44100, 2, 16, GAIN_SCALE]);
+    queue.words[WHOLE] = 1;
+    queue.publish();
+    const bytes = new Uint8Array(480);
+    const block = new Float32Array(256);
+    let heard = 0;
+    const { heap, buffers } = await allocationPerCall(()=>{
+        views.slots[8].ring.write(bytes);
+        heard += mixBlock(played, block, 128);
+    }, { calls: 4000 });
+    assert.ok(heard >= 128 * 4000, 'the voices sounded');
+    // One boxed number a frame of one voice would be 2048.
+    assert.ok(heap + buffers < 64, `${heap} bytes of objects and ${buffers} of buffers a block`);
 });

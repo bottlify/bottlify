@@ -218,7 +218,7 @@ test('OpenGL: SwapBuffers, from GDI or from WGL, waits the same way', async()=>{
         call('glClear', [GL.COLOR_BUFFER_BIT]);
         answers.push(frame % 2 === 0 ? gl.swapBuffers(hdc) : wglSwapBuffers([hdc]));
     }
-    assert.deepEqual(answers.slice(0, 3), [true, 1, true]);
+    assert.deepEqual(answers.slice(0, 3), [1, 1, 1]);
     const fourth = watch(answers[3]);
     assert.equal(fourth.settled, false, 'the fourth swap is held');
     await drain();

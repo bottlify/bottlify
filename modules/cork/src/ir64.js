@@ -59,6 +59,8 @@ const signOf = size=>signs[size];
  * @property {(address: bigint, size: number) => bigint} read   unsigned, little-endian;
  *     throws a `Fault` where nothing is mapped
  * @property {(address: bigint, size: number, value: bigint) => void} write
+ * @property {(address: bigint, size: number) => void} [probeStore]  faults as a store of
+ *     `size` bytes there would, and stores nothing
  */
 
 /**
@@ -1396,6 +1398,9 @@ function narrowMemory(state){
             write: (/** @type {number} */ address, /** @type {number} */ size,
                 /** @type {number} */ value)=>state.memory.write(at(address), size,
                 BigInt(value >>> 0)),
+            ...state.memory.probeStore === undefined ? {}
+                : { probeStore: (/** @type {number} */ address, /** @type {number} */ size)=>
+                    state.memory.probeStore?.(at(address), size) },
         },
     };
 }

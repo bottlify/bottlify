@@ -49,7 +49,7 @@ import { ownBytes } from './objects.js';
 import { GL, PFD, WGL, WIN32_ERROR } from './constants.js';
 import {
     EXTENSION_WORDS, GL_EXTENSIONS, GL_VERSIONS, PENDING_VERSION_FUNCTIONS,
-    UNANNOUNCED_FUNCTIONS, WGL_EXTENSIONS, registryArguments,
+    UNANNOUNCED_FUNCTIONS, WGL_EXTENSIONS,
 } from './extensions.js';
 import { laterEntryPoints } from './exports-later.js';
 import { legacyEntryPoints } from './exports-legacy.js';
@@ -58,6 +58,7 @@ import {
     choosePixelFormat, choosePixelFormatsARB, decodePixelFormat, encodePixelFormat,
     formatAttribute, PIXEL_FORMATS, PIXELFORMATDESCRIPTOR, readPixelFormatDescriptor,
 } from './pixelformat.js';
+import { GL_SIGNATURES } from './registry.js';
 import { createWgl } from './wgl.js';
 import { createPresentQueue, createRaster, PRESENT_INTERVAL_IMMEDIATE } from '../seam/raster.js';
 import { refreshOf } from '../../win32/user32/display.js';
@@ -201,130 +202,106 @@ export const ARGUMENT_WORDS = Object.freeze(Object.fromEntries(
             ...(EXTENSION_WORDS[Number(words)] ?? []),
         ]])));
 
-/**
- * The exports whose arguments include a GLfloat or a GLdouble, as a letter per
- * argument in order: `f` a float, `d` a double, `i` anything else (an integer,
- * an enum, a handle, a pointer). A 32-bit caller pushes a float as one word
- * and a double as two, which the handlers decode; a 64-bit caller passes one
- * among its first four arguments in the XMM register of its position, and a
- * double past them in a single slot, so the bridge has to know which they
- * are (`floats`). A family whose name ends in a count and a type --
- * `glVertex3f`, `glMultiTexCoord2dARB` -- takes that many of that type last,
- * after the integers before them, and needs no entry; these are the rest,
- * transcribed from the specification's prototypes. `floatArguments` checks
- * each against `ARGUMENT_WORDS`.
- *
- * @type {Readonly<Record<string, string>>}
- */
-const FLOAT_SIGNATURES = Object.freeze({
-    glAccum: 'if',
-    glAlphaFunc: 'if',
-    glBitmap: 'iiffffi',
-    glBlendColor: 'ffff',
-    glBlendColorEXT: 'ffff',
-    glSampleCoverage: 'fi',
-    glPointParameterf: 'if',
-    glFogCoordf: 'f',
-    glFogCoordd: 'd',
-    glClearAccum: 'ffff',
-    glClearColor: 'ffff',
-    glClearDepth: 'd',
-    glClearIndex: 'f',
-    glDepthRange: 'dd',
-    glFogCoorddEXT: 'd',
-    glFogCoordfEXT: 'f',
-    glFogf: 'if',
-    glFrustum: 'dddddd',
-    glIndexd: 'd',
-    glIndexf: 'f',
-    glLightModelf: 'if',
-    glLightf: 'iif',
-    glLineWidth: 'f',
-    glMap1d: 'iddiii',
-    glMap1f: 'iffiii',
-    glMap2d: 'iddiiddiii',
-    glMap2f: 'iffiiffiii',
-    glMapGrid1d: 'idd',
-    glMapGrid1f: 'iff',
-    glMapGrid2d: 'iddidd',
-    glMapGrid2f: 'iffiff',
-    glMaterialf: 'iif',
-    glOrtho: 'dddddd',
-    glPassThrough: 'f',
-    glPixelStoref: 'if',
-    glPixelTransferf: 'if',
-    glPixelZoom: 'ff',
-    glPointSize: 'f',
-    glPolygonOffset: 'ff',
-    glRectd: 'dddd',
-    glRectf: 'ffff',
-    glRotated: 'dddd',
-    glRotatef: 'ffff',
-    glScaled: 'ddd',
-    glScalef: 'fff',
-    glTexEnvf: 'iif',
-    glTexGend: 'iid',
-    glTexGenf: 'iif',
-    glTexParameterf: 'iif',
-    glTranslated: 'ddd',
-    glTranslatef: 'fff',
-    wglUseFontOutlinesA: 'iiiiffii',
-    wglUseFontOutlinesW: 'iiiiffii',
-});
-
-/** A family's count and type: `3f` of glVertex3f, `4Nub` of glVertexAttrib4NubARB. */
-const FAMILY = /(?<count>[1-4])N?(?<type>ub|us|ui|b|s|i|f|d)(?:ARB|EXT)?$/;
-
 /** The words each export takes, by name. */
 const WORDS_OF = new Map(Object.entries(ARGUMENT_WORDS)
     .flatMap(([words, names])=>names.map(name=>[name, Number(words)])));
 
 /**
- * The float and double arguments of an export, by their first word (the
- * bridge's `floats`); null for one that takes none.
+ * WGL's functions as `registry.js` has OpenGL's, `return:arguments`, a letter each, from
+ * wingdi.h's prototypes and the WGL extensions': Khronos' registry of OpenGL has none.
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+const WGL_SIGNATURES = Object.freeze({
+    wglBindTexImageARB: 'i:ii',
+    wglChoosePixelFormat: 'i:ip',
+    wglChoosePixelFormatARB: 'i:ippipp',
+    wglCopyContext: 'i:iii',
+    wglCreateContext: 'i:i',
+    wglCreateContextAttribsARB: 'i:iip',
+    wglCreateLayerContext: 'i:ii',
+    wglCreatePbufferARB: 'i:iiiip',
+    wglDeleteContext: 'i:i',
+    wglDescribeLayerPlane: 'i:iiiip',
+    wglDescribePixelFormat: 'i:iiip',
+    wglDestroyPbufferARB: 'i:i',
+    wglGetCurrentContext: 'i:',
+    wglGetCurrentDC: 'i:',
+    wglGetCurrentReadDCARB: 'i:',
+    wglGetExtensionsStringARB: 'p:i',
+    wglGetExtensionsStringEXT: 'p:',
+    wglGetLayerPaletteEntries: 'i:iiiip',
+    wglGetPbufferDCARB: 'i:i',
+    wglGetPixelFormat: 'i:i',
+    wglGetPixelFormatAttribfvARB: 'i:iiiipp',
+    wglGetPixelFormatAttribivARB: 'i:iiiipp',
+    wglGetProcAddress: 'p:p',
+    wglGetSwapIntervalEXT: 'i:',
+    wglMakeContextCurrentARB: 'i:iii',
+    wglMakeCurrent: 'i:ii',
+    wglQueryPbufferARB: 'i:iip',
+    wglRealizeLayerPalette: 'i:iii',
+    wglReleasePbufferDCARB: 'i:ii',
+    wglReleaseTexImageARB: 'i:ii',
+    wglSetLayerPaletteEntries: 'i:iiiip',
+    wglSetPbufferAttribARB: 'i:ip',
+    wglSetPixelFormat: 'i:iip',
+    wglShareLists: 'i:ii',
+    wglSwapBuffers: 'i:i',
+    wglSwapIntervalEXT: 'i:i',
+    wglSwapLayerBuffers: 'i:ii',
+    wglSwapMultipleBuffers: 'i:ip',
+    wglUseFontBitmapsA: 'i:iiii',
+    wglUseFontBitmapsW: 'i:iiii',
+    wglUseFontOutlinesA: 'i:iiiiffip',
+    wglUseFontOutlinesW: 'i:iiiiffip',
+});
+
+/**
+ * What the bridge has to know of an export to call it for a 64-bit caller, who passes each
+ * argument in one register or stack slot of eight bytes where the handler takes the 32-bit
+ * layout: which words are floats and doubles, 64-bit integers, addresses and sizes, and
+ * whether it answers an address. Read from the one declaration of the export's prototype.
  *
  * @param {string} name
- * @returns {Record<number, 'f32' | 'f64'> | null}
+ * @returns {{ floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[],
+ *     addresses?: number[], sizes?: number[], returns?: 'pointer' }}
  */
-export function floatArguments(name){
-    const words = WORDS_OF.get(name);
-    if (words === undefined)
-    {
-        return null;
-    }
-    let signature = FLOAT_SIGNATURES[name]
-        ?? registryArguments(name)?.replace(/[pi]/g, 'i').replace(/l/g, 'ii');
-    const family = signature === undefined ? FAMILY.exec(name) : null;
-    if (family?.groups && (family.groups.type === 'f' || family.groups.type === 'd'))
-    {
-        const count = Number(family.groups.count);
-        const size = family.groups.type === 'd' ? 2 : 1;
-        signature = 'i'.repeat(words - count * size) + family.groups.type.repeat(count);
-    }
+export function argumentShape(name){
+    const signature = GL_SIGNATURES[name] ?? WGL_SIGNATURES[name];
     if (signature === undefined)
     {
-        return null;
+        throw new Error(`opengl: ${name} has no signature`);
     }
-    /** @type {Record<number, 'f32' | 'f64'>} */
-    const floats = {};
+    const [back, letters] = signature.split(':');
+    /** @type {ReturnType<typeof argumentShape>} */
+    const shape = back === 'p' ? { returns: 'pointer' } : {};
     let at = 0;
-    for (const letter of signature)
+    for (const letter of letters)
     {
-        if (letter === 'f')
+        if (letter === 'f' || letter === 'd')
         {
-            floats[at] = 'f32';
+            (shape.floats ??= {})[at] = letter === 'f' ? 'f32' : 'f64';
         }
-        else if (letter === 'd')
+        else if (letter === 'l')
         {
-            floats[at] = 'f64';
+            (shape.quadwords ??= []).push(at);
         }
-        at += letter === 'd' ? 2 : 1;
+        else if (letter === 'p')
+        {
+            (shape.addresses ??= []).push(at);
+        }
+        else if (letter === 'z')
+        {
+            (shape.sizes ??= []).push(at);
+        }
+        at += letter === 'd' || letter === 'l' ? 2 : 1;
     }
-    if (at !== words)
+    if (at !== WORDS_OF.get(name))
     {
-        throw new Error(`opengl: ${name}'s arguments take ${at} words, not ${words}`);
+        throw new Error(`opengl: ${name}'s arguments take ${at} words, not ${WORDS_OF.get(name)}`);
     }
-    return Object.keys(floats).length === 0 ? null : floats;
+    return shape;
 }
 
 /** Where the handles this layer hands out start. Nothing else mints these. */
@@ -360,25 +337,90 @@ function asDouble(low, high){
 }
 
 /**
- * How each GL type's word decodes: to a number as it stands, and to the
- * normalised 0..1 form a colour or a normal takes.
+ * How each GL type's word decodes: to a number `x` as it stands, and to the normalised 0..1
+ * form a colour or a normal takes, `(2x + 1) / onto` for a signed type, `x / onto` for one
+ * that is not.
  *
  * @type {Record<string, { words: number, bytes: number,
- *        read: (view: DataView, at: number) => number,
- *        normalise: (value: number) => number }>}
+ *        read: (view: DataView, at: number) => number, signed?: boolean, onto: number }>}
  */
 const TYPES = {
-    f: { words: 1, bytes: 4, read: (v, at)=>v.getFloat32(at, true), normalise: x=>x },
-    d: { words: 2, bytes: 8, read: (v, at)=>v.getFloat64(at, true), normalise: x=>x },
-    b: { words: 1, bytes: 1, read: (v, at)=>v.getInt8(at), normalise: x=>(2 * x + 1) / 255 },
-    ub: { words: 1, bytes: 1, read: (v, at)=>v.getUint8(at), normalise: x=>x / 255 },
-    s: { words: 1, bytes: 2, read: (v, at)=>v.getInt16(at, true),
-        normalise: x=>(2 * x + 1) / 65535 },
-    us: { words: 1, bytes: 2, read: (v, at)=>v.getUint16(at, true), normalise: x=>x / 65535 },
-    i: { words: 1, bytes: 4, read: (v, at)=>v.getInt32(at, true),
-        normalise: x=>(2 * x + 1) / 4294967295 },
-    ui: { words: 1, bytes: 4, read: (v, at)=>v.getUint32(at, true),
-        normalise: x=>x / 4294967295 },
+    f: { words: 1, bytes: 4, read: (v, at)=>v.getFloat32(at, true), onto: 1 },
+    d: { words: 2, bytes: 8, read: (v, at)=>v.getFloat64(at, true), onto: 1 },
+    b: { words: 1, bytes: 1, read: (v, at)=>v.getInt8(at), signed: true, onto: 255 },
+    ub: { words: 1, bytes: 1, read: (v, at)=>v.getUint8(at), onto: 255 },
+    s: { words: 1, bytes: 2, read: (v, at)=>v.getInt16(at, true), signed: true, onto: 65535 },
+    us: { words: 1, bytes: 2, read: (v, at)=>v.getUint16(at, true), onto: 65535 },
+    i: { words: 1, bytes: 4, read: (v, at)=>v.getInt32(at, true), signed: true,
+        onto: 4294967295 },
+    ui: { words: 1, bytes: 4, read: (v, at)=>v.getUint32(at, true), onto: 4294967295 },
+};
+
+/** A value of a type onto 0..1. @param {string} type @param {number} x */
+const normalisedOf = (type, x)=>(TYPES[type].signed ? 2 * x + 1 : x) / TYPES[type].onto;
+
+/**
+ * The components of the call being made, which the context reads before it returns: a list,
+ * as a fraction handed over by itself is made on the heap, four a vertex.
+ */
+const COMPONENTS = new Float64Array(4);
+const WORDS = new Uint32Array(2);
+const AS_FLOAT = new Float32Array(WORDS.buffer);
+const AS_DOUBLE = new Float64Array(WORDS.buffer);
+
+/**
+ * The first `count` of the components, normalised if asked, and the defaults after them.
+ *
+ * @param {number} count @param {string} type @param {boolean} normalised
+ * @param {readonly number[]} defaults
+ */
+const completed = (count, type, normalised, defaults)=>{
+    for (let k = 0; k < 4; k++)
+    {
+        if (k >= count)
+        {
+            COMPONENTS[k] = defaults[k];
+        }
+        else if (normalised && TYPES[type].onto !== 1)
+        {
+            COMPONENTS[k] = normalisedOf(type, COMPONENTS[k]);
+        }
+    }
+    return COMPONENTS;
+};
+
+/** `count` components from a call's words, `from` on. @param {number[]} args @param {number} from @param {number} count @param {string} type */
+const takeWords = (args, from, count, type)=>{
+    const decode = DECODE[type];
+    for (let k = 0; k < count; k++)
+    {
+        if (type === 'f')
+        {
+            WORDS[0] = args[from + k];
+            COMPONENTS[k] = AS_FLOAT[0];
+        }
+        else if (type === 'd')
+        {
+            WORDS[0] = args[from + 2 * k];
+            WORDS[1] = args[from + 2 * k + 1];
+            COMPONENTS[k] = AS_DOUBLE[0];
+        }
+        else
+        {
+            COMPONENTS[k] = decode(args, from + k);
+        }
+    }
+};
+
+/** What a form short of four components leaves out. */
+const UNGIVEN = [0, 0, 0, 1];
+
+/** The same from a list. @param {ArrayLike<number>} list @param {number} count */
+const takeList = (list, count)=>{
+    for (let k = 0; k < count; k++)
+    {
+        COMPONENTS[k] = list[k];
+    }
 };
 
 /**
@@ -437,9 +479,6 @@ const DECODE = {
     ui: (words, at)=>words[at] >>> 0,
 };
 
-/** @param {number} x @returns {number} */
-const unchanged = x=>x;
-
 /**
  * The pixel types glCallLists can index with, and their width.
  *
@@ -471,6 +510,7 @@ const LIST_TYPES = new Map([
  *           A GDI DC for a pbuffer of this size (WGL_ARB_pbuffer), which
  *           `describeDrawable` names; absent, the pbuffers' DCs are WGL's own.
  * @property {(hdc: number) => void} [deleteDc]  a pbuffer's DC gone with it
+ * @property {(window: number) => boolean} [windowLives]  whether a window is one still
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
@@ -481,10 +521,9 @@ const LIST_TYPES = new Map([
  * @property {{ allocate: (bytes: number) => number, free?: (address: number) => void }} [scratch]
  *           Guest memory, for what must live there: the strings glGetString
  *           answers with, the frame SwapBuffers presents, a mapped buffer.
- * @property {(surface: any, window?: number, exclusive?: boolean) => void} [present]
- *           Told when a frame has been swapped, with the colour buffer copied
- *           into guest memory for it to read, the window it was drawn for, and
- *           whether that window has the screen to itself.
+ * @property {(surface: import('../webgpu/internal/presenter.js').Picture,
+ *     window?: number, exclusive?: boolean) => void} [present]
+ *     A swap presents guest pixels or the context handle of an already queued frame.
  * @property {(name: string) => number} [exportAddress]
  *           The guest address of one of this library's own exports. It is
  *           what wglGetProcAddress answers with, and without it no extension
@@ -500,9 +539,6 @@ const LIST_TYPES = new Map([
  *           processor -- which is what a headless build does.
  * @property {(descriptor: any) => any} [createSampler]
  *           What the device samples textures with; needed alongside `backend`.
- * @property {() => { claim: (buffer: number, show: () => void) => void } | null} [presenter]
- *           Where a picture the device drew is claimed by its address, so a
- *           present of that address shows the texture and reads no memory.
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *           Told of every frame a swap queues on the device; what it answers
  *           is what the swap waits on before it answers the program. Absent,
@@ -657,7 +693,15 @@ export function createOpengl(services){
 
     const wgl = createWgl({
         gdi: { describeDrawable, bitmapSurface: services.bitmapSurface,
-            createPbufferDc: services.createPbufferDc, deleteDc: services.deleteDc },
+            createPbufferDc: services.createPbufferDc, deleteDc: services.deleteDc,
+            windowLives: services.windowLives },
+        drawableGone: key=>{
+            swapIntervals.delete(key);
+            if (madeContext)
+            {
+                root.ForgetDrawable(key);
+            }
+        },
         currentThread: services.currentThread ?? (()=>0),
         setLastError: services.setLastError,
         memory: {
@@ -711,28 +755,24 @@ export function createOpengl(services){
      * the process's own executor from the thread loading behind it. Zero shows
      * it at once. A swap the device already holds has waited.
      *
-     * @param {number} hdc @param {any} answer
+     * @param {import('./wgl.js').DrawableInfo} drawable
      */
-    const paced = (hdc, answer)=>{
-        if (!services.waitUntil || answer instanceof Promise || !answer)
+    const paced = drawable=>{
+        if (!services.waitUntil)
         {
-            return answer;
+            return 1;
         }
-        const key = describeDrawable(hdc >>> 0)?.key;
-        const interval = key === undefined ? 1 : swapIntervals.get(key) ?? 1;
+        const interval = swapIntervals.get(drawable.key) ?? 1;
         const at = clock();
         const wait = presents.present(at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
             : SWAP_TO_PRESENT_INTERVAL[Math.min(interval, 4)]);
-        return wait > 0 ? services.waitUntil(at + wait, answer) : answer;
+        return wait > 0 ? services.waitUntil(at + wait, 1) : 1;
     };
     /** @returns {string | null} the current DC's drawable's key */
     const currentDrawableKey = ()=>{
         const hdc = wgl.wglGetCurrentDC();
         return current() && hdc !== 0 ? describeDrawable(hdc)?.key ?? null : null;
     };
-
-    /** @type {Set<number>} the handles whose pictures the presenter has been told are the device's */
-    const claimed = new Set();
 
     /** @param {any} context @returns {number} */
     const handleFor = context=>{
@@ -821,11 +861,15 @@ export function createOpengl(services){
         {
             return;
         }
-        for (const other of tebsOf.keys())
+        // One context current is every call's case: walking the map makes an iterator a call.
+        if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
         {
-            if (other !== context && other.shareGroup === context.shareGroup)
+            for (const other of tebsOf.keys())
             {
-                readRing(rings.get(other));
+                if (other !== context && other.shareGroup === context.shareGroup)
+                {
+                    readRing(rings.get(other));
+                }
             }
         }
         readRing(rings.get(context));
@@ -1003,7 +1047,7 @@ export function createOpengl(services){
      * @param {'byte' | 'word' | 'float' | 'double' | 'pointer'} as
      */
     const writeQuery = (address, values, as)=>{
-        if (!values || (address >>> 0) === 0)
+        if (!values || wholeAddress(address) === 0)
         {
             return;
         }
@@ -1074,36 +1118,28 @@ export function createOpengl(services){
     };
 
     /**
-     * A frame, copied into guest memory and shown.
+     * A device owns the picture it shows. A frame drawn on the processor
+     * goes to guest memory where the presenter reads it.
+     * ponytail: the processor copies the whole buffer on every swap.
      *
-     * The presenter reads what it shows out of guest memory -- that is what
-     * makes a DirectDraw surface a program wrote into showable -- so a colour
-     * buffer that lives on this side has to be put there. One copy per swap,
-     * which is the price of not having drawn on the GPU in the first place.
-     *
-     * ponytail: the whole buffer travels every time. A damage rectangle would
-     * cut it, and is worth doing once the rasteriser tracks one.
-     *
-     * @returns {Promise<void> | null} what a swap on the device waits on
-     *     before it answers, or null
+     * @returns {number | Promise<number> | null} the device's answer, if any
      */
-    const presentCurrentFrame = (/** @type {number} */ hdc)=>{
-        const held = showFrame(hdc);
+    const presentCurrentFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
+        const held = showFrame(drawable);
         // The window's client area is the default framebuffer's size, as a
         // driver keeps it: a window resized since the context was made current
         // on it -- SDL makes it current at the size it was created and then
         // goes full-screen -- draws its next frame at the new size, the
         // viewport the program's to set.
-        const drawable = describeDrawable(hdc >>> 0);
-        if (drawable && (drawable.window ?? 0) !== 0)
+        if ((drawable.window ?? 0) !== 0)
         {
             current()?.resize(drawable.width, drawable.height);
         }
         return held;
     };
 
-    /** @returns {Promise<void> | null} */
-    const showFrame = (/** @type {number} */ hdc)=>{
+    /** @returns {number | Promise<number> | null} */
+    const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
         const context = current();
         if (!context || !services.present)
@@ -1119,9 +1155,8 @@ export function createOpengl(services){
         // the screen between two frames.
         // ponytail: the size alone, not the place; a window of the screen's
         // size moved off it is still taken for one that covers it.
-        const drawable = describeDrawable(hdc >>> 0);
-        const window = drawable?.window ?? 0;
-        const exclusive = window !== 0 && drawable !== null
+        const window = drawable.window ?? 0;
+        const exclusive = window !== 0
             && drawable.width >= screen().width && drawable.height >= screen().height;
         if (onDevice)
         {
@@ -1134,23 +1169,7 @@ export function createOpengl(services){
             {
                 return held;
             }
-            // The handle stands in for a surface address: the presenter is
-            // told the device owns the picture there, and a present of it
-            // shows the frame the renderer just replayed rather than reading
-            // guest memory that holds nothing.
-            if (!claimed.has(handle))
-            {
-                claimed.add(handle);
-                services.presenter?.()?.claim(handle, ()=>{});
-            }
-            services.present({
-                buffer: handle,
-                width: shown.width,
-                height: shown.height,
-                pitch: shown.width * 4,
-                bitCount: 32,
-                palette: null,
-            }, window, exclusive);
+            services.present(handle, window, exclusive);
             return held;
         }
         if (!services.scratch)
@@ -1181,6 +1200,23 @@ export function createOpengl(services){
             palette: null,
         }, window, exclusive);
         return null;
+    };
+
+    /**
+     * GDI and WGL return the same BOOL. Only a swap that has yet to wait
+     * for the device can need a wait for the display.
+     *
+     * @param {number} hdc
+     * @returns {number | Promise<number>}
+     */
+    const swap = hdc=>{
+        const drawable = wgl.SwapBuffers(hdc >>> 0);
+        if (!drawable)
+        {
+            return 0;
+        }
+        const answer = presentCurrentFrame(drawable);
+        return answer instanceof Promise ? answer : paced(drawable);
     };
 
     /**
@@ -1222,7 +1258,7 @@ export function createOpengl(services){
      *
      * Everything a form's name decides -- its decoder, its reader, whether it
      * normalises, how many components it has -- is decided here, once, so a
-     * call decodes its components straight into the context's arguments and
+     * call decodes its components straight into the one list the context reads and
      * allocates nothing.
      *
      * @param {string} stem  'glVertex'
@@ -1231,28 +1267,21 @@ export function createOpengl(services){
      * @param {boolean} normalised  whether the integer forms map onto 0..1
      * @param {readonly number[]} defaults  what a form short of four
      *        components passes for each one it lacks
-     * @param {(context: any, x: number, y: number, z: number, w: number) => void} apply
+     * @param {(context: any, v: Float64Array) => void} apply
      * @param {string} [suffix]  an extension suffix, after the type letter
      */
     function family(stem, counts, types, normalised, defaults, apply, suffix = ''){
-        const [, d1, d2, d3] = defaults;
         for (const count of counts)
         {
             for (const type of types)
             {
-                const spec = TYPES[type];
-                const decode = DECODE[type];
-                const step = spec.words;
-                const convert = normalised ? spec.normalise : unchanged;
                 const read = vectorReader(type);
                 implemented[`${stem}${count}${type}${suffix}`] = args=>{
                     const context = current();
                     if (context)
                     {
-                        apply(context, convert(decode(args, 0)),
-                            count > 1 ? convert(decode(args, step)) : d1,
-                            count > 2 ? convert(decode(args, 2 * step)) : d2,
-                            count > 3 ? convert(decode(args, 3 * step)) : d3);
+                        takeWords(args, 0, count, type);
+                        apply(context, completed(count, type, normalised, defaults));
                     }
                     return 0;
                 };
@@ -1260,11 +1289,8 @@ export function createOpengl(services){
                     const context = current();
                     if (context)
                     {
-                        const v = read(address, count);
-                        apply(context, convert(v[0]),
-                            count > 1 ? convert(v[1]) : d1,
-                            count > 2 ? convert(v[2]) : d2,
-                            count > 3 ? convert(v[3]) : d3);
+                        takeList(read(address, count), count);
+                        apply(context, completed(count, type, normalised, defaults));
                     }
                     return 0;
                 };
@@ -1276,17 +1302,17 @@ export function createOpengl(services){
     const SIGNED = ['d', 'f', 'i', 's'];
 
     family('glVertex', [2, 3, 4], SIGNED, false, [0, 0, 0, 1],
-        (context, x, y, z, w)=>context.glVertex4f(x, y, z, w));
+        (context, v)=>context.glVertex4fv(v));
     family('glColor', [3, 4], ALL, true, [0, 0, 0, 1],
-        (context, r, g, b, a)=>context.glColor4f(r, g, b, a));
+        (context, v)=>context.glColor4fv(v));
     family('glNormal', [3], ['b', 'd', 'f', 'i', 's'], true, [0, 0, 0, 0],
-        (context, x, y, z)=>context.glNormal3f(x, y, z));
+        (context, v)=>context.glNormal3fv(v));
     family('glTexCoord', [1, 2, 3, 4], SIGNED, false, [0, 0, 0, 1],
-        (context, s, t, r, q)=>context.glTexCoord4f(s, t, r, q));
+        (context, v)=>context.glTexCoord4fv(v));
     family('glRasterPos', [2, 3, 4], SIGNED, false, [0, 0, 0, 1],
-        (context, x, y, z, w)=>context.glRasterPos4f(x, y, z, w));
+        (context, v)=>context.glRasterPos4f(v[0], v[1], v[2], v[3]));
     family('glSecondaryColor', [3], ALL, true, [0, 0, 0, 0],
-        (context, r, g, b)=>context.glSecondaryColor3fEXT(r, g, b), 'EXT');
+        (context, v)=>context.glSecondaryColor3fEXT(v[0], v[1], v[2]), 'EXT');
     // glIndex has no component count in its name, and glRect takes four
     // scalars or two pointers: neither is the family helper's pattern.
     for (const type of ['d', 'f', 'i', 's', 'ub'])
@@ -1315,21 +1341,16 @@ export function createOpengl(services){
      * @param {string} type
      * @param {number} count
      * @param {string} suffix
-     * @param {(context: any, index: number, x: number, y: number, z: number, w: number)
-     *     => void} apply
+     * @param {(context: any, index: number, v: Float64Array) => void} apply
      */
     const indexedVector = (name, type, count, suffix, apply)=>{
-        const decode = DECODE[type];
-        const step = TYPES[type].words;
         const read = vectorReader(type);
         implemented[`${name}${type}${suffix}`] = args=>{
             const context = current();
             if (context)
             {
-                apply(context, args[0] >>> 0, decode(args, 1),
-                    count > 1 ? decode(args, 1 + step) : 0,
-                    count > 2 ? decode(args, 1 + 2 * step) : 0,
-                    count > 3 ? decode(args, 1 + 3 * step) : 1);
+                takeWords(args, 1, count, type);
+                apply(context, args[0] >>> 0, completed(count, type, false, UNGIVEN));
             }
             return 0;
         };
@@ -1337,9 +1358,8 @@ export function createOpengl(services){
             const context = current();
             if (context)
             {
-                const v = read(address, count);
-                apply(context, index >>> 0, v[0], count > 1 ? v[1] : 0, count > 2 ? v[2] : 0,
-                    count > 3 ? v[3] : 1);
+                takeList(read(address, count), count);
+                apply(context, index >>> 0, completed(count, type, false, UNGIVEN));
             }
             return 0;
         };
@@ -1350,7 +1370,7 @@ export function createOpengl(services){
         for (const type of SIGNED)
         {
             indexedVector(`glMultiTexCoord${count}`, type, count, 'ARB',
-                (context, unit, s, t, r, q)=>context.glMultiTexCoord4fARB(unit, s, t, r, q));
+                (context, unit, v)=>context.glMultiTexCoord4fvARB(unit, v));
         }
     }
 
@@ -1363,7 +1383,7 @@ export function createOpengl(services){
         for (const type of ['s', 'f', 'd'])
         {
             indexedVector(`glVertexAttrib${count}`, type, count, 'ARB',
-                (context, index, x, y, z, w)=>context.glVertexAttrib4fARB(index, x, y, z, w));
+                (context, index, v)=>context.glVertexAttrib4fARB(index, v[0], v[1], v[2], v[3]));
         }
     }
     /** @type {[string, string, boolean][]} the four-component vector forms */
@@ -1376,12 +1396,11 @@ export function createOpengl(services){
     ];
     for (const [suffix, type, normalised] of attribVectors)
     {
-        const convert = normalised ? TYPES[type].normalise : unchanged;
         const read = vectorReader(type);
         implemented[`glVertexAttrib${suffix}ARB`] = ([index, address])=>call(context=>{
-            const v = read(address, 4);
-            context.glVertexAttrib4fARB(index >>> 0, convert(v[0]), convert(v[1]),
-                convert(v[2]), convert(v[3]));
+            takeList(read(address, 4), 4);
+            const v = completed(4, type, normalised, UNGIVEN);
+            context.glVertexAttrib4fARB(index >>> 0, v[0], v[1], v[2], v[3]);
         });
     }
 
@@ -1412,7 +1431,7 @@ export function createOpengl(services){
                     const head = headOf(args);
                     const value = decode(args, leading);
                     apply(context, head, [integer && colours.has(head[leading - 1])
-                        ? TYPES.i.normalise(value) : value]);
+                        ? normalisedOf(type, value) : value]);
                 }
                 return 0;
             };
@@ -1427,7 +1446,7 @@ export function createOpengl(services){
                     {
                         for (let index = 0; index < values.length; index++)
                         {
-                            values[index] = TYPES.i.normalise(values[index]);
+                            values[index] = normalisedOf(type, values[index]);
                         }
                     }
                     apply(context, head, values);
@@ -1755,7 +1774,7 @@ export function createOpengl(services){
          * else -- a core entry point, a name nobody reported, no context.
          */
         wglGetProcAddress: ([name])=>{
-            if ((name >>> 0) === 0 || !exportAddress)
+            if (wholeAddress(name) === 0 || !exportAddress)
             {
                 return 0;
             }
@@ -1763,7 +1782,7 @@ export function createOpengl(services){
             return wgl.wglGetProcAddress(wanted) ? exportAddress(wanted) : 0;
         },
 
-        wglChoosePixelFormat: ([hdc, descriptor])=>((descriptor >>> 0) === 0
+        wglChoosePixelFormat: ([hdc, descriptor])=>(wholeAddress(descriptor) === 0
             ? 0
             : wgl.ChoosePixelFormat(hdc >>> 0, readDescriptor(descriptor))),
 
@@ -1772,7 +1791,7 @@ export function createOpengl(services){
         wglGetPixelFormat: ([hdc])=>wgl.GetPixelFormat(hdc >>> 0),
 
         wglDescribePixelFormat: ([hdc, index, bytes, out])=>
-            wgl.DescribePixelFormat(hdc >>> 0, index | 0, bytes >>> 0, out >>> 0),
+            wgl.DescribePixelFormat(hdc >>> 0, index | 0, bytes >>> 0, wholeAddress(out)),
 
         // --- WGL extensions ---
 
@@ -1815,7 +1834,8 @@ export function createOpengl(services){
          */
         wglChoosePixelFormatARB: args=>{
             const [hdc, intAttributes, floatAttributes, maxFormats, out, outCount] = args;
-            if (!describeDrawable(hdc >>> 0) || (out >>> 0) === 0 || (outCount >>> 0) === 0)
+            if (!describeDrawable(hdc >>> 0) || wholeAddress(out) === 0
+                || wholeAddress(outCount) === 0)
             {
                 return 0;
             }
@@ -1826,7 +1846,7 @@ export function createOpengl(services){
              * @param {(at: number) => number} valueAt
              */
             const readPairs = (address, valueAt)=>{
-                for (let at = address >>> 0; at !== 0; at += 8)
+                for (let at = wholeAddress(address); at !== 0; at += 8)
                 {
                     const [attribute] = readTyped('i', at, 1);
                     if (attribute === 0)
@@ -1984,20 +2004,20 @@ export function createOpengl(services){
 
         glGenTextures: ([count, out])=>call(context=>{
             const names = context.glGenTextures(count | 0);
-            if (names.length > 0 && (out >>> 0) !== 0)
+            if (names.length > 0 && wholeAddress(out) !== 0)
             {
                 guest.set32s(wholeAddress(out), names);
             }
         }),
         glDeleteTextures: ([count, list])=>answer(current()?.glDeleteTextures(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
         glBindTexture: ([target, name])=>
             answer(current()?.glBindTexture(target >>> 0, name >>> 0)),
         glIsTexture: ([name])=>current()?.glIsTexture(name >>> 0) ?? GL.FALSE,
         glAreTexturesResident: ([count, list, out])=>call(context=>{
             const names = (count | 0) > 0 ? readTyped('ui', list, count | 0) : [];
             const all = context.glAreTexturesResident(names);
-            if (all === GL.TRUE && (out >>> 0) !== 0)
+            if (all === GL.TRUE && wholeAddress(out) !== 0)
             {
                 guest.fill(wholeAddress(out), 1, names.length);
             }
@@ -2008,15 +2028,15 @@ export function createOpengl(services){
                 readTyped('ui', list, count | 0), readTyped('f', priorities, count | 0))),
         glTexImage2D: a=>answer(current()?.glTexImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] >>> 0,
-            a[8] >>> 0)),
+            wholeAddress(a[8]))),
         glTexImage1D: a=>answer(current()?.glTexImage1D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] >>> 0, a[6] >>> 0,
-            a[7] >>> 0)),
+            wholeAddress(a[7]))),
         glTexSubImage2D: a=>answer(current()?.glTexSubImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] >>> 0,
-            a[8] >>> 0)),
+            wholeAddress(a[8]))),
         glTexSubImage1D: a=>answer(current()?.glTexSubImage1D(
-            a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] >>> 0, a[5] >>> 0, a[6] >>> 0)),
+            a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] >>> 0, a[5] >>> 0, wholeAddress(a[6]))),
         glCopyTexImage2D: a=>answer(current()?.glCopyTexImage2D(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0)),
         glCopyTexImage1D: a=>answer(current()?.glCopyTexImage2D(
@@ -2032,18 +2052,19 @@ export function createOpengl(services){
             answer(current()?.glClientActiveTextureARB(unit >>> 0)),
         glCompressedTexImage2DARB: a=>answer(current()?.glCompressedTexImage2DARB(
             a[0] >>> 0, a[1] | 0, a[2] >>> 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0,
-            a[7] >>> 0)),
+            wholeAddress(a[7]))),
         glCompressedTexSubImage2DARB: a=>answer(current()?.glCompressedTexSubImage2DARB(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] >>> 0, a[7] | 0,
-            a[8] >>> 0)),
+            wholeAddress(a[8]))),
         glCompressedTexImage1DARB: a=>answer(current()?.glCompressedTexImage1DARB(a[0] >>> 0)),
         glCompressedTexImage3DARB: a=>answer(current()?.glCompressedTexImage3DARB(a[0] >>> 0,
-            a[1] | 0, a[2] >>> 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0, a[8] >>> 0)),
+            a[1] | 0, a[2] >>> 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0,
+            wholeAddress(a[8]))),
         glCompressedTexSubImage1DARB: a=>
             answer(current()?.glCompressedTexSubImage1DARB(a[0] >>> 0)),
         glCompressedTexSubImage3DARB: a=>answer(current()?.glCompressedTexSubImage3DARB(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0,
-            a[8] >>> 0, a[9] | 0, a[10] >>> 0)),
+            a[8] >>> 0, a[9] | 0, wholeAddress(a[10]))),
 
         // --- display lists ---
 
@@ -2089,33 +2110,34 @@ export function createOpengl(services){
         // --- vertex arrays ---
 
         glVertexPointer: ([size, type, stride, address])=>answer(
-            current()?.glVertexPointer(size | 0, type >>> 0, stride | 0, address >>> 0)),
+            current()?.glVertexPointer(size | 0, type >>> 0, stride | 0, wholeAddress(address))),
         glNormalPointer: ([type, stride, address])=>answer(
-            current()?.glNormalPointer(type >>> 0, stride | 0, address >>> 0)),
+            current()?.glNormalPointer(type >>> 0, stride | 0, wholeAddress(address))),
         glColorPointer: ([size, type, stride, address])=>answer(
-            current()?.glColorPointer(size | 0, type >>> 0, stride | 0, address >>> 0)),
+            current()?.glColorPointer(size | 0, type >>> 0, stride | 0, wholeAddress(address))),
         glIndexPointer: ([type, stride, address])=>answer(
-            current()?.glIndexPointer(type >>> 0, stride | 0, address >>> 0)),
+            current()?.glIndexPointer(type >>> 0, stride | 0, wholeAddress(address))),
         glTexCoordPointer: ([size, type, stride, address])=>answer(
-            current()?.glTexCoordPointer(size | 0, type >>> 0, stride | 0, address >>> 0)),
+            current()?.glTexCoordPointer(size | 0, type >>> 0, stride | 0, wholeAddress(address))),
         glEdgeFlagPointer: ([stride, address])=>answer(
-            current()?.glEdgeFlagPointer(stride | 0, address >>> 0)),
+            current()?.glEdgeFlagPointer(stride | 0, wholeAddress(address))),
         glSecondaryColorPointerEXT: ([size, type, stride, address])=>answer(
-            current()?.glSecondaryColorPointerEXT(size | 0, type >>> 0, stride | 0, address >>> 0)),
+            current()?.glSecondaryColorPointerEXT(size | 0, type >>> 0, stride | 0,
+                wholeAddress(address))),
         glFogCoordPointerEXT: ([type, stride, address])=>answer(
-            current()?.glFogCoordPointerEXT(type >>> 0, stride | 0, address >>> 0)),
+            current()?.glFogCoordPointerEXT(type >>> 0, stride | 0, wholeAddress(address))),
         glEnableClientState: ([cap])=>answer(current()?.glEnableClientState(cap >>> 0)),
         glDisableClientState: ([cap])=>answer(current()?.glDisableClientState(cap >>> 0)),
         glInterleavedArrays: ([format, stride, address])=>answer(
-            current()?.glInterleavedArrays(format >>> 0, stride | 0, address >>> 0)),
+            current()?.glInterleavedArrays(format >>> 0, stride | 0, wholeAddress(address))),
         glArrayElement: ([index])=>answer(current()?.glArrayElement(index | 0)),
         glDrawArrays: ([mode, first, count])=>
             answer(current()?.glDrawArrays(mode >>> 0, first | 0, count | 0)),
         glDrawElements: ([mode, count, type, indices])=>answer(
-            current()?.glDrawElements(mode >>> 0, count | 0, type >>> 0, indices >>> 0)),
+            current()?.glDrawElements(mode >>> 0, count | 0, type >>> 0, wholeAddress(indices))),
         glDrawRangeElementsEXT: ([mode, start, end, count, type, indices])=>answer(
             current()?.glDrawRangeElementsEXT(
-                mode >>> 0, start >>> 0, end >>> 0, count | 0, type >>> 0, indices >>> 0)),
+                mode >>> 0, start >>> 0, end >>> 0, count | 0, type >>> 0, wholeAddress(indices))),
         glLockArraysEXT: ([first, count])=>
             answer(current()?.glLockArraysEXT(first | 0, count | 0)),
         glUnlockArraysEXT: ()=>answer(current()?.glUnlockArraysEXT()),
@@ -2124,20 +2146,21 @@ export function createOpengl(services){
 
         glGenBuffersARB: ([count, out])=>call(context=>{
             const names = context.glGenBuffersARB(count | 0);
-            if (names.length > 0 && (out >>> 0) !== 0)
+            if (names.length > 0 && wholeAddress(out) !== 0)
             {
                 guest.set32s(wholeAddress(out), names);
             }
         }),
         glDeleteBuffersARB: ([count, list])=>answer(current()?.glDeleteBuffersARB(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
         glBindBufferARB: ([target, name])=>
             answer(current()?.glBindBufferARB(target >>> 0, name >>> 0)),
         glIsBufferARB: ([name])=>current()?.glIsBufferARB(name >>> 0) ?? GL.FALSE,
         glBufferDataARB: ([target, size, data, usage])=>answer(
-            current()?.glBufferDataARB(target >>> 0, size | 0, (data >>> 0) || null, usage >>> 0)),
+            current()?.glBufferDataARB(target >>> 0, size | 0, wholeAddress(data) || null,
+                usage >>> 0)),
         glBufferSubDataARB: ([target, offset, size, data])=>answer(
-            current()?.glBufferSubDataARB(target >>> 0, offset | 0, size | 0, data >>> 0)),
+            current()?.glBufferSubDataARB(target >>> 0, offset | 0, size | 0, wholeAddress(data))),
         glMapBufferARB: ([target, access])=>
             answer(current()?.glMapBufferARB(target >>> 0, access >>> 0)),
         glUnmapBufferARB: ([target])=>answer(current()?.glUnmapBufferARB(target >>> 0)),
@@ -2150,18 +2173,19 @@ export function createOpengl(services){
 
         glGenProgramsARB: ([count, out])=>call(context=>{
             const names = context.glGenProgramsARB(count | 0);
-            if (names.length > 0 && (out >>> 0) !== 0)
+            if (names.length > 0 && wholeAddress(out) !== 0)
             {
                 guest.set32s(wholeAddress(out), names);
             }
         }),
         glDeleteProgramsARB: ([count, list])=>answer(current()?.glDeleteProgramsARB(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : [])),
+            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : [])),
         glIsProgramARB: ([name])=>current()?.glIsProgramARB(name >>> 0) ?? GL.FALSE,
         glBindProgramARB: ([target, name])=>
             answer(current()?.glBindProgramARB(target >>> 0, name >>> 0)),
         glProgramStringARB: ([target, format, length, string])=>answer(
-            current()?.glProgramStringARB(target >>> 0, format >>> 0, length | 0, string >>> 0)),
+            current()?.glProgramStringARB(target >>> 0, format >>> 0, length | 0,
+                wholeAddress(string))),
 
         glProgramEnvParameter4fARB: ([target, index, x, y, z, w])=>answer(
             current()?.glProgramEnvParameter4fARB(target >>> 0, index >>> 0,
@@ -2202,7 +2226,7 @@ export function createOpengl(services){
             out, context.glGetProgramivARB(target >>> 0, pname >>> 0), 'word')),
         glGetProgramStringARB: ([target, pname, out])=>call(context=>{
             const bytes = context.glGetProgramStringARB(target >>> 0, pname >>> 0);
-            if (bytes && (out >>> 0) !== 0)
+            if (bytes && wholeAddress(out) !== 0)
             {
                 guest.setBytes(wholeAddress(out), bytes);
             }
@@ -2213,7 +2237,7 @@ export function createOpengl(services){
                 (z & 0xff) / 255, (w & 0xff) / 255)),
         glVertexAttribPointerARB: ([index, size, type, normalised, stride, pointer])=>
             answer(current()?.glVertexAttribPointerARB(index >>> 0, size | 0, type >>> 0,
-                asBoolean(normalised), stride | 0, pointer >>> 0)),
+                asBoolean(normalised), stride | 0, wholeAddress(pointer))),
         glEnableVertexAttribArrayARB: ([index])=>
             answer(current()?.glEnableVertexAttribArrayARB(index >>> 0)),
         glDisableVertexAttribArrayARB: ([index])=>
@@ -2239,7 +2263,7 @@ export function createOpengl(services){
         glDrawPixels: ([width, height, format, type, pixels])=>call(context=>{
             const unpack = unpackState(context);
             const needed = imageBytes(width | 0, height | 0, format >>> 0, type >>> 0, unpack);
-            const texels = needed > 0 && (pixels >>> 0) !== 0
+            const texels = needed > 0 && wholeAddress(pixels) !== 0
                 ? unpackImage(sourceAt(guest, wholeAddress(pixels), needed), width | 0,
                     height | 0, format >>> 0, type >>> 0, unpack)
                 : null;
@@ -2269,7 +2293,7 @@ export function createOpengl(services){
     });
     Object.assign(implemented, debug.plain);
     family('glWindowPos', [2, 3], SIGNED, false, [0, 0, 0, 1],
-        (context, x, y, z)=>context.glWindowPos3f(x, y, z));
+        (context, v)=>context.glWindowPos3f(v[0], v[1], v[2]));
     // A version's name for what an extension brought, and an extension's
     // spelling of what has a core one, are the same handler.
     for (const name of [...Object.values(GL_VERSIONS).flat(),
@@ -2308,7 +2332,7 @@ export function createOpengl(services){
                 }
                 /** @param {number[] | null} values */
                 const write = values=>{
-                    if (values && (out >>> 0) !== 0)
+                    if (values && wholeAddress(out) !== 0)
                     {
                         if (wide)
                         {
@@ -2330,7 +2354,7 @@ export function createOpengl(services){
                 // into it, and the answer is written there without a wait.
                 if (context.glGetIntegerv(GL.QUERY_BUFFER_BINDING)?.[0])
                 {
-                    context.queryIntoBuffer(name >>> 0, pname >>> 0, out >>> 0, wide,
+                    context.queryIntoBuffer(name >>> 0, pname >>> 0, wholeAddress(out), wide,
                         !suffix.startsWith('u'), null);
                     return 0;
                 }
@@ -2404,7 +2428,7 @@ export function createOpengl(services){
         // A wait on a fence the device has not reached waits for it, up to
         // the timeout.
         glClientWaitSync: ([sync, flags, low, high])=>{
-            const waited = current()?.glClientWaitSync(sync >>> 0, flags >>> 0,
+            const waited = current()?.glClientWaitSync(wholeAddress(sync), flags >>> 0,
                 (high >>> 0) * 0x100000000 + (low >>> 0));
             return waited ?? SYNC.WAIT_FAILED;
         },
@@ -2419,7 +2443,7 @@ export function createOpengl(services){
                 x | 0, y | 0, width | 0, height | 0, format >>> 0, type >>> 0);
             /** @param {Uint8Array | null} bytes */
             const write = bytes=>{
-                if (bytes && (out >>> 0) !== 0)
+                if (bytes && wholeAddress(out) !== 0)
                 {
                     guest.setBytes(wholeAddress(out), bytes);
                 }
@@ -2440,7 +2464,7 @@ export function createOpengl(services){
                 format >>> 0, type >>> 0, size | 0);
             /** @param {Uint8Array | null} bytes */
             const write = bytes=>{
-                if (bytes && (out >>> 0) !== 0)
+                if (bytes && wholeAddress(out) !== 0)
                 {
                     guest.setBytes(wholeAddress(out), bytes);
                 }
@@ -2449,24 +2473,10 @@ export function createOpengl(services){
             return packed instanceof Promise ? packed.then(write) : write(packed);
         },
 
-        wglSwapBuffers: ([hdc])=>{
-            if (!wgl.SwapBuffers(hdc >>> 0))
-            {
-                return 0;
-            }
-            const held = presentCurrentFrame(hdc);
-            return held ? held.then(()=>1) : paced(hdc, 1);
-        },
+        wglSwapBuffers: ([hdc])=>swap(hdc),
 
         /** The layer form, where layer bit 0 is the main plane. */
-        wglSwapLayerBuffers: ([hdc, planes])=>{
-            if ((planes & 1) === 0 || !wgl.SwapBuffers(hdc >>> 0))
-            {
-                return 0;
-            }
-            const held = presentCurrentFrame(hdc);
-            return held ? held.then(()=>1) : paced(hdc, 1);
-        },
+        wglSwapLayerBuffers: ([hdc, planes])=>((planes & 1) === 0 ? 0 : swap(hdc)),
     };
 
     Object.assign(swaps, debug.waiting);
@@ -2499,7 +2509,7 @@ export function createOpengl(services){
      * @param {number} out @returns {(bytes: Uint8Array | null) => void}
      */
     const writeAt = out=>bytes=>{
-        if (bytes && (out >>> 0) !== 0)
+        if (bytes && wholeAddress(out) !== 0)
         {
             guest.setBytes(wholeAddress(out), bytes);
         }
@@ -2542,7 +2552,7 @@ export function createOpengl(services){
                 // A level kept as a sized format comes back packed already.
                 if (texels && !(texels instanceof Uint8Array))
                 {
-                    if ((out >>> 0) !== 0)
+                    if (wholeAddress(out) !== 0)
                     {
                         guest.setBytes(wholeAddress(out), texels.packed);
                     }
@@ -2552,7 +2562,7 @@ export function createOpengl(services){
                     target >>> 0, level | 0, GL.TEXTURE_WIDTH);
                 const height = texels && context.glGetTexLevelParameteriv(
                     target >>> 0, level | 0, GL.TEXTURE_HEIGHT);
-                if (texels && shape && height && (out >>> 0) !== 0)
+                if (texels && shape && height && wholeAddress(out) !== 0)
                 {
                     const packed = packImage(texels, shape[0], height[0], format >>> 0,
                         type >>> 0, {
@@ -2625,10 +2635,13 @@ export function createOpengl(services){
     // many calls -- the split the bridge's own sample of a crossing lacks.
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
-    for (const entry of Object.values(table))
+    /** The handlers that answer at once, for a caller on this side that cannot wait.
+     * @type {Record<string, (args: number[]) => number | Promise<number>>} */
+    const atOnce = {};
+    for (const [name, entry] of Object.entries(table))
     {
         const handler = entry.handler;
-        entry.handler = args=>{
+        const made = atOnce[name] = args=>{
             if (--untilTimed > 0)
             {
                 drain();
@@ -2655,6 +2668,13 @@ export function createOpengl(services){
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
+        };
+        // A call that filled its context's recording answers once that is on the queue: the
+        // thread waits, where its turn could go on recording.
+        entry.handler = services.remote || !onDevice ? made : args=>{
+            const answered = made(args);
+            const sent = root.filled();
+            return sent ? sent.then(()=>answered, ()=>answered) : answered;
         };
     }
 
@@ -2703,7 +2723,7 @@ export function createOpengl(services){
          */
         entry: name=>(implemented[name]
             // The calls that may wait are not among these.
-            ? /** @type {(args: number[]) => number} */ (table[name].handler)
+            ? /** @type {(args: number[]) => number} */ (atOnce[name])
             : null),
 
         /**
@@ -2715,18 +2735,12 @@ export function createOpengl(services){
          * presents is not the frame the program drew.
          *
          * @param {number} hdc
-         * @returns {boolean | Promise<boolean>} whether it presented; a promise
-         *     when the swap waits for the device before it answers
+         * @returns {number | Promise<number>} the caller's BOOL, once it may go on
          */
         swapBuffers(hdc){
             drain();
             publishSources();
-            if (!wgl.SwapBuffers(hdc >>> 0))
-            {
-                return false;
-            }
-            const held = presentCurrentFrame(hdc);
-            return held ? held.then(()=>true) : paced(hdc, true);
+            return swap(hdc);
         },
 
         /**

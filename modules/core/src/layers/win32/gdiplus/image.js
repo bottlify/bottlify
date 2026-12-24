@@ -66,10 +66,13 @@ const BGRA = wic('32bppBGRA');
 /** A decoded frame's WIC format: the GDI+ format of the same bytes, if there is one. */
 /** @type {Map<string, number>} */
 const GDIP_OF_WIC = new Map();
-for (const [gdip, name] of WIC_NAME)
-{
-    GDIP_OF_WIC.set(name, gdip);
+function indexFormats(){
+    for (const [gdip, name] of WIC_NAME)
+    {
+        GDIP_OF_WIC.set(name, gdip);
+    }
 }
+indexFormats();
 
 /** @param {number} format */
 const wicOf = format=>{
@@ -556,9 +559,11 @@ export function createImageFunctions(kit, host){
      * @param {Plane} source @param {number} x @param {number} y
      * @param {Plane} target @param {number} u @param {number} v
      * @param {number} width @param {number} height
+     * @param {boolean} [whole] The target's rows end with the rectangle: a last byte part of
+     *     which is past the width is copied whole, as GDI+ does.
      * @returns {boolean} false if overlapping rows could not be staged
      */
-    const copyPixels = (source, x, y, target, u, v, width, height)=>{
+    const copyPixels = (source, x, y, target, u, v, width, height, whole = false)=>{
         const bits = bitsOf(source.format);
         const to = bitsOf(target.format);
         const shift = (x * bits) & 7;
@@ -573,7 +578,7 @@ export function createImageFunctions(kit, host){
             && Math.min(dest, bottom) < Math.max(from, last) + input;
         const same = source.format === target.format && (!isIndexed(source.format)
             || sameColours(source.palette.entries, target.palette.entries));
-        const direct = same && !shift && !skip && !(width * bits & 7);
+        const direct = same && !shift && !skip && (whole || !(width * bits & 7));
         if (same && from === dest && shift === skip && source.stride === target.stride)
         {
             return true;
@@ -828,7 +833,7 @@ export function createImageFunctions(kit, host){
         copy.dpiY = image.dpiY;
         try
         {
-            if (!copyPixels(image, x, y, copy, 0, 0, width, height))
+            if (!copyPixels(image, x, y, copy, 0, 0, width, height, true))
             {
                 dispose(copy);
                 return null;

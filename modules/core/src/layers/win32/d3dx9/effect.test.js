@@ -13,16 +13,32 @@ import { IID_ID3DXEFFECT, IID_ID3DXEFFECTCOMPILER, IID_ID3DXEFFECTPOOL, IID_ID3D
     IID_ID3DXEFFECT_26, createEffects } from './effect.js';
 import { PC, PT, buildEffect, techniqueCompiles } from './effect-model.js';
 import { assembleShader } from './shader-asm.js';
-import { EFFECT_BLOCK, HANDLE } from './effect.js';
+import { recordsAt } from './effect.js';
 import { FX_2_0 } from './effect-binary.js';
 import * as sources from './effect-setters.js';
 import { COMPILED as SETTERS_32 } from './effect-setters.x86.js';
 import { COMPILED as SETTERS_64 } from './effect-setters.x64.js';
 import { COMPILED as COMMIT_32 } from './effect-commit.x86.js';
+import { COMPILED as COMMIT_64 } from './effect-commit.x64.js';
 import * as commitSource from './effect-commit.js';
 import { execute } from './d3d9-machine.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { IUNKNOWN_METHODS } from '../../bridge/com-seam.js';
+import { asDeclared } from '../common/com-declared.fixture.js';
+
+/** A 32-bit process's records. */
+const { EFFECT_BLOCK, HANDLE } = recordsAt(4);
+/**
+ * What the guest code's JavaScript takes to run over a 32-bit process's memory.
+ *
+ * @param {{ u32: (at: number) => number, view: DataView }} g
+ */
+const guestWords = ({ u32, view })=>{
+    const setU32 = (/** @type {number} */ at, /** @type {number} */ v)=>
+        view.setUint32(at, v >>> 0, true);
+    return { u32, setU32, ptr: u32, setPtr: setU32, pointerBytes: 4 };
+};
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -55,6 +71,7 @@ const SLOT_NAME = Object.fromEntries(Object.entries(SLOT).map(([name, slot])=>[s
  * cannot take it.
  *
  * @param {{ files?: Record<string, string>, version?: number,
+ *     compiles?: import('../../cache/module.js').CacheSpace,
  *     resource?: import('../common/image-work.js').ResourceReader,
  *     shaderCompiled?: (record: any) => void }} [options]
  */
@@ -241,7 +258,8 @@ function guest(options = {}){
     /** @type {Map<number, { object: any, iid: string }>} */
     const published = new Map();
     let nextPointer = 0x3000000;
-    const host = { compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images'),
+    const host = { compiles: options.compiles ?? freshSpace('d3dx-compiles'),
+        images: freshSpace('d3dx-images'),
         guest: guestOver(memory), resource: options.resource,
         heap, callGuest,
         vtables: { publish: (/** @type {any} */ obj, /** @type {string} */ iid)=>{
@@ -437,12 +455,16 @@ const EFFECT = [['GetPool', 1], ['SetTechnique', 1], ['GetCurrentTechnique', 0],
 test('the vtables are in the header\'s order, each slot popping its own arguments', ()=>{
     const host = { guest: guestOver(new Uint8Array(4)) };
     const helpers = { giveBuffer: ()=>0, includer: ()=>async()=>null, macrosAt: ()=>[],
-        publishConstantTable: ()=>0 };
+        compile: ()=>assert.fail('nothing is compiled here'), publishConstantTable: ()=>0 };
     /** @param {any} descriptor */
     const slots = descriptor=>descriptor.methods.map((/** @type {any} */ m)=>
         [m.name, argBytesOf(m, { method: true }) / 4 - 1]);
     const latest = createEffects(host, helpers);
     assert.equal(latest.effectInterface.id, IID_ID3DXEFFECT);
+    for (const { id, methods } of [latest.effectInterface, latest.compilerInterface])
+    {
+        assert.equal(asDeclared(id, [...IUNKNOWN_METHODS, ...methods]), null);
+    }
     assert.deepEqual(slots(latest.effectInterface), [...BASE, ...EFFECT]);
     const v26 = createEffects(host, helpers, { version: 26 });
     assert.equal(v26.effectInterface.id, IID_ID3DXEFFECT_26);
@@ -459,7 +481,7 @@ test('the vtables are in the header\'s order, each slot popping its own argument
     assert.deepEqual(latest.poolInterface.methods, []);
 });
 
-test('each width places its own setters\' code; a 64-bit process commits on the host', ()=>{
+test('each width places its own code of the setters, the passes and the commit', ()=>{
     /** @param {4 | 8} pointerSize */
     const methodsAt = pointerSize=>{
         const memory = new Uint8Array(1 << 16);
@@ -471,14 +493,15 @@ test('each width places its own setters\' code; a 64-bit process commits on the 
                 return at;
             }, free: ()=>{} } };
         const helpers = { giveBuffer: ()=>0, includer: ()=>async()=>null, macrosAt: ()=>[],
+            compile: ()=>assert.fail('nothing is compiled here'),
             publishConstantTable: ()=>0 };
         const methods = /** @type {any[]} */ (createEffects(host, helpers).effectInterface.methods);
         return { memory, named: (/** @type {string} */ name)=>methods.find(m=>m.name === name) };
     };
     const SETTERS = ['SetMatrix', 'SetVector', 'SetInt', 'SetBool', 'SetTexture',
         'SetFloatArray', 'SetMatrixPointerArray', 'SetFloat', 'SetValue'];
-    for (const [pointerSize, compiled] of /** @type {const} */ ([[4, SETTERS_32],
-        [8, SETTERS_64]]))
+    for (const [pointerSize, compiled, commits] of /** @type {const} */ ([
+        [4, SETTERS_32, COMMIT_32], [8, SETTERS_64, COMMIT_64]]))
     {
         const { memory, named } = methodsAt(pointerSize);
         for (const name of SETTERS)
@@ -490,17 +513,12 @@ test('each width places its own setters\' code; a 64-bit process commits on the 
             assert.deepEqual([...memory.subarray(at, at + host - 1)],
                 [...code.subarray(0, host - 1)], `${name} at ${pointerSize}: its code`);
         }
-        const narrow = pointerSize === 8 ? ['CommitChanges', 'BeginPass'] : [];
-        for (const name of narrow)
+        for (const name of ['CommitChanges', 'BeginPass', 'Begin', 'SetTechnique'])
         {
-            assert.equal(named(name).guest, undefined, `${name} at 8: the trap`);
-        }
-        if (pointerSize === 4)
-        {
-            const at = named('CommitChanges').guest({ trap: 0x7000 });
+            const at = named(name).guest({ trap: 0x7000 });
             assert.deepEqual([...memory.subarray(at, at + 8)],
-                [.../** @type {any} */ (COMMIT_32).CommitChanges.code.subarray(0, 8)],
-                'CommitChanges at 4: its code');
+                [.../** @type {any} */ (commits)[name].code.subarray(0, 8)],
+                `${name} at ${pointerSize}: its code`);
         }
     }
 });
@@ -684,6 +702,37 @@ test('an effect is built once per source, macros and flags; any of them apart bu
         assert.equal(shaders.length, 3, 'another source builds it again');
         await g.effect(source);
         assert.equal(shaders.length, 3, 'the first is still kept');
+    });
+
+test('an effect of an earlier process has its shaders from the cache, those bound to arguments too',
+    async()=>{
+        const space = freshSpace('d3dx-compiles');
+        let compiled = 0;
+        const compiles = { ...space, put: (/** @type {[string, Uint8Array]} */ ...kept)=>{
+            compiled++;
+            return space.put(...kept);
+        } };
+        const source = 'float4 ps(uniform float k) : COLOR { return k; }\n'
+            + 'technique t { pass a { PixelShader = compile ps_2_0 ps(0.25); }\n'
+            + 'pass b { PixelShader = compile ps_2_0 ps(0.5); } }\n';
+        const start = async()=>{
+            /** @type {number[][]} */
+            const shaders = [];
+            const g = guest({ compiles, shaderCompiled: record=>{
+                if (record.profile !== 'fx')
+                {
+                    shaders.push([...record.tokens ?? []]);
+                }
+            } });
+            await g.effect(source);
+            return shaders;
+        };
+        const first = await start();
+        assert.equal(first.length, 2);
+        assert.notDeepEqual(first[0], first[1], 'each argument is a shader of its own');
+        assert.equal(compiled, 2);
+        assert.deepEqual(await start(), first);
+        assert.equal(compiled, 2, 'the second start compiles nothing');
     });
 
 test('a string array sized by its list has that many elements, each its string', async()=>{
@@ -1447,6 +1496,44 @@ test('a parameter block records values and applies them again', async()=>{
         D3DERR_INVALIDCALL, 'an empty block');
 });
 
+test('a string set again leaves the one a parameter block recorded', async()=>{
+    // The block kept the address alone: SetString let that memory go, and applying it gave
+    // the parameter whatever the heap had put there since.
+    const g = guest();
+    const free = g.heap.free;
+    g.heap.free = (/** @type {number} */ at)=>{
+        assert.ok(at !== 0 && !g.freed.includes(at), `${at} freed once`);
+        g.memory.fill(0xdd, at, at + 4);
+        return free(at);
+    };
+    const fx = await g.effect('string s = "first"; struct N { float w; string t; }; N n; '
+        + 'technique t0 { pass p { } }');
+    const out = g.out(8);
+    const text = async(/** @type {string} */ name)=>{
+        assert.equal(await g.call(fx, 'GetString', await g.handle(fx, name), out), D3D_OK);
+        return g.text(g.u32(out));
+    };
+    const s = await g.handle(fx, 's');
+    const n = await g.handle(fx, 'n');
+    await g.call(fx, 'SetString', await g.handle(fx, 'n.t'), g.put('within'));
+    await g.call(fx, 'BeginParameterBlock');
+    await g.call(fx, 'SetString', s, g.put('recorded'));
+    await g.call(fx, 'GetValue', n, out, 8);
+    await g.call(fx, 'SetValue', n, out, 8);
+    const block = await g.call(fx, 'EndParameterBlock');
+    for (let i = 0; i < 2; i++)
+    {
+        await g.call(fx, 'SetString', s, g.put(`second ${i}`));
+        await g.call(fx, 'SetString', await g.handle(fx, 'n.t'), g.put(`other ${i}`));
+        assert.deepEqual([await text('s'), await text('n.t')], [`second ${i}`, `other ${i}`]);
+        assert.equal(await g.call(fx, 'ApplyParameterBlock', block), D3D_OK);
+        assert.deepEqual([await text('s'), await text('n.t')], ['recorded', 'within']);
+    }
+    assert.equal(await g.call(fx, 'DeleteParameterBlock', block), D3D_OK);
+    assert.deepEqual([await text('s'), await text('n.t')], ['recorded', 'within'],
+        'the parameter\'s own, whatever becomes of the block');
+});
+
 test('SetRawValue writes bytes into a numeric parameter at an offset', async()=>{
     const g = guest();
     const fx = await g.effect('float4 v = {1, 2, 3, 4}; texture t; technique t0 { pass p { } }');
@@ -1767,13 +1854,12 @@ test('the setters in the guest answer, write and date what the host\'s do: rando
     // A name given for a handle goes to Resolve, where the block's RESOLVE says: its JavaScript.
     const resolveAt = g.u32(effectB.guestState() + EFFECT_BLOCK.RESOLVE);
     assert.notEqual(resolveAt, 0, 'the effect\'s block names Resolve');
-    const helpers = { u32: g.u32, setU32: (/** @type {number} */ at, /** @type {number} */ v)=>
-        g.view.setUint32(at, v >>> 0, true), host: ()=>HOST, pointerBytes: 4,
-    callStd: (/** @type {number} */ fn, /** @type {number[]} */ ...args)=>{
-        assert.equal(fn, resolveAt, 'a setter calls Resolve alone');
-        return /** @type {any} */ (sources).Resolve({ u8: (/** @type {number} */ at)=>
-            g.memory[at], u32: g.u32 }, ...args);
-    } };
+    const helpers = { ...guestWords(g), host: ()=>HOST,
+        callStd: (/** @type {number} */ fn, /** @type {number[]} */ ...args)=>{
+            assert.equal(fn, resolveAt, 'a setter calls Resolve alone');
+            return /** @type {any} */ (sources).Resolve({ u8: (/** @type {number} */ at)=>
+                g.memory[at], ...guestWords(g) }, ...args);
+        } };
     const SETTERS = ['SetMatrix', 'SetMatrixTranspose', 'SetVector', 'SetVectorArray', 'SetFloat',
         'SetInt', 'SetBool', 'SetTexture', 'SetValue', 'SetIntArray', 'SetFloatArray',
         'SetBoolArray', 'SetMatrixArray', 'SetMatrixTransposeArray', 'SetMatrixPointerArray',
@@ -1859,8 +1945,7 @@ test('a parameter made after nine thousand others still has a record the guest\'
         const self = g.heap.allocate(8);
         g.view.setUint32(self + 4, effect.guestState(), true);
         const HOST = Symbol('host');
-        const helpers = { u32: g.u32, setU32: (/** @type {number} */ at, /** @type {number} */ v)=>
-            g.view.setUint32(at, v >>> 0, true), host: ()=>HOST, callStd: ()=>0, pointerBytes: 4 };
+        const helpers = { ...guestWords(g), host: ()=>HOST, callStd: ()=>0 };
         const last = await g.handle(fx, 'last');
         const value = g.heap.allocate(4);
         g.view.setFloat32(value, 2.5, true);
@@ -1903,9 +1988,7 @@ test('an arena of records goes back to the heap with the last effect that names 
         const setInGuest = async fx=>{
             const self = g.heap.allocate(8);
             g.view.setUint32(self + 4, blockOf(fx), true);
-            const helpers = { u32: g.u32, setU32: (/** @type {number} */ at,
-                /** @type {number} */ v)=>g.view.setUint32(at, v >>> 0, true),
-            host: ()=>-1, callStd: ()=>0, pointerBytes: 4 };
+            const helpers = { ...guestWords(g), host: ()=>-1, callStd: ()=>0 };
             return /** @type {any} */ (sources).SetFloat(helpers, self, await g.handle(fx, 'x'),
                 0x40200000);
         };
@@ -1929,8 +2012,7 @@ test('SetTechnique and GetTechnique in the guest answer as the host\'s, and Begi
     const self = g.heap.allocate(8);
     g.view.setUint32(self + 4, effect.guestState(), true);
     const HOST = Symbol('host');
-    const helpers = { u32: g.u32, setU32: (/** @type {number} */ at, /** @type {number} */ v)=>
-        g.view.setUint32(at, v >>> 0, true), host: ()=>HOST, pointerBytes: 4 };
+    const helpers = { ...guestWords(g), host: ()=>HOST };
     const guestCode = /** @type {any} */ (commitSource);
     for (const index of [0, 1, 2, 0xffffffff])
     {
@@ -2303,9 +2385,7 @@ async function commitGate(managed, source, names, setOf, least = { commits: 400,
     let control = 0x7f;
     /** The guest's device calls, made at once as the device's routines would take them. */
     const helpers = {
-        u32: g.u32,
-        setU32: (/** @type {number} */ at, /** @type {number} */ v)=>g.view.setUint32(at, v >>> 0,
-            true),
+        ...guestWords(g),
         f32: (/** @type {number} */ at)=>g.view.getFloat32(at, true),
         setF32: (/** @type {number} */ at, /** @type {number} */ v)=>g.view.setFloat32(at, v,
             true),
@@ -2323,7 +2403,6 @@ async function commitGate(managed, source, names, setOf, least = { commits: 400,
             === g.u32(effectB.guestState() + EFFECT_BLOCK.WALK)
             ? /** @type {any} */ (commitSource).Walk(helpers, ...args) : callNow(fn, args)),
         host: ()=>HOST,
-        pointerBytes: 4,
     };
     /**
      * A method on both effects -- on B through its guest code where it has

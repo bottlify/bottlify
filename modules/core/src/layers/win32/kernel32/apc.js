@@ -75,7 +75,7 @@ const CURRENT_PROCESS = 0xffffffff;
  *           guest can be sent to: the stub a woken thread returns through.
  * @property {(call: { entry: number, args: number[], thread: any }) => Promise<number>} callGuest
  * @property {() => any} currentThread
- * @property {(address: number, value: number) => void} writeU32
+ * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(name: string) => ((args: number[]) => any)} call
  *           Another kernel32 or user32 export's handler, by name, read when it
@@ -86,7 +86,7 @@ const CURRENT_PROCESS = 0xffffffff;
  * @param {ApcHost} host
  */
 export function createApcs(host){
-    const { kernel } = host;
+    const { kernel, guest } = host;
 
     /**
      * A queued routine; `taken` is told when it is delivered (a reserve
@@ -163,7 +163,7 @@ export function createApcs(host){
      * @param {() => void} [taken]  told when it is delivered
      */
     const queue = (thread, routine, args, taken)=>{
-        queueOf(thread).push({ routine: routine >>> 0, args, ...taken ? { taken } : {} });
+        queueOf(thread).push({ routine, args, ...taken ? { taken } : {} });
         queued++;
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;
@@ -176,8 +176,8 @@ export function createApcs(host){
         // The wait's return address goes back where the call's own `ret`
         // would have popped it from, and the thread resumes in the stub with
         // the stack standing on it.
-        const at = (resting - 4) >>> 0;
-        host.writeU32(at, returnTo);
+        const at = (resting >>> 0) - guest.pointerSize;
+        guest.setPtr(at, returnTo);
         thread.parkedReturn = deliveryStub();
         thread.resumeStack = at;
     };
@@ -260,11 +260,11 @@ export function createApcs(host){
      * NtQueueApcThread's answer: the routine called with all three arguments;
      * a NULL one queues nothing and succeeds, as kernel32's sync tests read it.
      *
-     * @param {number[]} args
+     * @param {number} handle @param {number} routine @param {(number | bigint)[]} args
      * @param {{ busy: boolean }} [reserve]  the user APC reserve object it is
      *        queued with, in use until it is delivered
      */
-    const queueNative = ([handle, routine, first, second, third], reserve)=>{
+    const queueNative = (handle, routine, args, reserve)=>{
         const thread = threadOf(handle);
         if (!thread)
         {
@@ -280,7 +280,7 @@ export function createApcs(host){
             {
                 reserve.busy = true;
             }
-            queue(thread, routine, [first >>> 0, second >>> 0, third >>> 0],
+            queue(thread, routine, args,
                 reserve ? ()=>{
                     reserve.busy = false;
                 } : undefined);
@@ -351,7 +351,9 @@ export function createApcs(host){
                     NtQueueApcThread: {
                         sig: 'NTSTATUS NtQueueApcThread(HANDLE, PNTAPCFUNC, ULONG_PTR, '
                             + 'ULONG_PTR, ULONG_PTR)',
-                        handler: queueNative,
+                        /** @param {number[]} args */
+                        handler: args=>queueNative(args[0], args[1],
+                            [2, 3, 4].map(at=>forwarded(args, at))),
                     },
 
                     /**
@@ -367,14 +369,13 @@ export function createApcs(host){
                         sig: 'NTSTATUS NtQueueApcThreadEx(HANDLE Thread, HANDLE ReserveHandle, '
                             + 'PNTAPCFUNC, ULONG_PTR, ULONG_PTR, ULONG_PTR)',
                         /** @param {number[]} args */
-                        handler: ([handle, reserve, ...rest])=>{
-                            if ((reserve >>> 0) === 0)
-                            {
-                                return queueNative([handle, ...rest]);
-                            }
-                            const taken = userApcReserve(reserve);
+                        handler: args=>{
+                            const [handle, reserve, routine] = args;
+                            const taken = (reserve >>> 0) === 0 ? undefined
+                                : userApcReserve(reserve);
                             return typeof taken === 'number' ? taken
-                                : queueNative([handle, ...rest], taken);
+                                : queueNative(handle, routine,
+                                    [3, 4, 5].map(at=>forwarded(args, at)), taken);
                         },
                     },
 
@@ -398,7 +399,7 @@ export function createApcs(host){
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            host.writeU32(wholeAddress(out), kernel.handles.open('reserve',
+                            guest.setPtr(wholeAddress(out), kernel.handles.open('reserve',
                                 { type: type >>> 0, busy: false }));
                             return STATUS_SUCCESS;
                         },

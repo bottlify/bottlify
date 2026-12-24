@@ -598,6 +598,11 @@ test('a draw lends a texture named twice and also bound once, leaving the others
                     };
                     return D3D_OK;
                 },
+                /** @param {{ block?: any }} out */
+                CreateStateBlock(out){
+                    out.block = { Apply: ()=>D3D_OK, release: ()=>0 };
+                    return D3D_OK;
+                },
                 /** @param {any} texture */
                 SetTexture(texture){
                     boundTextures[0] = texture;
@@ -636,6 +641,19 @@ test('a draw lends a texture named twice and also bound once, leaving the others
         const run = new GuestSpan(guest, 0xffe, 12);
         assert.equal(d3d.commands(run), 1);
         assert.equal(sender.lentBy().unlocked, 48);
+
+        // A D3D9 run names its block among its objects: one that names a texture sends that
+        // one's bytes, and with a block among them whatever waits goes.
+        const third = make();
+        make();
+        make();
+        assert.equal(d3d.commands(new Uint8Array(0), [null, third, third]), 1);
+        assert.equal(sender.lentBy().unlocked, 64);
+        /** @type {{ block?: any }} */
+        const out = {};
+        d3d.CreateStateBlock(out);
+        assert.equal(d3d.commands(new Uint8Array(0), [first, out.block]), 1);
+        assert.equal(sender.lentBy().unlocked, 96);
     });
 
 test('a pending lock keeps its widest extent before and after a second address', async()=>{
@@ -1616,6 +1634,10 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
             for (let index = 0; index < count; index++)
             {
                 taken.push(player.allocate());
+                if (count === 3 && index === 0)
+                {
+                    make(1, [0x8000], [42]);
+                }
             }
             seen.push({ taken, answers: [service.ask(), service.ask(), service.ask()] });
             return 0;
@@ -1657,6 +1679,11 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
         { taken: [0x1000, 0x2000], answers: [7, 'eight', undefined] },
         { taken: [], answers: [undefined, undefined, undefined] },
     ], 'each call its own, from the first');
+    make(3, [0x5000, 0x6000, 0x7000], [11]);
+    assert.deepEqual(seen.slice(2), [
+        { taken: [0x8000], answers: [42, undefined, undefined] },
+        { taken: [0x5000, 0x6000, 0x7000], answers: [11, undefined, undefined] },
+    ], 'a nested batch leaves the outer allocations and replies in place');
     assert.throws(()=>make(2, [0x3000], []), /allocated more than the recorded one in Make/);
     assert.throws(()=>make(1, [0x4000, 0x5000, 0x6000], []),
         /Make allocated less on the played device: it answered 0x0, 2 of the recording's objects/);

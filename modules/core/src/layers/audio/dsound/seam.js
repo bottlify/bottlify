@@ -23,13 +23,12 @@
  * - **Every slot is listed, including the ones nothing implements.** A method
  *   with no implementation answers an error a program handles; a method left
  *   out shifts every later slot up one and breaks all of them silently.
- * - **`argBytes` counts the interface pointer.** A COM method is stdcall,
- *   and the bridge has the
- *   callee pop everything but `this`, so a miscount returns to a wrong address
- *   rather than returning a wrong value.
+ * - **A slot is its header's signature.** A COM method is stdcall, its callee
+ *   popping what the signature counts, so a wrong one returns to a wrong
+ *   address rather than returning a wrong value.
  */
 
-import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
+import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../bridge/com-seam.js';
 import { readGuid, GUID_NULL } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
 import {
@@ -41,6 +40,7 @@ import {
 import { parseGuid } from '../../../system/guid.js';
 import { GUID, struct } from '../../../system/layout.js';
 import { wholeAddress } from '../../../system/address.js';
+import { noteRing } from '../../../system/note-ring.js';
 import {
     FORMAT_WaveFormatEx, IID_IMediaObject, IID_IMediaObjectInPlace, MEDIASUBTYPE_IEEE_FLOAT,
     MEDIASUBTYPE_PCM, MEDIATYPE_Audio,
@@ -78,21 +78,25 @@ const CLASS_KINDS = new Map([
 ]);
 /** IDirectSoundCapture, which IDirectSoundCapture8 is by another name. */
 const IID_IDirectSoundCapture = '{B0210781-89CD-11D0-AF08-00A0C925CD16}';
-const IDIRECTSOUNDCAPTURE_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateCaptureBuffer', 3],
-    ['GetCaps', 1],
-    ['Initialize', 1],
-]);
+const IDIRECTSOUNDCAPTURE_SLOTS = [
+    'HRESULT CreateCaptureBuffer(LPCDSCBUFFERDESC pcDSCBufferDesc, LPDIRECTSOUNDCAPTUREBUFFER '
+        + '*ppDSCBuffer, LPUNKNOWN pUnkOuter)',
+    'HRESULT GetCaps(LPDSCCAPS pDSCCaps)',
+    'HRESULT Initialize(LPCGUID pcGuidDevice)',
+];
 const IID_IDirectSoundFullDuplex = '{EDCB4C7A-DAAB-4216-A42E-6C50596DDC1D}';
-const IDIRECTSOUNDFULLDUPLEX_SLOTS = /** @type {[string, number][]} */ ([
-    ['Initialize', 8],
-]);
+const IDIRECTSOUNDFULLDUPLEX_SLOTS = [
+    'HRESULT Initialize(LPCGUID pCaptureGuid, LPCGUID pRenderGuid, LPCDSCBUFFERDESC '
+        + 'lpDscBufferDesc, LPCDSBUFFERDESC lpDsBufferDesc, HWND hWnd, DWORD dwLevel, '
+        + 'LPDIRECTSOUNDCAPTUREBUFFER8 *lplpDirectSoundCaptureBuffer8, LPDIRECTSOUNDBUFFER8 '
+        + '*lplpDirectSoundBuffer8)',
+];
 const IID_IClassFactory = '{00000001-0000-0000-C000-000000000046}';
 /** IClassFactory, after IUnknown's three. */
-const ICLASSFACTORY_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateInstance', 3],
-    ['LockServer', 1],
-]);
+const ICLASSFACTORY_SLOTS = [
+    'HRESULT CreateInstance(IUnknown *pUnkOuter, REFIID riid, void **ppvObject)',
+    'HRESULT LockServer(BOOL fLock)',
+];
 const DSERR_INVALIDCALL = 0x88780032 | 0;
 const DSERR_CONTROLUNAVAIL = 0x8878001e | 0;
 const DSERR_NODRIVER = 0x88780078 | 0;
@@ -308,22 +312,24 @@ export const DSBPOSITIONNOTIFY = POSITIONNOTIFY.at(4);
 export const DSBPOSITIONNOTIFY_64 = POSITIONNOTIFY.at(8);
 
 /** IDirectSound, after IUnknown's three. */
-export const IDIRECTSOUND_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateSoundBuffer', 3],
-    ['GetCaps', 1],
-    ['DuplicateSoundBuffer', 2],
-    ['SetCooperativeLevel', 2],
-    ['Compact', 0],
-    ['GetSpeakerConfig', 1],
-    ['SetSpeakerConfig', 1],
-    ['Initialize', 1],
-]);
+export const IDIRECTSOUND_SLOTS = [
+    'HRESULT CreateSoundBuffer(LPCDSBUFFERDESC pcDSBufferDesc, LPDIRECTSOUNDBUFFER *ppDSBuffer, '
+        + 'LPUNKNOWN pUnkOuter)',
+    'HRESULT GetCaps(LPDSCAPS pDSCaps)',
+    'HRESULT DuplicateSoundBuffer(LPDIRECTSOUNDBUFFER pDSBufferOriginal, LPDIRECTSOUNDBUFFER '
+        + '*ppDSBufferDuplicate)',
+    'HRESULT SetCooperativeLevel(HWND hwnd, DWORD dwLevel)',
+    'HRESULT Compact(void)',
+    'HRESULT GetSpeakerConfig(LPDWORD pdwSpeakerConfig)',
+    'HRESULT SetSpeakerConfig(DWORD dwSpeakerConfig)',
+    'HRESULT Initialize(LPCGUID pcGuidDevice)',
+];
 
 /** IDirectSound8 is IDirectSound with one appended. */
-export const IDIRECTSOUND8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTSOUND8_SLOTS = [
     ...IDIRECTSOUND_SLOTS,
-    ['VerifyCertification', 1],
-]);
+    'HRESULT VerifyCertification(LPDWORD pdwCertified)',
+];
 
 /**
  * IDirectSoundBuffer, after IUnknown's three.
@@ -332,41 +338,46 @@ export const IDIRECTSOUND8_SLOTS = /** @type {[string, number][]} */ ([
  * mistake and is not: it is the order the header declares, and the header is
  * what a program was compiled against.
  */
-export const IDIRECTSOUNDBUFFER_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetCaps', 1],
-    ['GetCurrentPosition', 2],
-    ['GetFormat', 3],
-    ['GetVolume', 1],
-    ['GetPan', 1],
-    ['GetFrequency', 1],
-    ['GetStatus', 1],
-    ['Initialize', 2],
-    ['Lock', 7],
-    ['Play', 3],
-    ['SetCurrentPosition', 1],
-    ['SetFormat', 1],
-    ['SetVolume', 1],
-    ['SetPan', 1],
-    ['SetFrequency', 1],
-    ['Stop', 0],
-    ['Unlock', 4],
-    ['Restore', 0],
-]);
+export const IDIRECTSOUNDBUFFER_SLOTS = [
+    'HRESULT GetCaps(LPDSBCAPS pDSBufferCaps)',
+    'HRESULT GetCurrentPosition(LPDWORD pdwCurrentPlayCursor, LPDWORD pdwCurrentWriteCursor)',
+    'HRESULT GetFormat(LPWAVEFORMATEX pwfxFormat, DWORD dwSizeAllocated, LPDWORD pdwSizeWritten)',
+    'HRESULT GetVolume(LPLONG plVolume)',
+    'HRESULT GetPan(LPLONG plPan)',
+    'HRESULT GetFrequency(LPDWORD pdwFrequency)',
+    'HRESULT GetStatus(LPDWORD pdwStatus)',
+    'HRESULT Initialize(LPDIRECTSOUND pDirectSound, LPCDSBUFFERDESC pcDSBufferDesc)',
+    'HRESULT Lock(DWORD dwOffset, DWORD dwBytes, LPVOID *ppvAudioPtr1, LPDWORD pdwAudioBytes1, '
+        + 'LPVOID *ppvAudioPtr2, LPDWORD pdwAudioBytes2, DWORD dwFlags)',
+    'HRESULT Play(DWORD dwReserved1, DWORD dwPriority, DWORD dwFlags)',
+    'HRESULT SetCurrentPosition(DWORD dwNewPosition)',
+    'HRESULT SetFormat(LPCWAVEFORMATEX pcfxFormat)',
+    'HRESULT SetVolume(LONG lVolume)',
+    'HRESULT SetPan(LONG lPan)',
+    'HRESULT SetFrequency(DWORD dwFrequency)',
+    'HRESULT Stop(void)',
+    'HRESULT Unlock(LPVOID pvAudioPtr1, DWORD dwAudioBytes1, LPVOID pvAudioPtr2, DWORD '
+        + 'dwAudioBytes2)',
+    'HRESULT Restore(void)',
+];
 
 /** IDirectSoundBuffer8 is the same interface with three appended. */
-export const IDIRECTSOUNDBUFFER8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTSOUNDBUFFER8_SLOTS = [
     ...IDIRECTSOUNDBUFFER_SLOTS,
-    ['SetFX', 3],
-    ['AcquireResources', 3],
-    ['GetObjectInPath', 4],
-]);
+    'HRESULT SetFX(DWORD dwEffectsCount, LPDSEFFECTDESC pDSFXDesc, LPDWORD pdwResultCodes)',
+    'HRESULT AcquireResources(DWORD dwFlags, DWORD dwEffectsCount, LPDWORD pdwResultCodes)',
+    'HRESULT GetObjectInPath(REFGUID rguidObject, DWORD dwIndex, REFGUID rguidInterface, LPVOID '
+        + '*ppObject)',
+];
 
 /** IKsPropertySet, after IUnknown's three. */
-const IKSPROPERTYSET_SLOTS = /** @type {[string, number][]} */ ([
-    ['Get', 7],
-    ['Set', 6],
-    ['QuerySupport', 3],
-]);
+const IKSPROPERTYSET_SLOTS = [
+    'HRESULT Get(REFGUID rguidPropSet, ULONG ulId, LPVOID pInstanceData, ULONG ulInstanceLength, '
+        + 'LPVOID pPropertyData, ULONG ulDataLength, PULONG pulBytesReturned)',
+    'HRESULT Set(REFGUID rguidPropSet, ULONG ulId, LPVOID pInstanceData, ULONG ulInstanceLength, '
+        + 'LPVOID pPropertyData, ULONG ulDataLength)',
+    'HRESULT QuerySupport(REFGUID rguidPropSet, ULONG ulId, PULONG pulTypeSupport)',
+];
 
 /** HRESULT_FROM_WIN32(ERROR_NOT_FOUND): a property set this device does not have. */
 const E_PROP_ID_UNSUPPORTED = 0x80070490;
@@ -439,35 +450,21 @@ const ENUMERATE = ENUMERATE_LAYOUT.at(4);
 const ENUMERATE_64 = ENUMERATE_LAYOUT.at(8);
 
 /** IDirectSoundNotify, after IUnknown's three. */
-const IDIRECTSOUNDNOTIFY_SLOTS = /** @type {[string, number][]} */ ([
-    ['SetNotificationPositions', 2],
-]);
+const IDIRECTSOUNDNOTIFY_SLOTS = [
+    'HRESULT SetNotificationPositions(DWORD dwPositionNotifies, LPCDSBPOSITIONNOTIFY '
+        + 'pcPositionNotifies)',
+];
 
 /**
- * Builds an interface descriptor from `[name, argumentCount, floats?]` slots.
+ * An interface by its methods' signatures, after IUnknown's three.
  *
- * The count excludes `this`, because that is how a header reads and
- * transcribing a header is what these lists are. `floats` names the
- * arguments that are a D3DVALUE, counting `this` as 0: a 64-bit caller passes
- * those among its first four in XMM registers, where the bridge reads them
- * from only when it is told.
- *
- * @param {string} id
- * @param {[string, number, number[]?][]} slots
+ * @param {string} id @param {readonly string[]} slots
  * @param {Record<string, (target: any, args: number[]) => number | Promise<number>>} [implemented]
  *        A method that calls back into the guest answers with a promise.
  */
-export function describe(id, slots, implemented = {}){
-    return {
-        id,
-        methods: slots.map(([name, args, floats])=>({
-            name,
-            argBytes: 4 + args * 4,
-            invoke: implemented[name],
-            ...floats ? { floats: Object.fromEntries(floats.map(at=>[at, 'f32'])) } : {},
-        })),
-    };
-}
+export const describe = (id, slots, implemented = {})=>({ id,
+    methods: methodsBy(id, slots, implemented).map(({ sig, name, method })=>
+        ({ sig, name, invoke: method })) });
 
 /**
  * DirectSound's counting (`bridge/com-seam.js`). Some interfaces keep counts
@@ -556,9 +553,21 @@ export function createPublisher({ publishInterface }){
 }
 
 /**
+ * The calls a streaming program makes many times a second, as the report's trace says them:
+ * by the buffer's number and the call's own.
+ * @type {Record<string, (buffer: number, first: number, second: number, third: number) => string>}
+ */
+const CALL_TEXT = {
+    GetPos: (buffer, play, write, status)=>`b${buffer} GetPos p=${play} w=${write} st=${status}`,
+    Lock: (buffer, offset, bytes)=>`b${buffer} Lock off=${offset} bytes=${bytes}`,
+    Unlock: buffer=>`b${buffer} Unlock`,
+};
+
+/**
  * The DirectSound library and everything behind it.
  *
  * @param {Object} deps
+ * @param {import('./buffers.js').SoundRun} [deps.run]
  * @param {import('../../../system/port.js').Port} deps.guest  Guest memory
  *     at the process's pointer width (the memory layer's port).
  * @param {(at: number) => void} [deps.free] Release guest samples or an effects workspace.
@@ -597,7 +606,7 @@ export function createPublisher({ publishInterface }){
  *        seam tested alone has one.
  */
 export function createDirectSound({
-    guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
+    run, guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
     mtaUsage,
     pointerSize = 4, createInstance, played, soundDevice = ()=>true,
 })
@@ -622,7 +631,7 @@ export function createDirectSound({
      * @param {number} address @param {number} value
      */
     const answer32 = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
         }
@@ -635,7 +644,7 @@ export function createDirectSound({
      * @param {number} address @param {number} value
      */
     const answerPtr = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.setPtr(address, value);
         }
@@ -671,19 +680,12 @@ export function createDirectSound({
     // dies: Play's loop flag, what GetCurrentPosition handed back, where Stop
     // left the cursor. Totals cannot show a sequence, and the sequence is what
     // a program's own sound engine decided.
-    /** @type {string[]} */
-    const events = [];
+    const events = noteRing(48);
     /** Every buffer asked for, with its flags and the answer; kept whole. */
     /** @type {string[]} */
     const creations = [];
-    /** @param {string} line */
-    const record = line=>{
-        events.push(line);
-        if (events.length > 48)
-        {
-            events.shift();
-        }
-    };
+    /** A call of `CALL_TEXT`, with its buffer and numbers, or a line as it is. */
+    const record = events.note;
     /**
      * The last level a program asked for. DSSCL_NORMAL is 1, and the levels
      * above it are what Windows requires before the primary format may be set.
@@ -701,15 +703,16 @@ export function createDirectSound({
      * @param {any} buffer
      */
     const deliver = buffer=>{
-        for (const event of buffer.drainNotifications())
+        const passed = buffer.drainNotifications();
+        for (let at = 0; at < passed.length; at++)
         {
-            signal?.(event);
+            signal?.(passed[at]);
         }
     };
 
     /** @param {number} address @returns {import('./buffers.js').SoundFormat | null} */
     const readFormat = address=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return null;
         }
@@ -718,7 +721,7 @@ export function createDirectSound({
         // dsound.c test_primary_secondary); zero valid bits means all of them.
         if (guest.u16(address + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE)
         {
-            const subFormat = guidAt((address >>> 0) + EXTENSIBLE.SubFormat);
+            const subFormat = guidAt(address + EXTENSIBLE.SubFormat);
             if (guest.u16(address + WAVEFORMATEX.cbSize) < EXTENSIBLE_EXTRA
                 || subFormat === GUID_NULL
                 || guest.u16(address + EXTENSIBLE.wValidBitsPerSample)
@@ -779,7 +782,8 @@ export function createDirectSound({
      *     placed: any } | null} */
     let describedBuffer = null;
     const bufferDescriptors = ()=>describedBuffer ??= {
-        buffer: describe(IID_IDirectSoundBuffer, IDIRECTSOUNDBUFFER_SLOTS, waking(bufferMethods)),
+        buffer: describe(IID_IDirectSoundBuffer, IDIRECTSOUNDBUFFER_SLOTS,
+            waking(handlersOf(IDIRECTSOUNDBUFFER_SLOTS, bufferMethods))),
         buffer8: describe(IID_IDirectSoundBuffer8, IDIRECTSOUNDBUFFER8_SLOTS,
             waking(bufferMethods)),
         notify: describe(IID_IDirectSoundNotify, IDIRECTSOUNDNOTIFY_SLOTS, waking(notifyMethods)),
@@ -832,9 +836,9 @@ export function createDirectSound({
         Set: ()=>E_PROP_ID_UNSUPPORTED,
         /** HRESULT QuerySupport(REFGUID, ULONG, PULONG pTypeSupport) */
         QuerySupport(_buffer, [, , support]){
-            if ((support >>> 0) !== 0)
+            if (support !== 0)
             {
-                guest.fill(support >>> 0, 0, 4);
+                guest.fill(support, 0, 4);
             }
             return E_PROP_ID_UNSUPPORTED;
         },
@@ -845,14 +849,14 @@ export function createDirectSound({
         /** HRESULT SetNotificationPositions(DWORD count, LPCDSBPOSITIONNOTIFY) */
         SetNotificationPositions(buffer, [count, array]){
             const wanted = count >>> 0;
-            if (wanted > 0 && (array >>> 0) === 0)
+            if (wanted > 0 && array === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
             const positions = [];
             for (let at = 0; at < wanted; at++)
             {
-                const entry = (array >>> 0) + at * notifyLayout.SIZE;
+                const entry = array + at * notifyLayout.SIZE;
                 positions.push({
                     offset: guest.u32(entry + notifyLayout.dwOffset),
                     event: guest.u32(entry + notifyLayout.hEventNotify),
@@ -1166,23 +1170,56 @@ export function createDirectSound({
         await runEffects(buffer, [{ from: 0, length: buffer.bytes }], thread);
     };
 
+    /**
+     * The second range is written even when empty. A caller that reads an
+     * old address there splices sound from a previous lock into its stream.
+     * @param {number[]} args @param {number} first @param {number} length
+     * @param {number} wrap @param {number} rest
+     */
+    const answerLock = (args, first, length, wrap, rest)=>{
+        answerPtr(args[2], first);
+        answer32(args[3], length);
+        answerPtr(args[4], wrap);
+        answer32(args[5], rest);
+    };
+
+    // An effect may finish after the guest's argument words belong to another call.
+    /** @param {any} buffer @param {number[]} args */
+    const applyEffects = (buffer, args)=>{
+        /** @type {{ from: number, length: number }[]} */
+        const spans = [];
+        for (let i = 0; i < 4; i += 2)
+        {
+            const at = args[i];
+            const length = args[i + 1] >>> 0;
+            if (at && length)
+            {
+                const from = at - buffer.address;
+                spans.push({ from, length: Math.min(length, buffer.bytes - from) });
+            }
+        }
+        return andThen(withEffects(buffer, ()=>runEffects(buffer, spans, callerThread?.())),
+            ()=>DS_OK);
+    };
+
     /** @type {Record<string, (target: any, args: number[]) => number | Promise<number>>} */
     const bufferMethods = {
         /** HRESULT GetCurrentPosition(LPDWORD play, LPDWORD write) */
-        GetCurrentPosition(buffer, [play, write]){
+        GetCurrentPosition(buffer, args){
             calls.GetCurrentPosition = (calls.GetCurrentPosition || 0) + 1;
             deliver(buffer);
-            const { play: at, write: ahead } = buffer.cursors();
-            answer32(play, at);
-            answer32(write, ahead);
-            record(`b${buffers.indexOf(buffer)} GetPos p=${at} w=${ahead} st=${buffer.status()}`);
+            const at = buffer.playCursor();
+            const ahead = buffer.writeCursor(at);
+            answer32(args[0], at);
+            answer32(args[1], ahead);
+            record('GetPos', '', buffers.indexOf(buffer), at, ahead, buffer.status());
             return DS_OK;
         },
 
         /** HRESULT GetStatus(LPDWORD status) */
         GetStatus(buffer, [status]){
             deliver(buffer);
-            if ((status >>> 0) === 0)
+            if (status === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1229,7 +1266,7 @@ export function createDirectSound({
             // After the stop, so the call itself sets DSBPN_OFFSETSTOP: a
             // program stops a buffer and at once waits to be told it has.
             deliver(buffer);
-            record(`b${buffers.indexOf(buffer)} Stop cursor=${buffer.cursors().play}`);
+            record(`b${buffers.indexOf(buffer)} Stop cursor=${buffer.playCursor()}`);
             return DS_OK;
         },
 
@@ -1248,39 +1285,37 @@ export function createDirectSound({
          * HRESULT Lock(DWORD offset, DWORD bytes, LPVOID* p1, LPDWORD n1,
          *              LPVOID* p2, LPDWORD n2, DWORD flags)
          */
-        Lock(buffer, [offset, bytes, p1, n1, p2, n2, flags]){
+        Lock(buffer, args){
+            const offset = args[0];
+            const bytes = args[1];
+            const p1 = args[2];
+            const n1 = args[3];
             calls.Lock = (calls.Lock || 0) + 1;
-            record(`b${buffers.indexOf(buffer)} Lock off=${offset >>> 0} bytes=${bytes >>> 0}`);
-            if ((p1 >>> 0) === 0)
+            record('Lock', '', buffers.indexOf(buffer), offset >>> 0, bytes >>> 0);
+            if (p1 === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
-            if ((n1 >>> 0) === 0)
+            if (n1 === 0)
             {
                 answerPtr(p1, 0);
                 return DSERR_INVALIDPARAM;
             }
             deliver(buffer);
-            const ranges = buffer.lockRange(offset, bytes, flags >>> 0);
-            const none = { address: 0, bytes: 0 };
-            const { first, second } = ranges ?? { first: none, second: none };
-            answerPtr(p1, first.address);
-            answer32(n1, first.bytes);
-            // The second range is written wherever the caller offered somewhere
-            // to put it, zero included: a caller that passed pointers and reads
-            // a stale value there splices audio from a previous lock. Either of
-            // the two may be missing, even when the lock wraps.
-            answerPtr(p2, second.address);
-            answer32(n2, second.bytes);
-            return ranges ? DS_OK : DSERR_INVALIDPARAM;
+            if (buffer.lockRange(offset, bytes, args[6] >>> 0, args, answerLock))
+            {
+                return DS_OK;
+            }
+            answerLock(args, 0, 0, 0, 0);
+            return DSERR_INVALIDPARAM;
         },
 
         /** HRESULT Unlock(LPVOID p1, DWORD n1, LPVOID p2, DWORD n2) */
-        Unlock(buffer, [p1, n1, p2, n2]){
-            record(`b${buffers.indexOf(buffer)} Unlock`);
+        Unlock(buffer, args){
+            record('Unlock', '', buffers.indexOf(buffer));
             // A range is named by its pointer; the sizes are not looked at,
             // save by the effects, which run over what was written.
-            if (!buffer.unlock([p1 >>> 0, p2 >>> 0].filter(at=>at !== 0)))
+            if (!buffer.unlock(args[0], args[2]))
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1288,17 +1323,12 @@ export function createDirectSound({
             {
                 return DS_OK;
             }
-            const spans = [[p1 >>> 0, n1 >>> 0], [p2 >>> 0, n2 >>> 0]]
-                .filter(([at, length])=>at !== 0 && length > 0)
-                .map(([at, length])=>({ from: at - buffer.address,
-                    length: Math.min(length, buffer.bytes - (at - buffer.address)) }));
-            return andThen(withEffects(buffer, ()=>runEffects(buffer, spans, callerThread?.())),
-                ()=>DS_OK);
+            return applyEffects(buffer, args);
         },
 
         /** HRESULT GetCaps(LPDSBCAPS caps) */
         GetCaps(buffer, [caps]){
-            if ((caps >>> 0) === 0 || guest.u32(caps + DSBCAPS.dwSize) < DSBCAPS.SIZE)
+            if (caps === 0 || guest.u32(caps + DSBCAPS.dwSize) < DSBCAPS.SIZE)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1336,7 +1366,7 @@ export function createDirectSound({
             {
                 // More than stereo in plain PCM is a mix the device will not
                 // take, rather than a structure that makes no sense.
-                return (format >>> 0) !== 0 && guest.u16(format + WAVEFORMATEX.nChannels) > 2
+                return format !== 0 && guest.u16(format + WAVEFORMATEX.nChannels) > 2
                     && guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_PCM
                     ? DSERR_ALLOCATED : DSERR_INVALIDPARAM;
             }
@@ -1350,7 +1380,7 @@ export function createDirectSound({
             const given = buffer.format;
             const extra = extraBytes(given);
             const length = WAVEFORMATEX.SIZE + extra;
-            if ((format >>> 0) !== 0)
+            if (format !== 0)
             {
                 if ((size >>> 0) < length)
                 {
@@ -1365,7 +1395,7 @@ export function createDirectSound({
             // Optional, and a caller that wants only the structure passes null
             // for it -- which is what Miles passes. Writing through it anyway
             // puts four bytes at address zero.
-            if ((written >>> 0) !== 0)
+            if (written !== 0)
             {
                 answer32(written, length);
             }
@@ -1374,7 +1404,7 @@ export function createDirectSound({
 
         /** HRESULT GetVolume(LPLONG) */
         GetVolume(buffer, [out]){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1396,7 +1426,7 @@ export function createDirectSound({
         },
         /** HRESULT GetPan(LPLONG) */
         GetPan(buffer, [out]){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1418,7 +1448,7 @@ export function createDirectSound({
         },
         /** HRESULT GetFrequency(LPDWORD) */
         GetFrequency(buffer, [out]){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1459,8 +1489,8 @@ export function createDirectSound({
             // A count names that many descriptions; none names none, and a
             // result array with nothing to report on is a caller's mistake.
             if ((count >>> 0) === 0
-                ? (effects >>> 0) !== 0 || (results >>> 0) !== 0
-                : (effects >>> 0) === 0)
+                ? effects !== 0 || results !== 0
+                : effects === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1472,8 +1502,8 @@ export function createDirectSound({
             {
                 return (count >>> 0) === 0 ? DS_OK : DSERR_UNSUPPORTED;
             }
-            return withEffects(buffer, ()=>setEffects(buffer, count >>> 0, effects >>> 0,
-                results >>> 0));
+            return withEffects(buffer, ()=>setEffects(buffer, count >>> 0, effects,
+                results));
         },
 
         /**
@@ -1485,11 +1515,11 @@ export function createDirectSound({
          * one of its interfaces.
          */
         GetObjectInPath(buffer, [object, index, iid, out]){
-            if ((out >>> 0) === 0 || (object >>> 0) === 0 || (iid >>> 0) === 0)
+            if (out === 0 || object === 0 || iid === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
-            const wanted = guidAt(object >>> 0);
+            const wanted = guidAt(object);
             const found = (effectsOf.get(buffer) ?? []).filter((/** @type {any} */ effect)=>
                 wanted === GUID_All_Objects || effect.clsid === wanted)[index >>> 0];
             if (!found)
@@ -1497,7 +1527,7 @@ export function createDirectSound({
                 return DSERR_OBJECTNOTFOUND;
             }
             return andThen(callMethod(found.object, SLOT_QUERY_INTERFACE,
-                [iid >>> 0, out >>> 0], callerThread?.()), hr=>{
+                [iid, out], callerThread?.()), hr=>{
                 if (hr < 0)
                 {
                     answerPtr(out, 0);
@@ -1527,7 +1557,7 @@ export function createDirectSound({
     const soundMethods = {
         /** HRESULT CreateSoundBuffer(LPCDSBUFFERDESC, LPDIRECTSOUNDBUFFER*, IUnknown*) */
         CreateSoundBuffer(root, [descriptor, out]){
-            if ((descriptor >>> 0) === 0 || (out >>> 0) === 0)
+            if (descriptor === 0 || out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1614,7 +1644,7 @@ export function createDirectSound({
             guest.fill(address, resolved.bitsPerSample === 8 ? 0x80 : 0, bytes);
 
             const buffer = createSoundBuffer({
-                bytes, address, format: resolved, now, primary, capabilities: flags,
+                run, bytes, address, format: resolved, now, primary, capabilities: flags,
                 // The device's own, which the program can ask for again after
                 // releasing every reference it had.
                 kept: primary ? ()=>root.references > 0 : undefined,
@@ -1643,7 +1673,7 @@ export function createDirectSound({
         /** HRESULT DuplicateSoundBuffer(LPDIRECTSOUNDBUFFER, LPDIRECTSOUNDBUFFER*) */
         DuplicateSoundBuffer(root, [original, out]){
             const source = publisher.objectAt(original);
-            if (!source?.reachable?.() || (out >>> 0) === 0)
+            if (!source?.reachable?.() || out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1657,7 +1687,7 @@ export function createDirectSound({
             // program duplicates a sound to play it twice at once without
             // paying for the audio twice.
             const copy = createSoundBuffer({
-                bytes: source.bytes,
+                run, bytes: source.bytes,
                 address: source.address,
                 format: source.format,
                 now,
@@ -1698,7 +1728,7 @@ export function createDirectSound({
         /** HRESULT GetCaps(LPDSCAPS) */
         GetCaps(root, [caps]){
             record('GetCaps');
-            if ((caps >>> 0) === 0 || guest.u32(caps + DSCAPS.dwSize) < DSCAPS.SIZE)
+            if (caps === 0 || guest.u32(caps + DSCAPS.dwSize) < DSCAPS.SIZE)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1748,7 +1778,7 @@ export function createDirectSound({
         /** HRESULT GetSpeakerConfig(LPDWORD) */
         GetSpeakerConfig(root, [out]){
             record('GetSpeakerConfig');
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1791,7 +1821,7 @@ export function createDirectSound({
          * DSCAPS_CERTIFIED: there is no driver behind this device to certify.
          */
         VerifyCertification(root, [out]){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1812,7 +1842,8 @@ export function createDirectSound({
         }
     }
 
-    const soundInterfaces = [describe(IID_IDirectSound, IDIRECTSOUND_SLOTS, soundMethods)];
+    const soundInterfaces = [describe(IID_IDirectSound, IDIRECTSOUND_SLOTS,
+        handlersOf(IDIRECTSOUND_SLOTS, soundMethods))];
     const sound8Interfaces = [
         ...soundInterfaces,
         describe(IID_IDirectSound8, IDIRECTSOUND8_SLOTS, soundMethods),
@@ -1832,7 +1863,7 @@ export function createDirectSound({
      * @param {number} out @param {boolean} eight
      */
     const createInto = (out, eight, initialized = true)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return DSERR_INVALIDPARAM;
         }
@@ -1878,16 +1909,16 @@ export function createDirectSound({
     const factoryInterfaces = [describe(IID_IClassFactory, ICLASSFACTORY_SLOTS, {
         /** HRESULT CreateInstance(IUnknown *outer, REFIID, void **ppv) */
         CreateInstance(factory, [outer, iid, out]){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
             answerPtr(out, 0);
-            if ((outer >>> 0) !== 0)
+            if (outer !== 0)
             {
                 return DSERR_NOAGGREGATION;
             }
-            const wanted = (iid >>> 0) === 0 ? '' : guidAt(wholeAddress(iid));
+            const wanted = iid === 0 ? '' : guidAt(wholeAddress(iid));
             if (Object.hasOwn(plainInterfaces, factory.kind))
             {
                 return createPlain(factory.kind, wanted, out);
@@ -1904,7 +1935,7 @@ export function createDirectSound({
             }
             // Asked for another of its interfaces: that one is handed back,
             // holding the one reference the object was made with.
-            const object = publisher.objectAt(guest.u32(out >>> 0));
+            const object = publisher.objectAt(guest.ptr(out));
             answerPtr(out, publisher.publish(object, interfaces, wanted));
             if (wanted === IID_IUNKNOWN)
             {
@@ -1924,11 +1955,11 @@ export function createDirectSound({
      * @param {number} guid
      */
     const namesPlayback = guid=>{
-        if ((guid >>> 0) === 0)
+        if (guid === 0)
         {
             return true;
         }
-        const asked = guidAt(guid >>> 0);
+        const asked = guidAt(guid);
         // GUID_NULL is the default device as much as no GUID is: it is what
         // a sound library copies for the "Primary Sound Driver" entry an
         // enumeration hands over with no GUID.
@@ -1944,7 +1975,7 @@ export function createDirectSound({
      * @param {number} guid
      */
     const refuseDevice = guid=>{
-        divergence?.('DirectSoundCreate', `no playback device ${guidAt(guid >>> 0)}`);
+        divergence?.('DirectSoundCreate', `no playback device ${guidAt(guid)}`);
         return DSERR_NODRIVER;
     };
 
@@ -1955,7 +1986,7 @@ export function createDirectSound({
      * @param {number} out
      */
     const noDevice = out=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
             answerPtr(out, 0);
         }
@@ -1964,11 +1995,11 @@ export function createDirectSound({
 
     /** @param {number[]} args */
     const noCaptureDevice = ([, out, outer])=>{
-        if ((outer >>> 0) !== 0)
+        if (outer !== 0)
         {
             return DSERR_NOAGGREGATION;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return DSERR_INVALIDPARAM;
         }
@@ -1992,7 +2023,7 @@ export function createDirectSound({
         duplex: [describe(IID_IDirectSoundFullDuplex, IDIRECTSOUNDFULLDUPLEX_SLOTS, {
             /** The two buffers it would hand back must have somewhere to go. */
             Initialize(_object, [, , , , , , captureOut, renderOut]){
-                if ((captureOut >>> 0) === 0 || (renderOut >>> 0) === 0)
+                if (captureOut === 0 || renderOut === 0)
                 {
                     return DSERR_INVALIDPARAM;
                 }
@@ -2140,7 +2171,7 @@ export function createDirectSound({
         return (async()=>{
             for (const args of entries)
             {
-                if ((await callGuest(callback >>> 0, args, thread) | 0) === 0)
+                if ((await callGuest(callback, args, thread) | 0) === 0)
                 {
                     break;
                 }
@@ -2161,7 +2192,7 @@ export function createDirectSound({
      * @param {number} callback @param {number} context @param {boolean} wide
      */
     const enumerate = (callback, context, wide)=>{
-        if ((callback >>> 0) === 0)
+        if (callback === 0)
         {
             return DSERR_INVALIDPARAM;
         }
@@ -2171,14 +2202,14 @@ export function createDirectSound({
         const guid = reserve('device guid', DEVICE_GUID.length);
         guest.setBytes(guid, DEVICE_GUID);
         return callEach(callback, [
-            [0, stringForGuest('Primary Sound Driver', wide), blank, context >>> 0],
-            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, context >>> 0],
+            [0, stringForGuest('Primary Sound Driver', wide), blank, wholeAddress(context)],
+            [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, wholeAddress(context)],
         ]);
     };
 
     /** @param {number} set  a property set's GUID, as the program passed it */
-    const namesDeviceSet = set=>(set >>> 0) !== 0
-        && guidAt(set >>> 0) === DSPROPSETID_DirectSoundDevice;
+    const namesDeviceSet = set=>set !== 0
+        && guidAt(set) === DSPROPSETID_DirectSoundDevice;
 
     /**
      * The one device, as DSPROPERTY_DIRECTSOUNDDEVICE_DESCRIPTION describes it
@@ -2229,7 +2260,7 @@ export function createDirectSound({
             return E_PROP_ID_UNSUPPORTED;
         }
         const { property, form } = known;
-        const at = data >>> 0;
+        const at = data;
         if (property === 'mapping')
         {
             const layout = long ? WAVEDEVICEMAPPING_64 : WAVEDEVICEMAPPING;
@@ -2293,18 +2324,46 @@ export function createDirectSound({
         ]);
     };
 
+    /** Only a call that wakes the buffer can release its last reference. @param {any} buffer */
+    const prune = buffer=>{
+        if (!buffer.reachable() && !activeEffects.has(buffer))
+        {
+            dropScratch(buffer);
+            buffer.dispose();
+            awake.delete(buffer);
+            const index = buffers.indexOf(buffer);
+            if (index >= 0)
+            {
+                buffers.splice(index, 1);
+                if (!buffer.sharedSamples || --buffer.sharedSamples.owners === 0)
+                {
+                    free?.(buffer.address);
+                }
+            }
+        }
+    };
+
     return {
         publisher,
         /** How many times a program asked what sound devices there are. */
         enumerations: ()=>enumerations,
         /** For tests and for whoever wants to look at a buffer without a guest. */
         buffers: ()=>buffers,
+        dispose(){
+            for (const buffer of buffers)
+            {
+                buffer.dispose();
+            }
+        },
 
         /**
          * The buffers a look has something to do with (`awake` above). Each is
-         * let back to sleep by `rest` once a look found it idle and still held.
+         * let back to sleep by `rest` once a look found it idle and still held: the walk's
+         * own set, which may lose the buffer it stands at.
+         *
+         * @returns {ReadonlySet<any>}
          */
-        awakeBuffers: ()=>[...awake],
+        awakeBuffers: ()=>awake,
 
         /** @param {any} buffer  idle and reachable: nothing to do until it is called */
         rest: buffer=>{
@@ -2320,24 +2379,7 @@ export function createDirectSound({
          * `buffers()` once a turn was walking a list that only ever grew.
          */
         pruneReleased(){
-            // A buffer's references move only by a call that wakes it.
-            for (const buffer of [...awake])
-            {
-                if (!buffer.reachable() && !activeEffects.has(buffer))
-                {
-                    dropScratch(buffer);
-                    awake.delete(buffer);
-                    const index = buffers.indexOf(buffer);
-                    if (index >= 0)
-                    {
-                        buffers.splice(index, 1);
-                        if (!buffer.sharedSamples || --buffer.sharedSamples.owners === 0)
-                        {
-                            free?.(buffer.address);
-                        }
-                    }
-                }
-            }
+            awake.forEach(prune);
         },
 
         /** What a program last asked for: DSSCL_WRITEPRIMARY makes the primary buffer heard. */
@@ -2386,7 +2428,7 @@ export function createDirectSound({
                     sig: 'HRESULT GetDeviceID(LPCGUID src, LPGUID dest)',
                     /** @param {number[]} args */
                     handler: ([source, dest])=>{
-                        if ((source >>> 0) === 0 || (dest >>> 0) === 0)
+                        if (source === 0 || dest === 0)
                         {
                             return DSERR_INVALIDPARAM;
                         }
@@ -2423,11 +2465,11 @@ export function createDirectSound({
                         + 'LPDIRECTSOUNDBUFFER8*, LPUNKNOWN outer)',
                     /** @param {number[]} args */
                     handler: ([, , , , , , out, captureOut, renderOut, outer])=>{
-                        if ((outer >>> 0) !== 0)
+                        if (outer !== 0)
                         {
                             return DSERR_NOAGGREGATION;
                         }
-                        if ((out >>> 0) === 0)
+                        if (out === 0)
                         {
                             return DSERR_INVALIDPARAM;
                         }
@@ -2440,13 +2482,13 @@ export function createDirectSound({
                 },
                 /** There is none. */
                 DirectSoundCaptureEnumerateA: {
-                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
-                        + 'context)',
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W('
+                        + 'LPDSENUMCALLBACK lpDSEnumCallback, LPVOID lpContext)',
                     handler: ()=>DS_OK,
                 },
                 DirectSoundCaptureEnumerateW: {
-                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
-                        + 'context)',
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W('
+                        + 'LPDSENUMCALLBACK lpDSEnumCallback, LPVOID lpContext)',
                     handler: ()=>DS_OK,
                 },
                 /**
@@ -2461,18 +2503,18 @@ export function createDirectSound({
                     sig: 'HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv)',
                     /** @param {number[]} args */
                     handler: ([clsid, iid, out])=>{
-                        if ((out >>> 0) === 0)
+                        if (out === 0)
                         {
                             return DSERR_INVALIDPARAM;
                         }
                         answerPtr(out, 0);
-                        const asked = (clsid >>> 0) === 0 ? '' : guidAt(wholeAddress(clsid));
+                        const asked = clsid === 0 ? '' : guidAt(wholeAddress(clsid));
                         const kind = CLASS_KINDS.get(asked);
                         if (!kind)
                         {
                             return CLASS_E_CLASSNOTAVAILABLE;
                         }
-                        const wanted = (iid >>> 0) === 0 ? '' : guidAt(wholeAddress(iid));
+                        const wanted = iid === 0 ? '' : guidAt(wholeAddress(iid));
                         if (wanted !== IID_IClassFactory && wanted !== IID_IUNKNOWN)
                         {
                             return E_NOINTERFACE;
@@ -2493,7 +2535,8 @@ export function createDirectSound({
         diagnostics: ()=>({
             buffers: buffers.length,
             calls,
-            events: [...events],
+            events: events.read((what, who, buffer, first, second, third)=>
+                CALL_TEXT[what]?.(buffer, first, second, third) ?? what),
             refusedInterfaces: publisher.refused(),
             creations: [...creations],
             cooperativeLevel,
@@ -2531,9 +2574,9 @@ export function createDirectSound({
                     && (buffer.status() & 1) !== 0)
                 .map(buffer=>{
                     const level = buffer.format?.bitsPerSample === 16
-                        ? guest.foldBytes(buffer.address >>> 0, buffer.bytes, measureSamples,
+                        ? guest.foldBytes(buffer.address, buffer.bytes, measureSamples,
                             { peak: 0, nonzero: 0, low: 0 }) : null;
-                    return { address: buffer.address >>> 0, bytes: buffer.bytes,
+                    return { address: buffer.address, bytes: buffer.bytes,
                         format: buffer.format ? `${buffer.format.sampleRate}/`
                             + `${buffer.format.bitsPerSample}/${buffer.format.channels}` : '-',
                         status: buffer.status(), volume: buffer.volume, pan: buffer.pan,

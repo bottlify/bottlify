@@ -51,10 +51,11 @@ const LONGEST_NAME = 0xfffc;
  * A zero length never reads through the buffer pointer.
  *
  * @param {import('../common/guest.js').Guest} port
- * @param {number} string @param {4 | 8} width
+ * @param {number} string
  * @returns {string | number}
  */
-export function readObjectName(port, string, width){
+export function readObjectName(port, string){
+    const width = port.pointerSize;
     verifyGuestRange(port, string, 2 * width);
     const length = port.u16(string);
     if ((length & 1) !== 0 || length > LONGEST_NAME)
@@ -65,7 +66,7 @@ export function readObjectName(port, string, width){
     {
         return '';
     }
-    const at = width === 8 ? port.ptr(string + width) : port.u32(string + width);
+    const at = port.ptr(string + width);
     if ((at & 1) !== 0)
     {
         return STATUS_DATATYPE_MISALIGNMENT;
@@ -74,7 +75,8 @@ export function readObjectName(port, string, width){
 }
 
 /**
- * Reads an OBJECT_ATTRIBUTES; null for a null pointer.
+ * Reads an OBJECT_ATTRIBUTES, laid out at the width of the guest's process; null for a
+ * null pointer.
  *
  * The kernel checks the structure before it walks the name: a Length that is
  * not the structure's size is STATUS_INVALID_PARAMETER, a name of an odd
@@ -87,24 +89,23 @@ export function readObjectName(port, string, width){
  *
  * @param {import('../common/guest.js').Guest} port
  * @param {number} pointer
- * @param {4 | 8} [pointerSize]
  * @returns {ObjectAttributes | null}
  */
-export function readObjectAttributes(port, pointer, pointerSize = 4){
+export function readObjectAttributes(port, pointer){
     if (wholeAddress(pointer) === 0)
     {
         return null;
     }
-    const size = pointerSize === 8 ? 48 : 24;
     const base = wholeAddress(pointer);
-    const p = pointerSize;
+    const p = port.pointerSize;
+    const size = 6 * p;
     // The structure is checked whole before a field is taken, as the kernel probes it.
     verifyGuestRange(port, base, size);
     const read = {
         root: port.u32(base + p),
         name: /** @type {string | null} */ (null),
         attributes: port.u32(base + p * 3),
-        security: p === 8 ? port.ptr(base + p * 4) : port.u32(base + p * 4),
+        security: port.ptr(base + p * 4),
         invalid: 0,
     };
     if (port.u32(base) !== size)
@@ -112,10 +113,10 @@ export function readObjectAttributes(port, pointer, pointerSize = 4){
         read.invalid = STATUS_INVALID_PARAMETER;
         return read;
     }
-    const string = p === 8 ? port.ptr(base + p * 2) : port.u32(base + p * 2);
+    const string = port.ptr(base + p * 2);
     if (string !== 0)
     {
-        const name = readObjectName(port, string, p);
+        const name = readObjectName(port, string);
         if (typeof name === 'number')
         {
             read.invalid = name;

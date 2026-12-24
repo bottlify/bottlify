@@ -849,7 +849,7 @@ const counting = ()=>{
     const calls = [];
     fx = createAutomationFunctions({
         ...host,
-        /** @param {number} entry @param {number[]} args */
+        /** @param {number} entry @param {any[]} args */
         call: (entry, args)=>{
             const called = entries.get(entry);
             assert.ok(called, `0x${entry.toString(16)} is no AddRef or Release`);
@@ -1869,7 +1869,7 @@ test('DispCallFunc pushes each argument as its type occupies the stack', async()
     const seen = [];
     fx = createAutomationFunctions({
         ...host,
-        /** @param {number} entry @param {number[]} args */
+        /** @param {number} entry @param {any[]} args */
         call: (entry, args)=>{
             seen.push({ entry, args });
             return Promise.resolve(0x1234);
@@ -2075,7 +2075,7 @@ test('a conversion from an object reads its default value through Invoke', async
     /** @type {number[][]} */
     const calls = [];
     Object.assign(host, {
-        /** @param {number} entry @param {number[]} args */
+        /** @param {number} entry @param {any[]} args */
         call: (entry, args)=>{
             calls.push([entry, ...args]);
             if (!fail)
@@ -2257,7 +2257,7 @@ test('a 64-bit process\'s SAFEARRAY has its data at 16, its bounds at 24, and a 
     /** @type {[number, number[]][]} */
     const called = [];
     fx = createAutomationFunctions({ ...host, guest: guestOver(host.bytes, 8),
-        /** @param {number} entry @param {number[]} args */
+        /** @param {number} entry @param {any[]} args */
         call: (entry, args)=>{
             called.push([entry, args]);
             return Promise.resolve(0);
@@ -2422,7 +2422,7 @@ test('VarCat joins an object\'s default value and answers Invoke\'s failure', as
     host.putU32(0x4010 + 6 * 4, 0x5000);
     let fail = 0;
     Object.assign(host, {
-        /** @param {number} entry @param {number[]} args */
+        /** @param {number} entry @param {any[]} args */
         call: (entry, args)=>{
             if (entry === 0x5000 && fail === 0)
             {

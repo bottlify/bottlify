@@ -679,17 +679,18 @@ export function createIcm(host){
                 installed.splice(at, 1);
             }
             installed.push({ type: type >>> 0, handler: handler >>> 0, kind: 'function',
-                proc: wholeAddress(param) });
+                proc: wholeAddress(Number(param)) });
             return 1;
         }
         if (flags & ICINSTALL_DRIVER)
         {
-            if (!(param >>> 0))
+            if (Number(param) === 0)
             {
                 return 0;
             }
             const wide = (flags & ICINSTALL_UNICODE) !== 0;
-            const file = guest.text(param, wide, wide ? MAX_PATH * 2 : MAX_PATH);
+            const file = guest.text(wholeAddress(Number(param)), wide,
+                wide ? MAX_PATH * 2 : MAX_PATH);
             host.drivers.set(DRIVERS32, `${textOf(type)}.${textOf(handler)}`, file);
             return 1;
         }

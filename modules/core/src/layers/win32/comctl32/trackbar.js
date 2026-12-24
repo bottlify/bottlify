@@ -27,13 +27,16 @@
  * test_position and test_tic_settings).
  */
 
+import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
+    WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL,
     WM_CTLCOLORSTATIC, COLOR_3DFACE, COLOR_3DSHADOW, COLOR_3DHILIGHT, COLOR_HIGHLIGHT,
-    COLOR_BTNTEXT, after,
+    COLOR_BTNTEXT,
 } from '../user32/controls.js';
 import { notifyWindow } from './notify.js';
+import { fieldsIn } from './structs.js';
+import { messageAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const TRACKBAR_CLASS = 'msctls_trackbar32';
@@ -133,6 +136,7 @@ const TIC_LENGTH = 3;
  *     => number | Promise<number>}
  */
 export function createTrackbarProcedure(host, tk){
+    const { putInts, putRect } = fieldsIn(host.guest);
     /** @param {any} record */
     const state = record=>{
         const held = tk.stateOf(record);
@@ -337,8 +341,9 @@ export function createTrackbarProcedure(host, tk){
         const held = state(record);
         switch (message.message){
             case WM_PAINT:
+            case WM_PRINTCLIENT:
                 // The background is the parent's to choose, as a static's is.
-                return tk.painting(record, (/** @type {number} */ hdc)=>after(
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>after(
                     tk.controlColor(record, WM_CTLCOLORSTATIC, hdc, thread),
                     (/** @type {number} */ brush)=>{
                         paintTrackbar(record, hdc, brush);
@@ -379,8 +384,8 @@ export function createTrackbarProcedure(host, tk){
             case WM_LBUTTONDOWN: {
                 const point = pointOf(message.lParam);
                 const { thumb, along } = layout(record);
-                return after(host.setFocus(record.hwnd, thread), ()=>{
-                    host.setCapture(record.hwnd);
+                return after(after(host.setFocus(record.hwnd, thread),
+                    ()=>host.setCapture(record.hwnd, thread)), ()=>{
                     if (inside(thumb, point) && (record.style & TBS_NOTHUMB) === 0)
                     {
                         held.dragging = true;
@@ -407,16 +412,10 @@ export function createTrackbarProcedure(host, tk){
                 const paged = held.paging;
                 held.dragging = false;
                 held.paging = false;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (!dragged && !paged)
-                {
-                    return 0;
-                }
-                return after(dragged ? tell(record, TB_THUMBPOSITION, thread) : 0,
-                    ()=>tell(record, TB_ENDTRACK, thread));
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+                    ()=>(!dragged && !paged ? 0
+                        : after(dragged ? tell(record, TB_THUMBPOSITION, thread) : 0,
+                            ()=>tell(record, TB_ENDTRACK, thread))));
             }
             case WM_CAPTURECHANGED:
                 held.dragging = false;
@@ -513,8 +512,7 @@ export function createTrackbarProcedure(host, tk){
                     }
                     held.ticArray = { address, capacity };
                 }
-                held.tics.forEach((/** @type {number} */ pos, /** @type {number} */ at)=>
-                    host.guest.set32(held.ticArray.address + at * 4, pos));
+                putInts(held.ticArray.address, held.tics);
                 return held.ticArray.address;
             }
             case TBM_CLEARTICS:
@@ -561,15 +559,12 @@ export function createTrackbarProcedure(host, tk){
                 return 0;
             case TBM_GETTHUMBRECT:
             case TBM_GETCHANNELRECT: {
-                const out = message.lParam >>> 0;
+                const out = messageAddress(message);
                 if (out !== 0)
                 {
                     const { channel, thumb } = layout(record);
                     const rect = message.message === TBM_GETTHUMBRECT ? thumb : channel;
-                    host.guest.set32(out, rect.left);
-                    host.guest.set32(out + 4, rect.top);
-                    host.guest.set32(out + 8, rect.right);
-                    host.guest.set32(out + 12, rect.bottom);
+                    putRect(out, rect);
                 }
                 return 0;
             }

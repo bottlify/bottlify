@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    HOST_ANSWER_TICKS, IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
 
 /**
@@ -59,8 +59,8 @@ export function processController(deps){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -105,11 +105,11 @@ export function processController(deps){
          */
         async run({ maxTurns = 200000, timeoutMs = null } = {}){
             let worked = 0;
-            const startedAt = clockSource();
+            const startedAt = performance.now();
             // Read at the top of a turn, where a bounded wait has just
             // returned: a machine sleeping between looks overruns by one
             // look at most.
-            const expired = ()=>timeoutMs !== null && clockSource() - startedAt >= timeoutMs;
+            const expired = ()=>timeoutMs !== null && performance.now() - startedAt >= timeoutMs;
             // How many turns in a row have retired nothing. This is what tells
             // a machine waiting on its own next instruction from one waiting on
             // the host, which are the same shape from here and want opposite
@@ -137,6 +137,7 @@ export function processController(deps){
                 wakes };
             const idle = { ...pending, others: false };
             const guest = { instructions: 0 };
+            const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -191,48 +192,20 @@ export function processController(deps){
                     // sound is pumped so that a cursor read there is current.
                     creditClock();
 
-                    // One yield per turn, so a host function suspended on a
-                    // guest callback can make progress between them. Without it
-                    // the loop never returns to the event loop on its normal
-                    // path and such a handler would be resumed exactly never.
-                    //
-                    // Bracketed because that handler runs here: whatever a
-                    // resumed host call then does is this turn's cost, and it is
-                    // charged to nothing if nobody opened a phase around it.
+                    // So that a host function suspended on a guest callback goes on
+                    // between turns. Only while a call is suspended: an await is some
+                    // 270 bytes a turn, and what else waits on a promise has the next
+                    // yield, a few milliseconds off. A phase of its own, as what the
+                    // resumed call does is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    await SETTLED;
+                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    {
+                        await SETTLED;
+                    }
                     journal.end('microtasks');
 
-                    // And a real one when the host says so, because that one
-                    // is a microtask and microtasks do not let anything else
-                    // happen. A program running hot never leaves the microtask
-                    // queue, so nothing outside gets a turn: a click on a pause
-                    // button is not delivered, a timer does not fire, a
-                    // presented frame is not composed, and a page looks hung
-                    // while the guest is working perfectly. When is the host's
-                    // call -- by what is pending and by a clock, never by turn:
-                    // a trip round the event loop is paid for whatever the
-                    // browser runs in the gap, and one per turn was the largest
-                    // host phase of a run.
-                    //
-                    // Sound is written ahead before the turn yields to the
-                    // browser, not after: the device reads on a thread of its
-                    // own, and a yield is where the browser may take the thread
-                    // to compose a frame or collect its garbage. Topping the
-                    // ring up first is what keeps it from draining empty in that
-                    // gap -- heard as a click in otherwise steady sound.
-                    //
-                    // Once a SOUND_PUMP_MS, though, not once a turn: a ring
-                    // topped up a millisecond ago is as full as it gets, and
-                    // a machine whose threads wait out a deadline turns --
-                    // and yields -- tens of thousands of times a second, a
-                    // pump each, 8 % of a game's thread, all doing nothing.
-                    //
-                    // A caller parked on a queue of the guest's own is a
-                    // suspended call too, but the guest answers it, at the look
-                    // every turn gives it below: what is left waits on the
-                    // host. Counted before the look, when every such caller is
-                    // parked rather than halfway through looking.
+                    // A suspended call waiting on the guest can resume below. Only
+                    // one waiting on the host needs a trip to the event loop.
                     const queued = idlers.value.length;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
@@ -244,14 +217,20 @@ export function processController(deps){
                     pending.idlers = queued;
                     pending.spun = spun;
                     const turnYield = pacing.yield(pending);
-                    const pumpAt = pacing.now?.() ?? performance.now();
+                    // Top up before a yield can drain the ring. A machine waiting
+                    // for a deadline can turn tens of thousands of times a second.
+                    // Pumping a full ring each turn took 8 % of a game's thread.
                     const sound = soundOutput();
-                    if (sound && pumpAt - pumpedAt >= SOUND_PUMP_MS)
+                    if (sound)
                     {
-                        pumpedAt = pumpAt;
-                        journal.begin('pump', journal.PhaseKind.HOST);
-                        sound.pump();
-                        journal.end('pump');
+                        const at = pacing.now?.() ?? performance.now();
+                        if (at - pumpedAt >= SOUND_PUMP_MS)
+                        {
+                            pumpedAt = at;
+                            journal.begin('pump', journal.PhaseKind.HOST);
+                            sound.pump();
+                            journal.end('pump');
+                        }
                     }
                     if (turnYield)
                     {
@@ -267,6 +246,7 @@ export function processController(deps){
                         try
                         {
                             await turnYield;
+                            pacing.resumed?.();
                         }
                         finally
                         {
@@ -419,14 +399,14 @@ export function processController(deps){
                         // from expiring. In full: a wait this long was asked
                         // for, and a cap here would make it end early.
                         creditClock(Infinity);
-                        const waitedMs = journal.end(wait.phase);
+                        journal.end(wait.phase);
                         // The frame's idle time by what it waited on: a call on
                         // the host by name, the process's other executors.
                         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                         {
                             journal.note(noteName(wait.phase,
                                 onHost > 0 ? bridge.lastSuspended() : '',
-                                othersRung !== null), waitedMs);
+                                othersRung !== null), journal.measured());
                         }
                     }
 
@@ -516,13 +496,14 @@ export function processController(deps){
                     // thread had nothing to do.
                     if (step.ran?.awaitingHost)
                     {
-                        let tick = 0;
-                        while (tick < HOST_ANSWER_TICKS && step.ran.awaitingHost)
+                        const { ran } = step;
+                        let ticks = 0;
+                        while (looking(ran, ticks))
                         {
                             await SETTLED;
-                            tick++;
+                            ticks++;
                         }
-                        kernel.noteHostAnswer?.(tick, !step.ran.awaitingHost);
+                        kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
                     // A turn spent waiting on the process's other executors is
@@ -591,11 +572,11 @@ export function processController(deps){
                             until.sleep = true;
                             until.deadlineMs = nextDeadlineMs();
                             await pacing.wait(until);
-                            const waitedMs = journal.end('idle-deadline');
+                            journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
                                 journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, waitedMs);
+                                    ?? 'timer'}`, journal.measured());
                             }
                             continue;
                         }
@@ -619,8 +600,9 @@ export function processController(deps){
                             until.sleep = true;
                             until.deadlineMs = null;
                             await pacing.wait(until);
+                            journal.end('idle-host-wait');
                             journal.note(nested ? 'idle-host-wait inside a call'
-                                : 'idle-host-wait other process', journal.end('idle-host-wait'));
+                                : 'idle-host-wait other process', journal.measured());
                             continue;
                         }
                         if (coming !== null)
@@ -682,7 +664,7 @@ export function processController(deps){
                 threads: kernel.threads()
                     .filter((/** @type {any} */ one)=>named.has(one.name))
                     .map((/** @type {any} */ one)=>({
-                        name: one.name, stackTop: one.stackTop, stackLimit: one.stackLimit,
+                        name: one.name, stackBase: one.stackBase, stackLimit: one.stackLimit,
                     })),
                 events: recorded,
             };
@@ -781,7 +763,7 @@ export function processController(deps){
              * @param {'error' | 'warn' | 'info'} level
              * @param {string} category @param {string} text
              */
-            write: (level, category, text)=>core.api('log').write(level, category, '{0}', text),
+            write: (level, category, text)=>core.api('log')[level](category, '{0}', text),
             /** @param {number} [since] @param {number} [limit] */
             drain: (since, limit)=>core.api('log').drain(since, limit),
             /** @param {number} [count] */
@@ -931,6 +913,13 @@ export function processController(deps){
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
             /**
+             * A stretch of the run recorded, to be run again with nothing of the engine
+             * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
+             *
+             * @param {{ instructions: number, from?: number, proof?: number, post?: string }} asked
+             */
+            stretch: asked=>core.api('cpu').stretch(asked),
+            /**
              * The draw check (`graphics.checkDraws`) switched on or off as the
              * program runs: from the moment it is on, each draw recorded for
              * the graphics worker from a buffer compares the bytes it reads
@@ -969,12 +958,13 @@ export function processController(deps){
              *
              * @param {string} dll @param {string | null} name @param {number | null} [ordinal]
              */
-            exported: (dll, name, ordinal = null)=>{
+            exported: async(dll, name, ordinal = null)=>{
                 const module = systemLibraries.has(moduleKeyOf(dll)) ? findModule(dll) : null;
                 if (!module)
                 {
                     return null;
                 }
+                await modules.bring(module);
                 return (name !== null ? module.addressOf(name)
                     : module.addressOfOrdinal(ordinal ?? -1)) !== null;
             },
@@ -1242,7 +1232,8 @@ export function processController(deps){
                 }
                 try
                 {
-                    filesystem.write(handle, bytes);
+                    // Between two turns of the program: none of its memory is lent.
+                    filesystem.write(handle, bytes, true);
                 }
                 finally
                 {
@@ -1520,14 +1511,14 @@ export function processController(deps){
             disposed.value = true;
             // What the program wrote last is saved now rather than after it
             // settles: the machine it was written on is about to go.
-            saver?.flush();
-            stopSavingRegistry();
+            const saved = stopSaving();
             // Before the graph goes: the background filler would otherwise go
             // on asking for blocks nobody can put anywhere. A run's bundle is
-            // the run's to stop, after its last process.
+            // the run's to stop, after its last process. After the last save, which
+            // may read what a file of the bundle's still has there.
             if (!options.system)
             {
-                blocks()?.stop();
+                saved.finally(()=>blocks()?.stop());
             }
             jsSampler?.stop();
             filmAudio?.close();

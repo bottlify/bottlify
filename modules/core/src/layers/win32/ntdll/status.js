@@ -36,6 +36,7 @@ export const STATUS = Object.freeze({
     INVALID_INFO_CLASS: 0xc0000003,
     INFO_LENGTH_MISMATCH: 0xc0000004,
     ACCESS_VIOLATION: 0xc0000005,
+    IN_PAGE_ERROR: 0xc0000006,
     INVALID_HANDLE: 0xc0000008,
     INVALID_PARAMETER: 0xc000000d,
     NO_SUCH_DEVICE: 0xc000000e,
@@ -71,6 +72,7 @@ export const STATUS = Object.freeze({
     INVALID_FILE_FOR_SECTION: 0xc0000020,
     OBJECT_TYPE_MISMATCH: 0xc0000024,
     SECTION_TOO_BIG: 0xc0000040,
+    MAPPED_ALIGNMENT: 0xc0000220,
     /** A protection a section, or a page of a view of one, cannot have. */
     INVALID_PAGE_PROTECTION: 0xc0000045,
     SECTION_NOT_IMAGE: 0xc0000049,
@@ -124,6 +126,8 @@ export const STATUS = Object.freeze({
     INVALID_READ_MODE: 0xc00000b4,
     /** A name that cannot be spelled for its object: an unnamed pipe's. */
     OBJECT_PATH_INVALID: 0xc0000039,
+    /** What only a live process answers, asked of one that has ended. */
+    PROCESS_IS_TERMINATING: 0xc000010a,
     CANCELLED: 0xc0000120,
     /** A success: a create with OBJ_OPENIF opened an object its name held already. */
     OBJECT_NAME_EXISTS: 0x40000000,
@@ -189,6 +193,7 @@ const ERROR = Object.freeze({
     MR_MID_NOT_FOUND: 317,
     INVALID_ADDRESS: 487,
     IMAGE_NOT_AT_BASE: 700,
+    MAPPED_ALIGNMENT: 1132,
     RESOURCE_DATA_NOT_FOUND: 1812,
     RESOURCE_TYPE_NOT_FOUND: 1813,
     RESOURCE_NAME_NOT_FOUND: 1814,
@@ -260,6 +265,7 @@ const TO_DOS_ERROR = new Map([
     // A view that does not fit is refused as access is: MapViewOfFile's
     // answer for a length past the end.
     [STATUS.INVALID_VIEW_SIZE, ERROR.ACCESS_DENIED],
+    [STATUS.MAPPED_ALIGNMENT, ERROR.MAPPED_ALIGNMENT],
     [STATUS.INVALID_FILE_FOR_SECTION, ERROR.BAD_EXE_FORMAT],
     [STATUS.OBJECT_TYPE_MISMATCH, ERROR.INVALID_HANDLE],
     [STATUS.SECTION_TOO_BIG, ERROR.NOT_ENOUGH_MEMORY],
@@ -294,6 +300,7 @@ const TO_DOS_ERROR = new Map([
     [STATUS.PIPE_BUSY, ERROR.PIPE_BUSY],
     [STATUS.INVALID_READ_MODE, ERROR.BAD_PIPE],
     [STATUS.OBJECT_PATH_INVALID, ERROR.BAD_PATHNAME],
+    [STATUS.PROCESS_IS_TERMINATING, ERROR.ACCESS_DENIED],
     [STATUS.CANCELLED, ERROR.OPERATION_ABORTED],
     [STATUS.NOT_A_REPARSE_POINT, ERROR.NOT_A_REPARSE_POINT],
     [STATUS.IO_REPARSE_TAG_INVALID, ERROR.REPARSE_TAG_INVALID],

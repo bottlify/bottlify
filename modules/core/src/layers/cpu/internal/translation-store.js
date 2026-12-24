@@ -24,7 +24,6 @@
 import { reserveFlags } from '@bottlify/cellar';
 import { readsImmediately } from './store-writes.js';
 import { fnv1aString } from '../../../system/hash.js';
-import { compressedLength, framing, inflateInto, unframe, unframeLater } from './record-frame.js';
 import { utf8 } from '../../../system/text.js';
 import { cacheWrites } from '../../cache/writes.js';
 import { forgetLater } from '../../cache/store.js';
@@ -42,15 +41,16 @@ import { forgetLater } from '../../cache/store.js';
  * `sharing` says whether the run's translators share what they put: keys put again
  * (a region translated twice), misses of a key whose put was on its way (asked
  * before it was kept), and keys missed then put (translated by the one that missed,
- * or by another after it) against those missed and never put; null in a build
- * without diagnostics.
+ * or by another after it) against those missed and never put; of the run's first
+ * `keys`, what of the others came to counted in `untraced`; null in a build without
+ * diagnostics.
  *
  * @typedef {{ records: number, bytes: number, hotBytes: number, hits: number,
  *     misses: number, puts: number, refused: number, unreadable: number,
  *     persistent: boolean, broken: boolean, brokenBy: string | null,
  *     opened: { records: number },
  *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
- *         missedNeverPut: number } | null }} StoreStats
+ *         missedNeverPut: number, keys: number, untraced: number } | null }} StoreStats
  */
 /**
  * @typedef {TranslationStore & {
@@ -92,6 +92,10 @@ const NO_ROOM = Symbol('no room');
 /** A record: kept for later runs, cold once idle like any body. */
 const KEPT = reserveFlags({ disk: 'kept' });
 
+/** The keys whose sharing is followed: enough to tell, where a run puts tens of thousands
+ * and each followed is some 400 bytes. */
+export const TRACED_KEYS = 4096;
+
 /**
  * How often, at most, the run's cache is asked to save after a record is kept: a run
  * killed loses what it kept since.
@@ -114,25 +118,27 @@ export const recordsPrefixOf = name=>`${RECORDS}/${name.replace(/[^A-Za-z0-9._-]
     || 'bundle'}/`;
 
 /** A caller keeping the bytes needs its own copy of a plain body.
- * @param {Uint8Array} body @returns {Uint8Array | typeof UNREAD} */
-function own(body){
-    const record = unframe(body);
+ * @param {import('../engine.js').RecordFrames} frames
+ * @returns {(body: Uint8Array) => Uint8Array | typeof UNREAD} */
+const own = frames=>body=>{
+    const record = frames.unframe(body);
     return record === null ? UNREAD : body[0] === 0 ? record.slice() : record;
-}
+};
 
 /**
  * A read may nest or keep the room until compilation settles. No two live
  * reads, even of the same key on different threads, can share a reservation.
  *
- * @template T @param {ReturnType<typeof cacheWrites>} writes
+ * @template T @param {import('../engine.js').RecordFrames} frames
+ * @param {ReturnType<typeof cacheWrites>} writes
  * @param {(record: Uint8Array, lent: boolean) => T} read
  * @returns {(body: Uint8Array) => T | typeof NO_ROOM | typeof UNREAD}
  */
-const unframed = (writes, read)=>body=>{
-    const length = compressedLength(body);
+const unframed = (frames, writes, read)=>body=>{
+    const length = frames.compressedLength(body);
     if (length < 0)
     {
-        const record = unframe(body);
+        const record = frames.unframe(body);
         return record === null ? UNREAD : read(record, body[0] === 0);
     }
     const name = `inflate/${crypto.randomUUID()}`;
@@ -144,7 +150,7 @@ const unframed = (writes, read)=>body=>{
     let pending = false;
     try
     {
-        const record = unframe(body, room.bytes);
+        const record = frames.unframe(body, room.bytes);
         if (record === null)
         {
             return UNREAD;
@@ -166,6 +172,10 @@ const unframed = (writes, read)=>body=>{
     }
 };
 
+/** A record framed already, laid as it is. @param {Uint8Array} framed
+ * @returns {import('../engine.js').Framed} */
+export const asFramed = framed=>({ length: framed.length, write: plainWriter(framed) });
+
 /** A plain record written into its final reservation.
  * @param {Uint8Array} record @returns {(into: Uint8Array) => void} */
 export const plainWriter = record=>into=>into.set(record);
@@ -174,15 +184,16 @@ export const plainWriter = record=>into=>into.set(record);
  * A body's record laid where `fill` gives room for it, inflated straight there
  * where it is compressed; `fill`'s answer.
  *
+ * @param {import('../engine.js').RecordFrames} frames
  * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
  * @returns {(body: Uint8Array) => boolean | typeof UNREAD}
  */
-const laidBy = fill=>body=>{
-    const length = compressedLength(body);
+const laidBy = (frames, fill)=>body=>{
+    const length = frames.compressedLength(body);
     if (length < 0)
     {
         // Stored as it is (or compressed with no length): copied from the body.
-        const record = unframe(body);
+        const record = frames.unframe(body);
         return record === null ? UNREAD : fill(record.length, plainWriter(record));
     }
     let unread = false;
@@ -191,7 +202,7 @@ const laidBy = fill=>body=>{
         return fill(length, into=>{
             try
             {
-                inflateInto(body, into);
+                frames.inflateInto(body, into);
             }
             catch (e){
                 unread = true;
@@ -228,8 +239,9 @@ export function sharedRecords(store, joined){
  *
  * @param {import('@bottlify/cellar').Reader} reader
  * @param {string} prefix  the store's (`records`)
+ * @param {import('../engine.js').RecordFrames} frames
  */
-export function recordsIn(reader, prefix){
+export function recordsIn(reader, prefix, frames){
     const writes = cacheWrites(reader, KEPT);
     /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
@@ -239,21 +251,25 @@ export function recordsIn(reader, prefix){
     };
     return {
         records: prefix,
-        /** @param {string} key @param {import('./record-frame.js').Framed} frame */
-        publish: (key, frame)=>writes.write(`${prefix}${fileNameOf(key)}`,
-            frame.length, frame.write),
+        /** @param {string} key */
+        nameOf: key=>`${prefix}${fileNameOf(key)}`,
+        /** @param {string} key @param {Uint8Array} bytes @param {Uint8Array} [framed] */
+        publish(key, bytes, framed){
+            const { length, write } = framed ? asFramed(framed) : frames.framing(bytes);
+            return writes.write(`${prefix}${fileNameOf(key)}`, length, write);
+        },
         /** @param {string} key @param {number} length */
         roomFor: (key, length)=>writes.room(`${prefix}${fileNameOf(key)}`, length),
         /** @param {string} key */
         warm: key=>lookup(key, ()=>true) === true,
         /** @param {string} key */
-        getNow: key=>lookup(key, own),
+        getNow: key=>lookup(key, own(frames)),
         /** @template T @param {string} key @param {(record: Uint8Array, lent: boolean) => T} read */
-        readCurrent: (key, read)=>lookup(key, unframed(writes, read)),
+        readCurrent: (key, read)=>lookup(key, unframed(frames, writes, read)),
         /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
-        withRecord: (key, read)=>lookup(key, unframed(writes, read)),
+        withRecord: (key, read)=>lookup(key, unframed(frames, writes, read)),
         /** @param {string} key @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill */
-        layRecord: (key, fill)=>lookup(key, laidBy(fill)),
+        layRecord: (key, fill)=>lookup(key, laidBy(frames, fill)),
     };
 }
 
@@ -261,24 +277,34 @@ export function recordsIn(reader, prefix){
  * A translation store whose records are bodies of the run's cache.
  *
  * @param {RecordsHome} home @param {string} name  the bundle's
+ * @param {import('../engine.js').RecordFrames} frames  the engine's
+ * @param {(detail: string) => void} [said]  told the first record the cache had no room for;
+ *     the rest are counted (`refused`)
  * @returns {SeedableStore}
  */
-export function createCacheTranslationStore(home, name){
+export function createCacheTranslationStore(home, name, frames, said = console.error){
     const { reader } = home;
     const writes = cacheWrites(reader, KEPT);
     const prefix = recordsPrefixOf(name);
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
     const counts = { hits: 0, misses: 0, puts: 0, refused: 0, unreadable: 0 };
-    /** Each key put or missed: how often put, whether kept yet, whether missed (`sharing`).
+    /** The first `TRACED_KEYS` put or missed: how often put, whether kept yet,
+     * whether missed (`sharing`).
      * @type {Map<string, { puts: number, kept: boolean, missed: boolean }> | null} */
     const traced = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? new Map() : null;
-    const sharing = { putAgain: 0, missedInFlight: 0, missedThenPut: 0, missedNeverPut: 0 };
+    const sharing = { putAgain: 0, missedInFlight: 0, missedThenPut: 0, missedNeverPut: 0,
+        untraced: 0 };
     /** @param {string} key */
     const traceOf = key=>{
         let one = traced?.get(key);
         if (traced && one === undefined)
         {
+            if (traced.size >= TRACED_KEYS)
+            {
+                sharing.untraced++;
+                return undefined;
+            }
             one = { puts: 0, kept: false, missed: false };
             traced.set(key, one);
         }
@@ -286,6 +312,7 @@ export function createCacheTranslationStore(home, name){
     };
     let brokenBy = /** @type {string | null} */ (null);
     let closing = false;
+    let lossSaid = false;
     const opened = { records: reader.countNames(prefix, RECORD_END) };
     /** The save put off for the last record's sake. @type {any} */
     let later = null;
@@ -323,23 +350,6 @@ export function createCacheTranslationStore(home, name){
     /** @param {string} recordName @param {number} length @param {(view: Uint8Array) => void} write */
     const keepWith = (recordName, length, write)=>kept(
         writes.write(bodyOf(recordName), length, write));
-
-    /**
-     * Compressed puts under way (a record is framed first): a record of the
-     * run is in its flush, its close and a seed exported from it, as a
-     * runtime's last module put as it was published went missing from a seed
-     * taken at once, and its regions then found no module.
-     *
-     * @type {Set<Promise<void>>}
-     */
-    const pending = new Set();
-    /** @param {Promise<void>} work */
-    const track = work=>{
-        pending.add(work);
-        work.finally(()=>pending.delete(work));
-        return work;
-    };
-    const settled = ()=>Promise.all([...pending]);
 
     /**
      * Takes a seed's records in, after the seeds before it.
@@ -384,7 +394,7 @@ export function createCacheTranslationStore(home, name){
      */
     const appendNow = (key, bytes)=>{
         const recordName = fileNameOf(key);
-        const grow = laidBy((length, write)=>keepWith(recordName, 1 + length + bytes.length,
+        const grow = laidBy(frames, (length, write)=>keepWith(recordName, 1 + length + bytes.length,
             view=>{
                 view[0] = 0;
                 write(view.subarray(1, 1 + length));
@@ -477,9 +487,11 @@ export function createCacheTranslationStore(home, name){
     };
     /** @type {SeedableStore} */
     const store = {
+        lent: true,
         /** The names its records lie under in the run's cache (`recordsIn`). */
         records: prefix,
         recordIndex: home.join?.()?.shared,
+        nameOf: key=>bodyOf(fileNameOf(key)),
         recorded(key, written){
             kept(written, putting(key));
         },
@@ -492,7 +504,7 @@ export function createCacheTranslationStore(home, name){
         },
         async get(key){
             await seeding;
-            return lookup(key, own);
+            return lookup(key, own(frames));
         },
         /**
          * The record at once, without a turn of the event loop, or undefined
@@ -501,10 +513,10 @@ export function createCacheTranslationStore(home, name){
          * @param {string} key
          */
         getNow(key){
-            return seedsTaking > 0 ? undefined : lookup(key, own);
+            return seedsTaking > 0 ? undefined : lookup(key, own(frames));
         },
         readCurrent(key, read){
-            return seedsTaking > 0 ? undefined : lookup(key, unframed(writes, read));
+            return seedsTaking > 0 ? undefined : lookup(key, unframed(frames, writes, read));
         },
         /**
          * The record read where it lies, at once, or once a seed on its way in is.
@@ -512,7 +524,7 @@ export function createCacheTranslationStore(home, name){
          * @template T @param {string} key @param {(record: Uint8Array) => T} read
          */
         withRecord(key, read){
-            const take = unframed(writes, read);
+            const take = unframed(frames, writes, read);
             return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
         },
         /**
@@ -524,7 +536,7 @@ export function createCacheTranslationStore(home, name){
          * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
          */
         layRecord(key, fill){
-            const take = laidBy(fill);
+            const take = laidBy(frames, fill);
             return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
         },
         prepare: async()=>{},
@@ -549,29 +561,29 @@ export function createCacheTranslationStore(home, name){
         },
         /**
          * @param {string} key @param {Uint8Array} bytes
-         * @param {{ needs?: string }} [options]  `needs`: the record this one's code is in.
+         * @param {{ needs?: string, framed?: Uint8Array }} [options]  `framed`: the record
+         *     framed already, laid as it is. `needs`: the record this one's code is in.
          *     A record is kept as the least recently used are let go, and a region's module
          *     is read whenever the region is: a region whose module went is a miss.
          */
         put(key, bytes, options){
-            void options;
             if (closing || brokenBy !== null)
             {
                 return Promise.resolve();
             }
             const one = putting(key);
-            /** @param {import('./record-frame.js').Framed} framed */
+            /** @param {import('../engine.js').Framed} framed */
             const save = framed=>{
-                kept(writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write), one);
+                if (!kept(writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write), one)
+                    && !lossSaid)
+                {
+                    lossSaid = true;
+                    said(`the translation store did not write ${key}: no room in the run's cache`);
+                }
             };
             try
             {
-                const framed = framing(bytes);
-                if (framed instanceof Promise)
-                {
-                    return track(framed.then(save).catch(e=>breakOn('a put', e)));
-                }
-                save(framed);
+                save(options?.framed ? asFramed(options.framed) : frames.framing(bytes));
             }
             catch (e){
                 breakOn('a put', e);
@@ -620,7 +632,7 @@ export function createCacheTranslationStore(home, name){
                 ...counts,
                 persistent: home.persistent, broken: brokenBy !== null, brokenBy,
                 opened: { ...opened },
-                sharing: traced ? { ...sharing } : null };
+                sharing: traced ? { ...sharing, keys: traced.size } : null };
         },
         /**
          * Takes in a seed's records this store does not hold, before any lookup
@@ -660,7 +672,6 @@ export function createCacheTranslationStore(home, name){
          *     => [string, Uint8Array][] }} [options]
          */
         async exportSeed({ select } = {}){
-            await settled();
             /** @type {[string, Uint8Array][]} */
             const out = [];
             // The reader returns each name once. Sorting the full names also
@@ -686,7 +697,7 @@ export function createCacheTranslationStore(home, name){
             const read = [];
             for (const [recordName, framed] of out)
             {
-                const record = await unframeLater(framed);
+                const record = await frames.unframeLater(framed);
                 if (record !== null)
                 {
                     read.push([recordName, record]);
@@ -702,7 +713,6 @@ export function createCacheTranslationStore(home, name){
         },
         /** The run's cache saved now. */
         async flush(){
-            await settled();
             if (home.save)
             {
                 home.save();
@@ -718,7 +728,6 @@ export function createCacheTranslationStore(home, name){
             {
                 return;
             }
-            await settled();
             closing = true;
             clearTimeout(later);
             await seeding;
@@ -967,9 +976,12 @@ export function createMemoryDirectory(){
  *
  * @param {any} spec @param {string} name  the bundle's
  * @param {RecordsHome | null | undefined} home  the run's cache
+ * @param {() => Promise<import('../engine.js').RecordFrames | null>} framesOf  the engine's
+ *     (`recordFramesOf`), asked for a store made here; none is made without them
+ * @param {(detail: string) => void} [said]  told a record it had no room for
  * @returns {Promise<TranslationStore | null>}
  */
-export async function resolveTranslationStore(spec, name, home){
+export async function resolveTranslationStore(spec, name, home, framesOf, said){
     if (!spec)
     {
         return null;
@@ -978,11 +990,12 @@ export async function resolveTranslationStore(spec, name, home){
     {
         return spec;
     }
-    if (!home)
+    const frames = home ? await framesOf() : null;
+    if (!home || !frames)
     {
         return null;
     }
-    const store = createCacheTranslationStore(home, name);
+    const store = createCacheTranslationStore(home, name, frames, said);
     const locks = /** @type {any} */ (globalThis).navigator?.locks;
     if (typeof locks?.request !== 'function')
     {

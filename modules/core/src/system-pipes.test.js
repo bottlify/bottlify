@@ -49,7 +49,7 @@ function processOf({ table, id, across }){
                 woken.push({ thread, result });
                 return true;
             },
-            clock: { virtualTime: ()=>0 },
+            timeNow: ()=>0, clock: { virtualTime: ()=>0 },
             onTimeout: ()=>{},
             setEvent: ()=>{},
             resetEvent: ()=>{},
@@ -222,6 +222,18 @@ test('a refused anonymous writer closes the reader on both sides of the link', (
     assert.equal(child.handles.size, 0);
     assert.equal(table.size, before);
     assert.equal(child.error(), 5);
+    served.dispose();
+});
+
+test('a duplicate only a console program keeps says so as it crosses, with its flags', ()=>{
+    const parent = processOf({ table: new Map(), id: 1 });
+    const pair = /** @type {{ read: number, write: number }} */ (parent.pipes.anonymous(0, 4096));
+    const served = pipeHandlers(run, [
+        { handle: pair.write, type: 'pipe', object: parent.handles.get(pair.write)?.object,
+            consoleOnly: true, flags: 2 },
+        { handle: pair.read, type: 'pipe', object: parent.handles.get(pair.read)?.object }]);
+    assert.deepEqual(served.described.map(end=>[end.handle, end.consoleOnly, end.flags]),
+        [[pair.write, true, 2], [pair.read, undefined, undefined]]);
     served.dispose();
 });
 

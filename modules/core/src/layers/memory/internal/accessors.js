@@ -31,6 +31,9 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, bytes: Uint8Array) => void} [writeData]
  *     Writes bytes the guest cannot execute, without telling the translator
  *     anything. Absent in a build whose memory is a plain buffer.
+ * @property {(to: number, from: number, length: number) => void} [moveData]
+ *     memmove within the memory, the region checks the caller's. Absent in a build
+ *     whose writes copy their bytes before they store them.
  * @property {(address: number, value: number, length: number) => void} [fillData]
  *     The same, for a run of one repeated byte, with no buffer to hold the
  *     pattern. Absent in a build whose memory has no such path.
@@ -59,6 +62,7 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number) => number} [placed]
  *     Where a guest address's byte lies in `ramView` (the frame table's place);
  *     a span lies there whole only within one 64 KiB frame.
+ * @property {import('../../../system/port.js').WriteFrom} [writePhysicalFrom]
  * @property {import('../../../system/port.js').WriteInto} [writePhysicalInto]
  * @property {(address: number, bytes: Uint8Array) => void} writePhysical
  * @property {(address: number, length: number) => void} [markWritten]
@@ -192,6 +196,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     const readableSpan = (address, length)=>{
         address = wholeAddress(address);
         const version = regions.version;
+        if (length <= 0)
+        {
+            return { from: address, to: address, version };
+        }
         for (let i = 0; i < readable.length; i++)
         {
             const span = readable[i];
@@ -327,27 +335,59 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             address, limit));
 
     /**
-     * @param {number} address
-     * @param {Uint8Array} bytes
+     * A reader can finish a pending write while handing back a page.
+     * Recheck only if that changed the mapping.
+     * @param {number} address @param {number} length
      */
-    const write = (address, bytes)=>{
-        address = wholeAddress(address);
-        regions.assert(address, bytes.length, 'write');
-        holds?.writing(address, bytes.length);
-        if (charge)
+    const claim = (address, length)=>{
+        const version = regions.version;
+        const code = regions.assertWrite(address, length);
+        holds?.writing(address, length);
+        return version === regions.version ? code : regions.assertWrite(address, length);
+    };
+
+    // The byte path reads a whole view. Only these three widths reach it.
+    const dword = new Uint8Array(4);
+    const half = dword.subarray(0, 2);
+    const byte = dword.subarray(0, 1);
+
+    /**
+     * A data word goes straight to the processor. A store touching code
+     * goes through the path that invalidates translated instructions.
+     * @param {number} address @param {number} length
+     * @param {Uint8Array | null} bytes @param {number} value
+     */
+    const store = (address, length, bytes, value)=>{
+        if (length <= 0)
         {
-            charge(bytes.length);
+            return;
         }
-        // Only a write the guest could execute has anything to tell the
-        // translator. Everything else -- a structure field, an
-        // out-parameter, a surface -- goes straight into memory.
-        if (raw.writeData && !regions.executable(address, bytes.length))
+        address = wholeAddress(address);
+        const code = claim(address, length);
+        charge?.(length);
+        if (!bytes)
+        {
+            if (length === 4 && !code && raw.writeU32Data)
+            {
+                raw.writeU32Data(address, value);
+                return;
+            }
+            bytes = length === 4 ? dword : length === 2 ? half : byte;
+            for (let i = 0; i < length; i++)
+            {
+                bytes[i] = value >>> (i * 8);
+            }
+        }
+        if (raw.writeData && !code)
         {
             raw.writeData(address, bytes);
             return;
         }
         raw.writePhysical(address, bytes);
     };
+
+    /** @param {number} address @param {Uint8Array} bytes */
+    const write = (address, bytes)=>store(address, bytes.length, bytes, 0);
 
     /** @type {import('../../../system/port.js').WriteInto} */
     const writeInto = (address, length, make, preserve)=>{
@@ -391,16 +431,11 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         {
             return;
         }
-        // Refused before anything is made: a buffer the length of a span
-        // that is not there -- a program's memset of a stray pointer and
-        // size -- is gigabytes the host would allocate only to throw away.
-        regions.assert(address, length, 'write');
-        holds?.writing(address, length);
-        // An executable target has the translator to tell: filled in place and
-        // told (`wrote`) where the memory can, else through the write path a
-        // chunk at a time, never a buffer of the range (an image zeroed before
-        // it is laid out is tens of megabytes).
-        const code = regions.executable(address, length);
+        // Check the whole range first. A memset through a stray pointer
+        // could otherwise have writeMade prepare gigabytes before it fails.
+        const code = claim(address, length);
+        // A fill of code must tell the translator, even on a machine that
+        // can only do so through its ordinary stores.
         if (!raw.fillData || (code && !raw.wrote))
         {
             writeMade(write, address, length, chunk=>void chunk.fill(value & 0xff));
@@ -417,11 +452,6 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             raw.wrote?.(address, length);
         }
     };
-
-    /** Scratch for the integer writers, so a dword does not cost an allocation. */
-    const scratch = new Uint8Array(8);
-    /** `scratch`'s first so many bytes, by count: one view each, made once. */
-    const scratchViews = Array.from({ length: 9 }, (_, length)=>scratch.subarray(0, length));
 
     /** Scratch for reinterpreting a dword's bits as the float it carries. */
     const floatBits = new DataView(new ArrayBuffer(4));
@@ -558,37 +588,27 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
-     * @param {number} address
-     * @param {number} value
-     * @param {number} length
+     * A stretch of a copy, its bytes in one frame: checked, charged and told as a
+     * write is, and moved by the memory itself, which knows what overlaps.
+     *
+     * @param {number} to @param {number} from @param {number} length
      */
-    const writeInteger = (address, value, length)=>{
-        if (length === 4 && raw.writeU32Data)
+    const move = (to, from, length)=>{
+        if (!raw.moveData)
         {
-            // The store every host call makes several of -- an out-parameter,
-            // a field, a count: one word into the RAM, no bytes made for it.
-            address = wholeAddress(address);
-            regions.assert(address, 4, 'write');
-            holds?.writing(address, 4);
-            if (!regions.executable(address, 4))
-            {
-                if (charge)
-                {
-                    charge(4);
-                }
-                raw.writeU32Data(address, value);
-                return;
-            }
+            write(to, view(from, length));
+            return;
         }
-        for (let i = 0; i < length; i++)
-        {
-            scratch[i] = (value >>> (i * 8)) & 0xff;
-        }
-        write(address, scratchViews[length] ?? scratch.subarray(0, length));
+        from = wholeAddress(from);
+        to = wholeAddress(to);
+        readableSpan(from, length);
+        claim(to, length);
+        charge?.(length);
+        raw.moveData(to, from, length);
     };
 
     /**
-     * Guest memmove reads a frame at a time and uses the normal write path
+     * Guest memmove goes a frame at a time and by the normal write path
      * for accounting, watches and translation. Overlaps copy in the safe
      * direction. Even a self-copy must check read and write access.
      *
@@ -610,6 +630,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         if (to > from && to < from + length)
         {
             // A destination past the source within it would be overwritten before it is read.
+            // The far end is there first: past 2^53 a made-up length's last piece counts none.
+            readableSpan(from + length - 1, 1);
             for (let end = length; end > 0;)
             {
                 const last = end - 1;
@@ -625,12 +647,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
                         readableSpan(from + start, end - start);
                         regions.assert(wholeAddress(to + start), end - start, 'write');
                     }
-                    write(to + split, view(from + split, end - split));
-                    write(to + start, view(from + start, split - start));
+                    move(to + split, from + split, end - split);
+                    move(to + start, from + start, split - start);
                 }
                 else
                 {
-                    write(to + start, view(from + start, end - start));
+                    move(to + start, from + start, end - start);
                 }
                 end = start;
             }
@@ -639,7 +661,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         for (let done = 0; done < length;)
         {
             const piece = Math.min(length - done, 0x10000 - (from + done) % 0x10000);
-            write(to + done, view(from + done, piece));
+            move(to + done, from + done, piece);
             done += piece;
         }
     };
@@ -655,13 +677,13 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         {
             return;
         }
-        regions.assert(address, length, 'write');
+        const code = regions.assertWrite(address, length);
         charge?.(length);
-        if (raw.wrote && (direct || regions.executable(address, length)))
+        if (raw.wrote && (direct || code))
         {
             raw.wrote(address, length);
         }
-        else if (!raw.writeData || regions.executable(address, length))
+        else if (!raw.writeData || code)
         {
             // Engines without a notification path must see a store.
             raw.writePhysical(address, raw.readPhysical(address, length));
@@ -716,6 +738,18 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
                 } };
         },
         writeBytes: write,
+        /** @type {import('../../../system/port.js').WriteFrom} */
+        writeFrom(address, bytes, from, length){
+            if (!raw.writePhysicalFrom)
+            {
+                write(address, bytes.subarray(from, from + length));
+                return;
+            }
+            address = wholeAddress(address);
+            claim(address, length);
+            charge?.(length);
+            raw.writePhysicalFrom(address, bytes, from, length);
+        },
         writeInto,
         fillBytes: fill,
         copyBytes: copy,
@@ -747,11 +781,11 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         readInto,
 
         /** @param {number} address @param {number} value */
-        writeU8: (address, value)=>writeInteger(address, value, 1),
+        writeU8: (address, value)=>store(address, 1, null, value),
         /** @param {number} address @param {number} value */
-        writeU16: (address, value)=>writeInteger(address, value, 2),
+        writeU16: (address, value)=>store(address, 2, null, value),
         /** @param {number} address @param {number} value */
-        writeU32: (address, value)=>writeInteger(address, value, 4),
+        writeU32: (address, value)=>store(address, 4, null, value),
 
         /**
          * Reads a NUL-terminated byte string, as the guest's own APIs hand them over.

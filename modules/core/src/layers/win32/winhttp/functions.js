@@ -309,7 +309,7 @@ export function createWinhttpFunctions(host){
                     return fail(ERROR_INVALID_HANDLE, INVALID_STATUS_CALLBACK);
                 }
                 const before = entry.callback;
-                entry.callback = callback >>> 0;
+                entry.callback = callback;
                 return before;
             },
         },

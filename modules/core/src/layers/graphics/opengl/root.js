@@ -14,6 +14,7 @@
  * the processor draws.
  */
 
+import { AliveTextures } from './alive-textures.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createModelRenderer } from './gpu-model.js';
@@ -23,6 +24,9 @@ import { forgetRgba } from './objects.js';
 /** Swaps between two looks for texels no draw has needed (`spill`): about a second at 60. */
 const SPILL_SWAPS = 60;
 
+/** A successful SwapBuffers, whether the device held it or let it go at once. */
+const swapped = ()=>1;
+
 /**
  * @typedef {Object} OpenglRootServices
  * @property {import('./matrix.js').MatrixRun} [run]  the run's memory, where each context's
@@ -31,8 +35,7 @@ const SPILL_SWAPS = 60;
  *     reads no arrays or pixels of the program's
  * @property {(bytes: number) => number} [allocate]  guest memory a mapped buffer is put in
  * @property {(address: number) => void} [free]  gives a mapped buffer's memory back
- * @property {(work: () => void) => void} [twin]  writes the played twin makes too
- *     (`ContextMemory.twin`)
+ * @property {import('./kernel.js').ContextMemory['fillMap']} [fillMap]
  * @property {() => any} [backend]  with `createSampler`, a device every context draws on
  * @property {(descriptor: any) => any} [createSampler]
  * @property {boolean} [model]  the renderer only keeps state: a twin elsewhere draws
@@ -45,8 +48,7 @@ const SPILL_SWAPS = 60;
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]
  * @property {import('./kept-ranges.js').Keep} [keep]  the client ranges a remote
  *     root's side keeps (`GlContextOptions.keep`)
- * @property {((address: number, length: number) => ({ take: (address: number,
- *     length: number) => number[] } | null)) | null} [watchWrites]  the engine's write
+ * @property {import('./kept-ranges.js').WatchWrites} [watchWrites]  the engine's write
  *     watch, which a recorded root lends client ranges by
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     memory its contexts hold for an object's life (`GlContextOptions.holds`)
@@ -65,7 +67,7 @@ export function createOpenglRoot(services){
     /** @type {import('./kernel.js').ContextMemory | undefined} */
     const memory = services.guest
         ? { guest: services.guest, allocate: services.allocate, free: services.free,
-            twin: services.twin }
+            fillMap: services.fillMap }
         : undefined;
 
     /**
@@ -86,23 +88,9 @@ export function createOpenglRoot(services){
     let processorLevels = null;
     /** @type {Set<any>} */
     const processorGroups = new Set();
-    /**
-     * Every texture alive in the share groups `of`, one set a look and no
-     * array between.
-     *
-     * @param {Set<any>} of
-     */
-    const texturesOf = of=>{
-        const alive = new Set();
-        for (const group of of)
-        {
-            for (const texture of group.textures.objects.values())
-            {
-                alive.add(texture);
-            }
-        }
-        return alive;
-    };
+    /** The textures the looks for idle levels walk, one look at a time. */
+    const alive = new AliveTextures(groups);
+    const onProcessor = new AliveTextures(processorGroups);
     let swaps = 0;
     /**
      * Where the contexts' matrices lie, given back by a context's deletion or
@@ -209,36 +197,48 @@ export function createOpenglRoot(services){
          * next one is drawn into the other buffer.
          *
          * @param {any} context
-         * @returns {{ width: number, height: number } | null}  the frame's size, or
-         *     null when the context has no drawable on a device
+         * @returns {boolean} whether the device had a drawable for the frame
          */
         Swap(context){
             // The texture given levels last goes to the device with the frame.
             gpu?.uploadGiven?.();
-            const shown = renderer()?.present(context) ?? null;
+            const shown = renderer()?.present(context) ?? false;
             // Now and then, what the contexts' textures hold that no draw has
             // needed goes to the run's cache (`spill`).
             if (++swaps % SPILL_SWAPS === 0)
             {
                 if (typeof gpu?.spill === 'function')
                 {
-                    gpu.spill(texturesOf(groups));
+                    gpu.spill(alive);
                 }
-                processorLevels?.look(texturesOf(processorGroups));
+                processorLevels?.look(onProcessor);
             }
             return shown;
         },
 
         /**
-         * What a swap waits on before it answers the program: the frames
-         * queued so far, as `frameQueued` paces them. Asked after `Swap`.
+         * Asked after `Swap`. The channel delivers this same BOOL when it
+         * releases a swap held for a remote device.
          *
-         * @returns {Promise<void> | null}
+         * @returns {number | Promise<number>}
          */
         Present(){
-            const settled = renderer()?.settled();
-            return settled ? services.frameQueued?.(settled) ?? null : null;
+            const device = renderer();
+            const held = device && services.frameQueued?.(device.settled());
+            return held ? held.then(swapped) : 1;
         },
+
+        /**
+         * A window or a pbuffer destroyed: its surfaces go once no context uses them.
+         *
+         * @param {string} key  as `attach` was given it
+         */
+        ForgetDrawable(key){
+            renderer()?.forgetDrawable?.(key);
+        },
+
+        /** What a call that filled a recording waits for (`gpu.js` takeFilled). */
+        filled: ()=>gpu?.takeFilled?.() ?? null,
 
         /**
          * The root ends: the places of the contexts no program deleted go
@@ -262,7 +262,8 @@ export function createOpenglRoot(services){
                 return figures;
             }
             // What the contexts' textures still hold beside the device's copy.
-            return { ...figures, heldTexels: gpu.heldTexels(texturesOf(groups)) };
+            const heldTexels = gpu.heldTexels(alive);
+            return { ...figures, heldTexels };
         },
     };
 }

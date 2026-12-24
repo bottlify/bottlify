@@ -707,11 +707,16 @@ for (const mode of [undefined, MODE_64])
                         one.cc ??= undefined;
                     }
                 }
-                assert.deepEqual(actual, expected, `job ${i} at ${start}`);
+                // What only a region's owner reads is not made for an emitter's.
+                assert.deepEqual([actual.entries.length, actual.pages.size, actual.reads?.size,
+                    actual.formable?.size], [0, 0, 0, 0]);
+                const { entries, pages, reads, formable } = expected;
+                assert.deepEqual({ ...actual, entries, pages, reads, formable }, expected,
+                    `job ${i} at ${start}`);
                 refused += actual.refused.size;
                 if (start === entry)
                 {
-                    if (actual.entries.includes(entry + 8))
+                    if (entries.includes(entry + 8))
                     {
                         accepted++;
                     }
@@ -768,7 +773,7 @@ test('worker blocks and exits are borrowed across jobs, including split tails', 
     const first = formRegion(read, 0, { workspace });
     const blocks = first.blocks.slice();
     const exits = new Set(blocks.map(block=>block.exit));
-    assert.deepEqual(first.entries, [0, 1, 4]);
+    assert.deepEqual(blocks.map(block=>block.start), [0, 1, 4]);
     const second = formRegion(read, 0, { workspace });
     for (const block of second.blocks)
     {

@@ -25,6 +25,8 @@
  * answer a count another has not been told.
  */
 
+import { lowDword } from '../common/pointers.js';
+
 /** CPUID leaf 1's EDX bits this record reads. */
 const EDX = Object.freeze({
     FPU: 1 << 0, TSC: 1 << 4, PAE: 1 << 6, CX8: 1 << 8, CMOV: 1 << 15,
@@ -194,11 +196,12 @@ export function createProcessors(kernel){
          * process's mask. False, with nothing changed, for a mask naming none
          * or one the machine does not have (Wine's ntdll test_affinity).
          *
-         * @param {number} mask
+         * @param {number | bigint} mask
          */
         setProcessMask(mask){
-            const wanted = mask >>> 0;
-            if (wanted === 0 || (wanted & ~systemMask()) !== 0)
+            // Bits past the thirty-second name processors no machine here has.
+            const wanted = lowDword(mask);
+            if (mask >= 2 ** 32 || wanted === 0 || (wanted & ~systemMask()) !== 0)
             {
                 return false;
             }
@@ -217,10 +220,10 @@ export function createProcessors(kernel){
          * has; any other mask loses the bits past the machine's processors,
          * and what is left must name at least one, and only the process's.
          *
-         * @param {number} mask
+         * @param {number | bigint} mask
          */
         threadMaskFor(mask){
-            const asked = mask >>> 0;
+            const asked = lowDword(mask);
             if (asked === 0xffffffff)
             {
                 return processMask();

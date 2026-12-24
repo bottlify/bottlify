@@ -14,28 +14,28 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { garbageOf, garbageSitesOf } from './ring-garbage.fixture.js';
 
 const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/gl-ring-draws.mjs',
     import.meta.url));
 
 /**
- * The worker's bytes a frame of 690 draws, at most: 55 to 59 KB (the tree made 137 to 144,
+ * The worker's bytes a frame of 690 draws, at most: 38 KB (the tree made 137 to 144,
  * then 85 to 87, then 62 to 68 with an argument list a call record, then 60 to 64 with
- * three views and the pieces a ring run). Counted after twelve
- * frames, once compiling has settled: counted after three, the code tiered later beside
- * other work and the number moved with the load.
+ * three views and the pieces a ring run, then 55 to 59 with views of each batch and each page
+ * read, then 51 to 53). Counted after twelve frames, once compiling has settled: counted
+ * after three, the code tiered later beside other work and the number moved with the load.
  */
-const FRAME_KB = 65;
+const FRAME_KB = 46;
 
 /**
  * The engine's, in the GL calls, watching the program's writes by the processor's write
- * clock as a run does: 24 to 28 KB over 48 frames (38 to 39 while the engine's write watch
- * emptied its list of pages at every clean look; 42 to 44 with a stand-in for the ring's
- * service and a span for each kept range made every time).
+ * clock as a run does: 21 to 23 KB over 48 frames (24 to 28 with an argument list a call;
+ * 38 to 39 while the engine's write watch emptied its list of pages at every clean look; 42
+ * to 44 with a stand-in for the ring's service and a span for each kept range every time).
  */
-const ENGINE_KB = 31;
+const ENGINE_KB = 26;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
@@ -59,26 +59,19 @@ const CUT = {
         [/^serviceOf /, 2], [/^\(anonymous\) kept-ranges/, 2]],
 };
 
+const SCENE = ['--runs', '0', '--frames', '60', '--warm', '12', '--dynamic', '--models', '8'];
+
 test('a frame of Doom 3\'s shape leaves under a bound of garbage on the graphics worker and in'
     + ' the engine\'s GL calls', { skip: REALTIME ? false : ALONE }, ()=>{
-    const out = execFileSync(process.execPath, [BENCH, '--runs', '0', '--frames', '60',
-        '--warm', '12', '--sites', '400', '--dynamic', '--models', '8'],
-    { encoding: 'utf8' });
-    const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
-    assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
-    assert.ok(Number(total[2]) <= FRAME_KB,
-        `the worker made ${total[2]} KB a frame, past ${FRAME_KB}`);
-    assert.ok(Number(total[1]) <= ENGINE_KB,
-        `the engine made ${total[1]} KB a frame, past ${ENGINE_KB}`);
-    for (const side of /** @type {const} */ (['worker', 'engine']))
+    const total = garbageOf(BENCH, SCENE);
+    assert.ok(total.worker <= FRAME_KB,
+        `the worker made ${total.worker} KB a frame, past ${FRAME_KB}`);
+    assert.ok(total.engine <= ENGINE_KB,
+        `the engine made ${total.engine} KB a frame, past ${ENGINE_KB}`);
+    for (const { side, site, kb } of garbageSitesOf(BENCH, SCENE))
     {
-        const sites = [...out.matchAll(new RegExp(`^ {2}${side} +(\\d+) KB {2}(.+)$`, 'gm'))]
-            .map(match=>/** @type {[string, number]} */ ([match[2], Number(match[1])]));
-        assert.ok(sites.length > 0, `the bench listed the ${side}'s sites`);
-        for (const [site, kb] of sites)
-        {
-            const most = CUT[side].find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
-            assert.ok(kb < most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
-        }
+        const most = CUT[/** @type {'worker' | 'engine'} */ (side)]
+            .find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
+        assert.ok(kb < most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
     }
 });

@@ -15,6 +15,7 @@ import {
     DDPF_PALETTEINDEXED8,
     DDPF_RGB,
     DDSCAPS2_CUBEMAP,
+    DDSCAPS2_CUBEMAP_ALLFACES,
     DDSCAPS2_TEXTUREMANAGE,
     DDSCAPS_3DDEVICE,
     DDSCAPS_ALLOCONLOAD,
@@ -153,8 +154,17 @@ test('complex means attached surfaces, and needs something to attach', ()=>{
 
     assert.equal(ask({ caps: DDSCAPS_TEXTURE | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP }).hr, DD_OK);
     assert.equal(ask({
-        caps: DDSCAPS_TEXTURE | DDSCAPS_COMPLEX, caps2: DDSCAPS2_CUBEMAP,
+        caps: DDSCAPS_TEXTURE | DDSCAPS_COMPLEX,
+        caps2: DDSCAPS2_CUBEMAP | DDSCAPS2_CUBEMAP_ALLFACES,
     }).hr, DD_OK);
+});
+
+test('a cube map names its faces, and only a cube map has any', ()=>{
+    // Wine's dsurface CubeMapTest.
+    const caps = DDSCAPS_TEXTURE | DDSCAPS_COMPLEX;
+    assert.equal(ask({ caps, caps2: DDSCAPS2_CUBEMAP }).hr, DDERR_INVALIDPARAMS);
+    assert.equal(ask({ caps: caps | DDSCAPS_MIPMAP, caps2: DDSCAPS2_CUBEMAP_ALLFACES }).hr,
+        DDERR_INVALIDCAPS);
 });
 
 test('a lone back buffer is a version difference, not a capability', ()=>{

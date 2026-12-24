@@ -38,24 +38,34 @@
  * is made again at the new size when TB_SETBITMAPSIZE or a standard strip
  * changes it; a list the program handed over keeps its size.
  *
+ * TB_AUTOSIZE and WM_SIZE have the toolbar place itself along its parent's edge (`placement.js`)
+ * as tall as its rows, their margins and the divider.
+ *
  * What is not here: tooltips, the hot look of a flat button under the mouse,
- * drop-down buttons, customization, TB_AUTOSIZE, wrapping by width, and
+ * drop-down buttons, customization, wrapping by width, the divider's line, and
  * comctl32's standard bitmaps, whose images are left blank.
  */
 
-import { guestFields } from '../../../system/port.js';
+import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
+    WM_PAINT, WM_PRINTCLIENT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT, COLOR_GRAYTEXT,
-    pointOf, after,
+    pointOf,
 } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { notifyWindow } from './notify.js';
-import { readText, writeText, LPSTR_TEXTCALLBACK } from './strings.js';
+import { NMHDR, notifyWindow, sendNotify } from './notify.js';
+import {
+    NMCBEENDEDITA, NMCBEENDEDITW, NMTBGETINFOTIP, NMTBHOTITEM, NMTTDISPINFOA, NMTTDISPINFOW,
+    STYLESTRUCT, TBADDBITMAP, TBBUTTON, TBBUTTONINFO, TBREPLACEBITMAP, fieldsIn,
+} from './structs.js';
+import { readText, textPointer, writeText, LPSTR_TEXTCALLBACK } from './strings.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
+import { dividerOf, placeAlong } from './placement.js';
 import { stripOfBitmapId } from './strips.js';
 import { utf16z } from '../common/utf16.js';
-import { struct } from '../../../system/layout.js';
+import { POINT, RECT } from '../../../system/layout.js';
 
 /** The class name a program creates the control by. */
 export const TOOLBAR_CLASS = 'ToolbarWindow32';
@@ -113,6 +123,7 @@ export const TB_GETITEMRECT = WM_USER + 29;
 export const TB_BUTTONSTRUCTSIZE = WM_USER + 30;
 export const TB_SETBUTTONSIZE = WM_USER + 31;
 export const TB_SETBITMAPSIZE = WM_USER + 32;
+export const TB_AUTOSIZE = WM_USER + 33;
 const TB_GETTOOLTIPS = WM_USER + 35;
 const TB_SETTOOLTIPS = WM_USER + 36;
 export const TB_SETPARENT = WM_USER + 37;
@@ -125,7 +136,7 @@ const TB_SETINDENT = WM_USER + 47;
 export const TB_SETIMAGELIST = WM_USER + 48;
 export const TB_GETIMAGELIST = WM_USER + 49;
 export const TB_LOADIMAGES = WM_USER + 50;
-const TB_GETRECT = WM_USER + 51;
+export const TB_GETRECT = WM_USER + 51;
 const TB_SETHOTIMAGELIST = WM_USER + 52;
 const TB_GETHOTIMAGELIST = WM_USER + 53;
 const TB_SETDISABLEDIMAGELIST = WM_USER + 54;
@@ -136,7 +147,7 @@ export const TB_GETBUTTONSIZE = WM_USER + 58;
 const TB_SETMAXTEXTROWS = WM_USER + 60;
 const TB_GETTEXTROWS = WM_USER + 61;
 const TB_INSERTBUTTONW = WM_USER + 67;
-const TB_ADDBUTTONSW = WM_USER + 68;
+export const TB_ADDBUTTONSW = WM_USER + 68;
 export const TB_HITTEST = WM_USER + 69;
 export const TB_GETHOTITEM = WM_USER + 71;
 export const TB_SETHOTITEM = WM_USER + 72;
@@ -155,12 +166,7 @@ const TB_SETBUTTONINFOW = WM_USER + 64;
 export const TB_GETBUTTONINFOA = WM_USER + 65;
 export const TB_SETBUTTONINFOA = WM_USER + 66;
 
-/**
- * TBBUTTONINFO, the same shape in both spellings: its size, the mask of what
- * it carries, the command, image, state and style, the width, lParam, text.
- */
-const BUTTONINFO = Object.freeze({ cbSize: 0, dwMask: 4, idCommand: 8, iImage: 12,
-    fsState: 16, fsStyle: 17, cx: 18, lParam: 20, pszText: 24, cchText: 28, SIZE: 32 });
+/** TBBUTTONINFO's dwMask: what of it is given or asked for. */
 const TBIF_IMAGE = 0x0001;
 const TBIF_TEXT = 0x0002;
 const TBIF_STATE = 0x0004;
@@ -173,6 +179,7 @@ const TBIF_BYINDEX = 0x80000000;
 /** What the toolbar tells its owner, off TBN_FIRST (-700). */
 export const TBN_HOTITEMCHANGE = -713 >>> 0;
 const WM_CREATE = 0x0001;
+const WM_SIZE = 0x0005;
 const WM_STYLECHANGED = 0x007d;
 const GWL_STYLE = -16;
 const WM_NOTIFY = 0x004e;
@@ -195,8 +202,6 @@ const INFOTIPSIZE = 1024;
 /** NMTTDISPINFO's szText, in characters. */
 const TIP_TEXT = 80;
 
-/** TBBUTTON: iBitmap, idCommand, fsState, fsStyle, two bytes, dwData, iString. */
-const TBBUTTON_SIZE = 20;
 /**
  * TBADDBITMAP's hInst for comctl32's own strips, and how many images each
  * holds: (HINSTANCE)-1, all ones at the width, held as the low dword a
@@ -204,13 +209,16 @@ const TBBUTTON_SIZE = 20;
  */
 const HINST_COMMCTRL = 0xffffffff;
 
-/** commctrl.h's TBADDBITMAP: a module, or none, and a resource id or a bitmap handle. */
-export const TBADDBITMAP = struct([['hInst', 'ptr'], ['nID', 'ptr']]);
-/** commctrl.h's TBREPLACEBITMAP: the bitmap a module gave, and the one it gives instead. */
-const TBREPLACEBITMAP = struct([['hInstOld', 'ptr'], ['nIDOld', 'ptr'], ['hInstNew', 'ptr'],
-    ['nIDNew', 'ptr'], ['nButtons', 'i32']]);
+/** The messages that point at a structure, and which. */
+export const TOOLBAR_STRUCTURES = new Map([
+    ...[TB_ADDBUTTONSA, TB_ADDBUTTONSW, TB_INSERTBUTTONA, TB_INSERTBUTTONW, TB_GETBUTTON]
+        .map(message=>/** @type {const} */ ([message, TBBUTTON])),
+    ...[TB_GETBUTTONINFOA, TB_GETBUTTONINFOW, TB_SETBUTTONINFOA, TB_SETBUTTONINFOW]
+        .map(message=>/** @type {const} */ ([message, TBBUTTONINFO])),
+    [TB_ADDBITMAP, TBADDBITMAP], [TB_REPLACEBITMAP, TBREPLACEBITMAP], [TB_GETITEMRECT, RECT],
+    [TB_GETRECT, RECT], [TB_HITTEST, POINT], [TB_GETMAXSIZE, POINT]]);
 const ILC_MASK_COLOR32 = 0x0021;
-/** The first row's distance from the top, and a separator's width when it gives none. */
+/** The distance of the first row from the top and of the bottom from the last row, and a separator's width when it gives none. */
 const TOP_MARGIN = 2;
 const SEPARATOR_WIDTH = 8;
 const DT_CENTER = 0x0001;
@@ -268,6 +276,10 @@ const DT_SINGLELINE = 0x0020;
  */
 export function createToolbarProcedure(host, tk, images, resources = {}){
     const { guest } = host;
+    const { get, put, getPoint, putInts, putRect } = fieldsIn(guest);
+    const [BUTTON, INFO, ADDED, REPLACED, HOT, TIP, HEADER] = [TBBUTTON, TBBUTTONINFO, TBADDBITMAP,
+        TBREPLACEBITMAP, NMTBHOTITEM, NMTBGETINFOTIP, NMHDR]
+        .map(each=>each.at(guest.pointerSize));
     /**
      * @param {any} record
      * @returns {{ buttons: Button[], structSize: number, bitmap: { cx: number, cy: number },
@@ -276,12 +288,12 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
      *     hotList: number, tooltips: number, textRows: number, strings: string[],
      *     declared: number, sources: Source[], pressed: number, said: Set<number>,
      *     padding: { cx: number, cy: number }, hot: number, top: number, unicode: boolean,
-     *     version?: number }}
+     *     version?: number, placing?: boolean }}
      */
     const state = record=>{
         const held = tk.stateOf(record);
         held.buttons ??= [];
-        held.structSize ??= TBBUTTON_SIZE;
+        held.structSize ??= BUTTON.SIZE;
         held.bitmap ??= { cx: 16, cy: 16 };
         held.padding ??= { cx: 7, cy: 6 };
         held.button ??= { cx: 23, cy: 22 };
@@ -310,33 +322,32 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
 
     /** @param {number} address @param {boolean} wide @returns {Button} */
     const readButton = (address, wide)=>{
-        const view = guestFields(guest, address, TBBUTTON_SIZE);
-        const string = view.getInt32(16, true);
+        const string = get(address, BUTTON, 'iString');
         return {
-            image: view.getInt32(0, true),
-            command: view.getInt32(4, true),
-            state: view.getUint8(8),
-            style: view.getUint8(9),
-            data: view.getUint32(12, true),
+            image: get(address, BUTTON, 'iBitmap'),
+            command: get(address, BUTTON, 'idCommand'),
+            state: get(address, BUTTON, 'fsState'),
+            style: get(address, BUTTON, 'fsStyle'),
+            data: get(address, BUTTON, 'dwData'),
             // Past the 64K an index can be, iString is the text itself; -1 is
             // no text at all.
-            string: string !== -1 && (string >>> 0) > 0xffff
-                ? readText(host, string >>> 0, wide) : string,
+            string: string === -1 || (string >= 0 && string <= 0xffff) ? string
+                : readText(host, textPointer(string), wide),
         };
     };
 
-    /** @param {any} record @param {number} address @param {Button} button */
+    /**
+     * A button's fields, those within the size the program gave its TBBUTTON.
+     *
+     * @param {any} record @param {number} address @param {Button} button
+     */
     const writeButton = (record, address, button)=>{
-        const bytes = new Uint8Array(TBBUTTON_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setInt32(0, button.image, true);
-        view.setInt32(4, button.command, true);
-        bytes[8] = button.state;
-        bytes[9] = button.style;
-        view.setUint32(12, button.data, true);
-        view.setInt32(16, typeof button.string === 'number' ? button.string : -1, true);
-        guest.setBytes(address, bytes.subarray(0, Math.min(TBBUTTON_SIZE,
-            state(record).structSize)));
+        const size = state(record).structSize;
+        Object.entries({ iBitmap: button.image, idCommand: button.command, fsState: button.state,
+            fsStyle: button.style, dwData: button.data,
+            iString: typeof button.string === 'number' ? button.string : -1 })
+            .filter(([name])=>BUTTON[name] < size)
+            .forEach(([name, value])=>put(address, BUTTON, name, value));
     };
 
     /** @param {any} record @param {Button} button @returns {string} */
@@ -376,6 +387,31 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 y += held.button.cy + (separator ? (flat ? width : Math.floor(width * 2 / 3)) : 0);
             }
             return rect;
+        });
+    };
+
+    /** @param {any} record */
+    const rowsOf = record=>1 + state(record).buttons.filter(button=>
+        (button.state & (TBSTATE_WRAP | TBSTATE_HIDDEN)) === TBSTATE_WRAP).length;
+
+    /**
+     * The toolbar put along its parent's edge at the height its rows need.
+     *
+     * @param {any} record @returns {number | Promise<number>}
+     */
+    const autoSize = record=>{
+        const held = state(record);
+        const place = placeAlong(host, record, held.top + rowsOf(record) * held.button.cy
+            + TOP_MARGIN + dividerOf(record), 0);
+        if (!place || !host.move || held.placing || (place.x === record.x && place.y === record.y
+            && place.width === record.width && place.height === record.height))
+        {
+            return 0;
+        }
+        held.placing = true;
+        return after(host.move(record.hwnd, place.x, place.y, place.width, place.height), ()=>{
+            held.placing = false;
+            return 0;
         });
     };
 
@@ -485,8 +521,8 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         }
     };
 
-    /** A structure's HINSTANCE: a module's base, or HINST_COMMCTRL. @param {number} at */
-    const instanceAt = at=>(guest.iptr(at) === -1 ? HINST_COMMCTRL : guest.ptr(at));
+    /** A structure's HINSTANCE: a module's base, or HINST_COMMCTRL. @param {number} value */
+    const instanceOf = value=>(value === -1 ? HINST_COMMCTRL : textPointer(value));
 
     /**
      * TB_ADDBITMAP's TBADDBITMAP: a bitmap handle (hInst NULL), a bitmap
@@ -499,8 +535,8 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         {
             return -1;
         }
-        const at = TBADDBITMAP.at(guest.pointerSize);
-        return addFrom(record, count, instanceAt(address + at.hInst), guest.ptr(address + at.nID));
+        return addFrom(record, count, instanceOf(get(address, ADDED, 'hInst')),
+            get(address, ADDED, 'nID'));
     };
 
     /**
@@ -565,11 +601,10 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         {
             return 0;
         }
-        const at = TBREPLACEBITMAP.at(guest.pointerSize);
-        const oldInstance = instanceAt(address + at.hInstOld);
-        const oldId = guest.ptr(address + at.nIDOld);
-        const instance = instanceAt(address + at.hInstNew);
-        const id = guest.ptr(address + at.nIDNew);
+        const oldInstance = instanceOf(get(address, REPLACED, 'hInstOld'));
+        const oldId = get(address, REPLACED, 'nIDOld');
+        const instance = instanceOf(get(address, REPLACED, 'hInstNew'));
+        const id = get(address, REPLACED, 'nIDNew');
         const source = held.sources.find(entry=>entry.instance === oldInstance
             && entry.id === oldId);
         const bitmap = instance === 0 ? id : resources.loadBitmap?.(instance, id) ?? 0;
@@ -578,7 +613,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
             return 0;
         }
         Object.assign(source, { instance, id, bitmap, strip: null,
-            declared: guest.i32(address + at.nButtons) });
+            declared: get(address, REPLACED, 'nButtons') });
         if (!held.ownList)
         {
             host.divergence?.('TB_REPLACEBITMAP', 'a list the program gave is not refilled');
@@ -703,42 +738,18 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         {
             return previous;
         }
-        return after(notifyOwner(record, TBN_HOTITEMCHANGE, 12, block=>{
-            guest.set32(block + 12, idOld);
-            guest.set32(block + 16, idNew);
-            guest.set32(block + 20, target ? HICF_OTHER : HICF_LEAVING);
-        }, thread), refused=>{
+        return after(sendNotify(host, record, ownerOf(record), TBN_HOTITEMCHANGE, HOT.SIZE, thread,
+            block=>{
+                put(block, HOT, 'idOld', idOld);
+                put(block, HOT, 'idNew', idNew);
+                put(block, HOT, 'dwFlags', target ? HICF_OTHER : HICF_LEAVING);
+            }), refused=>{
             if ((refused | 0) === 0)
             {
                 held.hot = target && (target.state & TBSTATE_ENABLED) !== 0 ? index : -1;
                 host.invalidate(record);
             }
             return previous;
-        });
-    };
-
-    /**
-     * Sends the owner a WM_NOTIFY, the structure in guest memory while it is
-     * answered: an NMHDR and `extra` bytes after it.
-     *
-     * @param {any} record @param {number} code @param {number} extra
-     * @param {(block: number) => void} write @param {unknown} thread
-     */
-    const notifyOwner = (record, code, extra, write, thread)=>{
-        const to = ownerOf(record);
-        const block = to !== 0 ? host.allocate?.(12 + extra) ?? 0 : 0;
-        if (block === 0)
-        {
-            return 0;
-        }
-        guest.fill(block, 0, 12 + extra);
-        guest.set32(block, record.hwnd);
-        guest.set32(block + 4, record.id);
-        guest.set32(block + 8, code);
-        write(block);
-        return after(host.send(to, WM_NOTIFY, record.id, block, thread), answer=>{
-            host.release?.(block);
-            return answer;
         });
     };
 
@@ -758,8 +769,8 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         {
             return 0;
         }
-        const code = guest.u32(lParam + 8);
-        const from = guest.u32(lParam + 4);
+        const code = get(lParam, HEADER, 'code') >>> 0;
+        const from = get(lParam, HEADER, 'idFrom');
         if (code === TTN_GETDISPINFOA || code === TTN_GETDISPINFOW)
         {
             return after(infoTip(record, lParam, code === TTN_GETDISPINFOW, thread),
@@ -769,12 +780,17 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         {
             return host.send(to, WM_NOTIFY, from, lParam, thread);
         }
-        const size = 12 + 8 + CBEMAXSTRLEN + 4;
-        return withCopy(size, copy=>{
-            guest.copy(copy, lParam, 20);
-            guest.set32(copy + 8, CBEN_ENDEDITA);
-            writeText(host, copy + 20, readText(host, lParam + 20, true), false, CBEMAXSTRLEN);
-            guest.set32(copy + 20 + CBEMAXSTRLEN, guest.u32(lParam + 20 + CBEMAXSTRLEN * 2));
+        const [TYPED, NARROW] = [NMCBEENDEDITW, NMCBEENDEDITA]
+            .map(each=>each.at(guest.pointerSize));
+        return withCopy(NARROW.SIZE, copy=>{
+            guest.copy(copy, lParam, HEADER.SIZE);
+            put(copy, HEADER, 'code', CBEN_ENDEDITA);
+            for (const name of ['fChanged', 'iNewSelection', 'iWhy'])
+            {
+                put(copy, NARROW, name, get(lParam, TYPED, name));
+            }
+            writeText(host, copy + NARROW.szText, readText(host, lParam + TYPED.szText, true),
+                false, CBEMAXSTRLEN);
             return host.send(to, WM_NOTIFY, from, copy, thread);
         }, 'CBEN_ENDEDITW');
     };
@@ -807,29 +823,30 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
      */
     const infoTip = (record, info, wide, thread)=>{
         const held = state(record);
-        const command = guest.u32(info + 4) | 0;
+        const command = get(info, HEADER, 'idFrom') | 0;
         const button = held.buttons[indexOf(record, command)];
         const own = held.unicode;
-        return withCopy(28 + INFOTIPSIZE * (own ? 2 : 1), block=>{
-            guest.set32(block, record.hwnd);
-            guest.set32(block + 4, record.id);
-            guest.set32(block + 8, own ? TBN_GETINFOTIPW : TBN_GETINFOTIPA);
-            guest.set32(block + 12, block + 28);
-            guest.set32(block + 16, INFOTIPSIZE);
-            guest.set32(block + 20, command);
-            guest.set32(block + 24, button?.data ?? 0);
-            return after(host.send(ownerOf(record), WM_NOTIFY, record.id, block, thread), ()=>{
-                const pointer = guest.u32(block + 12);
+        const ASKED = tipOf(wide);
+        return sendNotify(host, record, ownerOf(record),
+            own ? TBN_GETINFOTIPW : TBN_GETINFOTIPA, TIP.SIZE + INFOTIPSIZE * (own ? 2 : 1), thread,
+            block=>{
+                put(block, TIP, 'pszText', block + TIP.SIZE);
+                put(block, TIP, 'cchTextMax', INFOTIPSIZE);
+                put(block, TIP, 'iItem', command);
+                put(block, TIP, 'lParam', button?.data ?? 0);
+            }, block=>{
+                const pointer = get(block, TIP, 'pszText');
                 const text = pointer !== 0 ? readText(host, pointer, own) : '';
                 if (text !== '')
                 {
-                    writeText(host, info + 16, text, wide, TIP_TEXT);
-                    guest.set32(info + 12, info + 16);
+                    writeText(host, info + ASKED.szText, text, wide, TIP_TEXT);
+                    put(info, ASKED, 'lpszText', info + ASKED.szText);
                 }
-                return 0;
             });
-        }, 'TBN_GETINFOTIP');
     };
+
+    /** NMTTDISPINFO in a spelling. @param {boolean} wide */
+    const tipOf = wide=>(wide ? NMTTDISPINFOW : NMTTDISPINFOA).at(guest.pointerSize);
 
     /**
      * TTN_GETDISPINFO handed on to the owner in its encoding, and its answer
@@ -840,36 +857,38 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
     const tipText = (record, info, wide, thread)=>{
         const held = state(record);
         const to = ownerOf(record);
-        const from = guest.u32(info + 4);
+        const from = get(info, HEADER, 'idFrom');
         if (wide === held.unicode)
         {
             return host.send(to, WM_NOTIFY, from, info, thread);
         }
         const own = held.unicode;
-        /** NMTTDISPINFO's hinst, uFlags and lParam, after a szText of either width. */
-        const tail = (/** @type {boolean} */ w)=>16 + TIP_TEXT * (w ? 2 : 1);
-        return withCopy(tail(own) + 12, copy=>{
-            guest.copy(copy, info, 12);
-            guest.set32(copy + 8, own ? TTN_GETDISPINFOW : TTN_GETDISPINFOA);
-            writeText(host, copy + 16, readText(host, info + 16, wide, TIP_TEXT), own, TIP_TEXT);
-            const text = guest.u32(info + 12);
-            guest.set32(copy + 12, text === info + 16 ? copy + 16 : text);
-            guest.copy(copy + tail(own), info + tail(wide), 12);
+        const [ASKED, GIVEN] = [tipOf(wide), tipOf(own)];
+        /** What follows szText, the same in both. */
+        const rest = /** @type {const} */ (['hinst', 'uFlags', 'lParam']);
+        return withCopy(GIVEN.SIZE, copy=>{
+            guest.copy(copy, info, HEADER.SIZE);
+            put(copy, HEADER, 'code', own ? TTN_GETDISPINFOW : TTN_GETDISPINFOA);
+            writeText(host, copy + GIVEN.szText,
+                readText(host, info + ASKED.szText, wide, TIP_TEXT), own, TIP_TEXT);
+            const text = get(info, ASKED, 'lpszText');
+            put(copy, GIVEN, 'lpszText', text === info + ASKED.szText ? copy + GIVEN.szText : text);
+            rest.forEach(name=>put(copy, GIVEN, name, get(info, ASKED, name)));
             return after(host.send(to, WM_NOTIFY, from, copy, thread), answer=>{
-                const given = guest.u32(copy + 12);
+                const given = textPointer(get(copy, GIVEN, 'lpszText'));
                 // Text the owner gave, at either place, comes back in the
                 // tooltip's encoding; a resource id or the callback stays.
-                if (given === copy + 16 || given > 0xffff && given !== LPSTR_TEXTCALLBACK)
+                if (given === copy + GIVEN.szText || given > 0xffff && given !== LPSTR_TEXTCALLBACK)
                 {
-                    writeText(host, info + 16, readText(host, given, own, TIP_TEXT), wide,
+                    writeText(host, info + ASKED.szText, readText(host, given, own, TIP_TEXT), wide,
                         TIP_TEXT);
-                    guest.set32(info + 12, info + 16);
+                    put(info, ASKED, 'lpszText', info + ASKED.szText);
                 }
                 else
                 {
-                    guest.set32(info + 12, given);
+                    put(info, ASKED, 'lpszText', get(copy, GIVEN, 'lpszText'));
                 }
-                guest.copy(info + tail(wide), copy + tail(own), 12);
+                rest.forEach(name=>put(info, ASKED, name, get(copy, GIVEN, name)));
                 return answer;
             });
         }, 'TTN_GETDISPINFO');
@@ -955,15 +974,6 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         });
     };
 
-    /** @param {number} address @param {Rect} rect */
-    const writeRect = (address, rect)=>{
-        const bytes = new Uint8Array(16);
-        const view = new DataView(bytes.buffer);
-        [rect.left, rect.top, rect.right, rect.bottom]
-            .forEach((value, at)=>view.setInt32(at * 4, value, true));
-        guest.setBytes(address, bytes);
-    };
-
     /**
      * The state messages that take a command id and a flag in LOWORD(lParam).
      *
@@ -993,7 +1003,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
     return (record, message, thread)=>{
         const held = state(record);
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         const id = message.message >>> 0;
         if (id in STATE_SETTERS)
         {
@@ -1012,7 +1022,8 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         }
         switch (id){
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintToolbar(record, hdc);
                     return 0;
                 });
@@ -1025,10 +1036,11 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 {
                     return 0;
                 }
-                held.pressed = index;
-                host.setCapture(record.hwnd);
-                setState(record, index, TBSTATE_PRESSED, true);
-                return 0;
+                return after(host.setCapture(record.hwnd, thread), ()=>{
+                    held.pressed = index;
+                    setState(record, index, TBSTATE_PRESSED, true);
+                    return 0;
+                });
             }
             case WM_MOUSEMOVE: {
                 const rect = held.pressed < 0 ? null : layout(record)[held.pressed];
@@ -1048,24 +1060,22 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 const index = held.pressed;
                 const button = held.buttons[index];
                 held.pressed = -1;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (!button || (button.state & TBSTATE_PRESSED) === 0)
-                {
-                    return 0;
-                }
-                setState(record, index, TBSTATE_PRESSED, false);
-                if ((button.style & TBSTYLE_CHECK) !== 0)
-                {
-                    // A check group's button stays checked when clicked again.
-                    const checked = (button.state & TBSTATE_CHECKED) !== 0;
-                    setState(record, index, TBSTATE_CHECKED,
-                        !checked || (button.style & TBSTYLE_GROUP) !== 0);
-                }
-                return host.send(ownerOf(record), WM_COMMAND, button.command & 0xffff,
-                    record.hwnd, thread);
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0, ()=>{
+                    if (!button || (button.state & TBSTATE_PRESSED) === 0)
+                    {
+                        return 0;
+                    }
+                    setState(record, index, TBSTATE_PRESSED, false);
+                    if ((button.style & TBSTYLE_CHECK) !== 0)
+                    {
+                        // A check group's button stays checked when clicked again.
+                        const checked = (button.state & TBSTATE_CHECKED) !== 0;
+                        setState(record, index, TBSTATE_CHECKED,
+                            !checked || (button.style & TBSTYLE_GROUP) !== 0);
+                    }
+                    return host.send(ownerOf(record), WM_COMMAND, button.command & 0xffff,
+                        record.hwnd, thread);
+                });
             }
             case WM_CAPTURECHANGED:
                 if (held.pressed >= 0 && held.buttons[held.pressed])
@@ -1225,7 +1235,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 {
                     return 0;
                 }
-                writeRect(lParam, rect);
+                putRect(lParam, rect);
                 return 1;
             }
             case TB_HITTEST: {
@@ -1233,7 +1243,8 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 {
                     return -1 >>> 0;
                 }
-                const index = hit(record, guest.i32(lParam), guest.i32(lParam + 4));
+                const point = getPoint(lParam);
+                const index = hit(record, point.x, point.y);
                 // A separator answers its index negated, nowhere -1.
                 return (index < 0 ? -1
                     : (held.buttons[index].style & TBSTYLE_SEP) !== 0 ? -index : index) >>> 0;
@@ -1246,12 +1257,11 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 }
                 const width = Math.max(0, ...rects.map(rect=>rect.right)) - held.indent;
                 const height = Math.max(0, ...rects.map(rect=>rect.bottom)) - held.top;
-                guest.set32s(lParam, [width, height]);
+                putInts(lParam, [width, height]);
                 return 1;
             }
             case TB_GETROWS:
-                return 1 + held.buttons.filter(button=>(button.state & TBSTATE_WRAP) !== 0
-                    && (button.state & TBSTATE_HIDDEN) === 0).length;
+                return rowsOf(record);
             case TB_ADDSTRINGA:
             case TB_ADDSTRINGW: {
                 const wide = id === TB_ADDSTRINGW;
@@ -1280,11 +1290,11 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
             case TB_GETBUTTONINFOW: {
                 // A structure of any other size is refused, as is a button
                 // the command (or, under TBIF_BYINDEX, the index) names none of.
-                if (lParam === 0 || guest.u32(lParam + BUTTONINFO.cbSize) !== BUTTONINFO.SIZE)
+                if (lParam === 0 || get(lParam, INFO, 'cbSize') !== INFO.SIZE)
                 {
                     return -1;
                 }
-                const mask = guest.u32(lParam + BUTTONINFO.dwMask);
+                const mask = get(lParam, INFO, 'dwMask');
                 const index = mask & TBIF_BYINDEX ? wParam | 0 : indexOf(record, wParam);
                 const button = held.buttons[index];
                 if (!button)
@@ -1293,45 +1303,44 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 }
                 if (mask & TBIF_COMMAND)
                 {
-                    guest.set32(lParam + BUTTONINFO.idCommand, button.command);
+                    put(lParam, INFO, 'idCommand', button.command);
                 }
                 if (mask & TBIF_IMAGE)
                 {
-                    guest.set32(lParam + BUTTONINFO.iImage, button.image);
+                    put(lParam, INFO, 'iImage', button.image);
                 }
-                if (mask & TBIF_STATE || mask & TBIF_STYLE)
+                if (mask & TBIF_STATE)
                 {
-                    guest.setBytes(lParam + BUTTONINFO.fsState, Uint8Array.of(
-                        mask & TBIF_STATE ? button.state
-                            : guest.u8(lParam + BUTTONINFO.fsState),
-                        mask & TBIF_STYLE ? button.style
-                            : guest.u8(lParam + BUTTONINFO.fsStyle)));
+                    put(lParam, INFO, 'fsState', button.state);
+                }
+                if (mask & TBIF_STYLE)
+                {
+                    put(lParam, INFO, 'fsStyle', button.style);
                 }
                 if (mask & TBIF_SIZE)
                 {
                     const rect = layout(record)[index];
                     const width = rect ? rect.right - rect.left : button.width ?? 0;
-                    guest.setBytes(lParam + BUTTONINFO.cx, Uint8Array.of(width & 0xff,
-                        width >>> 8 & 0xff));
+                    put(lParam, INFO, 'cx', width);
                 }
                 if (mask & TBIF_LPARAM)
                 {
-                    guest.set32(lParam + BUTTONINFO.lParam, button.data);
+                    put(lParam, INFO, 'lParam', button.data);
                 }
                 if (mask & TBIF_TEXT)
                 {
-                    writeText(host, guest.u32(lParam + BUTTONINFO.pszText), textOf(record, button),
-                        id === TB_GETBUTTONINFOW, guest.u32(lParam + BUTTONINFO.cchText) | 0);
+                    writeText(host, get(lParam, INFO, 'pszText'), textOf(record, button),
+                        id === TB_GETBUTTONINFOW, get(lParam, INFO, 'cchText'));
                 }
                 return index;
             }
             case TB_SETBUTTONINFOA:
             case TB_SETBUTTONINFOW: {
-                if (lParam === 0 || guest.u32(lParam + BUTTONINFO.cbSize) !== BUTTONINFO.SIZE)
+                if (lParam === 0 || get(lParam, INFO, 'cbSize') !== INFO.SIZE)
                 {
                     return 0;
                 }
-                const mask = guest.u32(lParam + BUTTONINFO.dwMask);
+                const mask = get(lParam, INFO, 'dwMask');
                 const index = mask & TBIF_BYINDEX ? wParam | 0 : indexOf(record, wParam);
                 const button = held.buttons[index];
                 if (!button)
@@ -1340,31 +1349,31 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 }
                 if (mask & TBIF_COMMAND)
                 {
-                    button.command = guest.u32(lParam + BUTTONINFO.idCommand) | 0;
+                    button.command = get(lParam, INFO, 'idCommand');
                 }
                 if (mask & TBIF_IMAGE)
                 {
-                    button.image = guest.u32(lParam + BUTTONINFO.iImage) | 0;
+                    button.image = get(lParam, INFO, 'iImage');
                 }
                 if (mask & TBIF_STATE)
                 {
-                    button.state = guest.u8(lParam + BUTTONINFO.fsState);
+                    button.state = get(lParam, INFO, 'fsState');
                 }
                 if (mask & TBIF_STYLE)
                 {
-                    button.style = guest.u8(lParam + BUTTONINFO.fsStyle);
+                    button.style = get(lParam, INFO, 'fsStyle');
                 }
                 if (mask & TBIF_SIZE)
                 {
-                    button.width = guest.u16(lParam + BUTTONINFO.cx);
+                    button.width = get(lParam, INFO, 'cx');
                 }
                 if (mask & TBIF_LPARAM)
                 {
-                    button.data = guest.u32(lParam + BUTTONINFO.lParam);
+                    button.data = get(lParam, INFO, 'lParam');
                 }
                 if (mask & TBIF_TEXT)
                 {
-                    const pointer = guest.u32(lParam + BUTTONINFO.pszText);
+                    const pointer = get(lParam, INFO, 'pszText');
                     button.string = pointer === 0 ? '' : readText(host, pointer,
                         id === TB_SETBUTTONINFOW);
                 }
@@ -1414,7 +1423,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
             case WM_STYLECHANGED:
                 if ((message.wParam | 0) === GWL_STYLE && lParam !== 0)
                 {
-                    restyled(record, guest.u32(lParam));
+                    restyled(record, get(lParam, STYLESTRUCT.at(), 'styleOld'));
                 }
                 return 0;
             case TB_GETSTYLE:
@@ -1480,6 +1489,10 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
             }
             case TB_GETUNICODEFORMAT:
                 return held.unicode ? 1 : 0;
+            case TB_AUTOSIZE:
+                return autoSize(record);
+            case WM_SIZE:
+                return after(tk.common(record, message, thread), ()=>autoSize(record));
             case WM_CREATE: {
                 // It asks its owner which notifications it takes.
                 const to = ownerOf(record);

@@ -13,10 +13,9 @@
 
 import { MECHANISM_NAMES, Tables, blockProfileAt, mechanismAt, transferTargetAt }
     from './layout.js';
-import { spanPairs } from './spans.js';
 
 /**
- * @typedef {{ entry: number, spans: import('./spans.js').Spans }} ProfiledRegion
+ * @typedef {{ entry: number, spans: [number, number][] }} ProfiledRegion
  *     what a region record tells the profile: its entry and its blocks' spans
  */
 
@@ -36,7 +35,7 @@ export function blockCounts(data, layout, regions){
     const regionOf = new Map();
     for (const record of regions)
     {
-        for (const [start] of spanPairs(record.spans))
+        for (const [start] of record.spans)
         {
             if (!regionOf.has(start))
             {
@@ -105,7 +104,7 @@ export function topBlocks(blocks, regions){
         let size = 0;
         for (const record of regions)
         {
-            const span = [...spanPairs(record.spans)].find(([start])=>start === address);
+            const span = record.spans.find(([start])=>start === address);
             if (span)
             {
                 entry = record.entry;
@@ -229,4 +228,68 @@ export function reachRows(formed, counts, seen){
         }
     }
     return rows;
+}
+
+/**
+ * What lies past each stop of code that had not run (`unrunStops`), as the region formed
+ * without it shows: `loop`, a way from the stop comes back to it; `rejoins`, one leads into
+ * code the region keeps; `ends`, neither.
+ *
+ * @param {import('../region.js').Region} region  formed before it was stopped
+ * @param {number[]} stops
+ * @returns {Map<number, 'loop' | 'rejoins' | 'ends'>}
+ */
+export function stopKinds({ blocks, entry }, stops){
+    const byStart = new Map(blocks.map(block=>[block.start, block]));
+    /** Every block a walk from `from` meets, itself only when it comes back to it.
+     * @param {number} from @param {Set<number>} [barred] */
+    const past = (from, barred)=>{
+        /** @type {Set<number>} */
+        const met = new Set();
+        const work = [from];
+        while (work.length > 0)
+        {
+            const { exit } = byStart.get(/** @type {number} */ (work.pop())) ?? {};
+            for (const at of exit === undefined ? [] : [...exit.targets, exit.next])
+            {
+                if (byStart.has(at) && !met.has(at) && !barred?.has(at))
+                {
+                    met.add(at);
+                    work.push(at);
+                }
+            }
+        }
+        return met;
+    };
+    const kept = past(entry, new Set(stops)).add(entry);
+    return new Map(stops.map(stop=>{
+        const met = past(stop);
+        return [stop, met.has(stop) ? 'loop' : [...met].some(at=>kept.has(at)) ? 'rejoins'
+            : 'ends'];
+    }));
+}
+
+/**
+ * A profiling run's stops of code that had not run, by address: how often it ran since, how
+ * many regions stopped there, whether it lies in the span of a stopping region's own function
+ * and what lies past it (`stopKinds`); the one that ran most first.
+ *
+ * @param {{ stops: Map<number, string>, own: Set<number> }[]} hulls  the regions that stopped
+ * @param {Map<number, number>} counts  executions by block start
+ * @returns {[number, number, number, boolean, string][]}
+ */
+export function stopRows(hulls, counts){
+    /** @type {Map<number, [number, number, number, boolean, string]>} */
+    const rows = new Map();
+    for (const { stops, own } of hulls)
+    {
+        for (const [at, kind] of stops)
+        {
+            const row = rows.get(at) ?? [at, counts.get(at) ?? 0, 0, false, kind];
+            row[2]++;
+            row[3] ||= own.has(at);
+            rows.set(at, row);
+        }
+    }
+    return [...rows.values()].sort((a, b)=>b[1] - a[1] || a[0] - b[0]);
 }

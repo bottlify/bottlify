@@ -23,8 +23,8 @@
  * the engine says about itself and leaves the judgement to whoever is driving.
  */
 
-import { createApp } from '../../../src/app.js';
-import { placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { createApp, pagePacing } from '../../../src/app.js';
+import { WORKER_YIELD_MS, placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
@@ -366,13 +366,13 @@ async function openDevice(errors){
  * measures the engine alone: a software rasteriser shares the machine's cores
  * with it and holds it waiting for frames, which a person's GPU does not.
  *
- * @param {string[]} [features]  the optional features it says it has
+ * @param {string[]} features  the optional features it says it has
  * @returns {GpuHandle}
  */
-function fakeDevice(features = []){
+function fakeDevice(features){
     // Quiet: nothing reads a log of the calls here, and keeping one costs
-    // what the run is there to measure.
-    const gpu = createFakeDevice({ quiet: true });
+    // what the run is there to measure. Empty: a GPU's memory is not the tab's.
+    const gpu = createFakeDevice({ quiet: true, empty: true, features });
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(features),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     return { available: true, device: gpu.device,
@@ -1296,6 +1296,30 @@ export function scalars(layers){
 }
 
 /**
+ * Asks the processes for their diagnostics until every executor has answered once: they answer
+ * between slices, which on a busy game took longer than a moment, and one that had not was
+ * missing from the run's report.
+ *
+ * @param {() => Promise<(any[] | null)[]>} ask  each process's layer tables, asked anew
+ * @param {{ forMs?: number, everyMs?: number }} [limits]
+ * @returns {Promise<number>}  the executors still without an answer
+ */
+export async function executorsAnswered(ask, { forMs = 5000, everyMs = 250 } = {}){
+    const until = performance.now() + forMs;
+    for (;;)
+    {
+        const waiting = (await ask()).flatMap(tables=>(tables ?? [])
+            .find((/** @type {any} */ one)=>one.name === 'cpu')?.metrics?.executors ?? [])
+            .filter((/** @type {any} */ one)=>one.waiting === true).length;
+        if (waiting === 0 || performance.now() >= until)
+        {
+            return waiting;
+        }
+        await new Promise(resolve=>setTimeout(resolve, everyMs));
+    }
+}
+
+/**
  * The process a run's report is read from: the one that presented the most
  * frames. The facade speaks for the process started last, and a benchmark
  * that starts helpers after itself (a system scanner beside 3DMark) would
@@ -1519,6 +1543,30 @@ function filesUnder(app, directory){
  */
 
 /**
+ * A stretch of the run recorded some time into it (`debug.stretch`), the run ended once it is.
+ *
+ * @param {any} app
+ * @param {{ afterSeconds: number, instructions: number, proof?: number, to: string }} how
+ *     to: where the driver takes the record
+ * @param {() => void} ended
+ * @returns {() => any}  what came of it, asked at the run's end
+ */
+function recordStretch(app, { afterSeconds, to, ...asked }, ended){
+    /** @type {any} */
+    let said = { failed: `not begun: the run ended before its ${afterSeconds} s` };
+    setTimeout(()=>{
+        said = { failed: 'not finished when the run ended' };
+        app.debug.stretch({ ...asked, post: new URL(to, location.href).href })
+            .catch((/** @type {any} */ error)=>({ failed: String(error?.message ?? error) }))
+            .then((/** @type {any} */ answer)=>{
+                said = answer;
+                ended();
+            });
+    }, afterSeconds * 1000);
+    return ()=>said;
+}
+
+/**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
  * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void }} [how]
@@ -1630,7 +1678,9 @@ export function createHarness(canvas, how = {}){
      * @returns {Promise<any>}
      */
     async function run(request){
-        const handle = request.fakeGpu ? fakeDevice(request.fakeFeatures) : await opened;
+        // A desktop's GPU, whose textures of DXT stay compressed.
+        const fakeFeatures = request.fakeFeatures ?? ['texture-compression-bc'];
+        const handle = request.fakeGpu ? fakeDevice(fakeFeatures) : await opened;
         if (!handle.available)
         {
             return { ok: false, gpu: false, reason: handle.reason };
@@ -1647,7 +1697,7 @@ export function createHarness(canvas, how = {}){
         const graphicsWorker = request.fakeGpu
             ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
-                    + `&features=${(request.fakeFeatures ?? []).join(',')}`, import.meta.url) })
+                    + `&features=${fakeFeatures.join(',')}`, import.meta.url) })
             : request.graphicsWorker
                 ? requireGraphicsWorker({ capture: captureGraphics,
                     frames: request.graphicsWorker === 'pixels' ? 'pixels' : 'bitmap' })
@@ -1872,6 +1922,14 @@ export function createHarness(canvas, how = {}){
                     ...request.cpu } }
                 : {},
             sample: request.profile || request.quantum ? recordSample : undefined,
+            // In a worker the loop goes to its event loop as often as the engine's own worker
+            // does (`serve.js`): on the page's interval a run measured trips no player makes.
+            onRunMemory: typeof window === 'undefined'
+                ? (/** @type {unknown} */ _run, /** @type {() => Promise<void>} */ macrotask,
+                    /** @type {import('../../../src/app-options.js').Nap} */ nap)=>({
+                    pacing: pagePacing({ macrotask, hidden: ()=>false, nap,
+                        yieldMs: WORKER_YIELD_MS }) })
+                : undefined,
             device: {
                 device: handle.device,
                 queue: handle.device.queue,
@@ -2029,6 +2087,8 @@ export function createHarness(canvas, how = {}){
         /** @type {any} */ (globalThis).__bottlifyPointer__ = request.pointer ?? null;
 
         const started = performance.now();
+        const stretched = request.stretch
+            ? recordStretch(app, request.stretch, ()=>endRun?.()) : null;
         try
         {
             // A driver's stop ends the run here, as its time running out
@@ -2053,6 +2113,7 @@ export function createHarness(canvas, how = {}){
             result.trace = failure.traceText ?? failure.stack;
         }
         result.elapsedMs = Math.round(performance.now() - started);
+        result.stretch = stretched?.() ?? null;
         if (request.exportTranslations)
         {
             // The run's translations as the seed a bundle carries, for the
@@ -2119,10 +2180,16 @@ export function createHarness(canvas, how = {}){
                 posted, notAnswered: captured.notAnswered ?? null };
         }
 
-        // The other executors answer their diagnostics between their slices, so a
-        // first ask, and a moment for the answers, before the one the report reads.
+        // A first ask, and a moment for the answers, so what is read is of the run's end; then
+        // until every executor has answered.
+        // The process the report is of may be another than the facade's: each is asked.
         app.diagnostics();
+        await app.standing().catch(()=>[]);
         await new Promise(resolve=>setTimeout(resolve, 500));
+        // A failed look at the processes is said below, where it is read.
+        await executorsAnswered(async()=>[app.diagnostics(),
+            ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
+                one.diagnostics)]);
         const facadeLayers = app.diagnostics();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
@@ -2185,14 +2252,16 @@ export function createHarness(canvas, how = {}){
                 ? JSON.parse(metrics('kernel').placement) : null,
             own: typeof metrics('kernel').sharedTime === 'string'
                 ? JSON.parse(metrics('kernel').sharedTime) : metrics('kernel').sharedTime ?? null,
-            remotes: (metrics('cpu').executors ?? []).map((/** @type {any} */ one)=>({
-                index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
-                said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
-                // Why its last report was not answered, where it was not.
-                answer: one.answer ?? null, unanswered: one.unanswered ?? null,
-                // Its own translator's account, less the lists a profile run fills.
-                cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
-                    : null })),
+            // Those closed by the end among them, each with why no newer report is here.
+            remotes: [...metrics('cpu').executors ?? [], ...metrics('cpu').executorsGone ?? []]
+                .map((/** @type {any} */ one)=>({
+                    index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
+                    said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
+                    // Why its last report was not answered, where it was not.
+                    answer: one.answer ?? null, unanswered: one.unanswered ?? null,
+                    // Its own translator's account, less the lists a profile run fills.
+                    cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
+                        : null })),
         };
         result.threads = {
             byState: metrics('kernel').byState ?? {},

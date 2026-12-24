@@ -128,6 +128,13 @@ function oldDecode(d, cpu, memory, rsp, args, high){
             args[at] = -1;
         }
     }
+    for (const [at, kind] of Object.entries(d.numbers ?? {}))
+    {
+        const bits = BigInt(high[Number(at)]) << 32n | BigInt(args[Number(at)] >>> 0);
+        const whole = kind === 'iptr' ? BigInt.asIntN(64, bits) : bits;
+        args[Number(at)] = BigInt(Number(whole)) === whole && Math.abs(Number(whole)) < 2 ** 53
+            ? Number(whole) : whole;
+    }
 }
 
 /** @param {number} seed */
@@ -154,10 +161,11 @@ const dword = next=>[0, 1, 0x7fffffff, 0x80000000, 0xffffffff, (next() * 2 ** 21
 function declarationOf(next){
     const count = 1 + Math.floor(next() * 14);
     /** @type {any} */
-    const d = { count, quadwords: [], floats: {}, structs: {}, addresses: [], sizes: [] };
+    const d = { count, quadwords: [], floats: {}, structs: {}, addresses: [], sizes: [],
+        numbers: {} };
     for (let word = 0; word < count;)
     {
-        const pick = Math.floor(next() * 7);
+        const pick = Math.floor(next() * 9);
         const left = count - word;
         // Each pick's dwords, or one plain dword where it does not fit.
         const size = pick === 4 && left >= 3 ? Math.min(left, 3 + Math.floor(next() * 3))
@@ -179,13 +187,17 @@ function declarationOf(next){
         {
             d.structs[word] = size;
         }
+        else if (pick >= 7)
+        {
+            d.numbers[word] = pick === 7 ? 'iptr' : 'uptr';
+        }
         else
         {
             d[pick === 5 ? 'addresses' : 'sizes'].push(word);
         }
         word += size;
     }
-    for (const key of ['quadwords', 'addresses', 'sizes', 'floats', 'structs'])
+    for (const key of ['quadwords', 'addresses', 'sizes', 'floats', 'structs', 'numbers'])
     {
         if (Object.keys(d[key]).length === 0)
         {

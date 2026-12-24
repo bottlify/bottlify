@@ -8,7 +8,8 @@
  * A window of a frame series (`game.mjs --series N`, `game-<stamp>-series.json`) by thread and
  * by executor, a frame: what each thread retired, the ms it held an executor, the ms it waited
  * ready for one (contention), the ms its slices on another executor waited for the process's
- * answers, and the rate it ran at in the rest; then each executor's slices, answers, idle time
+ * answers, and the rate it ran at in the rest, its priority and the times it was raised for
+ * having starved in the window; then each executor's slices, answers, idle time
  * and what it retired. A frame rate bound by one thread shows as that thread's held ms near
  * the frame's; one bound by the scheduler as its ready ms. game.mjs prints it below its frame
  * series.
@@ -25,21 +26,22 @@ export function threadWindow(before, row, frames = row.frames){
     const lines = [`threads a frame from ${(before.at / 1000).toFixed(0)} s to ${
         (row.at / 1000).toFixed(0)} s (${frames} frames, ${((row.at - before.at) * per).toFixed(1)
     } ms wall a frame): M instr, held ms, ready ms, answer-wait ms, host-call ms, crossings,`
-        + ' M instr/s computing (held less answer waits)'];
+        + ' M instr/s computing (held less answer waits), priority, times raised'];
     const rows = Object.entries(row.threadTimes ?? {}).map(([name, now])=>{
-        const was = before.threadTimes?.[name] ?? [0, 0, 0, 0, 0, 0];
+        const was = before.threadTimes?.[name] ?? [];
         const d = now.map((/** @type {number} */ value, /** @type {number} */ at)=>
-            (value - was[at]) * per);
-        return { name, d };
+            (value - (was[at] ?? 0)) * per);
+        return { name, d, priority: now[6], raised: now[7] - (was[7] ?? 0) };
     }).filter(one=>one.d[0] > 0 || one.d[1] > 0.05 || one.d[2] > 0.05)
         .sort((left, right)=>right.d[0] - left.d[0]);
-    for (const { name, d } of rows.slice(0, 10))
+    for (const { name, d, priority, raised } of rows.slice(0, 10))
     {
         const computing = d[1] - d[3];
         lines.push(`  ${name.padEnd(10)} ${(d[0] / 1e6).toFixed(2).padStart(7)}  ${d[1].toFixed(1)
             .padStart(6)}  ${d[2].toFixed(1).padStart(6)}  ${d[3].toFixed(1).padStart(6)}  ${
             d[4].toFixed(1).padStart(6)}  ${d[5].toFixed(0).padStart(5)}  ${computing > 0.05
-            ? (d[0] / computing / 1000).toFixed(0).padStart(5) : '    -'}`);
+            ? (d[0] / computing / 1000).toFixed(0).padStart(5) : '    -'}${
+            priority === undefined ? '' : `  p${priority} raised ${raised}`}`);
     }
     const own = row.executors?.own;
     const ownWas = before.executors?.own;

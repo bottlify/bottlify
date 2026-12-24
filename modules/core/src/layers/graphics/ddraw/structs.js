@@ -5,18 +5,16 @@
  */
 
 /**
- * The DirectDraw structures, laid out the way the guest compiled them.
+ * The DirectDraw structures, laid out the way the guest compiled them, at its
+ * width: a surface's address in a descriptor is eight bytes in a 64-bit program.
  *
- * Two things make these harder than the user32 structures they are written in
- * the style of, and both are the reason every offset is spelled out rather
- * than counted:
+ * Two things make these harder than the user32 structures:
  *
  * - **Almost every field past the first six is a union**, and the name a
  *   program uses depends on what the surface is. `dwZBufferBitDepth` and
  *   `dwRGBBitCount` are the same four bytes; so are `dwMipMapCount`,
  *   `dwRefreshRate` and, in the older layout, a second `dwZBufferBitDepth`.
- *   The aliases are listed at their shared offset so that reading one through
- *   the other's name is impossible.
+ *   The aliases are declared as one field, so they share its offset.
  * - **`dwSize` is the version tag.** The two descriptor layouts differ only in
  *   their tail, so a `DDSURFACEDESC2` handed to an interface expecting a
  *   `DDSURFACEDESC` parses perfectly and means something else. DirectDraw
@@ -25,91 +23,51 @@
  *   size. That is what `readSurfaceDesc` returning null encodes.
  */
 
-import { DDPF_ZBUFFER, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_ZBUFFERBITDEPTH } from './constants.js';
+import { read, struct, union, write } from '../../../system/layout.js';
+import { DDPF_ZBUFFER, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_PIXELFORMAT, DDSD_ZBUFFERBITDEPTH }
+    from './constants.js';
 
-/**
- * DDPIXELFORMAT. Five of its eight fields are unions; the alias names are
- * listed at the offset they share.
- */
-export const DDPIXELFORMAT = Object.freeze({
-    dwSize: 0x00,
-    dwFlags: 0x04,
-    dwFourCC: 0x08,
-    dwRGBBitCount: 0x0c,
-    dwZBufferBitDepth: 0x0c,
-    dwAlphaBitDepth: 0x0c,
-    dwLuminanceBitCount: 0x0c,
-    dwRBitMask: 0x10,
-    dwYBitMask: 0x10,
-    dwStencilBitDepth: 0x10,
-    dwGBitMask: 0x14,
-    dwUBitMask: 0x14,
-    dwZBitMask: 0x14,
-    dwBBitMask: 0x18,
-    dwVBitMask: 0x18,
-    dwStencilBitMask: 0x18,
-    dwRGBAlphaBitMask: 0x1c,
-    dwRGBZBitMask: 0x1c,
-    SIZE: 0x20,
-});
+/** Names one field goes by, each the same four bytes. @param {string[]} names */
+const oneOf = (...names)=>/** @type {const} */ ([null,
+    union(names.map(name=>/** @type {const} */ ([name, 'u32'])))]);
+
+/** DDCOLORKEY: a low and a high value, inclusive. */
+export const COLORKEY = struct([['low', 'u32'], ['high', 'u32']]);
+
+/** DDPIXELFORMAT, five of its eight fields unions. */
+const PIXELFORMAT = struct([['dwSize', 'u32'], ['dwFlags', 'u32'], ['dwFourCC', 'u32'],
+    oneOf('dwRGBBitCount', 'dwZBufferBitDepth', 'dwAlphaBitDepth', 'dwLuminanceBitCount'),
+    oneOf('dwRBitMask', 'dwYBitMask', 'dwStencilBitDepth'),
+    oneOf('dwGBitMask', 'dwUBitMask', 'dwZBitMask'),
+    oneOf('dwBBitMask', 'dwVBitMask', 'dwStencilBitMask'),
+    oneOf('dwRGBAlphaBitMask', 'dwRGBZBitMask')]);
+export const DDPIXELFORMAT = PIXELFORMAT.at(4);
+
+/** What both descriptors begin with, up to the counts that differ. */
+const DESC_HEAD = /** @type {const} */ ([['dwSize', 'u32'], ['dwFlags', 'u32'],
+    ['dwHeight', 'u32'], ['dwWidth', 'u32'], oneOf('lPitch', 'dwLinearSize')]);
 
 /** DDSURFACEDESC: the layout IDirectDraw and IDirectDraw2 take. */
-export const DDSURFACEDESC = Object.freeze({
-    dwSize: 0x00,
-    dwFlags: 0x04,
-    dwHeight: 0x08,
-    dwWidth: 0x0c,
-    lPitch: 0x10,
-    dwLinearSize: 0x10,
-    dwBackBufferCount: 0x14,
-    dwMipMapCount: 0x18,
-    dwZBufferBitDepth: 0x18,
-    dwRefreshRate: 0x18,
-    dwAlphaBitDepth: 0x1c,
-    dwReserved: 0x20,
-    lpSurface: 0x24,
-    ddckCKDestOverlay: 0x28,
-    ddckCKDestBlt: 0x30,
-    ddckCKSrcOverlay: 0x38,
-    ddckCKSrcBlt: 0x40,
-    ddpfPixelFormat: 0x48,
-    dwCaps: 0x68,
-    SIZE: 0x6c,
-});
+export const SURFACE_DESC = struct([...DESC_HEAD, ['dwBackBufferCount', 'u32'],
+    oneOf('dwMipMapCount', 'dwZBufferBitDepth', 'dwRefreshRate'), ['dwAlphaBitDepth', 'u32'],
+    ['dwReserved', 'u32'], ['lpSurface', 'ptr'], ['ddckCKDestOverlay', COLORKEY],
+    ['ddckCKDestBlt', COLORKEY], ['ddckCKSrcOverlay', COLORKEY], ['ddckCKSrcBlt', COLORKEY],
+    ['ddpfPixelFormat', PIXELFORMAT], ['dwCaps', 'u32']]);
+export const DDSURFACEDESC = SURFACE_DESC.at(4);
 
 /**
  * DDSURFACEDESC2: the layout IDirectDraw4 and IDirectDraw7 take. Identical up
  * to the capabilities, where DDSCAPS grows into DDSCAPS2 and a texture-stage
  * field follows it.
  */
-export const DDSURFACEDESC2 = Object.freeze({
-    dwSize: 0x00,
-    dwFlags: 0x04,
-    dwHeight: 0x08,
-    dwWidth: 0x0c,
-    lPitch: 0x10,
-    dwLinearSize: 0x10,
-    dwBackBufferCount: 0x14,
-    dwDepth: 0x14,
-    dwMipMapCount: 0x18,
-    dwRefreshRate: 0x18,
-    dwAlphaBitDepth: 0x1c,
-    dwReserved: 0x20,
-    lpSurface: 0x24,
-    ddckCKDestOverlay: 0x28,
-    dwEmptyFaceColor: 0x28,
-    ddckCKDestBlt: 0x30,
-    ddckCKSrcOverlay: 0x38,
-    ddckCKSrcBlt: 0x40,
-    ddpfPixelFormat: 0x48,
-    dwFVF: 0x48,
-    dwCaps: 0x68,
-    dwCaps2: 0x6c,
-    dwCaps3: 0x70,
-    dwCaps4: 0x74,
-    dwTextureStage: 0x78,
-    SIZE: 0x7c,
-});
+export const SURFACE_DESC2 = struct([...DESC_HEAD, oneOf('dwBackBufferCount', 'dwDepth'),
+    oneOf('dwMipMapCount', 'dwRefreshRate'), ['dwAlphaBitDepth', 'u32'], ['dwReserved', 'u32'],
+    ['lpSurface', 'ptr'],
+    [null, union([['ddckCKDestOverlay', COLORKEY], ['dwEmptyFaceColor', 'u32']])],
+    ['ddckCKDestBlt', COLORKEY], ['ddckCKSrcOverlay', COLORKEY], ['ddckCKSrcBlt', COLORKEY],
+    [null, union([['ddpfPixelFormat', PIXELFORMAT], ['dwFVF', 'u32']])], ['dwCaps', 'u32'],
+    ['dwCaps2', 'u32'], ['dwCaps3', 'u32'], ['dwCaps4', 'u32'], ['dwTextureStage', 'u32']]);
+export const DDSURFACEDESC2 = SURFACE_DESC2.at(4);
 
 /**
  * DDDEVICEIDENTIFIER2, which IDirectDraw7 fills. IDirectDraw4's
@@ -208,7 +166,7 @@ export function writePixelFormat(port, address, format){
  *
  * @param {Port} port
  * @param {number} address
- * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
+ * @param {import('../../../system/layout.js').Table} layout  either's, at a width
  * @returns {SurfaceDescFields | null}
  */
 export function readSurfaceDesc(port, address, layout){
@@ -236,7 +194,7 @@ export function readSurfaceDesc(port, address, layout){
         pixelFormat: readPixelFormat(port, address + layout.ddpfPixelFormat),
         srcColorKey: keyAt(DDSD_CKSRCBLT, layout.ddckCKSrcBlt),
         destColorKey: keyAt(DDSD_CKDESTBLT, layout.ddckCKDestBlt),
-        surfacePointer: field(layout.lpSurface),
+        surfacePointer: Number(read(port, address, layout, 'lpSurface')),
     };
 }
 
@@ -251,23 +209,25 @@ export function readSurfaceDesc(port, address, layout){
  *
  * @param {Port} port
  * @param {number} address
- * @param {typeof DDSURFACEDESC | typeof DDSURFACEDESC2} layout
+ * @param {import('../../../system/layout.js').Table} layout  either's, at a width
  * @param {SurfaceDescFields} desc
  */
 export function writeSurfaceDesc(port, address, layout, desc){
-    // The older descriptor names a depth buffer's depth beside its pixel
-    // format, in the mip count's place (Wine's ddraw1 test_d32_support).
+    // The older descriptor names a depth buffer's depth in the mip count's place (Wine's
+    // ddraw1 test_d32_support), and its flags not the pixel format, filled in all the same
+    // (Wine's dsurface zbufferbitdepth_test).
     const depthBits = !('dwCaps2' in layout) && (desc.pixelFormat.flags & DDPF_ZBUFFER) !== 0
         ? desc.pixelFormat.bitCount : 0;
     port.set32(address + layout.dwSize, layout.SIZE);
     port.set32(address + layout.dwFlags,
-        desc.flags | (depthBits === 0 ? 0 : DDSD_ZBUFFERBITDEPTH));
+        depthBits === 0 ? desc.flags
+            : (desc.flags & ~DDSD_PIXELFORMAT) | DDSD_ZBUFFERBITDEPTH);
     port.set32(address + layout.dwHeight, desc.height);
     port.set32(address + layout.dwWidth, desc.width);
     port.set32(address + layout.lPitch, desc.pitch);
     port.set32(address + layout.dwBackBufferCount, desc.backBufferCount);
     port.set32(address + layout.dwMipMapCount, depthBits || desc.mipMapCount);
-    port.set32(address + layout.lpSurface, desc.surfacePointer ?? 0);
+    write(port, address, layout, 'lpSurface', desc.surfacePointer ?? 0);
     port.set32(address + layout.dwCaps, desc.caps);
     if ('dwCaps2' in layout)
     {

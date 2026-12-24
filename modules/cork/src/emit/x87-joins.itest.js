@@ -68,56 +68,60 @@ const BODY = [
 /** @param {number[]} indices */
 const namesOf = indices=>indices.map(index=>POOL_WITH_JOINS[index].name).join('; ');
 
-test('x87 blocks reached with a top the region cannot settle leave what the instruction model'
-    + ' leaves, whether their test of the top passes or not', async()=>{
-    const judge = createJudge({ pool: POOL_WITH_JOINS });
-    const next = random(SEED);
-    /** @type {string[]} */
-    const failures = [];
-    let judged = 0;
-    let diverged = 0;
-    /** Sequences with a join in them that halted in translated code. */
-    let through = 0;
-    for (let index = 0; index < COUNT; index++)
-    {
-        const length = 3 + Math.floor(next() * 8);
-        const body = Array.from({ length }, ()=>BODY[Math.floor(next() * BODY.length)]);
-        const setup = preambleOf(next);
-        const halts = judge.diagnostics().exits.halt ?? 0;
-        const result = await judge.judge(body, setup);
-        if (result === null)
+for (const part of [0, 1])
+{
+    test('x87 blocks reached with a top the region cannot settle leave what the instruction model'
+        + ` leaves, whether their test of the top passes or not (${part + 1} of 2)`, async()=>{
+        const judge = createJudge({ pool: POOL_WITH_JOINS });
+        const next = random(SEED);
+        /** @type {string[]} */
+        const failures = [];
+        let judged = 0;
+        let diverged = 0;
+        /** Sequences with a join in them that halted in translated code. */
+        let through = 0;
+        for (let index = 0; index < COUNT; index++)
         {
-            continue;
-        }
-        judged++;
-        if (body.some(form=>JOINED.has(form)) && (judge.diagnostics().exits.halt ?? 0) > halts)
-        {
-            through++;
-        }
-        if (result.divergences.length > 0)
-        {
-            diverged++;
-            if (failures.length < 20)
+            const length = 3 + Math.floor(next() * 8);
+            const body = Array.from({ length }, ()=>BODY[Math.floor(next() * BODY.length)]);
+            const setup = preambleOf(next);
+            const halts = judge.diagnostics().exits.halt ?? 0;
+            const result = index % 2 === part ? await judge.judge(body, setup) : null;
+            if (result === null)
             {
-                failures.push(`seed ${SEED} #${index}`
-                    + `${setup.length > 0 ? ` [${namesOf(setup)}]` : ''} ${namesOf(body)}: `
-                    + result.divergences.slice(0, 4).map(one=>
-                        `${one.name} ${String(one.expected)} != ${String(one.actual)}`).join('; '));
+                continue;
+            }
+            judged++;
+            if (body.some(form=>JOINED.has(form)) && (judge.diagnostics().exits.halt ?? 0) > halts)
+            {
+                through++;
+            }
+            if (result.divergences.length > 0)
+            {
+                diverged++;
+                if (failures.length < 20)
+                {
+                    failures.push(`seed ${SEED} #${index}`
+                        + `${setup.length > 0 ? ` [${namesOf(setup)}]` : ''} ${namesOf(body)}: `
+                        + result.divergences.slice(0, 4).map(one=>
+                            `${one.name} ${String(one.expected)} != ${String(one.actual)}`)
+                            .join('; '));
+                }
             }
         }
-    }
-    const report = judge.diagnostics();
-    const share = judge.share();
-    console.log(`x87 joins: ${judged} judged, ${diverged} diverged, ${judge.published()}`
-        + ` translated, ${through} with a join halted in translated code,`
-        + ` ${share.toFixed(3)} of the subject's instructions the translator's,`
-        + ` exits ${JSON.stringify(report.exits)}`);
-    assert.ok(judged > COUNT * 0.9, `only ${judged} of ${COUNT} sequences ran`);
-    assert.equal(diverged, 0, `${diverged} diverged:\n${failures.join('\n')}`);
-    // A join compiled for the other top leaves at its test, and the rest runs
-    // on the interpreter: some must, or the test of the top was never failed.
-    assert.ok((report.exits.untranslated ?? 0) > 0, 'no join was reached with the other top');
-    // A join reached with the top it was compiled for runs on to the halt in
-    // the region; when every join was left to the interpreter whole, none did.
-    assert.ok(through > judged * 0.05, `only ${through} sequences with a join ran through it`);
-});
+        const report = judge.diagnostics();
+        const share = judge.share();
+        console.log(`x87 joins: ${judged} judged, ${diverged} diverged, ${judge.published()}`
+            + ` translated, ${through} with a join halted in translated code,`
+            + ` ${share.toFixed(3)} of the subject's instructions the translator's,`
+            + ` exits ${JSON.stringify(report.exits)}`);
+        assert.ok(judged > COUNT / 2 * 0.9, `only ${judged} of ${COUNT / 2} sequences ran`);
+        assert.equal(diverged, 0, `${diverged} diverged:\n${failures.join('\n')}`);
+        // A join compiled for the other top leaves at its test, and the rest runs
+        // on the interpreter: some must, or the test of the top was never failed.
+        assert.ok((report.exits.untranslated ?? 0) > 0, 'no join was reached with the other top');
+        // A join reached with the top it was compiled for runs on to the halt in
+        // the region; when every join was left to the interpreter whole, none did.
+        assert.ok(through > judged * 0.05, `only ${through} sequences with a join ran through it`);
+    });
+}

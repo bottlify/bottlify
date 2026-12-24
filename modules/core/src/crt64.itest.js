@@ -14,12 +14,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/crt64.exe', import.meta.url);
 
-test('an x86-64 program starts on msvcrt and reads 64-bit structures', { timeout: 120000 },
-    async t=>{
-        const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
+for (const fixed of [false, true])
+{
+    test(`an x86-64 program starts on msvcrt and reads 64-bit structures${
+        fixed ? ', its image past 4 GiB' : ''}`, { timeout: 120000 }, async t=>{
+        const bytes = new Uint8Array(await readFile(FIXTURE));
+        const app = await createApp({ executable: fixed ? fixedPastFourGiB(bytes) : bytes,
             commandLine: '"C:\\crt64.exe" one two' });
         t.after(()=>app.dispose());
         /** @type {string[]} */
@@ -33,3 +37,4 @@ test('an x86-64 program starts on msvcrt and reads 64-bit structures', { timeout
         assert.match(text, /failed 0\nbye\n$/, 'exit ran the handler _onexit registered');
         assert.equal(code, 0);
     });
+}

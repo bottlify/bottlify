@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import { random } from '../testing/sequences.js';
 import { createEntries, slotOf } from './entries.js';
 import { Tables } from './layout.js';
 
@@ -261,4 +263,160 @@ test('a hash written over with no slot left free fails the insert rather than pr
     const entries = createEntries({ memory, hashBase: 64, shift });
     new Uint8Array(memory.buffer).fill(0x5a, 64, 64 + bytes);
     assert.throws(()=>entries.add(0x401000, fn, 3, 8, 17), /entry hash .* no slot/);
+});
+
+/** What the entries answer, kept the plain way: an object an entry in a Map by key.
+ * @returns {any} */
+function model(){
+    /** @type {Map<string, any>} */
+    const by = new Map();
+    const key = (/** @type {number} */ eip, /** @type {number} */ top)=>`${eip}/${top}`;
+    return {
+        by,
+        /** @param {number} eip @param {any} of */
+        add(eip, of){
+            const known = by.get(key(eip, of.top));
+            return known ?? (by.set(key(eip, of.top), { eip, heat: 0, ...of }), null);
+        },
+        entryOf: (/** @type {number} */ eip, /** @type {number} */ top)=>by.get(key(eip, top))
+            ?? by.get(key(eip, 8)),
+        remove: (/** @type {any} */ one)=>by.delete(key(one.eip, one.top)),
+        page: (/** @type {number} */ page)=>[...by.values()].filter(one=>one.eip >>> 12 === page),
+    };
+}
+
+for (const where of ['spare pages', 'arrays of its own'])
+{
+    test(`entries in ${where} answer as an object each would, over seeded adds and removals`,
+        async t=>{
+            const run = await createMemory({ memory: { hot: 32 << 20 } });
+            t.after(()=>run.close());
+            const free = run.pages.free();
+            for (const seed of [1, 2, 3, 4])
+            {
+                const next = random(seed);
+                const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+                const memory = new WebAssembly.Memory({ initial: 4 });
+                const shift = 32 - 12;
+                const entries = createEntries({ memory, hashBase: 64, shift,
+                    run: where === 'spare pages' ? run : undefined });
+                const plain = model();
+                const fns = Array.from({ length: 20 }, (_, i)=>()=>i);
+                /** @type {number[]} */
+                const gone = [];
+                // Few addresses, so tops meet; few pages, so a page holds many.
+                const eip = ()=>0x7fff0000 + pick(40) * 4096 + pick(300);
+                const same = (/** @type {number} */ index, /** @type {any} */ one)=>{
+                    const { slot, page, ...rest } = entries.at(index);
+                    assert.deepEqual(rest, { eip: one.eip, fn: one.fn, label: one.label,
+                        top: one.top, table: one.table, empty: one.empty, heat: one.heat });
+                    assert.equal(page, one.eip >>> 12);
+                    assert.deepEqual([entries.fnOf(index), entries.labelOf(index),
+                        entries.eipOf(index), entries.topOf(index)],
+                    [one.fn, one.label, one.eip, one.top]);
+                    const view = new DataView(memory.buffer, 64 + slot * Tables.HASH_SLOT);
+                    assert.ok(slot < 0 || (view.getUint32(0, true) === one.eip
+                        && view.getUint32(4, true) === one.table
+                        && view.getUint16(8, true) === one.label && view.getUint8(10) === one.top
+                        && view.getUint8(11) === one.empty), 'the hash says the same');
+                };
+                for (let step = 0; step < 30_000; step++)
+                {
+                    const at = eip(), top = pick(9), what = next();
+                    const index = entries.entryOf(at, top);
+                    const one = plain.entryOf(at, top);
+                    assert.equal(index >= 0, one !== undefined);
+                    if (index >= 0)
+                    {
+                        same(index, one);
+                    }
+                    if (what < (step < 20_000 ? 0.6 : 0.2))
+                    {
+                        const of = { fn: fns[pick(20)], label: pick(0x10000),
+                            top: pick(3) ? 8 : top, table: pick(5000), empty: pick(4) };
+                        const known = plain.add(at, of);
+                        same(entries.add(at, of.fn, of.label, of.top, of.table, of.empty),
+                            known ?? plain.entryOf(at, of.top));
+                    }
+                    else if (what < 0.9 && one)
+                    {
+                        plain.remove(one);
+                        entries.remove(index);
+                        gone.push(index);
+                    }
+                    else if (what < 0.96 && one)
+                    {
+                        const { fn: enters, label } = entries.enter(index);
+                        assert.deepEqual([enters, label], [one.fn, one.label]);
+                        one.heat++;
+                        if (pick(2))
+                        {
+                            assert.equal(entries.takeHeat(index), one.heat);
+                            one.heat = 0;
+                        }
+                        one.fn = fns[pick(20)];
+                        one.table = pick(5000);
+                        entries.retable(index, one.fn, one.table);
+                    }
+                    else if (what > 0.9995)
+                    {
+                        const on = plain.page(at >>> 12);
+                        assert.equal(entries.removePage(at >>> 12), on.length);
+                        on.forEach(plain.remove);
+                    }
+                    if (step % 1000 === 0)
+                    {
+                        assert.equal(entries.count(), plain.by.size);
+                        // An index of one gone is told, though its row was taken again.
+                        for (const old of gone.splice(0).slice(-50))
+                        {
+                            assert.throws(()=>entries.at(old), /not live/);
+                            assert.throws(()=>entries.enter(old), /not live/);
+                            entries.remove(old);
+                        }
+                        assert.equal(entries.count(), plain.by.size);
+                    }
+                }
+                assert.ok(plain.by.size > 500, `${plain.by.size} left`);
+                for (const one of plain.by.values())
+                {
+                    same(entries.entryOf(one.eip, one.top), one);
+                }
+                const { shared, own } = entries.bytes();
+                assert.deepEqual([shared > 0, own > 0], where === 'spare pages'
+                    ? [true, false] : [false, true]);
+                assert.ok(run.pages.free() >= free - shared / 65536, 'and no more than that');
+                entries.release();
+                assert.equal(run.pages.free(), free, 'given back at the end');
+                entries.add(0x1000, fns[0], 0);
+                assert.equal(run.pages.free(), free, 'and none taken after it');
+                entries.release();
+                assert.equal(entries.entryOf(0x7fff0000), -1);
+                assert.equal(entries.count(), 1, 'as many as lived then');
+            }
+        });
+}
+
+test('entries far more than a page of words hold are found past every growth, and their room'
+    + ' is used again', ()=>{
+    const entries = createEntries();
+    const at = (/** @type {number} */ i)=>0x400000 + i * 5;
+    for (let i = 0; i < 50_000; i++)
+    {
+        entries.add(at(i), fn, i & 0xff);
+    }
+    assert.ok(Array.from({ length: 50_000 }, (_, i)=>i)
+        .every(i=>entries.labelOf(entries.entryOf(at(i))) === (i & 0xff)));
+    const { own } = entries.bytes();
+    assert.ok(own < 50_000 * 44, `${own} bytes`);
+    for (let round = 0; round < 300; round++)
+    {
+        for (let i = 0; i < 200; i++)
+        {
+            entries.remove(entries.entryOf(at(i)));
+            entries.add(at(i), fn, 1);
+        }
+    }
+    assert.equal(entries.bytes().own, own);
+    assert.throws(()=>entries.add(2 ** 32 + 8, fn, 0), RangeError);
 });

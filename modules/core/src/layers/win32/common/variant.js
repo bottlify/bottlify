@@ -39,6 +39,16 @@ export function setScalarVariant(guest, at, vt, bits, clear){
     }
 }
 
+/**
+ * The address in a VARIANT passed by value: its value's low dword, and its high one in a 64-bit
+ * process, where 32-bit code leaves whatever was there.
+ *
+ * @param {number[]} words  its first four dwords, as the bridge hands a structure
+ * @param {4 | 8} pointerSize
+ */
+export const addressIn = ([, , low, high], pointerSize)=>
+    (low >>> 0) + (pointerSize === 8 ? (high >>> 0) * 2 ** 32 : 0);
+
 /** EXCEPINFO as oaidl.h declares it: its three BSTRs and two pointers at the process's width. */
 export const EXCEPINFO = struct([['wCode', 'u16'], ['wReserved', 'u16'], ['bstrSource', 'ptr'],
     ['bstrDescription', 'ptr'], ['bstrHelpFile', 'ptr'], ['dwHelpContext', 'u32'],

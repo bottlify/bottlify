@@ -84,6 +84,19 @@ const pcm16 = samples=>{
 /** @param {number} frames */
 const outputBlock = frames=>[new Float32Array(frames), new Float32Array(frames)];
 
+/** Waits out the lead of every queue the output plays (`hasLead`). @param {any} processor */
+const waitOut = processor=>{
+    // A block of no frames takes the tables.
+    processor.process([], [outputBlock(0)]);
+    for (const { slots } of processor.fixed ? [processor.fixed] : processor.played)
+    {
+        for (const slot of slots)
+        {
+            slot.waited = Infinity;
+        }
+    }
+};
+
 test('two tracks at different rates and gains come out summed', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const music = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
@@ -96,6 +109,7 @@ test('two tracks at different rates and gains come out summed', ()=>{
     const Processor = loadWorkletClass();
     const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
     const processor = new Processor({ processorOptions: { output, channels: 2 } });
+    waitOut(processor);
     const outputs = [outputBlock(2)];
     processor.process([], outputs);
 
@@ -125,6 +139,7 @@ test('each process\'s table is its own, and the output plays them all at once', 
     const device = connectSound(directory.memory);
     const processor = new Processor({ processorOptions: { output: device.output, channels: 2 } });
     const childSlot = directory.publish(child.table);
+    waitOut(processor);
     const both = [outputBlock(1)];
     processor.process([], both);
     assert.ok(Math.abs(both[0][0][0] - 0.75) < 1e-6, `both: ${both[0][0][0]}`);
@@ -152,6 +167,7 @@ test('a track\'s balance reaches the audio thread, one side at a time', ()=>{
     const Processor = loadWorkletClass();
     const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
     const processor = new Processor({ processorOptions: { output, channels: 2 } });
+    waitOut(processor);
     const outputs = [outputBlock(1)];
     processor.process([], outputs);
 
@@ -183,6 +199,7 @@ test('MIXED_FRAMES and the ring\'s consumed count advance by exactly what was mi
     const Processor = loadWorkletClass();
     const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
     const processor = new Processor({ processorOptions: { output, channels: 2 } });
+    waitOut(processor);
     const { ring } = tableViews(mixer.table).slots[track.slot];
     processor.process([], [outputBlock(16)]);
     assert.equal(track.played(), 16);
@@ -204,17 +221,18 @@ test('a page reads the speaker\'s gaps off the table the worklet plays', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const music = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
     music.gain = 1;
-    music.write(pcm16([1, 2, 3, 4, 5, 6]));
+    // 80 ms, the lead a queue starts with.
+    music.write(pcm16(new Array(3840).fill(1)));
     const Processor = loadWorkletClass();
     const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
     const processor = new Processor({ processorOptions: { output, channels: 2 } });
     for (let block = 0; block < 3; block++)
     {
-        processor.process([], [outputBlock(4)]);
+        processor.process([], [outputBlock(2560)]);
     }
     assert.deepEqual(readSoundTable(mixer.table),
-        { rate: 48000, blocks: 3, starvedBlocks: 2, starvedFrames: 6 },
-        'four frames, then two of four, then none: two blocks short by six frames');
+        { rate: 48000, blocks: 3, starvedBlocks: 2, starvedFrames: 3840 },
+        'a block whole, then half of one, then none: two short by a block and a half');
 });
 
 test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of bytes, each'
@@ -239,6 +257,7 @@ test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of b
     const Processor = loadWorkletClass();
     const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
     const processor = new Processor({ processorOptions: { output, channels: 2 } });
+    waitOut(processor);
     processor.process([], [outputBlock(4)]);
     assert.equal(engine.generation(), engineBefore, 'the device wrote none of the engine\'s words');
     assert.ok(device.generation() > deviceBefore, 'it wrote its own');

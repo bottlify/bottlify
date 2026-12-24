@@ -23,7 +23,7 @@
  * `opengl/exports.js` keeps rather than written out here.
  */
 
-import { ARGUMENT_WORDS, floatArguments } from '../opengl/exports.js';
+import { ARGUMENT_WORDS, argumentShape } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { createComObject } from '../../win32/ole32/objects.js';
 import { createCountCells, createPublisher } from './com.js';
@@ -45,6 +45,7 @@ import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
@@ -67,7 +68,7 @@ const NO_OPENGL = Object.freeze({
     pixelFormat: Object.freeze({
         size: ()=>0, count: ()=>0, choose: ()=>0, describe: ()=>null, set: ()=>false, get: ()=>0,
     }),
-    swapBuffers: ()=>false,
+    swapBuffers: ()=>0,
     entry: ()=>null,
 });
 /** The shader versions Direct3D 8 validates: vs_1_0-1_1 and ps_1_0-1_4. */
@@ -237,7 +238,7 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *                                          Uint8Array | null,
  *                                      set: (hdc: number, index: number) => boolean,
  *                                      get: (hdc: number) => number },
- *                       swapBuffers: (hdc: number) => boolean | Promise<boolean>,
+ *                       swapBuffers: (hdc: number) => number | Promise<number>,
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,
@@ -383,7 +384,7 @@ export function createGraphicsLibraries(
                 memory.writeMemory(block,
                     Uint8Array.from([...text].map(c=>c.charCodeAt(0)).concat(0)));
             }
-            fields.writeU32(wholeAddress(errors), block);
+            memory.guest.setPtr(wholeAddress(errors), block);
         }
         return fault === null ? S_OK : E_FAIL;
     };
@@ -529,7 +530,7 @@ export function createGraphicsLibraries(
      *        emulation; any other is the one display there is.
      */
     const createDirectDrawInto = (version, out, guid = 0)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return DDERR_INVALIDPARAMS;
         }
@@ -538,11 +539,11 @@ export function createGraphicsLibraries(
                 (guid >>> 0) === DDCREATE_HARDWAREONLY));
         if (!object)
         {
-            fields.writeU32(wholeAddress(out), 0);
+            memory.guest.setPtr(wholeAddress(out), 0);
             return E_OUTOFMEMORY;
         }
         created.push('ddraw');
-        fields.writeU32(wholeAddress(out), ddraw().publishRoot(object, version));
+        memory.guest.setPtr(wholeAddress(out), ddraw().publishRoot(object, version));
         return DD_OK;
     };
 
@@ -578,11 +579,10 @@ export function createGraphicsLibraries(
             // the runtime's table is fixed once it is built.
             /** @type {((args: number[]) => number) | null} */
                 let resolved = null;
-                const floats = floatArguments(name);
                 openglEntries[name] = {
                     argBytes: Number(words) * 4,
-                    // Where a 64-bit caller's floats and doubles are (`floatArguments`).
-                    ...floats ? { floats } : {},
+                    // Where a 64-bit caller's arguments are, and which are addresses.
+                    ...argumentShape(name),
                     // GL reports through glGetError and touches nothing of
                     // Win32's; only the wgl half of this library is a Windows
                     // API and may set the thread's last error.
@@ -762,10 +762,13 @@ export function createGraphicsLibraries(
                         interfaces: [{
                             id: SHADER_VALIDATOR,
                             methods: [
-                                { name: 'Begin', argBytes: 16, invoke: method('Begin') },
-                                { name: 'Instruction', argBytes: 20,
-                                    invoke: method('Instruction') },
-                                { name: 'End', argBytes: 4, invoke: method('End') },
+                                { sig: 'HRESULT Begin(FARPROC callback, void *context,'
+                                    + ' DWORD_PTR reserved)', name: 'Begin',
+                                invoke: method('Begin') },
+                                { sig: 'HRESULT Instruction(const char *file, int line,'
+                                    + ' const DWORD *tokens, UINT count)', name: 'Instruction',
+                                invoke: method('Instruction') },
+                                { sig: 'HRESULT End(void)', name: 'End', invoke: method('End') },
                             ],
                         }],
                     }), SHADER_VALIDATOR);
@@ -837,7 +840,7 @@ export function createGraphicsLibraries(
             DirectDrawCreate: {
                 sig: 'HRESULT DirectDrawCreate(GUID*, LPDIRECTDRAW*, IUnknown*)',
                 /** @param {number[]} args */
-                handler: ([guid, out, outer])=>((outer >>> 0) !== 0
+                handler: ([guid, out, outer])=>(outer !== 0
                     ? CLASS_E_NOAGGREGATION
                     : createDirectDrawInto(1, out, guid)),
             },
@@ -851,11 +854,11 @@ export function createGraphicsLibraries(
                 sig: 'HRESULT DirectDrawCreateEx(GUID*, LPVOID*, REFIID, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([guid, out, riid, outer])=>{
-                    if ((outer >>> 0) !== 0)
+                    if (outer !== 0)
                     {
                         return CLASS_E_NOAGGREGATION;
                     }
-                    if ((riid >>> 0) === 0 || readGuid(memory.guest, riid) !== IID_IDirectDraw7)
+                    if (riid === 0 || readGuid(memory.guest, riid) !== IID_IDirectDraw7)
                     {
                         return DDERR_INVALIDPARAMS;
                     }
@@ -875,7 +878,7 @@ export function createGraphicsLibraries(
                 handler: ([callback, context])=>ddraw().enumerate.ansi(callback, context),
             },
             DirectDrawEnumerateExA: {
-                argBytes: 12,
+                sig: 'HRESULT DirectDrawEnumerateExA(LPDDENUMCALLBACKEXA, LPVOID, DWORD)',
                 /** @param {number[]} args */
                 handler: ([callback, context, flags])=>
                     ddraw().enumerate.ansiEx(callback, context, flags),
@@ -885,7 +888,10 @@ export function createGraphicsLibraries(
                 /** @param {number[]} args */
                 handler: ([callback])=>ddraw().enumerate.wide(callback),
             },
-            DirectDrawEnumerateExW: { argBytes: 12, handler: ()=>ddraw().enumerate.wideEx() },
+            DirectDrawEnumerateExW: {
+                sig: 'HRESULT DirectDrawEnumerateExW(LPDDENUMCALLBACKEXW, LPVOID, DWORD)',
+                handler: ()=>ddraw().enumerate.wideEx(),
+            },
 
             DllGetClassObject: {
                 sig: 'HRESULT DllGetClassObject(REFCLSID, REFIID, LPVOID *ppv)',
@@ -917,7 +923,7 @@ export function createGraphicsLibraries(
                 sig: 'HRESULT DirectDrawCreateClipper(DWORD, LPDIRECTDRAWCLIPPER*, IUnknown*)',
                 /** @param {number[]} args */
                 handler: ([flags, out, outer])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return DDERR_INVALIDPARAMS;
                     }
@@ -927,7 +933,7 @@ export function createGraphicsLibraries(
                     {
                         return made.hr;
                     }
-                    fields.writeU32(wholeAddress(out), publisher.publish(
+                    memory.guest.setPtr(wholeAddress(out), publisher.publish(
                         made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                     return DD_OK;
                 },
@@ -940,7 +946,7 @@ export function createGraphicsLibraries(
     const libraries = {};
     for (const [name, make] of Object.entries(makers))
     {
-        if (has(name))
+        if (has(name) && !(pointerSize === 8 && LIBRARIES_32.has(name.toLowerCase())))
         {
             const made = built(name, make);
             Object.defineProperty(libraries, name, { enumerable: true, configurable: true,

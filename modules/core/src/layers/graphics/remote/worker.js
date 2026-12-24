@@ -32,6 +32,8 @@
  *                                    `length` bytes at `at` of the run's memory, the
  *                                    `number`th, which the batches sent after its mark
  *                                    wait for (`KIND.MARK`)
+ *   bring(api)                       loads what plays an API's roots (`apis.js`), answered
+ *                                    once it is here
  *   debug(fields)                    frame controls and queries, answered on the link
  * and to it, at `debug`, the dumps and snapshots that finish with a frame,
  * and at `display`:
@@ -75,28 +77,18 @@
  *                                    the texels it holds past a call in
  *   client(id, at)                   join the process's own link for roots and memory growth
  *   forget(id)                       close its roots before the process leaves the run
- * Messages from it -- what a root's played side says goes back on its ring:
- *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial, sentAt, waitedMs,
- *     back }                         a frame as a picture, one at a time, the newest
- *                                    presented of a process, the processes in turn;
- *                                    `serial` counts the frames sent, `dropped` those a
- *                                    newer one replaced unsent, `sentAt` when it went,
- *                                    `waitedMs` how long since it was presented, and
- *                                    `back` the `shown` answers so far, the milliseconds
- *                                    they took to come and the frames the shared word
- *                                    let go before them (`early`). A frame read back
- *                                    goes on the link with the same numbers
+ * A message from the worker carries the bitmap once the display joins.
+ *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial }
+ *                                    One picture at a time. Its serial names the timing
+ *                                    beside the display bell (`shown.js`) until taken.
+ *                                    Readbacks carry those numbers on the run's link.
  *
  * A picture stays a message: it is an ImageBitmap, which only a message can carry,
  * and it moves between the two GPU devices without its bytes being read back.
  */
 
-import { createDirect3D8 } from '../d3d8/device.js';
-import { dumpDigits, srgbHonoured } from '../d3d8/render.js';
-import { createDirect3D9 } from '../d3d9/device.js';
-import { createOpenglRoot } from '../opengl/root.js';
-import { compressedDigest, compressedDigests, imageDigests, pixelDigests }
-    from '../opengl/context-textures.js';
+import { bufferTotals } from '../buffer-totals.js';
+import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { deviceLoss } from '../webgpu/loss.js';
@@ -106,24 +98,22 @@ import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
 import { createBorrower, placeOf } from './lending.js';
-import { playedDirect3D } from './direct3d.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
-import { playedOpengl } from './opengl.js';
-import { playedDirect3D7 } from './d3d7.js';
-import { playedDirect3D10 } from './d3d10.js';
-import { createDirect3D10 } from '../d3d10/root.js';
 import { blockTexturesOn, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 import { copyFigures } from '../../../system/byte-source.js';
+import { FNV_OFFSET } from '../../../system/hash.js';
+import { createParts } from '../../../system/parts.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
 import { linkSide } from '../../../system/run-link.js';
 
-/** @type {Record<string, (services: any) => any>} */
-const FACTORIES = { d3d8: createDirect3D8, d3d9: createDirect3D9 };
+/** What OpenGL's texel digests are where no OpenGL root was ever played. */
+const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: FNV_OFFSET },
+    compressedDigests: [], pixelDigests: [], imageDigests: [] });
 
 /**
  * This side's options of the run's link (`joined`'s `calls`): a frame is told as numbers of a
@@ -201,6 +191,31 @@ export function serveGraphics(scope, deps){
      *     early: Map<number, { memory: Uint8Array | null, number: number }>,
      *     pending: Set<Promise<void>> }} Family
      */
+    /** What plays each API's roots, loaded as one is first asked for. */
+    const apis = createParts('graphics worker: the API', PLAYED_APIS);
+    /** The page's switches of the Direct3D 7 to 9 renderer, as it set them (`debug`).
+     * @type {{ digits?: number, srgb?: boolean }} */
+    const switched = {};
+    /** Sets them in the renderer, wherever it is loaded by now. */
+    const setSwitches = ()=>{
+        for (const api of ['d3d7', 'd3d8', 'd3d9'])
+        {
+            const part = apis.has(api) ? apis.get(api) : null;
+            if (part?.dumpDigits && switched.digits !== undefined)
+            {
+                part.dumpDigits.value = switched.digits;
+            }
+            if (part?.srgbHonoured && switched.srgb !== undefined)
+            {
+                part.srgbHonoured.value = switched.srgb;
+            }
+        }
+    };
+    /** Loads what plays an API's roots. @param {any} api  one of `PLAYED_APIS`, else refused */
+    const bring = async api=>{
+        await apis.load(api);
+        setSwitches();
+    };
     /** Each process numbers its own roots from one. @returns {Family} */
     const family = ()=>({ ends: new Set(), roots: new Map(), early: new Map(),
         pending: new Set() });
@@ -239,6 +254,8 @@ export function serveGraphics(scope, deps){
     let groupsBy = null;
     /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
     let cachedBy = null;
+    /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
+    let uploadsBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -313,7 +330,7 @@ export function serveGraphics(scope, deps){
      * process's picture, gets each one's: one slot for all of them let a
      * process presenting often keep another's frames from ever being sent.
      *
-     * @typedef {{ texture: any, width: number, height: number, format: string,
+     * @typedef {{ device: any, texture: any, width: number, height: number, format: string,
      *     frameIndex: number, fresh: boolean, waiting: number, presentedAt: number,
      *     source: number | undefined }} Slot
      * @type {Map<number | undefined, Slot>}
@@ -339,12 +356,19 @@ export function serveGraphics(scope, deps){
      *
      * @param {any} backend @param {number | undefined} source
      */
-    const drawingFor = (backend, source)=>Object.create(backend, {
-        beginFrame: {
-            writable: true,
-            value: (/** @type {any[]} */ ...args)=>{
-                const frame = backend.beginFrame(...args);
-                return Object.create(frame, {
+    const drawingFor = (backend, source)=>{
+        // The backend's frame is one object, each begun in it, and so is the view of it.
+        /** @type {any} */
+        let begun = null;
+        /** @type {any} */
+        let view = null;
+        /** @param {any} [options] @param {any} [owner] */
+        const beginFrame = (options, owner)=>{
+            const frame = backend.beginFrame(options, owner);
+            if (frame !== begun)
+            {
+                begun = frame;
+                view = Object.create(frame, {
                     end: {
                         value: ()=>{
                             const before = playing;
@@ -360,9 +384,11 @@ export function serveGraphics(scope, deps){
                         },
                     },
                 });
-            },
-        },
-    });
+            }
+            return view;
+        };
+        return Object.create(backend, { beginFrame: { writable: true, value: beginFrame } });
+    };
     /** Whether a frame sent has not yet been shown by the program's thread. */
     let sending = false;
     /** The frames sent so far: each goes with its number, which its showing answers with. */
@@ -387,13 +413,6 @@ export function serveGraphics(scope, deps){
      * many are drawn. `early` counts the frames a present let go first.
      */
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
-    /** @param {Slot} surface @param {number} serial */
-    const sentWith = (surface, serial)=>{
-        const sentAt = sharedNow();
-        return { serial, sentAt, waitedMs: Math.max(0, sentAt - surface.presentedAt),
-            back: { count: back.count, ms: Math.round(back.ms * 100) / 100,
-                maxMs: Math.round(back.maxMs * 100) / 100, early: back.early } };
-    };
     /**
      * Tells the showing thread `method` on the link: nothing where no run joined this thread,
      * and nothing past the run's end, which closed the link.
@@ -457,35 +476,29 @@ export function serveGraphics(scope, deps){
      * Waits on the showing thread's bell while a frame is in flight, and sends
      * the newest presented meanwhile once it was shown.
      */
-    const watchShown = async()=>{
-        if (watching)
+    const watchShown = ()=>{
+        if (watching || !sending || !shownBy)
         {
             return;
         }
-        watching = true;
-        try
+        const seen = shownBy.bell.seen();
+        if (!shownAlready())
         {
-            for (let by = shownBy; sending && by !== null; by = shownBy)
-            {
-                const seen = by.bell.seen();
-                if (shownAlready())
-                {
-                    const took = Math.max(0, sharedNow() - by.time());
-                    back.count++;
-                    back.ms += took;
-                    back.maxMs = Math.max(back.maxMs, took);
-                    letGoHeld();
-                    sending = false;
-                    opened?.then(({ device })=>send(device), ()=>{});
-                    break;
-                }
-                await by.bell.waitAsync(seen);
-            }
+            watching = true;
+            shownBy.bell.waitAsync(seen).then(woken);
+            return;
         }
-        finally
-        {
-            watching = false;
-        }
+        const took = Math.max(0, sharedNow() - shownBy.time());
+        back.count++;
+        back.ms += took;
+        back.maxMs = Math.max(back.maxMs, took);
+        letGoHeld();
+        sending = false;
+        send();
+    };
+    const woken = ()=>{
+        watching = false;
+        watchShown();
     };
 
     /**
@@ -520,6 +533,7 @@ export function serveGraphics(scope, deps){
         {
             slot?.texture.destroy();
             slot = {
+                device,
                 texture: device.createTexture({ label: 'graphics-worker-newest',
                     size: [surface.width, surface.height], format: surface.format,
                     usage: COPY_SRC | COPY_DST }),
@@ -551,25 +565,34 @@ export function serveGraphics(scope, deps){
         }
         if (!sending)
         {
-            send(device);
+            send();
         }
     };
 
-    /** @param {any} device */
-    const send = device=>{
-        /** @type {Slot | null} */
-        let surface = null;
-        for (const slot of newest.values())
+    /** @type {Slot | null} */
+    let next = null;
+    /** @param {Slot} slot */
+    const consider = slot=>{
+        if (slot.fresh && (!next || slot.waiting < next.waiting))
         {
-            if (slot.fresh && (!surface || slot.waiting < surface.waiting))
-            {
-                surface = slot;
-            }
+            next = slot;
         }
+    };
+    const send = ()=>{
+        // The first present can overtake the link that names the bell.
+        // Leave the newest picture pending until it can be acknowledged.
+        if (frames === 'bitmap' && !shownBy)
+        {
+            return;
+        }
+        newest.forEach(consider);
+        const surface = next;
+        next = null;
         if (!surface)
         {
             return;
         }
+        const { device } = surface;
         surface.fresh = false;
         sending = true;
         sent = (sent + 1) | 0;
@@ -577,7 +600,7 @@ export function serveGraphics(scope, deps){
         watchShown();
         if (frames === 'pixels')
         {
-            readPixels(device, { surface, frameIndex: surface.frameIndex, serial });
+            readPixels(surface, surface.frameIndex, serial);
             return;
         }
         if (!screen || screen.canvas.width !== surface.width
@@ -597,9 +620,9 @@ export function serveGraphics(scope, deps){
             { texture: screen.getCurrentTexture() }, [surface.width, surface.height]);
         device.queue.submit([encoder.finish()]);
         const bitmap = screen.canvas.transferToImageBitmap();
+        shownBy?.sent(serial, sharedNow(), surface.presentedAt, back);
         scope.postMessage({ type: 'frame', bitmap, frameIndex: surface.frameIndex,
-            format: surface.format, dropped, source: surface.source, ...sentWith(surface, serial) },
-        [bitmap]);
+            format: surface.format, dropped, source: surface.source, serial }, [bitmap]);
     };
 
     /**
@@ -609,11 +632,10 @@ export function serveGraphics(scope, deps){
      * SwiftShader does -- and a frame sent this way keeps that from
      * happening.
      *
-     * @param {any} device
-     * @param {{ surface: Slot, frameIndex: number, serial: number }} frame
+     * @param {Slot} surface @param {number} frameIndex @param {number} serial
      */
-    const readPixels = (device, { surface, frameIndex, serial })=>{
-        const { width, height } = surface;
+    const readPixels = (surface, frameIndex, serial)=>{
+        const { device, width, height } = surface;
         const bytesPerRow = Math.ceil(width * 4 / 256) * 256;
         const buffer = readBackFor(device, bytesPerRow * height);
         const encoder = device.createCommandEncoder();
@@ -688,6 +710,7 @@ export function serveGraphics(scope, deps){
         {
             throw new Error('no GPU adapter answered requestAdapter in the graphics worker');
         }
+        const memory = await run;
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
@@ -706,6 +729,9 @@ export function serveGraphics(scope, deps){
                     [lostWith.reason, lostWith.message, lostWith.recent]);
             }
         });
+        const backend = createBackend({ device, queue: device.queue, run: memory,
+            presentTo: (/** @type {any} */ frame)=>present(device, frame),
+            scratches: name=>backendRooms.scratch(name) });
         // A validation error drops the whole frame it was in and says so
         // only here, where a page's console does not reach: it goes to the
         // threads that show this worker's frames, the first time a message is
@@ -713,28 +739,26 @@ export function serveGraphics(scope, deps){
         /** @type {Map<string, number>} */
         const refusals = new Map();
         device.addEventListener?.('uncapturederror', (/** @type {any} */ event)=>{
-            const message = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
-            // Counted by what it says, not by which frame it names: the
-            // encoder's label carries the frame's number.
-            const kind = message.replace(/\d+/g, '#');
+            const reason = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
+            // Count refusals together across the encoder's frame slots.
+            const kind = reason.replace(/\d+/g, '#');
             const seen = (refusals.get(kind) ?? 0) + 1;
             refusals.set(kind, seen);
             if (seen > 1 && seen % 256 !== 0)
             {
                 return;
             }
+            const message = backend.describeRefusal(reason);
             tellDisplay('refused', [message, seen]);
             for (const { link } of clients.values())
             {
                 tellOpen(link, 'display', 'refused', [message, seen]);
             }
         });
-        const backend = createBackend({ device, queue: device.queue,
-            presentTo: (/** @type {any} */ frame)=>present(device, frame),
-            scratches: name=>backendRooms.scratch(name) });
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
+        uploadsBy = ()=>bufferTotals(backend);
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -747,7 +771,7 @@ export function serveGraphics(scope, deps){
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
      * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number,
-     *     entryBytes?: number } | null}
+     *     entryBytes?: number, frameCount?: number, base?: number } | null}
      *     lending  where the engine lends guest memory rather than copying it: the lending
      *     placed in the run's memory (`lending.js`) and the frame table's place in it
      * @param {number | undefined} source  the process it draws for
@@ -773,7 +797,9 @@ export function serveGraphics(scope, deps){
         /** The views of it taken so far, and the mark the reading waits at for the next. */
         let memoryNumber = 0;
         let waitingFor = 0;
-        const { device, backend: shared } = await /** @type {Promise<any>} */ (opened);
+        const [{ device, backend: shared }] = await Promise.all([
+            /** @type {Promise<any>} */ (opened), bring(api)]);
+        const play = apis.get(api).PLAY[api];
         // A root brings what was asked of DXT blocks; this device grants it, for every API.
         const blocks = blockTexturesOn(options.compressedTextures === true,
             device.features ?? new Set());
@@ -816,6 +842,10 @@ export function serveGraphics(scope, deps){
         const table = lending?.frames ?? -1;
         /** Its entries' bytes, a memory64's 8. */
         const entryBytes = lending?.entryBytes ?? 4;
+        const frameCount = lending?.frameCount;
+        /** How far past where it counts from the guest's memory begins (a space's one run). */
+        let ramStart = lending?.base ?? 0;
+        const countedFrom = (memory?.byteOffset ?? 0) - ramStart;
         /**
          * Where a span of guest memory lies in the shared RAM, whole and in bounds, or -1:
          * a guest address goes through the frame table (`roadmap/mmu.md`).
@@ -827,7 +857,7 @@ export function serveGraphics(scope, deps){
             {
                 return -1;
             }
-            const at = placeOf(memory, table, 0, address, length, entryBytes);
+            const at = placeOf(memory, table, ramStart, address, length, entryBytes, frameCount);
             return at >= 0 && at + length <= memory.length ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
@@ -837,7 +867,8 @@ export function serveGraphics(scope, deps){
         const borrower = driven ? driven.borrow() : createBorrower(
             /** @type {NonNullable<typeof lending>} */ (lending).lending,
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
-                length, entryBytes), here);
+                length, entryBytes, frameCount), here,
+            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }), ramStart);
         /**
          * A read-back may finish after a page was lent or remapped. Its
          * owner must settle holds before writing and translate the destination
@@ -888,7 +919,7 @@ export function serveGraphics(scope, deps){
         let played;
         if (api === 'd3d7')
         {
-            played = playedDirect3D7({
+            played = play({
                 ...granted,
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
@@ -903,7 +934,7 @@ export function serveGraphics(scope, deps){
         }
         else if (api === 'd3d10')
         {
-            played = playedDirect3D10(createDirect3D10, {
+            played = play({
                 ...granted,
                 cacheLink: undefined,
                 ...roomServices,
@@ -922,7 +953,7 @@ export function serveGraphics(scope, deps){
         }
         else if (api === 'opengl')
         {
-            played = playedOpengl(createOpenglRoot, {
+            played = play({
                 ...granted,
                 cacheLink: undefined,
                 run: here,
@@ -942,7 +973,7 @@ export function serveGraphics(scope, deps){
         }
         else
         {
-            played = playedDirect3D(FACTORIES[api], {
+            played = play({
                 ...granted,
                 cacheLink: undefined,
                 texelCache: texelCache ? { ...texelCache, run: here } : null,
@@ -971,9 +1002,9 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
-                cached: cachedBy?.() ?? null,
+                cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
-            times: ()=>latency.times(),
+            times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.
             marked: number=>{
@@ -1021,14 +1052,18 @@ export function serveGraphics(scope, deps){
                 resolve();
             })));
             capture?.close(captured);
-            // What it still held let go of here, then every name with it.
-            rooms.releaseAll();
             if (api === 'opengl')
             {
                 played.root.close();
             }
             backend.giveBack();
-            texelCache?.close();
+            // What it still held let go of here, then every name with it: a frame waiting
+            // for its pipelines reads its uniforms and texels from there as it is submitted.
+            track(group, new Promise(resolve=>backend.frames.whenSubmitted(()=>{
+                rooms.releaseAll();
+                texelCache?.close();
+                resolve();
+            })));
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
@@ -1050,10 +1085,11 @@ export function serveGraphics(scope, deps){
         // Driven, a root's rings are read by `take`, its close found there.
         receiver.served().then(()=>(driven ? undefined : end()), end);
         control({
-            // The guest's memory grew: the longer view, which the batches after
+            // The guest's memory grew, or is seen from elsewhere: the view which the batches after
             // the mark the sender placed wait for.
             memory: (grown, number)=>{
                 memory = grown ?? memory;
+                ramStart = memory === null ? 0 : memory.byteOffset - countedFrom;
                 memoryNumber = Math.max(memoryNumber, number);
                 words = memory
                     ? new Int32Array(memory.buffer, memory.byteOffset,
@@ -1157,11 +1193,13 @@ export function serveGraphics(scope, deps){
 
     /** @param {Family} group */
     const controls = group=>({
+        bring,
         /** @param {any} data */
         root(data){
             const loan = data.lending;
             takeRoot({ ...data, memory: data.memory && rangeAt(data.memory),
                 lending: loan && { frames: loan.frames, entryBytes: loan.entryBytes,
+                    frameCount: loan.frameCount, base: loan.base,
                     lending: { memory: runMemory, at: loan.at, slots: loan.slots,
                         stash: loan.stash } },
                 cache: data.cache && cacheAt(data.cache) }, group);
@@ -1202,11 +1240,11 @@ export function serveGraphics(scope, deps){
         },
         /** @param {Parameters<typeof cacheAt>[0]} cache */
         backend(cache){
-            const next = cacheAt(cache);
+            const space = cacheAt(cache);
             backendRooms.releaseAll();
             letGoHeld();
             backendCache?.close();
-            backendCache = channelSpace(next, next);
+            backendCache = channelSpace(space, space);
         },
         ...controls(own),
         /** @param {number} id @param {number} at */
@@ -1279,12 +1317,14 @@ export function serveGraphics(scope, deps){
             }
             if ('dumpDigits' in data)
             {
-                dumpDigits.value = Math.min(9,
+                switched.digits = Math.min(9,
                     Math.max(1, Math.floor(Number(data.dumpDigits)) || 4));
+                setSwitches();
             }
             if ('srgb' in data)
             {
-                srgbHonoured.value = data.srgb !== false;
+                switched.srgb = data.srgb !== false;
+                setSwitches();
             }
             if ('skipShader' in data)
             {
@@ -1323,6 +1363,8 @@ export function serveGraphics(scope, deps){
                 // What each renderer says of itself, plain data, and the digests of the
                 // texels OpenGL was handed as read here, to set beside the recording's
                 // (`compressedTextures`, `imageDigests`).
+                const { compressedDigest, compressedDigests, pixelDigests, imageDigests }
+                    = { ...NO_TEXELS, ...apis.has('opengl') ? apis.get('opengl') : {} };
                 return { devices: [...liveDump.devices]
                     .map(figures=>figures()),
                 compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
@@ -1357,7 +1399,14 @@ export function serveGraphics(scope, deps){
             shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
                 /** @type {WebAssembly.Memory} */ (runMemory).buffer)), at);
             before?.bell.ring();
-            watchShown();
+            if (sending)
+            {
+                watchShown();
+            }
+            else
+            {
+                send();
+            }
         },
         /**
          * The showing thread could not take a picture: from here on the frames go as bytes.

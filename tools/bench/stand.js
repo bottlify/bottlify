@@ -30,6 +30,9 @@ const IMAGE_BASE = 0x401000;
 const ENTRY_VECTOR = 0x7000;
 /** Guest instructions in one virtual millisecond (`VIRTUAL_INSTRUCTIONS_PER_MS`). */
 const PER_MS = 1e6;
+/** The guest calls that may wait as wasm calls while work is counted: fewer than any
+ * thread's stack was found to hold (`callDepth`). */
+const WORK_CALL_DEPTH = 64;
 /** The most windows a build runs, warmed, for its speed to hold before the rounds. */
 const SETTLE_WINDOWS = 40;
 /**
@@ -91,7 +94,10 @@ function hostOf(arm, workload, profile){
         // Translation on this thread: the virtual clock means it, and a build
         // from before that clock would otherwise look for its translation
         // worker beside a page that has none, and interpret everything.
-        cork: { ...arm.cork, clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
+        // Counted at one depth of calls: by default it is what this thread's native stack
+        // holds, and the calls let go past it differ by machine.
+        cork: { ...profile ? { callDepth: WORK_CALL_DEPTH } : {}, ...arm.cork,
+            clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
             ...profile ? { blockProfile: true } : {} },
     });
     if (arm.space)

@@ -17,28 +17,21 @@
  * drawn. HrInit is the one a program must make first, and it succeeds.
  */
 
-const S_OK = 0;
+import { accepting } from '../common/com-interface.js';
 
 export const CLSID_TASKBAR_LIST = '{56FDF344-FD6D-11D0-958A-006097C9A090}';
 const IID_ITASKBAR_LIST = '{56FDF342-FD6D-11D0-958A-006097C9A090}';
 const IID_ITASKBAR_LIST2 = '{602D4995-B13A-429B-A66E-1935E44F4317}';
 
-/**
- * Methods in vtable order, by the argument words each takes after `this`.
- *
- * @param {[name: string, words: number][]} slots
- * @returns {import('../ole32/objects.js').ComMethod[]}
- */
-const accepting = slots=>slots.map(([name, words])=>({
-    name, argBytes: 4 + words * 4, invoke: ()=>S_OK,
-}));
-
-/** ITaskbarList: HrInit, AddTab(hwnd), DeleteTab(hwnd), ActivateTab(hwnd), SetActiveAlt(hwnd). */
-const TASKBAR_LIST = Object.freeze(accepting([['HrInit', 0], ['AddTab', 1], ['DeleteTab', 1],
-    ['ActivateTab', 1], ['SetActiveAlt', 1]]));
-/** ITaskbarList2: ITaskbarList's, then MarkFullscreenWindow(hwnd, fFullscreen). */
+const TASKBAR_LIST = Object.freeze([
+    'HRESULT HrInit(void)',
+    'HRESULT AddTab(HWND hwnd)',
+    'HRESULT DeleteTab(HWND hwnd)',
+    'HRESULT ActivateTab(HWND hwnd)',
+    'HRESULT SetActiveAlt(HWND hwnd)',
+]);
 const TASKBAR_LIST2 = Object.freeze([...TASKBAR_LIST,
-    ...accepting([['MarkFullscreenWindow', 2]])]);
+    'HRESULT MarkFullscreenWindow(HWND hwnd, BOOL fFullscreen)']);
 
 /**
  * Puts the taskbar list where CoCreateInstance will find it.
@@ -48,8 +41,8 @@ const TASKBAR_LIST2 = Object.freeze([...TASKBAR_LIST,
 export function registerTaskbarListClass(registry){
     registry.registerClass(CLSID_TASKBAR_LIST, ()=>({
         interfaces: [
-            { id: IID_ITASKBAR_LIST, methods: [...TASKBAR_LIST] },
-            { id: IID_ITASKBAR_LIST2, methods: [...TASKBAR_LIST2] },
+            accepting(IID_ITASKBAR_LIST, TASKBAR_LIST),
+            accepting(IID_ITASKBAR_LIST2, TASKBAR_LIST2),
         ],
     }));
 }

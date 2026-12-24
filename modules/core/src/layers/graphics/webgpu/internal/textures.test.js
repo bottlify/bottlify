@@ -14,7 +14,7 @@ import {
     repackRows,
 } from './textures.js';
 import { createFakeDevice } from './checked-device.js';
-import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';
+import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
 
 /** @param {any} [options] */
 function uploader(options = {}){
@@ -281,7 +281,9 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
     const request = { texture, format: 'rgba8unorm', mipLevel: 0, width: 8, height: 8,
         origin: { x: 4, y: 4, z: 0 }, data: memory, offset: 0 };
     const calls = 2000;
+    let runs = 0;
     const run = ()=>{
+        runs++;
         for (let n = 0; n < calls; n++)
         {
             request.offset = (n & 15) * 256;
@@ -289,9 +291,9 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
         }
     };
     run();
-    const bytes = await bytesAllocatedBy(run, { interval: 64, within: '/internal/textures.js' });
+    const bytes = await bytesMadeIn('/internal/textures.js', run, { interval: 64, windows: 12 });
     assert.ok(bytes < calls, `${(bytes / calls).toFixed(1)} bytes an upload`);
-    assert.equal(told, 2 * calls, 'each told');
+    assert.equal(told, runs * calls, 'each told');
 });
 
 test('texels from a place in the caller\'s view: direct and staged alike, and short past it'

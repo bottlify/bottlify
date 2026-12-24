@@ -6,6 +6,7 @@
 
 import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * netapi32's NetBIOS, tapi32 and SensApi -- the libraries a program links to
@@ -31,6 +32,7 @@ const NCB = {
     4: struct([...NCB_HEAD, ['ncb_reserve', 'u8', 10], ['ncb_event', 'handle']]),
     8: struct([...NCB_HEAD, ['ncb_reserve', 'u8', 18], ['ncb_event', 'handle']]),
 };
+const ERROR_INVALID_PARAMETER = 87;
 const NCBENUM = 0x37;
 const ASYNCH = 0x80;
 const NRC_GOODRET = 0x00;
@@ -176,6 +178,14 @@ export function createSessionNotificationFunctions(){
 
 /** @param {OfflineHost} host */
 export function createSensFunctions(host){
+    const unreachable = {
+        argBytes: 8,
+        /** @param {number[]} args */
+        handler: ([destination])=>{
+            host.setLastError?.(wholeAddress(destination) === 0 ? ERROR_INVALID_PARAMETER : 0);
+            return 0;
+        },
+    };
     return {
         /**
          * FALSE with a last error of 0 is the documented answer for "no
@@ -188,5 +198,10 @@ export function createSensFunctions(host){
                 return 0;
             },
         },
+
+        IsDestinationReachableA: signed('BOOL IsDestinationReachableA(LPCSTR, LPQOCINFO)',
+            unreachable),
+        IsDestinationReachableW: signed('BOOL IsDestinationReachableW(LPCWSTR, LPQOCINFO)',
+            unreachable),
     };
 }

@@ -263,10 +263,10 @@ test('in a 64-bit process its NMHDR is laid out at the width, and a calendar\'s 
         moment(2026, 3, 20, 0, 0, 0, 0)
             .forEach((value, at)=>guest.set16(note + 24 + at * 2, value));
         guest.set32(note + 16, -746);
-        guest.setPtr(note, CALENDAR + 2 ** 32);
+        guest.setPtr(note, CALENDAR + 0x10);
         await control.send(0x004e, 0, note);
         assert.equal(await control.send(DTM_GETMONTHCAL, 0, 0), CALENDAR,
-            'a window that is not the calendar in its high dword is not it');
+            'another window is not the calendar');
         guest.setPtr(note, CALENDAR);
         await control.send(0x004e, 0, note);
         assert.equal(await control.send(DTM_GETMONTHCAL, 0, 0), 0, 'closed');

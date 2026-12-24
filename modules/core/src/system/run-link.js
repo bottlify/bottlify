@@ -31,45 +31,20 @@ export function linkSide({ handlers, lost }){
     /** @type {import('@bottlify/cellar').Link | null} */
     let raw = null;
     /**
-     * Runs `turn` (a pump, a serve, an idle wait) again past what Cellar met sending a
-     * record it gave up (`gaveUp`), said as a loss; anything else is thrown.
+     * Passes over what Cellar met sending a record it gave up (`gaveUp`), said as a loss, for
+     * the call that met it to be made again; anything else is thrown, and so is the same
+     * error met twice. A loop at each call, not one handed a closure: the engine waits here
+     * at every idle turn.
      *
-     * @template T @param {() => T} turn @returns {T}
+     * @param {unknown} e @param {unknown} last  what the call met before @returns {unknown}
      */
-    const goingOn = turn=>{
-        for (let last = /** @type {unknown} */ (null); ;)
+    const passed = (e, last)=>{
+        if (e === last || !gaveUp(e) || /** @type {any} */ (raw)?.closed())
         {
-            try
-            {
-                return turn();
-            }
-            catch (e){
-                if (e === last || !gaveUp(e) || /** @type {any} */ (raw)?.closed())
-                {
-                    throw e;
-                }
-                last = e;
-                lost(`link: ${errorText(e)}`);
-            }
+            throw e;
         }
-    };
-    /** @template T @param {() => Promise<T>} turn @returns {Promise<T>} */
-    const goingOnAsync = async turn=>{
-        for (let last = /** @type {unknown} */ (null); ;)
-        {
-            try
-            {
-                return await turn();
-            }
-            catch (e){
-                if (e === last || !gaveUp(e) || /** @type {any} */ (raw)?.closed())
-                {
-                    throw e;
-                }
-                last = e;
-                lost(`link: ${errorText(e)}`);
-            }
-        }
+        lost(`link: ${errorText(e)}`);
+        return e;
     };
 
     return {
@@ -81,13 +56,56 @@ export function linkSide({ handlers, lost }){
             raw = link;
             return Object.assign(Object.create(link), {
                 /** @param {any} [options] */
-                pump: options=>goingOn(()=>link.pump(options)),
-                serve: ()=>goingOnAsync(()=>link.serve()),
+                pump(options){
+                    for (let last = /** @type {unknown} */ (null); ;)
+                    {
+                        try
+                        {
+                            return link.pump(options);
+                        }
+                        catch (e){
+                            last = passed(e, last);
+                        }
+                    }
+                },
+                async serve(){
+                    for (let last = /** @type {unknown} */ (null); ;)
+                    {
+                        try
+                        {
+                            return await link.serve();
+                        }
+                        catch (e){
+                            last = passed(e, last);
+                        }
+                    }
+                },
                 /** @param {number} timeoutMs @param {() => boolean} [ready] */
-                idle: (timeoutMs, ready)=>goingOn(()=>link.idle(timeoutMs, ready)),
+                idle(timeoutMs, ready){
+                    for (let last = /** @type {unknown} */ (null); ;)
+                    {
+                        try
+                        {
+                            return link.idle(timeoutMs, ready);
+                        }
+                        catch (e){
+                            last = passed(e, last);
+                        }
+                    }
+                },
                 /** @type {import('@bottlify/cellar').Link['idleAsync']} */
-                idleAsync: (timeoutMs, ready, wakes)=>goingOnAsync(()=>
-                    link.idleAsync(timeoutMs, ready, wakes)),
+                async idleAsync(timeoutMs, ready, wakes){
+                    for (let last = /** @type {unknown} */ (null); ;)
+                    {
+                        try
+                        {
+                            return await link.idleAsync(timeoutMs, ready, wakes);
+                        }
+                        catch (e){
+                            last = passed(e, last);
+                        }
+                    }
+                },
             });
         },
     };

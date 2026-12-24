@@ -20,6 +20,7 @@
  * interface is off. The package's own dialogs are not drawn.
  */
 
+import { SERVE_CUSTOM_ACTIONS } from './serve.js';
 import { openCompound } from './compound.js';
 import { createEmptyDatabase, decoderFor, isKey, openDatabase } from './database.js';
 import {
@@ -219,12 +220,6 @@ const IDOK = 1;
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(text: string) => void} [log]
  */
-
-/**
- * Where the table keeps the custom action server's side (msiexec.exe
- * -Embedding): a key no export name can be.
- */
-export const SERVE_CUSTOM_ACTIONS = Symbol('serve custom actions');
 
 /**
  * @param {MsiHost} host
@@ -783,7 +778,7 @@ export function createMsiFunctions(host){
                 note(`Library ${path} has no export ${entry}.`);
                 return null;
             }
-            return (await host.call(address >>> 0, args, thread)) >>> 0;
+            return (await host.call(address, args, thread)) >>> 0;
         }
         finally
         {
@@ -1282,6 +1277,7 @@ export function createMsiFunctions(host){
             const db = await openDatabase(await openCompound({
                 size: stat.size,
                 read: (offset, length)=>host.files.read(node, offset, length),
+                readInto: (offset, length, put)=>host.files.readInto(node, offset, length, put),
             }));
             // Read where it lies, the file stays open until a commit replaces it.
             readers.set(db, node);
@@ -1310,7 +1306,8 @@ export function createMsiFunctions(host){
             return ERROR_PATCH_PACKAGE_OPEN_FAILED;
         }
         const patch = await openPatch({ size: stat.size,
-            read: (offset, length)=>host.files.read(node, offset, length) });
+            read: (offset, length)=>host.files.read(node, offset, length),
+            readInto: (offset, length, put)=>host.files.readInto(node, offset, length, put) });
         if (typeof patch === 'number')
         {
             host.files.close(node);
@@ -1610,7 +1607,7 @@ export function createMsiFunctions(host){
             {
                 return null;
             }
-            const answer = (await host.call(address >>> 0, args(block), thread)) >>> 0;
+            const answer = (await host.call(address, args(block), thread)) >>> 0;
             return { answer, block: guest.snapshot(block, data.length) };
         }
         finally

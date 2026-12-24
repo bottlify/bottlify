@@ -71,12 +71,15 @@ const MAX_POSITION_SLOTS = 290;
  */
 const EXTRA_BITS = new Uint8Array(MAX_POSITION_SLOTS);
 const BASE_POSITION = new Uint32Array(MAX_POSITION_SLOTS);
-for (let slot = 0, base = 0; slot < MAX_POSITION_SLOTS; slot++)
-{
-    EXTRA_BITS[slot] = slot < 4 ? 0 : Math.min(17, (slot >> 1) - 1);
-    BASE_POSITION[slot] = base;
-    base += 2 ** EXTRA_BITS[slot];
+function fillSlots(){
+    for (let slot = 0, base = 0; slot < MAX_POSITION_SLOTS; slot++)
+    {
+        EXTRA_BITS[slot] = slot < 4 ? 0 : Math.min(17, (slot >> 1) - 1);
+        BASE_POSITION[slot] = base;
+        base += 2 ** EXTRA_BITS[slot];
+    }
 }
+fillSlots();
 
 /**
  * How many position slots a window of `2^bits` bytes has: every slot whose
@@ -94,11 +97,32 @@ export const positionSlots = bits=>BASE_POSITION.filter(base=>base < 2 ** bits).
  * @typedef {{ table: Uint32Array, bits: number }} Code
  */
 
+/** The longest path of each tree's elements: main, length, pre-tree, aligned. */
+const TREE_BITS = [MAX_PATH_LENGTH, MAX_PATH_LENGTH, 15, 7];
+const TABLE_BYTES = TREE_BITS.reduce((sum, bits)=>sum + 4 * 2 ** bits, 0);
+
 /**
- * @param {ArrayLike<number>} lengths
- * @returns {Code}
+ * What a cabinet folder's decoder works in, of one piece: its window, the frame
+ * it answers with and its lookup tables, which every block sends anew.
+ *
+ * @param {number} windowBits
  */
-function buildCode(lengths){
+export const lzxBytes = windowBits=>2 ** windowBits + FRAME_SIZE + TABLE_BYTES;
+
+/** @param {Uint8Array} bytes  `TABLE_BYTES` of them. @returns {Code[]} by `TREE_BITS` */
+function codesIn(bytes){
+    let at = bytes.byteOffset;
+    return TREE_BITS.map(bits=>{
+        const table = new Uint32Array(bytes.buffer, at, 2 ** bits);
+        at += table.byteLength;
+        return { table, bits: 0 };
+    });
+}
+
+/**
+ * @param {ArrayLike<number>} lengths @param {Code} code  Whose table it is made in.
+ */
+function buildCode(lengths, code){
     let longest = 0;
     const counts = new Uint16Array(MAX_PATH_LENGTH + 1);
     for (let symbol = 0; symbol < lengths.length; symbol++)
@@ -110,23 +134,25 @@ function buildCode(lengths){
     // it is an error only if something is then decoded with it.
     if (longest === 0)
     {
-        return { table: new Uint32Array(1), bits: 0 };
+        code.bits = 0;
+        return;
     }
     counts[0] = 0;
     // Each length's first code follows the last code of the length before,
     // shifted left once; more codes than a length has room for is no tree.
     const next = new Uint32Array(MAX_PATH_LENGTH + 1);
-    let code = 0;
+    let first = 0;
     for (let length = 1; length <= MAX_PATH_LENGTH; length++)
     {
-        next[length] = code;
-        code = (code + counts[length]) << 1;
-        if (code > (2 << length))
+        next[length] = first;
+        first = (first + counts[length]) << 1;
+        if (first > (2 << length))
         {
             throw new LzxError('over-subscribed path lengths');
         }
     }
-    const table = new Uint32Array(1 << longest);
+    const { table } = code;
+    table.fill(0, 0, 1 << longest);
     for (let symbol = 0; symbol < lengths.length; symbol++)
     {
         const length = lengths[symbol];
@@ -136,10 +162,10 @@ function buildCode(lengths){
         }
         const assigned = next[length]++;
         const shift = longest - length;
-        const first = assigned << shift;
-        table.fill(symbol | (length << 16), first, first + (1 << shift));
+        const from = assigned << shift;
+        table.fill(symbol | (length << 16), from, from + (1 << shift));
     }
-    return { table, bits: longest };
+    code.bits = longest;
 }
 
 /**
@@ -372,17 +398,16 @@ function deltaWindow(reference, output, clear){
  * What an LZX stream carries from one block, frame or chunk to the next.
  * A cabinet writes a circular history. For LZXD the same power of two
  * governs distances, but only the output needs storage.
- *
- * @param {number} windowBits  The window is `2^windowBits` bytes.
- * @param {number} slots  Position slots the main tree has elements for.
+ * @param {number} windowBits @param {number} slots  The main tree's position slots.
+ * @param {Uint8Array} window  The output, where `delta` is given.
+ * @param {Uint8Array} tables  `TABLE_BYTES` of memory for the lookup tables.
  * @param {ReturnType<typeof deltaWindow>} [delta]
  */
-function createBlockDecoder(windowBits, slots, delta){
+function createBlockDecoder(windowBits, slots, window, tables, delta){
     const windowSize = 2 ** windowBits;
     const windowMask = windowSize - 1;
     const mainElements = NUM_CHARS + slots * 8;
 
-    const window = delta?.output ?? new Uint8Array(windowSize);
     const mainLengths = new Uint8Array(mainElements);
     const lengthLengths = new Uint8Array(NUM_SECONDARY_LENGTHS);
 
@@ -394,12 +419,7 @@ function createBlockDecoder(windowBits, slots, delta){
     let blockRemaining = 0;
     /** Of an uncompressed block: whether it ended on an odd byte, owing a pad. */
     let oddPad = false;
-    /** @type {Code} */
-    let mainCode = buildCode([]);
-    /** @type {Code} */
-    let lengthCode = buildCode([]);
-    /** @type {Code} */
-    let alignedCode = buildCode([]);
+    const [mainCode, lengthCode, pretree, alignedCode] = codesIn(tables);
 
     /**
      * Reads a pre-tree and then path lengths through it, each a delta from
@@ -414,7 +434,7 @@ function createBlockDecoder(windowBits, slots, delta){
         {
             pre[i] = reader.bits(4);
         }
-        const pretree = buildCode(pre);
+        buildCode(pre, pretree);
         for (let x = first; x < last;)
         {
             const code = reader.decode(pretree);
@@ -467,15 +487,15 @@ function createBlockDecoder(windowBits, slots, delta){
             {
                 aligned[i] = reader.bits(3);
             }
-            alignedCode = buildCode(aligned);
+            buildCode(aligned, alignedCode);
         }
         if (blockType === BLOCK_VERBATIM || blockType === BLOCK_ALIGNED)
         {
             readLengths(reader, mainLengths, 0, NUM_CHARS);
             readLengths(reader, mainLengths, NUM_CHARS, mainElements);
-            mainCode = buildCode(mainLengths);
+            buildCode(mainLengths, mainCode);
             readLengths(reader, lengthLengths, 0, NUM_SECONDARY_LENGTHS);
-            lengthCode = buildCode(lengthLengths);
+            buildCode(lengthLengths, lengthCode);
         }
         else if (blockType === BLOCK_UNCOMPRESSED)
         {
@@ -661,20 +681,14 @@ function createBlockDecoder(windowBits, slots, delta){
         copyRaw,
         decodeElements,
         /**
-         * The window's bytes from a position, unwrapped.
+         * The window's bytes from a position, unwrapped into `out`.
          *
-         * @param {number} start @param {number} size  At most the window's size.
+         * @param {number} start @param {Uint8Array} out  No longer than the window.
          */
-        copyOut(start, size){
-            const end = start + size;
-            if (end <= windowSize)
-            {
-                return window.slice(start, end);
-            }
-            const out = new Uint8Array(size);
-            out.set(window.subarray(start), 0);
-            out.set(window.subarray(0, end - windowSize), windowSize - start);
-            return out;
+        copyOut(start, out){
+            const before = Math.min(out.length, windowSize - start);
+            out.set(window.subarray(start, start + before));
+            out.set(window.subarray(0, out.length - before), before);
         },
     };
 }
@@ -718,13 +732,21 @@ const readTranslationSize = reader=>(reader.bits(1)
 
 /**
  * @param {number} windowBits  15 to 21: the folder's window is `2^windowBits` bytes.
+ * @param {(size: number) => Uint8Array} [place]  The memory it works in (`lzxBytes`),
+ *     the decoder's until the next folder's.
  */
-export function createLzxDecoder(windowBits){
+export function createLzxDecoder(windowBits, place = size=>new Uint8Array(size)){
     if (!(windowBits >= 15 && windowBits <= 21))
     {
         throw new LzxError(`a window of 2^${windowBits} bytes is outside LZX's 2^15..2^21`);
     }
-    const blocks = createBlockDecoder(windowBits, positionSlots(windowBits));
+    const memory = place(lzxBytes(windowBits));
+    const windowSize = 2 ** windowBits;
+    // What a stream reaches before its own start reads as zeros.
+    const window = memory.subarray(0, windowSize).fill(0);
+    const frame = memory.subarray(windowSize, windowSize + FRAME_SIZE);
+    const blocks = createBlockDecoder(windowBits, positionSlots(windowBits), window,
+        memory.subarray(windowSize + FRAME_SIZE));
 
     let headerRead = false;
     let translationSize = 0;
@@ -741,7 +763,7 @@ export function createLzxDecoder(windowBits){
          *
          * @param {LzxInput} input  The frame's compressed bytes.
          * @param {number} size  The output the frame represents.
-         * @returns {Uint8Array}
+         * @returns {Uint8Array} the decoder's own, good until the next frame
          */
         decodeFrame(input, size){
             if (size > FRAME_SIZE)
@@ -777,7 +799,8 @@ export function createLzxDecoder(windowBits){
             }
 
             // A copy, since the window must keep what the matches were made from.
-            const out = blocks.copyOut(start, size);
+            const out = frame.subarray(0, size);
+            blocks.copyOut(start, out);
             if (translationSize !== 0 && frames < TRANSLATED_FRAMES)
             {
                 untranslate(out, folderOffset, translationSize);
@@ -855,7 +878,8 @@ export function createLzxd(reference, size, { large = false, clear, into } = {})
     }
     // Matches before the start and ignored reference ranges leave zeros.
     const delta = deltaWindow(reference, into ? into.fill(0) : new Uint8Array(size), clear);
-    const blocks = createBlockDecoder(windowBits, positionSlots(slotBits), delta);
+    const blocks = createBlockDecoder(windowBits, positionSlots(slotBits), delta.output,
+        new Uint8Array(TABLE_BYTES), delta);
 
     let produced = 0;
     let translationSize = 0;

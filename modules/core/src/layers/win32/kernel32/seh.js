@@ -47,6 +47,7 @@ import {
 import {
     CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup,
 } from './debug-registers.js';
+import { accessRefused } from '../common/raise.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -152,6 +153,7 @@ const EXCEPTION_CONTINUE_SEARCH = 0;
 /** Codes raised by the processor rather than by a program. */
 export const STATUS = Object.freeze({
     ACCESS_VIOLATION: 0xc0000005,
+    IN_PAGE_ERROR: 0xc0000006,
     ILLEGAL_INSTRUCTION: 0xc000001d,
     INTEGER_DIVIDE_BY_ZERO: 0xc0000094,
     PRIVILEGED_INSTRUCTION: 0xc0000096,
@@ -1068,10 +1070,12 @@ export function createSeh(host){
      * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
      */
     const lastChance = async(what, at)=>{
+        // No record: the thread had no stack left for one, nor for the filter.
+        const laid = at.record !== 0;
         // A debuggee's unhandled exception is its debugger's second chance,
         // and the program's own filter is not asked, as Windows'
         // UnhandledExceptionFilter declines when a debugger is attached.
-        if (debugging())
+        if (laid && debugging())
         {
             if (await toDebugger(what, at.asked, at.context, false) === DBG_CONTINUE)
             {
@@ -1079,7 +1083,7 @@ export function createSeh(host){
                     registers: continuation(at.context, at.flags, at.asked, at.images) };
             }
         }
-        else if (topLevelFilter !== 0)
+        else if (laid && topLevelFilter !== 0)
         {
             const pointers = (at.top - 8) >>> 0;
             guest.set32(pointers, at.record);
@@ -1153,6 +1157,7 @@ export function createSeh(host){
         raise,
         unwind,
         chain,
+        vectored,
 
         /**
          * A guest access a host call made for the program and memory refused,
@@ -1162,12 +1167,14 @@ export function createSeh(host){
          * one that continues gets the call back answering zero. Unhandled,
          * the process ends with it, as on Windows.
          *
-         * @param {{ address: number, mode: 'read' | 'write' | 'execute', call?: string }} fault
+         * @param {{ address: number, mode: 'read' | 'write' | 'execute', call?: string,
+         *     inPage?: number }} fault
          * @returns {Promise<any>}
          */
-        raiseAccess: fault=>raiseFromCall(STATUS.ACCESS_VIOLATION, 0,
-            [fault.mode === 'write' ? 1 : fault.mode === 'execute' ? 8 : 0, fault.address >>> 0],
-            fault.call),
+        raiseAccess(fault){
+            const { code, parameters } = accessRefused(fault);
+            return raiseFromCall(code, 0, parameters, fault.call);
+        },
 
         /**
          * An exception a host handler raises as Windows' function raises it
@@ -1194,7 +1201,7 @@ export function createSeh(host){
          * loses every one of them.
          *
          * @param {{ vector: number, eip: number, errorCode: number | null,
-         *     address?: number }} fault
+         *     address?: number, inPage?: number }} fault
          * @param {Record<string, number>} registers  The faulting code's, as
          *        the context shows them.
          * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
@@ -1233,8 +1240,9 @@ export function createSeh(host){
             const code = privileged ? STATUS.PRIVILEGED_INSTRUCTION
                 : guarded === 'overflow' ? STATUS.STACK_OVERFLOW
                     : guarded === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
-                        : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */ (
-                            fault.vector)];
+                        : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
+                            : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */ (
+                                fault.vector)];
             if (code === undefined)
             {
                 return { handled: false };
@@ -1245,7 +1253,8 @@ export function createSeh(host){
             // protection fault has no address to give, and says so with -1.
             const parameters = fault.vector === 14 || code === STATUS.ACCESS_VIOLATION
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
-                    fault.vector === 13 ? 0xffffffff : (fault.address ?? 0) >>> 0]
+                    fault.vector === 13 ? 0xffffffff : (fault.address ?? 0) >>> 0,
+                    ...code === STATUS.IN_PAGE_ERROR ? [fault.inPage ?? 0] : []]
                 : fault.vector === DEBUG_SERVICE
                     ? [registers.eax >>> 0, registers.ecx >>> 0, registers.edx >>> 0] : [];
             // An int3 the debugger continues goes on past it (`toDebugger`).

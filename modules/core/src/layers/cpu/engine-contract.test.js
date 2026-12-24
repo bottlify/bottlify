@@ -18,4 +18,6 @@ test('an engine of another contract, or of none, is refused with a reason', ()=>
     assert.match(engineContractProblem({ contract: ENGINE_CONTRACT + 1 }, '/x.js') ?? '',
         /implements contract 2, this core needs 1/);
     assert.match(engineContractProblem({}, '/x.js') ?? '', /implements contract none/);
+    assert.match(engineContractProblem({ contract: ENGINE_CONTRACT }, '/x.js') ?? '',
+        /has no recordFrames/);
 });

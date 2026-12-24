@@ -26,7 +26,8 @@
  * is no dialog to show or suppress, so the flags that shape one change nothing.
  */
 
-import { ERROR_DISK_FULL, writeAt } from '../kernel32/vfs.js';
+import { pourFile } from '../common/pour-file.js';
+import { readInOrder, readNamed } from '../kernel32/vfs.js';
 
 export const FO_MOVE = 1;
 export const FO_COPY = 2;
@@ -61,9 +62,6 @@ const DE_FILEDESTISFLD = 0x80;
 
 const MAX_PATH = 260;
 
-/** How much of a file a copy moves at a time. */
-const COPY_CHUNK = 1 << 16;
-
 /**
  * What the operation needs of the volume: kernel32's view of it, never
  * throwing, answering a read with bytes or with a promise of them.
@@ -74,8 +72,7 @@ const COPY_CHUNK = 1 << 16;
  * @property {(path: string, pattern?: string) =>
  *            { name: string, isDirectory: boolean }[]} list
  * @property {(path: string, mode: any) => any} open
- * @property {(node: any, offset: number, length: number) =>
- *            Uint8Array | Promise<Uint8Array>} read
+ * @property {import('../kernel32/vfs.js').ReadsInto['readInto']} readInto
  * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
  * @property {(node: any) => void} close
  * @property {(path: string) => boolean} remove
@@ -236,61 +233,16 @@ function createRunner({ volume, resolve, divergence }){
     };
 
     /** @param {string} from @param {string} to @returns {number | Promise<number>} */
-    const copyFile = (from, to)=>{
-        const size = volume.stat(from)?.size ?? 0;
-        const input = volume.open(from, { read: true });
-        const output = input ? volume.open(to, { write: true, create: true, truncate: true })
-            : null;
-        if (!input || !output)
+    const copyFile = (from, to)=>readNamed(volume, from, (input, size)=>{
+        const output = volume.open(to, { write: true, create: true, truncate: true });
+        if (!output)
         {
-            if (input)
-            {
-                volume.close(input);
-            }
             return ERROR_ACCESS_DENIED;
         }
-        const done = (code = ERROR_SUCCESS)=>{
-            volume.close(input);
-            volume.close(output);
-            if (code !== ERROR_SUCCESS)
-            {
-                volume.remove(to);
-            }
-            return code;
-        };
-        /** @param {number} at @param {Uint8Array} bytes */
-        const stored = (at, bytes)=>writeAt(volume, output, at, bytes) === bytes.length;
-        /** @param {number} at @returns {number | Promise<number>} */
-        const step = at=>{
-            while (at < size)
-            {
-                const chunk = volume.read(input, at, Math.min(COPY_CHUNK, size - at));
-                if (typeof (/** @type {any} */ (chunk))?.then === 'function')
-                {
-                    const offset = at;
-                    return /** @type {Promise<Uint8Array>} */ (chunk).then(bytes=>{
-                        if (!stored(offset, bytes))
-                        {
-                            return done(ERROR_DISK_FULL);
-                        }
-                        return bytes.length === 0 ? done() : step(offset + bytes.length);
-                    });
-                }
-                const bytes = /** @type {Uint8Array} */ (chunk);
-                if (bytes.length === 0)
-                {
-                    break;
-                }
-                if (!stored(at, bytes))
-                {
-                    return done(ERROR_DISK_FULL);
-                }
-                at += bytes.length;
-            }
-            return done();
-        };
-        return step(0);
-    };
+        const poured = pourFile(volume, output,
+            take=>readInOrder(volume, input, 0, size, take), to);
+        return poured instanceof Promise ? poured.then(({ error })=>error) : poured.error;
+    }) ?? ERROR_ACCESS_DENIED;
 
     /**
      * A file or a whole tree, copied; a tree merges into a directory already

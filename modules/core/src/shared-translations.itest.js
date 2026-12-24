@@ -18,6 +18,7 @@ import { createApp } from './app.js';
 import { createMemoryDirectory } from './layers/cpu/internal/translation-store.js';
 import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import * as recordFrames from '../../cork/src/runtime/record-frame.js';
 
 const BUNDLE_ID = 'shared-test';
 
@@ -92,7 +93,8 @@ async function run(store, executable, extra = {}){
 
 test('a system routine one program translated is taken by another from the store, unformed',
     { timeout: 300000 }, async t=>{
-        const store = await createDirectoryTranslationStore(createMemoryDirectory(), BUNDLE_ID);
+        const store = await createDirectoryTranslationStore(createMemoryDirectory(), BUNDLE_ID,
+            recordFrames);
         const first = await run(store, program(
             { 'KERNEL32.dll': ['lstrlenA', 'ExitProcess'] }, 300_000, 0));
         const [from, to] = /** @type {number[]} */ (first.kernel32);

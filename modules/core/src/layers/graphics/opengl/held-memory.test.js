@@ -64,7 +64,8 @@ function fixture(guest = portOver(new Uint8Array(0x10000))){
                 assert.ok(live.delete(number), 'let go of once');
                 held.release();
             }, until: (/** @type {object} */ owner)=>held.until(owner),
-            again: (/** @type {number} */ size)=>held.again?.(size) ?? null };
+            /** @param {number} size @param {number} [previous] */
+            again: (size, previous)=>held.again?.(size, previous) ?? null };
         },
     });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
@@ -79,6 +80,8 @@ test('a buffer\'s store is held in the run\'s cache, made again by glBufferData 
     const { gl, live } = fixture();
     const [name, other] = gl.glGenBuffersARB(2);
     gl.glBindBufferARB(GL.ARRAY_BUFFER, name);
+    gl.glBufferDataARB(GL.ARRAY_BUFFER, 0, null, GL.STATIC_DRAW);
+    assert.equal(live.size, 0, 'an empty store needs no room');
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 64, Uint8Array.from({ length: 64 }, (_, i)=>i),
         GL.STATIC_DRAW);
     assert.deepEqual([...live.values()], [{ name: 'gl/buffer', length: 64 }]);
@@ -490,8 +493,9 @@ test('a texture\'s levels given to a device and uploaded hold nothing in the run
         assert.equal(gl.glGetError(), GL.NO_ERROR);
         const stats = /** @type {any} */ (renderer.diagnostics());
         assert.ok(stats.letGo > 0 && stats.blocksLetGo > 0, 'the device holds them alone');
-        assert.deepEqual([...live.values()].filter(({ name })=>name !== 'gl/upload'), [],
-            'no level\'s bytes held past their upload');
+        assert.deepEqual([...live.values()].filter(({ name })=>name !== 'gl/upload'
+            && name !== 'gl/immediate'), [],
+        'no level\'s bytes held past their upload');
     }
     finally
     {

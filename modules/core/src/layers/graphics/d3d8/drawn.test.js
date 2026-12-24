@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createIndexRanges, reportDynamicReads } from './drawn.js';
+import { createIndexRanges, namesRestart, reportDynamicReads } from './drawn.js';
 import { D3DFMT_INDEX } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -215,4 +215,52 @@ test('kept ranges of a static index buffer report what reading it at every draw 
                 `round ${round}, step ${step}: indices ${startIndex}+${indexCount}`);
         }
     }
+});
+
+test('a lock that lets the program write any of the strips drawn looks through them all for the'
+    + ' restart value', ()=>{
+    const draw = random(9);
+    const next = { below: (/** @type {number} */ n)=>Math.floor(draw() * n) };
+    const ram = new Uint8Array(0x20000);
+    const views = portOver(ram);
+    /** Memory that hands each page as a place in the bytes it lies in. @type {any} */
+    const places = { ...views };
+    /** @param {number} address @param {number} length @param {any} take @param {any} state */
+    places.foldRuns = (address, length, take, state)=>{
+        for (let at = 0; at < length;)
+        {
+            const part = Math.min(length - at, 0x1000 - (address + at) % 0x1000);
+            state = take(state, at, ram, address + at, part);
+            at += part;
+        }
+        return state;
+    };
+    const base = 0x10000;
+    let named = 0;
+    for (let round = 0; round < 3000; round++)
+    {
+        const wide = next.below(2) === 1;
+        const bytes = wide ? 4 : 2;
+        const length = 9000;
+        ram.fill(1, base, base + length);
+        const strips = { from: next.below(1000) * bytes, to: 0 };
+        strips.to = strips.from + (1 + next.below(1200)) * bytes;
+        const at = next.below(length / bytes) * bytes;
+        ram.fill(0xff, base + at, base + at + bytes);
+        // Half of the value, and one lying across two indices: neither names it.
+        ram.fill(0xff, base + 8000 + bytes / 2, base + 8000 + bytes * 3 / 2);
+        const offset = next.below(length);
+        const size = next.below(4) === 0 ? 0 : 1 + next.below(length - offset);
+        const end = size === 0 ? length : offset + size;
+        const touched = offset < strips.to && end > strips.from;
+        const wanted = touched && at >= strips.from && at < strips.to;
+        const buffer = { base, length, strips: { ...strips },
+            format: wide ? D3DFMT_INDEX.INDEX32 : D3DFMT_INDEX.INDEX16 };
+        const found = namesRestart(round % 2 ? views : places, buffer, offset, size);
+        assert.equal(found, wanted, `${round}: ${at} of ${bytes} in ${strips.from}-${strips.to},`
+            + ` locked ${offset}-${end}`);
+        assert.deepEqual(buffer.strips, touched ? { from: 0, to: 0 } : strips);
+        named += Number(found);
+    }
+    assert.ok(named > 100 && named < 2900, `${named} named it`);
 });

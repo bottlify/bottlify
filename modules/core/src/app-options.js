@@ -224,7 +224,7 @@
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
  *     handleWords?: boolean,
- *     steam?: import('./layers/win32/steamclient/functions.js').SteamAccount }} [win32]
+ *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
  *     embedder's own. Absent, Winsock runs over the loopback adapter and
@@ -250,6 +250,7 @@
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           executorIdleMs?: number,
+ *           stretch?: boolean,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -257,7 +258,7 @@
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
  *           the process's own thread; 1 to 32. Unset, in a browser whose page can share
- *           memory one fewer than the host's processors, at most eight
+ *           memory two fewer than the host's processors, at most eight
  *           (`automaticCores`); elsewhere, and in node unless `BOTTLIFY_CORES` names
  *           them, one. On a page that cannot share memory the program runs on one and
  *           is told of one.
@@ -267,6 +268,8 @@
  *           Either way an executor that runs no thread for `executorIdleMs` (10 s) is
  *           closed, and opened again when a thread wants it; the processors the
  *           program is told of stay `cores`.
+ *           `stretch`: a stretch of the run can be recorded (`debug.stretch`), for a
+ *           32-bit program on one core and the virtual clock: a diagnostic run.
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.
@@ -348,7 +351,7 @@
  *           standard handles, duplicated for it (`consoleOnly`), its own when it
  *           is a console program; a window program has none (`handedDown`).
  * @property {{ handle: number, side: 'server' | 'client', canRead: boolean, canWrite: boolean,
- *     messages: boolean, flags?: number }[]} [pipeEnds]
+ *     messages: boolean, flags?: number, consoleOnly?: boolean }[]} [pipeEnds]
  *           The pipe ends a child in a worker of its own inherits, under the
  *           parent's numbers: served where the parent holds them, across the
  *           link (`system.pipes`), and held here as stand-ins.
@@ -512,8 +515,10 @@
  *     nothing -- so a host can yield only when there is something to deliver.
  *     `pending`, and `until` below, are records the loop fills again at every
  *     turn: read at once, not kept.
+ * @property {() => void} [resumed]  Called after the yield settles, before the next
+ *     turn, so the interval can start at the actual return.
  * @property {(until: { timer: boolean, sleep: boolean, deadlineMs: number | null,
- *     wakes: Promise<unknown>[] }) => Promise<void>} wait
+ *     wakes: Promise<unknown>[] }) => Promise<unknown>} wait
  *     The turn found something waiting on the host. `sleep` says nothing at
  *     all can run until the host or the clock says so, and a host with a
  *     thread of its own may then sleep: `deadlineMs` is how long, in wall
@@ -550,6 +555,7 @@
  *
  * @typedef {AppOptions & {
  *     buildingProcess?: { active: boolean },
+ *     libraryPlaces?: any,
  *     events?: any,
  *     seed?: { path: string, bytes?: Uint8Array, delete?: boolean }[],
  *     spawned?: (request: any) => void,

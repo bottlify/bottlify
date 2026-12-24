@@ -23,7 +23,7 @@ import { createBlockCache } from './cache.js';
 import { blockPrefixOf } from './saved.js';
 import { cachedBundle } from '../../../../bundle-saved.js';
 import { fakeOpfs } from '../opfs.fixture.js';
-import { grainsOf } from '@bottlify/cellar';
+import { createMemory, grainsOf } from '@bottlify/cellar';
 import { INDEX_FILES, readSaved } from '@bottlify/cellar/advanced';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
@@ -614,6 +614,40 @@ test('a bundle held whole in the block cache is written out from it alone', asyn
     /** @type {any} */ (swapped.node(`${home}/index-b`)).data = new Uint8Array(0);
     assert.equal(await written(swapped.root), null, 'a body of another length: nothing');
 });
+
+test('a bundle is written out from what a tab that died left, but not with a torn block',
+    async()=>{
+        // Its packs were not flushed: a power cut may leave a block's place and not its bytes.
+        const bundle = await open();
+        const origin = fakeOpfs();
+        const home = await origin.root.getDirectoryHandle(STORE_FOLDER, { create: true });
+        const memory = await createMemory({ memory: { hot: 16 << 20, limit: 64 << 20 } });
+        const keeper = await memory.openKeeper({ disk: {
+            open: async(/** @type {string} */ name)=>(await home.getFileHandle(name,
+                { create: true })).createSyncAccessHandle(),
+            remove: (/** @type {string} */ name)=>home.removeEntry(name),
+        } });
+        await keeper.ready();
+        const reader = memory.reader({ ...keeper.calls });
+        const prefix = blockPrefixOf(`game-${bundle.fingerprint}`);
+        for (let index = 0; index < bundle.blockCount; index++)
+        {
+            assert.ok(reader.put(prefix + index, decodedBlock(bundle, bundleBytes, index)));
+        }
+        while (keeper.savePart() === null);
+        const files = INDEX_FILES.map(file=>origin.node(`${STORE_FOLDER}/${file}`)?.data ?? null);
+        const place = readSaved(files)?.bodies.get(`${prefix}1`);
+        assert.ok(place && place.sum !== null, 'the disk was not sure to hold it');
+        const written = ()=>cachedBundle({ root: origin.root, id: 'game', manifest: null,
+            fetchRange: async(at, count)=>bundleBytes.subarray(at, at + count),
+            decode: decodeBlock });
+        assert.ok(await written());
+        const pack = /** @type {any} */ (origin.node(`${STORE_FOLDER}/pack-${place.pack}`));
+        pack.data = pack.data.slice();
+        pack.data[place.offset + 5] ^= 1;
+        assert.equal(await written(), null, 'a torn block: nothing');
+        keeper.close();
+    });
 
 test('readInto hands each block\'s part where it lies, the run\'s cache read in place', async()=>{
     // ReadFile copies what it reads into guest memory: a read into bytes of

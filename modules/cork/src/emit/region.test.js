@@ -11,12 +11,13 @@ import { createTestMachine } from '../testing/machine.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { random } from '../testing/sequences.js';
 import { formRegion, inlineReturns } from '../region.js';
+import { regionModule } from '../region-module.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128s64 } from '../wasm/encoder.js';
 import { LocalSet } from '../wasm/local-set.js';
 import { ownLayout } from '../runtime/layout.js';
 import { blockState, interpret } from '../interp.js';
 import {
-    Exit, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
+    Controls, Exit, Local, RegionEmitter, emitRegion, entrySwitch, planFlags, planStructure,
     prepareModule,
 } from './region.js';
 import { BlockEdges, FLAGS, JUMP, RESET, WINDOW } from './edges.js';
@@ -47,7 +48,7 @@ test('a countdown loop runs to its halt and retires exactly its instructions', (
     const m = createTestMachine();
     m.write(CODE, COUNTDOWN);
     const unit = m.translate(CODE);
-    assert.deepEqual([...unit.translation.labels.keys()], [CODE, CODE + 5, CODE + 8]);
+    assert.deepEqual(unit.translation.labels.map(([start])=>start), [CODE, CODE + 5, CODE + 8]);
     const exit = unit.run(CODE, 1000);
     assert.equal(exit.kind, Exit.HALT);
     assert.equal(m.reg('eax'), 42);
@@ -202,8 +203,8 @@ test('a block compiled for the stack in another shape than the entry gets no ent
     m.setReg('esp', 0x80000);
     const u = m.translate(CODE);
     const view = new DataView(m.memory.buffer);
-    assert.ok(u.translation.labels.has(B), 'B is a block');
-    assert.ok(u.translation.cut.has(/** @type {number} */ (u.translation.labels.get(B))),
+    assert.ok(new Map(u.translation.labels).has(B), 'B is a block');
+    assert.ok(u.translation.cut.has(/** @type {number} */ (new Map(u.translation.labels).get(B))),
         'no entry at B');
     assert.deepEqual(u.run(CODE), { kind: 3, vector: 0 });
     assert.equal(view.getUint8(m.layout.x87Top), 6, 'two pushes from the entry');
@@ -218,7 +219,7 @@ test('a block compiled for the stack in another shape than the entry gets no ent
     const t = n.translate(CODE);
     const nview = new DataView(n.memory.buffer);
     nview.setUint8(n.layout.x87Top, 5);
-    assert.ok(t.translation.labels.has(C), 'C is a block');
+    assert.ok(new Map(t.translation.labels).has(C), 'C is a block');
     assert.deepEqual(t.run(C), { kind: 0, vector: 0 }, 'leaves before the fld1');
     assert.equal(n.eip(), C);
     assert.equal(nview.getUint8(n.layout.x87Top), 5, 'the top as the machine had it');
@@ -302,7 +303,7 @@ test('a region formed at a two-top join compiles its entry for its own top', ()=
         m.write(CODE, program);
         m.setReg('esp', 0x80000);
         const t = m.translate(J, { entryTop: top });
-        const entryLabel = /** @type {number} */ (t.translation.labels.get(J));
+        const entryLabel = /** @type {number} */ (new Map(t.translation.labels).get(J));
         assert.ok(!t.translation.cut.has(entryLabel),
             `top ${top}: the entry is not cut (${JSON.stringify([...t.translation.cut])})`);
         assert.deepEqual([...t.translation.refusals.keys()], [], `top ${top}`);
@@ -322,7 +323,7 @@ test('a call return is compiled for the top the call is taken to leave, and test
     const t = m.translate(CODE);
     assert.deepEqual([...t.translation.refusals.keys()], [],
         JSON.stringify([...t.translation.refusals.keys()]));
-    const label = /** @type {number} */ (t.translation.labels.get(RA));
+    const label = /** @type {number} */ (new Map(t.translation.labels).get(RA));
     assert.ok(!t.translation.cut.has(label), 'an entry at the return block, at the entry\'s top');
     const view = new DataView(m.memory.buffer);
     // Entered with the top it was compiled for: it runs to the halt.
@@ -870,6 +871,23 @@ test('a loop entered at its test at the bottom has the test for its head', ()=>{
     assert.deepEqual([...loops], [[1, 2]]);
 });
 
+test('a loop of more than 32 blocks besides its head is no wasm loop, and one inside it is', ()=>{
+    // 0: the head; 1 and 2: a loop of their own; then a row of blocks; the latch, back to 0.
+    const loopsOf = (/** @type {number} */ inside)=>{
+        const blocks = [shaped(0, 'fallthrough', [1], 1), shaped(1, 'fallthrough', [2], 2),
+            shaped(2, 'jcc', [1, 3], 3)];
+        for (let at = 3; at < inside; at++)
+        {
+            blocks.push(shaped(at, 'fallthrough', [at + 1], at + 1));
+        }
+        blocks.push(shaped(inside, 'jcc', [0, inside + 1], inside + 1),
+            shaped(inside + 1, 'hlt', [], inside + 2));
+        return [...planStructure(regionOf(blocks), new Map()).loops].sort((a, b)=>a[0] - b[0]);
+    };
+    assert.deepEqual(loopsOf(32), [[0, 32], [1, 2]]);
+    assert.deepEqual(loopsOf(33), [[1, 2]]);
+});
+
 test('a loop a call leaves from is entered in its middle by the return, and is no wasm loop'
     + ' unless the call comes back in place', ()=>{
     // 0: jcc 2 else 1; 1: call out, back at 2; 2: jcc 0 else 3; 3: hlt
@@ -980,9 +998,9 @@ test('a block inside a loop is entered by its copy, which goes on into the loop 
         // The copy leaves at the head through the entry hash, as any transfer does.
         const unit = m.translate(CODE, { hash: true });
         const count = unit.region.blocks.length;
-        assert.ok(/** @type {number} */ (unit.translation.labels.get(S)) >= 2 * count,
+        assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(S)) >= 2 * count,
             'the copy\'s label');
-        assert.ok(/** @type {number} */ (unit.translation.labels.get(HEAD)) < count,
+        assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(HEAD)) < count,
             'the head\'s own');
         // From S with ecx 3: dec, jnz; add, cmp, jl taken; twice; then dec, jnz not taken, hlt.
         m.setReg('ecx', 3);
@@ -997,8 +1015,8 @@ test('without its copies, a block inside a loop has no entry, and the region run
     const unit = m.translate(CODE, { copies: false });
     assert.equal(unit.translation.copiesIndex, -1, 'no function of copies');
     assert.deepEqual([...unit.translation.closed].sort(), [CODE + 0x0d, S]);
-    assert.ok(unit.translation.cut.has(/** @type {number} */ (unit.translation.labels.get(S))));
-    assert.ok(!unit.translation.cut.has(/** @type {number} */ (unit.translation.labels.get(HEAD))));
+    assert.ok(unit.translation.cut.has(/** @type {number} */ (new Map(unit.translation.labels).get(S))));
+    assert.ok(!unit.translation.cut.has(/** @type {number} */ (new Map(unit.translation.labels).get(HEAD))));
     assert.equal(unit.run(CODE, 1000).kind, Exit.HALT);
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [10, 0, 3]);
 });
@@ -1104,7 +1122,7 @@ test('only the blocks a way in from outside reaches before a loop\'s head are co
         { hash: true, callReturn: true });
     const translation = emitRegion(context, region, { entryTop: 0, checked: false, copies: false });
     assert.ok(translation.copiesIndex >= 0, 'R has its copy');
-    assert.ok(/** @type {number} */ (translation.labels.get(CODE + 0x1c))
+    assert.ok(/** @type {number} */ (new Map(translation.labels).get(CODE + 0x1c))
         >= 2 * region.blocks.length, 'R entered by its copy');
     assert.deepEqual([...translation.closed].sort((a, b)=>a - b),
         [CODE + 0x0a, CODE + 0x0b, CODE + 0x19, CODE + 0x1a],
@@ -1118,7 +1136,7 @@ test('a nested loop\'s head is entered through the head of the loop around it', 
     m.setReg('ecx', 2);
     m.setReg('edx', 3);
     const unit = m.translate(CODE);
-    assert.ok(/** @type {number} */ (unit.translation.labels.get(I)) < unit.region.blocks.length);
+    assert.ok(/** @type {number} */ (new Map(unit.translation.labels).get(I)) < unit.region.blocks.length);
     assert.equal(unit.run(I, 1000).kind, Exit.HALT);
     // Three inner turns, then one more outer turn of four.
     assert.deepEqual([m.reg('eax'), m.reg('ecx'), m.reg('edx')], [7, 0, 0]);
@@ -1156,7 +1174,7 @@ test('every block start of a structured region runs as the interpreter runs it',
                 const m = createTestMachine();
                 begin(m);
                 const unit = m.translate(entry, { hash: true });
-                if (!unit.translation.labels.has(start))
+                if (!new Map(unit.translation.labels).has(start))
                 {
                     continue;
                 }
@@ -1200,9 +1218,11 @@ test('a call made as a wasm call leaves its rare ways out unhinted', ()=>{
     assert.equal(hinted(true), hinted(false));
 });
 
-test('only an access\'s page test is hinted, and not inside another guard', ()=>{
+test('only an access\'s page test is hinted, and not inside another guard', t=>{
+    openTables();
+    t.after(closeTables);
     const emitter = Object.assign(Object.create(RegionEmitter.prototype),
-        { controls: [], below: [], belowBy: [], serial: -1, guardAt: -1, b: new Body() });
+        { controls: new Controls(), serial: -1, guardAt: -1, b: new Body() });
     /** @type {number[]} */
     const ifs = [];
     /** @param {string} name @param {boolean} [access] */
@@ -1466,4 +1486,25 @@ test('a point keeps each register distinct when the range takes the place of ebx
     {
         closeTables();
     }
+});
+
+test('a loop whose ways part and join charges a turn once down its likeliest way', ()=>{
+    // L: mov al, [esi]; cmp al, 5; jne A; inc ecx; inc ecx; jmp B; A: inc edx; B: inc esi;
+    // cmp esi, edi; jne L; ret
+    const code = [0x8a, 0x06, 0x3c, 0x05, 0x75, 0x04, 0x41, 0x41, 0xeb, 0x01, 0x42, 0x46,
+        0x39, 0xfe, 0x75, 0xf0, 0xc3];
+    const { wasm } = regionModule({ code, at: 0x1000, looseStacks: true });
+    /** What each `sub` takes off the budget. @type {number[]} */
+    const charges = [];
+    for (let i = 0; i + 6 < wasm.length; i++)
+    {
+        if (wasm[i] === 0x20 && wasm[i + 1] === Local.budget && wasm[i + 2] === 0x41
+            && wasm[i + 4] === 0x6b && wasm[i + 5] === 0x21 && wasm[i + 6] === Local.budget)
+        {
+            charges.push(wasm[i + 3] << 25 >> 25);
+        }
+    }
+    // Two turns a wasm turn, each 3 + 1 + 3 down A at its end, and the other way the 2 it has
+    // more where it joins; round them the blocks' copies, a block a charge.
+    assert.deepEqual(charges, [3, 1, 3, 2, 7, 2, 7, 1]);
 });

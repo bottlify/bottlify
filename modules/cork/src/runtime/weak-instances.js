@@ -4,6 +4,16 @@
  * See LICENSE for details
  */
 
+import { whenCollected } from './collected.js';
+
+/** @param {Map<string, WeakRef<object>>} held @param {string} key  one collected */
+function forget(held, key){
+    if (held.get(key)?.deref() === undefined)
+    {
+        held.delete(key);
+    }
+}
+
 /**
  * Objects by key, held weakly: what keeps one is whoever else uses it, and a
  * key whose object was collected goes with it. The runtime keeps its stored
@@ -17,12 +27,6 @@
 export function createWeakInstances(){
     /** @type {Map<string, WeakRef<T>>} */
     const held = new Map();
-    const gone = new FinalizationRegistry((/** @type {string} */ key)=>{
-        if (held.get(key)?.deref() === undefined)
-        {
-            held.delete(key);
-        }
-    });
     return {
         /** @param {string} key @returns {T | undefined} */
         get: key=>held.get(key)?.deref(),
@@ -31,7 +35,7 @@ export function createWeakInstances(){
         /** @param {string} key @param {T} instance */
         set(key, instance){
             held.set(key, new WeakRef(instance));
-            gone.register(instance, key);
+            whenCollected(instance, forget, held, key);
         },
         /** Forgets one, collected or not: a key taken again names a new object. @param {string} key */
         delete(key){

@@ -27,6 +27,7 @@ import { seedRecords } from '../../../../../cork/src/runtime/cache.js';
 import { features } from '../../../../../cork/src/wasm/features.js';
 import { testAccount } from '../testing.fixture.js';
 import { createMemory } from '@bottlify/cellar';
+import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
 
 const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.url);
 const IMAGE_BASE = 0x401000;
@@ -132,7 +133,8 @@ function x87Program(control){
  * @param {Uint8Array} image @param {HostOptions} [options]
  */
 async function capture(image, options = {}, iterations = 3){
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'bench');
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'bench',
+        recordFrames);
     await store.prepare();
     const host = await hostFor(image, store, options);
     for (let i = 0; i < iterations; i++)
@@ -150,7 +152,8 @@ async function capture(image, options = {}, iterations = 3){
  * @param {Uint8Array} image @param {Uint8Array | null} seed @param {HostOptions} [options]
  */
 async function firstIteration(image, seed, options = {}){
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'bench');
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'bench',
+        recordFrames);
     await store.prepare();
     if (seed !== null)
     {
@@ -311,7 +314,7 @@ test('a run that translated, saved and ended gives the next run on the same fold
     const image = imageOf('load-x87');
     const counted = { cork: { sliceMs: Infinity } };
     const folder = createMemoryDirectory();
-    const first = await createDirectoryTranslationStore(folder, 'bench');
+    const first = await createDirectoryTranslationStore(folder, 'bench', recordFrames);
     const cold = await hostFor(image, first, counted);
     const sum = await iteration(cold);
     for (let i = 1; i < 3; i++)
@@ -321,7 +324,7 @@ test('a run that translated, saved and ended gives the next run on the same fold
     await cold.cork().flush();
     await first.close();
 
-    const second = await createDirectoryTranslationStore(folder, 'bench');
+    const second = await createDirectoryTranslationStore(folder, 'bench', recordFrames);
     const warm = await hostFor(image, second, counted);
     const eax = await iteration(warm);
     const cork = warm.cork().diagnostics();

@@ -64,37 +64,38 @@ const handedOut = (tree, components, path)=>{
 };
 
 /**
- * What the drives' writable layers hold of the tab's memory: each store's
- * own pieces, and the pieces being written of the page file they stand on,
- * once however many drives share it. The rest of the page file's pieces are
- * the run's cache's bodies, which it counts (`runCache().spaces.pages`).
- *
- * @param {Iterable<any>} writables
- * @returns {{ heaps: { writable: number }, pageFile?: Record<string, any> }}
+ * Each drive backed by a page file counts the whole file. Only its
+ * first letter contributes, even when another process remounts a drive.
+ * @param {Map<string, any>} writables
  */
-const writableHeld = writables=>{
-    let memory = 0;
-    /** @type {Set<any>} */
-    const pageFiles = new Set();
-    for (const store of writables)
+const writableBytes = writables=>{
+    const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    let total = 0;
+    for (let k = 0; k < letters.length; k++)
     {
-        if (store?.pageFile)
+        const store = writables.get(letters[k]);
+        if (!store)
         {
-            pageFiles.add(store.pageFile);
+            continue;
         }
-        else
+        let first = true;
+        if (store.pageFile)
         {
-            memory += store?.heldBytes?.() ?? 0;
+            for (let i = 0; i < k; i++)
+            {
+                if (writables.get(letters[i])?.pageFile === store.pageFile)
+                {
+                    first = false;
+                    break;
+                }
+            }
+        }
+        if (first)
+        {
+            total += store.heldBytes?.() ?? 0;
         }
     }
-    /** @type {Record<string, any> | undefined} */
-    let described;
-    for (const pageFile of pageFiles)
-    {
-        described = pageFile.diagnostics();
-        memory += described?.workingBytes ?? 0;
-    }
-    return { heaps: { writable: memory }, ...described ? { pageFile: described } : {} };
+    return total;
 };
 
 /**
@@ -113,12 +114,12 @@ const writableHeld = writables=>{
  * behaves identically until it is closed.
  */
 
-/** The filesystem layer's module for one graph; see `defaultModules`. */
+/** The filesystem layer's module for one graph; see `bringLayers`. */
 export function createFilesystemModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so
@@ -289,7 +290,7 @@ export function createFilesystemModule(){
             log.metrics.onFrame(()=>{
                 if (!state.disposed)
                 {
-                    heaps.set('writable', writableHeld(state.writables.values()).heaps.writable);
+                    heaps.set('writable', writableBytes(state.writables));
                 }
             });
             /**
@@ -1330,8 +1331,14 @@ export function createFilesystemModule(){
                 readInto: (handle, length, put)=>live()
                     ? state.files.readInto(handle, length, put)
                     : 0,
-                /** @param {any} handle @param {Uint8Array} bytes @returns {number} */
-                write: (handle, bytes)=>live() ? state.files.write(handle, bytes) : 0,
+                /**
+                 * @param {any} handle @param {Uint8Array} bytes
+                 * @param {boolean} [urgent]  room is made of the programs' own frames where
+                 *     need be: only by a caller that borrows no guest memory
+                 * @returns {number}
+                 */
+                write: (handle, bytes, urgent)=>
+                    live() ? state.files.write(handle, bytes, urgent) : 0,
                 /** @param {any} handle @param {number} offset @param {string} [from] */
                 seek: (handle, offset, from)=>{
                     if (live())
@@ -1503,7 +1510,12 @@ export function createFilesystemModule(){
                     ...described?.kind ? { kind: described.kind, label: described.label } : {},
                 };
             }
-            const { pageFile, ...bytesHeld } = writableHeld(instance.writables.values());
+            let pageFile;
+            for (const store of instance.writables.values())
+            {
+                pageFile = store?.pageFile ?? pageFile;
+            }
+            const bytesHeld = { heaps: { writable: writableBytes(instance.writables) } };
             return {
                 name: 'filesystem',
                 version: '0.1.0',
@@ -1512,7 +1524,7 @@ export function createFilesystemModule(){
                     // The writable layers' pieces in memory of their own
                     // (`memory-zones.js`); the page file's, beside them.
                     bytesHeld,
-                    ...pageFile ? { pageFile } : {},
+                    ...pageFile ? { pageFile: pageFile.diagnostics() } : {},
                     volumes,
                     handles: instance.files.diagnostics(),
                     // The arrays `read` answered, by who asked (`read-watch.js`).

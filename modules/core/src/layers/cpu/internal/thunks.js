@@ -165,15 +165,16 @@ function putStub(out, at, id, port, long, options){
 }
 
 /**
- * A table of stubs laid out in guest memory.
+ * A table of stubs in guest memory from `base`, `capacity` bytes, x86-64 ones where `long`.
+ * The `librarySlots` after the park loop are the engine's libraries', each its own (`within`),
+ * so their stubs lie at the same addresses in every process.
  *
- * @param {Object} options
- * @param {number} options.base  Guest address of the first stub.
- * @param {number} options.port
- * @param {number} [options.capacity]  Bytes reserved for the table in the guest.
- * @param {boolean} [options.long]  Stubs for an x86-64 process.
+ * @param {{ base: number, port: number, capacity?: number, librarySlots?: number,
+ *     long?: boolean }} options
  */
-export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY, long = false }){
+export function createThunkTable(options){
+    const { base, port, capacity = DEFAULT_THUNK_CAPACITY, librarySlots = 0,
+        long = false } = options;
     const slots = Math.floor(capacity / STUB_SIZE);
     /**
      * @type {{
@@ -191,35 +192,10 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
     // the machine is stopped from outside the callback. `hlt` rather than a tight
     // jump so a parked guest costs nothing while it waits.
     entries.push({ id: 0, name: '<park>', popBytes: 0, address: base });
-    // The next slot taken, and the slots a layout made elsewhere gave each
-    // name (`follow`): a library's traps take the ids they took where the
-    // machine's layout was made, so the stubs its routines jump to lie at the
-    // same addresses in every process, whatever was registered before.
-    let next = 1;
+    let next = 1 + librarySlots;
     let taken = 1;
-    // The layout is the runtime's, shared by every process that follows it
-    // (and read only); this table keeps how far each name has gone in it.
-    /** @type {Map<string, number[]>} */
-    let laid = new Map();
-    let laidFrom = 0;
-    /** @type {Map<string, number>} */
-    const laidAt = new Map();
-    /** The next slot `laid` gives `name` here, or undefined. @param {string} name */
-    const laidSlot = name=>{
-        const ids = laid.get(name);
-        if (ids === undefined)
-        {
-            return undefined;
-        }
-        let at = laidAt.get(name) ?? 0;
-        // A slot taken here before the layout was followed is not given again.
-        while (at < ids.length && (ids[at] < laidFrom || entries[ids[at]] !== undefined))
-        {
-            at++;
-        }
-        laidAt.set(name, at + 1);
-        return ids[at];
-    };
+    /** A library's own slots while its exports are made: [next, end). */
+    let own = /** @type {{ next: number, end: number } | null} */ (null);
 
     /** @param {Uint8Array} out @param {number} at @param {number} id */
     const putSlot = (out, at, id)=>{
@@ -296,14 +272,23 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
                 holdEip = false,
             } = {})
         {
-            const id = laidSlot(name) ?? next;
+            const id = own ? own.next : next;
+            if (own && id >= own.end)
+            {
+                throw new Error(`cpu: no slot left for ${name} in its library's part of the`
+                    + ' stub table (process/library-layout.js)');
+            }
             if (id >= slots)
             {
                 throw new Error(`cpu: the stub table is full at ${slots} slots`
                     + ` (${capacity} bytes from ${base.toString(16)}); no room to register`
                     + ` ${name}`);
             }
-            if (id === next)
+            if (own)
+            {
+                own.next++;
+            }
+            else
             {
                 next++;
             }
@@ -315,37 +300,25 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
         },
 
         /**
-         * Every slot taken so far by name, in the order each name took them:
-         * the layout another process follows (`follow`).
+         * Runs `place` with the stubs it registers taken from a library's own
+         * slots, [from, to) of the libraries'. `place` is given what answers
+         * how many it has taken.
          *
-         * @returns {{ names: Map<string, number[]>, end: number }}
+         * @template T @param {number} from @param {number} to
+         * @param {(taken: () => number) => T} place @returns {T}
          */
-        laidOut(){
-            /** @type {Map<string, number[]>} */
-            const names = new Map();
-            for (const entry of entries)
+        within(from, to, place){
+            const outer = own;
+            const part = { next: 1 + from, end: 1 + to };
+            own = part;
+            try
             {
-                if (entry !== undefined && entry.id !== 0)
-                {
-                    const ids = names.get(entry.name) ?? [];
-                    ids.push(entry.id);
-                    names.set(entry.name, ids);
-                }
+                return place(()=>part.next - 1 - from);
             }
-            return { names, end: next };
-        },
-
-        /**
-         * Gives each name the slots `layout` says it took, in that order, and
-         * every slot nothing names from its end on.
-         *
-         * @param {{ names: Map<string, number[]>, end: number }} layout
-         */
-        follow(layout){
-            laid = layout.names;
-            laidFrom = next;
-            laidAt.clear();
-            next = Math.max(next, layout.end);
+            finally
+            {
+                own = outer;
+            }
         },
 
         /**
@@ -431,7 +404,7 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
             return entries[id];
         },
 
-        /** Slots taken, as `count`: a layout followed leaves gaps unused. */
+        /** Slots taken, as `count`: a library's own slots may lie unused. */
         get size(){
             return taken;
         },

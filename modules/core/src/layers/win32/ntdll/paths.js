@@ -16,7 +16,7 @@
  */
 
 import { STATUS } from './status.js';
-import { COUNTED_STRING, countedStringAccess } from './strings.js';
+import { countedStringAccess } from './strings.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /** RTL_RELATIVE_NAME_U: a counted string, a directory handle and a reference. */
@@ -301,7 +301,7 @@ export function createPathFunctions(host){
             const device = dosDeviceName(guest.wstr(wholeAddress(dos), 0x10000)) !== null;
             const part = name.endsWith('\\') || server || device ? 0
                 : buffer + (name.lastIndexOf('\\') + 1) * 2;
-            guest.set32(wholeAddress(filePart), part);
+            guest.setPtr(wholeAddress(filePart), part);
         }
         if ((relative >>> 0) !== 0)
         {
@@ -375,7 +375,7 @@ export function createPathFunctions(host){
                         return 0;
                     }
                     guest.setBytes(head.buffer, Uint8Array.from(upper, c=>c.charCodeAt(0) & 0xff));
-                    guest.set16(wholeAddress(oem) + COUNTED_STRING.LENGTH, upper.length);
+                    guest.set16(wholeAddress(oem), upper.length);
                 }
                 const { legal, spaces: hasSpaces } = shortNameLegality(text);
                 if (legal && spaces !== 0)

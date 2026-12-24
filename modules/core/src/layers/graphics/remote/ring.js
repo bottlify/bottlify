@@ -39,11 +39,35 @@ export { createRingMemory };
 export const RING_ALIGN = 8;
 
 /**
- * A root's two rings in the run's memory, and the doorbell the program's thread waits
- * on for both: rung as room is freed in the ring of calls and as a record is written
- * back, so a writer waiting for room in one while it reads the other wakes on either.
- * `places`, both rings and the optional write grant, go back when the root ends.
- *
+ * The last frame a device presented. A clear colour of -1 means no clear.
+ * @typedef {{ index: number, draws: number, offscreenDraws: number,
+ *     offscreenTargets: number, clears: number, clearColor: number,
+ *     viewportX: number, viewportY: number, viewportWidth: number,
+ *     viewportHeight: number, targetWidth: number, targetHeight: number }} LastFrame
+ */
+
+/** @type {(keyof LastFrame)[]} */
+export const LAST_FRAME_COLUMNS = [
+    'index', 'draws', 'offscreenDraws', 'offscreenTargets', 'clears', 'clearColor',
+    'viewportX', 'viewportY', 'viewportWidth', 'viewportHeight', 'targetWidth', 'targetHeight',
+];
+
+/**
+ * The sender owns a row for each root. A present goes away on the
+ * next take, but the counters and the start of the open frame remain here.
+ * Counts of -1 distinguish an absent measurement from a measured zero.
+ */
+export const FRAME = Object.freeze({
+    BATCHES: 0, READ: 1, SELF: 2, SWEEPS: 3, SWEEP: 4,
+    FRAMES: 5, QUEUE: 6, GPU: 7, REPLAY: 8,
+    START_FRAMES: 9, START_QUEUE: 10, START_GPU: 11, START_REPLAY: 12,
+    DRAWS: 13, GPU_FRAMES: 14, DEVICE: 15, HAS_LAST: 16, LAST: 17,
+});
+export const SAMPLE_WORDS = FRAME.LAST + LAST_FRAME_COLUMNS.length;
+
+/**
+ * A single doorbell wakes the sender for space in the call ring or a new reply.
+ * The worker gives back both rings and the optional write grant when the root ends.
  * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
  *     give: (at: number) => void }} run
  * @param {{ calls?: number, replies?: number, write?: boolean }} [capacity]
@@ -122,6 +146,8 @@ export const KIND = Object.freeze({
     VALUE: 4,
     /** A guest destination and the bytes to write there, borrowed while consumed. */
     WRITE_BACK: 5,
+    /** A played frame's number, clock words and optional device figures. */
+    PRESENT: 6,
 });
 
 /**
@@ -523,7 +549,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
  * The place of the run's memory a reader gathers a record that came in parts in:
  * `run.place`, `run.give` and the memory they place in.
  *
- * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ * @typedef {{ memory: WebAssembly.Memory, place: import('@bottlify/cellar').MemoryHandle['place'],
  *     give: (at: number) => void, identity?: import('@bottlify/cellar').Identity }} GatherRun
  */
 
@@ -535,7 +561,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
  *
  * @param {import('@bottlify/cellar').RingMemory} memory
  * @param {(kind: number, buffer: ArrayBufferLike, start: number, length: number,
- *     number: number, time: number) => boolean | void} take
+ *     number: number, time: number, words: DataView) => boolean | void} take
  * @param {GatherRun | null} [run]  where a record in parts is gathered; none refuses one
  * @param {import('@bottlify/cellar').Identity} [identity]  also for a loopback without gathering
  */
@@ -653,7 +679,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             const read = bytes === ring.bytes ? words : gatheredWords;
             const kind = read.getUint32(tail, true);
             const taken = take(kind, bytes.buffer, bytes.byteOffset + at, length - TAIL,
-                read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true));
+                read.getUint32(tail + 4, true), read.getFloat64(tail + 8, true), read);
             if (gone)
             {
                 break;

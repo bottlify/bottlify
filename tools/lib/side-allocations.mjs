@@ -13,6 +13,24 @@
  * What the fake GPU makes, and what it calls makes, is the bench's stand-in, no side's.
  */
 
+import { nodeSites } from './heap-sites.mjs';
+import { makeOne } from
+    '../../modules/core/src/layers/graphics/opengl/allocation-control.fixture.js';
+
+/** The calls a profile's control makes: some 100 KB of garbage, no side's. */
+const CONTROLS = 2000;
+const controlled = { made: /** @type {number[] | null} */ (null) };
+/** Garbage made in a small function of another file: where it is booked says if sites can be told. */
+function control(){
+    for (let k = 0; k < CONTROLS; k++)
+    {
+        makeOne(controlled, k);
+    }
+}
+
+/** What `allocatedBySide` tells of sites it can tell apart. */
+const SITES_TOLD = 'sites: each booked on the function that allocated';
+
 /** The mark of each side, by its length in elements. */
 export const MARKS = { engine: 1531, worker: 1543 };
 
@@ -36,6 +54,11 @@ const isMark = (size, length)=>{
 export function createMarks(){
     /** Where a mark is kept, so that it is made. */
     const kept = { mark: /** @type {unknown} */ (null), marking: false };
+    // Compiled before the profile, as what it stands for is.
+    for (let k = 0; k < 50; k++)
+    {
+        control();
+    }
     /** @param {number} length */
     const mark = length=>{
         if (kept.marking)
@@ -48,6 +71,10 @@ export function createMarks(){
         /** @param {boolean} on */
         marking: on=>{
             kept.marking = on;
+            if (on)
+            {
+                control();
+            }
         },
         /**
          * A side's work, marked.
@@ -75,38 +102,44 @@ export function createMarks(){
  * when a side is left open: then the sides cannot be told apart, and no figure is given.
  * @param {any} profile
  * @returns {{ engine: number, worker: number,
- *     sites: { engine: Map<string, number>, worker: Map<string, number> } }}
+ *     sites: { engine: Map<string, number>, worker: Map<string, number> }, told: string }}
+ *     `told`: whether each site is the function that allocated, by the profile's control
  */
 export function allocatedBySide(profile){
     /** @type {Map<number, number>} */
     const selfBytes = new Map();
-    /** @type {Map<number, string>} */
-    const siteOf = new Map();
+    /** The control's garbage: on its own function, and on the one that calls it. */
+    let booked = 0;
+    let strayed = 0;
     /** What the fake device made, and what it called made: the bench's GPU, not ours. */
     const device = new Set();
-    /** @param {any} frame */
-    const named = frame=>`${frame.functionName || '(anonymous)'} `
-        + `${frame.url.slice(frame.url.lastIndexOf('/') + 1)}:${frame.lineNumber + 1}`;
-    /**
-     * A built-in's site is named with its caller's (`next :0 <- uniformsOf gpu.js:3470`).
-     * @param {any} node @param {boolean} inDevice @param {string} caller
-     */
-    const walk = (node, inDevice, caller)=>{
+    /** @param {any} node @param {boolean} inDevice */
+    const walk = (node, inDevice)=>{
         selfBytes.set(node.id, node.selfSize);
         const frame = node.callFrame;
+        booked += frame.url.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
+        strayed += frame.functionName === 'control' ? node.selfSize : 0;
         const here = inDevice || frame.url.endsWith('/fake-device.js');
         if (here)
         {
             device.add(node.id);
         }
-        const name = named(frame);
-        siteOf.set(node.id, frame.url === '' && caller ? `${name} <- ${caller}` : name);
         for (const child of node.children)
         {
-            walk(child, here, name);
+            walk(child, here);
         }
     };
-    walk(profile.head, false, '');
+    walk(profile.head, false);
+    const places = nodeSites(profile);
+    /**
+     * A site by its file's name; a built-in's with its JS caller's
+     * (`next :0 <- uniformsOf gpu.js:3470`). @param {number} id
+     */
+    const siteOf = id=>{
+        const { site, via } = /** @type {any} */ (places.get(id));
+        const short = site.replace(/ [^ ]*\//, ' ');
+        return via ? `${via} :0 <- ${short}` : short;
+    };
     /** @type {Map<number, number>} */
     const sampled = new Map();
     for (const sample of profile.samples)
@@ -135,7 +168,7 @@ export function allocatedBySide(profile){
             const size = sample.size * /** @type {number} */ (selfBytes.get(sample.nodeId))
                 / /** @type {number} */ (sampled.get(sample.nodeId));
             sides[side] += size;
-            const site = siteOf.get(sample.nodeId);
+            const site = siteOf(sample.nodeId);
             sites[side].set(site, (sites[side].get(site) ?? 0) + size);
         }
     }
@@ -143,5 +176,7 @@ export function allocatedBySide(profile){
     {
         throw new Error('a mark was not sampled: the sides cannot be told apart');
     }
-    return { ...sides, sites };
+    return { ...sides, sites, told: booked >= CONTROLS * 16 && strayed <= booked / 2 ? SITES_TOLD
+        : 'sites: a function compiled into its caller is booked on the caller; for each its own'
+            + ' run node with --no-turbo-inlining --no-maglev-inlining' };
 }

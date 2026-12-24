@@ -106,6 +106,7 @@ const keyOf = (memory, address)=>Array.from({ length: 16 }, (_, i)=>memory.guest
  */
 export function createPrivateData({ memory, publisher, rules, callGuest, currentThread, heap }){
     const fields = createFields(memory);
+    const { guest } = memory;
     /**
      * A program's object's AddRef (slot 1) or Release (slot 2), called as the
      * program would call it.
@@ -118,9 +119,9 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
         {
             return 0;
         }
-        const table = fields.readU32(wholeAddress(pointer));
-        const entry = table === 0 ? 0 : fields.readU32(table + slot * 4);
-        return entry === 0 ? 0 : callGuest({ entry, args: [pointer >>> 0], thread });
+        const table = guest.ptr(pointer);
+        const entry = table === 0 ? 0 : guest.ptr(table + slot * guest.pointerSize);
+        return entry === 0 ? 0 : callGuest({ entry, args: [pointer], thread });
     };
     /** Whether an entry holds a reference on one of the program's own objects. */
     const holdsGuest = (/** @type {PrivateEntry | undefined} */ entry)=>entry?.guest === true;
@@ -168,7 +169,8 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
     };
 
     /** @param {PrivateEntry} entry */
-    const sizeOf = entry=>(entry.at !== 0 ? entry.length : entry.bytes ? entry.bytes.length : 4);
+    const sizeOf = entry=>(entry.at !== 0 ? entry.length
+        : entry.bytes ? entry.bytes.length : guest.pointerSize);
 
     /**
      * The adapter of an object this layer published, with a reference taken
@@ -189,7 +191,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
         methods: {
             /** @param {any} object @param {number[]} args */
             SetPrivateData: (object, [guid, data, size, flags])=>{
-                if ((guid >>> 0) === 0 || (data >>> 0) === 0)
+                if (guid === 0 || data === 0)
                 {
                     return rules.invalid;
                 }
@@ -200,11 +202,11 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 };
                 if ((flags & IUNKNOWN) !== 0)
                 {
-                    if ((size >>> 0) !== 4)
+                    if ((size >>> 0) !== guest.pointerSize)
                     {
                         return rules.invalid;
                     }
-                    entry.pointer = data >>> 0;
+                    entry.pointer = wholeAddress(data);
                     entry.adapter = hold(entry.pointer);
                     entry.held = entry.adapter ? publisher.interfaceAt(entry.pointer) : null;
                     entry.guest = !entry.adapter && entry.pointer !== 0 && !!callGuest;
@@ -247,7 +249,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
 
             /** @param {any} object @param {number[]} args */
             GetPrivateData: (object, [guid, data, sizeAt])=>{
-                if ((guid >>> 0) === 0)
+                if (guid === 0)
                 {
                     return rules.invalid;
                 }
@@ -260,12 +262,12 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 {
                     return /** @type {number} */ (rules.expired);
                 }
-                if ((sizeAt >>> 0) === 0)
+                if (sizeAt === 0)
                 {
                     return rules.invalid;
                 }
                 const size = sizeOf(entry);
-                if ((data >>> 0) === 0 && rules.bufferlessReadAnswersSize)
+                if (data === 0 && rules.bufferlessReadAnswersSize)
                 {
                     fields.writeU32(wholeAddress(sizeAt), size);
                     return rules.ok;
@@ -275,7 +277,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                     fields.writeU32(wholeAddress(sizeAt), size);
                     return rules.moreData;
                 }
-                if ((data >>> 0) === 0)
+                if (data === 0)
                 {
                     return rules.invalid;
                 }
@@ -289,7 +291,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 }
                 else
                 {
-                    fields.writeU32(wholeAddress(data), entry.pointer);
+                    guest.setPtr(wholeAddress(data), entry.pointer);
                     if (rules.readTakesReference)
                     {
                         entry.adapter?.addRef();
@@ -306,7 +308,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
 
             /** @param {any} object @param {number[]} args */
             FreePrivateData: (object, [guid])=>{
-                if ((guid >>> 0) === 0)
+                if (guid === 0)
                 {
                     return rules.invalid;
                 }

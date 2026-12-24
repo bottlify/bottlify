@@ -44,8 +44,8 @@ import { queryAs } from './guid.js';
 import { readGuid } from '../../../system/guid.js';
 import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DSURFACE_DESC8, D3DLOCKED_RECT, lockRectInto, D3DLIGHT7, RECT, POINT, createFields,
-    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, putLight,
-    putMaterial, transformInto } from './structs.js';
+    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, materialOf,
+    putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
@@ -53,7 +53,7 @@ import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
     D3DCLIPSTATUS8, D3DDEVICE_CREATION_PARAMETERS, D3DGAMMARAMP, D3DRASTER_STATUS,
     GAMMA_RAMP_ENTRIES } from '../d3d8/structs.js';
-import { vertexCountOf } from '../d3d8/render.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
 import { PALETTE_BYTES } from '../d3d9/device.js';
 import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
@@ -84,10 +84,9 @@ import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
-import { D3D8_COMMANDS, materialOf } from '../d3d8/commands.js';
+import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
-import { wholeAddress } from '../../../system/address.js';
 
 /**
  * Every interface here is its object's IUnknown: one inheritance chain, one
@@ -618,9 +617,9 @@ export function createDirect3D8Seam(
      * @param {any} level @param {number} out @param {any} hr
      */
     const clearRefused = (level, out, hr)=>{
-        if (hr !== D3D_OK && typeof hr === 'number' && level?.clearsFailedLock && (out >>> 0) !== 0)
+        if (hr !== D3D_OK && typeof hr === 'number' && level?.clearsFailedLock && out !== 0)
         {
-            fields.writeStruct(out >>> 0, D3DLOCKED_RECT, { Pitch: 0, pBits: 0 });
+            fields.writeStruct(out, D3DLOCKED_RECT, { Pitch: 0, pBits: 0 });
         }
         return hr;
     };
@@ -739,7 +738,7 @@ export function createDirect3D8Seam(
             }
         }
         const pointer = publisher.publish(object, interfaces, id);
-        fields.writeU32(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer === 0 ? failure : D3D_OK;
     };
 
@@ -754,9 +753,9 @@ export function createDirect3D8Seam(
      * @param {number} [hr]  The refusal; D3DERR_NOTAVAILABLE unless the create said otherwise.
      */
     const clearAndRefuse = (out, hr = D3DERR_NOTAVAILABLE)=>{
-        if ((out >>> 0) !== 0)
+        if (out !== 0)
         {
-            fields.writeU32(wholeAddress(out), 0);
+            guest.setPtr(out, 0);
         }
         return hr;
     };
@@ -782,9 +781,9 @@ export function createDirect3D8Seam(
         const described = {};
         held.surface.GetDesc(described);
         held.surface.release();
-        if ((out >>> 0) !== 0 && described.desc)
+        if (out !== 0 && described.desc)
         {
-            fields.writeStruct(out >>> 0, D3DSURFACE_DESC8, described.desc);
+            fields.writeStruct(out, D3DSURFACE_DESC8, described.desc);
         }
         return D3D_OK;
     };
@@ -829,7 +828,7 @@ export function createDirect3D8Seam(
      * @param {number} sourceRect @param {number} destinationRect
      */
     const presentRects = (sourceRect, destinationRect)=>{
-        if ((sourceRect >>> 0) !== 0 || (destinationRect >>> 0) !== 0)
+        if (sourceRect !== 0 || destinationRect !== 0)
         {
             divergence?.('Direct3D 8', 'Present with a source or destination rectangle shows'
                 + ' the whole back buffer in the whole window');
@@ -850,7 +849,7 @@ export function createDirect3D8Seam(
             },
             /** @param {any} chain @param {number[]} args */
             GetBackBuffer: (chain, [index, type, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -861,7 +860,7 @@ export function createDirect3D8Seam(
                 {
                     return hr;
                 }
-                return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8, out >>> 0,
+                return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8, out,
                     E_OUTOFMEMORY, owners.get(chain));
             },
         })];
@@ -885,12 +884,12 @@ export function createDirect3D8Seam(
      */
     const getDevice = (resource, [out])=>{
         const device = ownerOf(resource);
-        if ((out >>> 0) === 0 || !device)
+        if (out === 0 || !device)
         {
             return D3DERR_INVALIDCALL;
         }
         device.addRef();
-        fields.writeU32(wholeAddress(out),
+        guest.setPtr(out,
             publisher.publish(device, deviceInterfaces, IID_IDirect3DDevice8));
         return D3D_OK;
     };
@@ -928,14 +927,14 @@ export function createDirect3D8Seam(
          * @param {any} surface @param {number[]} args
          */
         GetContainer: (surface, [riid, out])=>{
-            if ((riid >>> 0) === 0 || (out >>> 0) === 0)
+            if (riid === 0 || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             const id = readGuid(memory.guest, riid);
             if (surface.container)
             {
-                return queryAs(publisher, fields, surface.container,
+                return queryAs(publisher, guest, surface.container,
                     textureKind(surface.container).interfaces, id, out);
             }
             const device = ownerOf(surface);
@@ -943,23 +942,23 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            return queryAs(publisher, fields, device, deviceInterfaces, id, out);
+            return queryAs(publisher, guest, device, deviceInterfaces, id, out);
         },
         /** @param {any} surface @param {number[]} args */
         GetDesc: (surface, [out])=>{
             /** @type {{ desc?: any }} */
             const held = {};
             const hr = surface.GetDesc(held);
-            if (hr === D3D_OK && (out >>> 0) !== 0 && held.desc)
+            if (hr === D3D_OK && out !== 0 && held.desc)
             {
-                fields.writeStruct(out >>> 0, D3DSURFACE_DESC8, held.desc);
+                fields.writeStruct(out, D3DSURFACE_DESC8, held.desc);
             }
             return hr;
         },
         /** @param {any} surface @param {number[]} args */
         LockRect: (surface, [out, rect, flags])=>clearRefused(surface, out,
             noteLevelLock(surface, null, true, lockRectInto(fields, out,
-                locked=>surface.LockRect(locked, readRect(rect), flags >>> 0)))),
+                locked=>surface.LockRect(locked, readRect(rect), flags)))),
         /** @param {any} surface */
         UnlockRect: surface=>noteLevelLock(surface, null, false, surface.UnlockRect()),
     }, guestsBut(levelGroup, allocate
@@ -982,19 +981,19 @@ export function createDirect3D8Seam(
         GetSurfaceLevel: (texture, [level, out])=>{
             // Refused before the level is taken: a reference taken for nowhere
             // to go would keep the texture alive after its last Release.
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = texture.GetSurfaceLevel(level >>> 0, held);
-            if (hr !== D3D_OK || !held.surface || (out >>> 0) === 0)
+            if (hr !== D3D_OK || !held.surface || out === 0)
             {
                 return hr;
             }
             const answer = handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                out >>> 0);
+                out);
             if (answer === D3D_OK)
             {
                 noteLevel(texture, level >>> 0, held.surface);
@@ -1018,7 +1017,7 @@ export function createDirect3D8Seam(
         /** @param {any} texture @param {number[]} args */
         LockRect: (texture, [level, out, rect, flags])=>noteLevelLock(texture, level >>> 0, true,
             lockRectInto(fields, out, locked=>texture.LockRect(level >>> 0, locked,
-                readRect(rect), flags >>> 0))),
+                readRect(rect), flags))),
 
         /** @param {any} texture @param {number[]} args */
         UnlockRect: (texture, [level])=>noteLevelLock(texture, level >>> 0, false,
@@ -1050,18 +1049,18 @@ export function createDirect3D8Seam(
             held=>texture.GetCubeMapSurface(0, level >>> 0, held), out),
         /** @param {any} texture @param {number[]} args */
         GetCubeMapSurface: (texture, [face, level, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = texture.GetCubeMapSurface(face >>> 0, level >>> 0, held);
-            if (hr !== D3D_OK || !held.surface || (out >>> 0) === 0)
+            if (hr !== D3D_OK || !held.surface || out === 0)
             {
                 return hr;
             }
-            return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8, out >>> 0);
+            return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8, out);
         },
         /** @param {any} texture @param {number[]} args */
         LockRect: (texture, [face, level, out, rect, flags])=>{
@@ -1099,11 +1098,11 @@ export function createDirect3D8Seam(
      * @param {number} pointer
      */
     const readBox = pointer=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return null;
         }
-        const box = fields.readStruct(pointer >>> 0, D3DBOX);
+        const box = fields.readStruct(pointer, D3DBOX);
         return {
             left: box.Left, top: box.Top, right: box.Right, bottom: box.Bottom,
             front: box.Front, back: box.Back,
@@ -1120,17 +1119,17 @@ export function createDirect3D8Seam(
         /** @type {any} */
         const locked = {};
         const hr = lock(locked);
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return hr;
         }
         if (hr === D3D_OK)
         {
-            fields.writeStruct(out >>> 0, D3DLOCKED_BOX, locked);
+            fields.writeStruct(out, D3DLOCKED_BOX, locked);
         }
         else
         {
-            fields.writeU32(wholeAddress(out) + D3DLOCKED_BOX.pBits, 0);
+            fields.writeU32(out + D3DLOCKED_BOX.pBits, 0);
         }
         return hr;
     };
@@ -1139,9 +1138,9 @@ export function createDirect3D8Seam(
         /** @type {{ desc?: any }} */
         const described = {};
         volume.GetDesc(described);
-        if ((out >>> 0) !== 0 && described.desc)
+        if (out !== 0 && described.desc)
         {
-            fields.writeStruct(out >>> 0, D3DVOLUME_DESC8, described.desc);
+            fields.writeStruct(out, D3DVOLUME_DESC8, described.desc);
         }
         return D3D_OK;
     };
@@ -1154,18 +1153,18 @@ export function createDirect3D8Seam(
         GetDevice: getDevice,
         /** @param {any} volume @param {number[]} args @returns {number} */
         GetContainer: (volume, [riid, out])=>{
-            if ((riid >>> 0) === 0 || (out >>> 0) === 0 || !volume.container)
+            if (riid === 0 || out === 0 || !volume.container)
             {
                 return D3DERR_INVALIDCALL;
             }
-            return queryAs(publisher, fields, volume.container, volumeTextureInterfaces,
+            return queryAs(publisher, guest, volume.container, volumeTextureInterfaces,
                 readGuid(memory.guest, riid), out);
         },
         /** @param {any} volume @param {number[]} args */
         GetDesc: (volume, [out])=>writeVolumeDesc(volume, out),
         /** @param {any} volume @param {number[]} args */
         LockBox: (volume, [out, box, flags])=>lockBox(out,
-            locked=>volume.LockBox(locked, readBox(box), flags >>> 0)),
+            locked=>volume.LockBox(locked, readBox(box), flags)),
         /** @param {any} volume */
         UnlockBox: volume=>volume.UnlockBox(),
     }, {}, privateData.released)];
@@ -1189,18 +1188,18 @@ export function createDirect3D8Seam(
         },
         /** @param {any} texture @param {number[]} args @returns {number} */
         GetVolumeLevel: (texture, [level, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             /** @type {{ volume?: any }} */
             const held = {};
             const hr = texture.GetVolumeLevel(level >>> 0, held);
-            if (hr !== D3D_OK || !held.volume || (out >>> 0) === 0)
+            if (hr !== D3D_OK || !held.volume || out === 0)
             {
                 return hr;
             }
-            return handBack(held.volume, volumeInterfaces, IID_IDirect3DVolume8, out >>> 0);
+            return handBack(held.volume, volumeInterfaces, IID_IDirect3DVolume8, out);
         },
         /** @param {any} texture @param {number[]} args */
         LockBox: (texture, [level, out, box, flags])=>noteLevelLock(texture, level >>> 0, true,
@@ -1260,9 +1259,9 @@ export function createDirect3D8Seam(
             if (hr === D3D_OK)
             {
                 shadow?.noteLocked(buffer, true);
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    fields.writeU32(wholeAddress(out), locked.pBits ?? 0);
+                    guest.setPtr(out, locked.pBits ?? 0);
                 }
             }
             return hr;
@@ -1301,11 +1300,11 @@ export function createDirect3D8Seam(
         /** @type {{ desc?: any }} */
         const held = {};
         const hr = buffer.GetDesc(held);
-        if (hr === D3D_OK && (out >>> 0) !== 0 && held.desc)
+        if (hr === D3D_OK && out !== 0 && held.desc)
         {
-            fields.writeStruct(out >>> 0, layout, held.desc);
+            fields.writeStruct(out, layout, held.desc);
         }
-        return (out >>> 0) === 0 ? D3DERR_INVALIDCALL : hr;
+        return out === 0 ? D3DERR_INVALIDCALL : hr;
     };
 
     const vertexBufferInterfaces = [
@@ -1340,9 +1339,9 @@ export function createDirect3D8Seam(
     };
 
     /** @param {number} pointer @returns {any} */
-    const readRect = pointer=>((pointer >>> 0) === 0
+    const readRect = pointer=>(pointer === 0
         ? null
-        : fields.readStruct(pointer >>> 0, { left: 0, top: 4, right: 8, bottom: 12 }));
+        : fields.readStruct(pointer, { left: 0, top: 4, right: 8, bottom: 12 }));
 
     const { guest } = memory;
     /** @param {number} pointer @param {number} length */
@@ -1385,20 +1384,20 @@ export function createDirect3D8Seam(
      */
     const tokensOf = name=>(/** @type {any} */ device, /** @type {number[]} */ args)=>{
         const [handle, data, size] = args;
-        if ((size >>> 0) === 0)
+        if (size === 0)
         {
             return D3DERR_INVALIDCALL;
         }
         /** @type {{ bytes?: number, tokens?: Uint32Array }} */
         const held = {};
         const hr = device[name](handle >>> 0, held,
-            (data >>> 0) === 0 ? null : fields.readU32(wholeAddress(size)));
+            data === 0 ? null : fields.readU32(size));
         if (hr === D3D_OK)
         {
-            fields.writeU32(wholeAddress(size), held.bytes ?? 0);
+            fields.writeU32(size, held.bytes ?? 0);
             if (held.tokens)
             {
-                memory.writeMemory(wholeAddress(data),
+                memory.writeMemory(data,
                     new Uint8Array(Uint32Array.from(held.tokens).buffer));
             }
         }
@@ -1440,10 +1439,10 @@ export function createDirect3D8Seam(
      *
      * @param {number} pointer @param {number} count @param {Record<string, number>} layout
      */
-    const readArrayOf = (pointer, count, layout)=>((pointer >>> 0) === 0 || count === 0
+    const readArrayOf = (pointer, count, layout)=>(pointer === 0 || count === 0
         ? null
         : Array.from({ length: count }, (_, index)=>
-            fields.readStruct((pointer >>> 0) + index * layout.SIZE, layout)));
+            fields.readStruct(pointer + index * layout.SIZE, layout)));
 
     /**
      * Moves the bytes a copy between two surfaces named.
@@ -1512,22 +1511,22 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         Reset: (device, [parameters])=>{
-            if ((parameters >>> 0) === 0)
+            if (parameters === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             // A full-screen size no mode has is refused, as Windows refuses
             // it (Wine's d3d8 test_reset: 0x0, 32x32 and 801x600).
-            const raw = fields.readStruct(parameters >>> 0, D3DPRESENT_PARAMETERS8);
+            const raw = fields.readStruct(parameters, D3DPRESENT_PARAMETERS8);
             if (raw.Windowed === 0 && !displayModes(screen()).some(mode=>
                 mode.width === (raw.BackBufferWidth >>> 0)
                 && mode.height === (raw.BackBufferHeight >>> 0)))
             {
                 return device.RefuseReset();
             }
-            const next = readPresentParameters(parameters >>> 0, deviceWindow);
+            const next = readPresentParameters(parameters, deviceWindow);
             const hr = device.Reset(next);
-            writePresentParameters(parameters >>> 0, next);
+            writePresentParameters(parameters, next);
             if (hr === D3D_OK)
             {
                 // The window is this resolution now, fullscreen or back to
@@ -1559,23 +1558,23 @@ export function createDirect3D8Seam(
             /** @type {{ value?: number }} */
             const held = {};
             const hr = device.GetRenderState(state >>> 0, held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.value ?? 0);
+                fields.writeU32(out, held.value ?? 0);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
         SetViewport: (device, [pointer])=>{
-            if ((pointer >>> 0) === 0)
+            if (pointer === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             const hr = device.SetViewport({
-                ...fields.readStruct(pointer >>> 0, D3DVIEWPORT8, ['MinZ', 'MaxZ']),
-                MinZWord: fields.readU32(wholeAddress(pointer) + 16),
-                MaxZWord: fields.readU32(wholeAddress(pointer) + 20),
+                ...fields.readStruct(pointer, D3DVIEWPORT8, ['MinZ', 'MaxZ']),
+                MinZWord: fields.readU32(pointer + 16),
+                MaxZWord: fields.readU32(pointer + 20),
             });
             shadowOf(device)?.remirror({ viewport: true });
             return hr;
@@ -1586,11 +1585,11 @@ export function createDirect3D8Seam(
             /** @type {{ viewport?: any, depthWords?: [number, number] }} */
             const held = {};
             const hr = device.GetViewport(held);
-            if (hr === D3D_OK && (out >>> 0) !== 0 && held.viewport)
+            if (hr === D3D_OK && out !== 0 && held.viewport)
             {
                 // The depth range as the words the program set: a float
                 // written from a number would quiet a signalling NaN.
-                fields.writeStruct(out >>> 0, D3DVIEWPORT8, held.depthWords
+                fields.writeStruct(out, D3DVIEWPORT8, held.depthWords
                     ? { ...held.viewport, MinZ: held.depthWords[0], MaxZ: held.depthWords[1] }
                     : held.viewport, held.depthWords ? [] : ['MinZ', 'MaxZ']);
             }
@@ -1611,11 +1610,11 @@ export function createDirect3D8Seam(
             const hr = device.CreateTexture(
                 width >>> 0, height >>> 0, levels >>> 0, usage >>> 0,
                 format >>> 0, pool >>> 0, held);
-            if (hr === D3D_OK && held.texture && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.texture && out !== 0)
             {
                 attachTexture(device, held.texture, [width >>> 0, height >>> 0, 1]);
                 return handBack(held.texture, textureInterfaces, IID_IDirect3DTexture8,
-                    out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -1625,10 +1624,10 @@ export function createDirect3D8Seam(
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = device.CreateImageSurface(width >>> 0, height >>> 0, format >>> 0, held);
-            if (hr === D3D_OK && held.surface && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.surface && out !== 0)
             {
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                    out >>> 0, E_OUTOFMEMORY, device);
+                    out, E_OUTOFMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -1639,11 +1638,11 @@ export function createDirect3D8Seam(
             const held = {};
             const hr = device.CreateVertexBuffer(
                 length >>> 0, usage >>> 0, fvf >>> 0, pool >>> 0, held);
-            if (hr === D3D_OK && held.buffer && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.buffer && out !== 0)
             {
                 attach(device, held.buffer);
                 return handBack(held.buffer, vertexBufferInterfaces,
-                    IID_IDirect3DVertexBuffer8, out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    IID_IDirect3DVertexBuffer8, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -1654,11 +1653,11 @@ export function createDirect3D8Seam(
             const held = {};
             const hr = device.CreateIndexBuffer(
                 length >>> 0, usage >>> 0, format >>> 0, pool >>> 0, held);
-            if (hr === D3D_OK && held.buffer && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.buffer && out !== 0)
             {
                 attach(device, held.buffer);
                 return handBack(held.buffer, indexBufferInterfaces,
-                    IID_IDirect3DIndexBuffer8, out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    IID_IDirect3DIndexBuffer8, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -1668,15 +1667,15 @@ export function createDirect3D8Seam(
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = device.GetBackBuffer(index >>> 0, type >>> 0, held);
-            if (hr === D3D_OK && held.surface && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.surface && out !== 0)
             {
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                    out >>> 0, E_OUTOFMEMORY, device);
+                    out, E_OUTOFMEMORY, device);
             }
             // A refused one clears the pointer (Wine's d3d8 test_swapchain).
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
-                fields.writeU32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
             }
             return hr;
         },
@@ -1707,7 +1706,7 @@ export function createDirect3D8Seam(
         // works in numbers.
         /** @param {any} device @param {number[]} args */
         SetTransform: (device, [type, matrix])=>{
-            if ((matrix >>> 0) === 0)
+            if (matrix === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -1719,7 +1718,7 @@ export function createDirect3D8Seam(
         },
 
         /** @param {any} device @param {number[]} args */
-        SetMaterial: (device, [pointer])=>((pointer >>> 0) === 0
+        SetMaterial: (device, [pointer])=>(pointer === 0
             ? D3DERR_INVALIDCALL
             : device.SetMaterial(readMaterial(pointer))),
 
@@ -1728,10 +1727,10 @@ export function createDirect3D8Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            (rects >>> 0) === 0
+            rects === 0
                 ? null
                 : Array.from({ length: count >>> 0 }, (_, index)=>fields.readStruct(
-                    (rects >>> 0) + index * 16, { x1: 0, y1: 4, x2: 8, y2: 12 })),
+                    rects + index * 16, { x1: 0, y1: 4, x2: 8, y2: 12 })),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */
@@ -1787,10 +1786,10 @@ export function createDirect3D8Seam(
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = device.GetRenderTarget(held);
-            if (hr === D3D_OK && held.surface && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.surface && out !== 0)
             {
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                    out >>> 0, E_OUTOFMEMORY, device);
+                    out, E_OUTOFMEMORY, device);
             }
             return hr;
         },
@@ -1800,38 +1799,38 @@ export function createDirect3D8Seam(
             /** @type {{ surface?: any }} */
             const held = {};
             const hr = device.GetDepthStencilSurface(held);
-            if (hr === D3D_OK && held.surface && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.surface && out !== 0)
             {
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                    out >>> 0, E_OUTOFMEMORY, device);
+                    out, E_OUTOFMEMORY, device);
             }
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 // Cleared when there is nothing to hand back: this call is how
                 // a program asks whether the device has a depth buffer, and it
                 // tests the pointer rather than the HRESULT.
-                fields.writeU32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
         GetDeviceCaps: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeCaps(out >>> 0, device.caps ?? {});
+            writeCaps(out, device.caps ?? {});
             return D3D_OK;
         },
 
         /** @param {any} device @param {number[]} args */
         GetDisplayMode: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeDisplayMode(out >>> 0);
+            writeDisplayMode(out);
             return D3D_OK;
         },
 
@@ -1848,7 +1847,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetDirect3D: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -1860,7 +1859,7 @@ export function createDirect3D8Seam(
                 // The same object the device was made through, so the pointer
                 // is the one the program already holds; the reference the call
                 // owes was taken by the device.
-                fields.writeU32(wholeAddress(out),
+                guest.setPtr(out,
                     publisher.publish(held.direct3D, rootInterfaces, IID_IDirect3D8));
             }
             return hr;
@@ -1868,7 +1867,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetCreationParameters: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -1877,7 +1876,7 @@ export function createDirect3D8Seam(
             const hr = device.GetCreationParameters(held);
             if (hr === D3D_OK && held.parameters)
             {
-                fields.writeStruct(out >>> 0, D3DDEVICE_CREATION_PARAMETERS, held.parameters);
+                fields.writeStruct(out, D3DDEVICE_CREATION_PARAMETERS, held.parameters);
             }
             return hr;
         },
@@ -1886,11 +1885,11 @@ export function createDirect3D8Seam(
         // polling this for the blank sees it come round once a refresh.
         /** @param {any} device @param {number[]} args */
         GetRasterStatus: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            fields.writeStruct(out >>> 0, D3DRASTER_STATUS, rasterStatus(raster));
+            fields.writeStruct(out, D3DRASTER_STATUS, rasterStatus(raster));
             return D3D_OK;
         },
 
@@ -1900,9 +1899,9 @@ export function createDirect3D8Seam(
         // read.
         /** @param {any} device @param {number[]} args */
         SetGammaRamp: (device, [, ramp])=>{
-            if ((ramp >>> 0) !== 0)
+            if (ramp !== 0)
             {
-                device.SetGammaRamp(new GuestSpan(memory.guest, wholeAddress(ramp),
+                device.SetGammaRamp(new GuestSpan(memory.guest, ramp,
                     D3DGAMMARAMP.SIZE));
             }
             return 0;
@@ -1910,12 +1909,12 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetGammaRamp: (device, [out])=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 /** @type {{ ramp?: any }} */
                 const held = {};
                 device.GetGammaRamp(held);
-                writeGammaRamp(out >>> 0, held.ramp);
+                writeGammaRamp(out, held.ramp);
             }
             return 0;
         },
@@ -1965,13 +1964,13 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         CreateAdditionalSwapChain: (device, [parameters, out])=>{
-            if ((parameters >>> 0) === 0 || (out >>> 0) === 0)
+            if (parameters === 0 || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             // A chain naming no window presents into the device's, measured
             // for a size asked for as zero; only the count is written back.
-            const wanted = readPresentParameters(parameters >>> 0, deviceWindow);
+            const wanted = readPresentParameters(parameters, deviceWindow);
             const window = (wanted.hDeviceWindow >>> 0) || deviceWindow;
             /** @type {{ swapChain?: any }} */
             const held = {};
@@ -1980,10 +1979,10 @@ export function createDirect3D8Seam(
             {
                 return clearAndRefuse(out, hr);
             }
-            writePresentParameters(parameters >>> 0, wanted);
+            writePresentParameters(parameters, wanted);
             chainWindows.set(held.swapChain, window);
             return handBack(held.swapChain, swapChainInterfaces, IID_IDirect3DSwapChain8,
-                out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                out, D3DERR_OUTOFVIDEOMEMORY, device);
         },
 
         // The caller waits while the picture comes back from the GPU.
@@ -2008,10 +2007,10 @@ export function createDirect3D8Seam(
             const held = {};
             const hr = device.CreateRenderTarget(
                 width >>> 0, height >>> 0, format >>> 0, lockable !== 0, held);
-            if (hr === D3D_OK && held.surface && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.surface && out !== 0)
             {
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                    out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -2027,10 +2026,10 @@ export function createDirect3D8Seam(
             const held = {};
             const hr = device.CreateDepthStencilSurface(
                 width >>> 0, height >>> 0, format >>> 0, held);
-            if (hr === D3D_OK && held.surface && (out >>> 0) !== 0)
+            if (hr === D3D_OK && held.surface && out !== 0)
             {
                 return handBack(held.surface, surfaceInterfaces, IID_IDirect3DSurface8,
-                    out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -2041,7 +2040,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2053,7 +2052,7 @@ export function createDirect3D8Seam(
             {
                 attachTexture(device, held.texture);
                 return handBack(held.texture, cubeTextureInterfaces, IID_IDirect3DCubeTexture8,
-                    out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -2064,7 +2063,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2076,7 +2075,7 @@ export function createDirect3D8Seam(
             {
                 attachTexture(device, held.texture, [width >>> 0, height >>> 0, depth >>> 0]);
                 return handBack(held.texture, volumeTextureInterfaces,
-                    IID_IDirect3DVolumeTexture8, out >>> 0, D3DERR_OUTOFVIDEOMEMORY, device);
+                    IID_IDirect3DVolumeTexture8, out, D3DERR_OUTOFVIDEOMEMORY, device);
             }
             return clearAndRefuse(out, hr);
         },
@@ -2119,16 +2118,16 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetTransform: (device, [type, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            return transformInto(memory.guest, wholeAddress(out), device, type >>> 0);
+            return transformInto(memory.guest, out, device, type >>> 0);
         },
 
         /** @param {any} device @param {number[]} args */
         MultiplyTransform: (device, [type, matrix])=>{
-            if ((matrix >>> 0) === 0)
+            if (matrix === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2141,7 +2140,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetMaterial: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2150,19 +2149,19 @@ export function createDirect3D8Seam(
             const hr = device.GetMaterial(held);
             if (hr === D3D_OK && held.material)
             {
-                writeMaterial(out >>> 0, held.material);
+                writeMaterial(out, held.material);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
-        SetLight: (device, [index, pointer])=>((pointer >>> 0) === 0
+        SetLight: (device, [index, pointer])=>(pointer === 0
             ? D3DERR_INVALIDCALL
-            : device.SetLight(index >>> 0, readLight(device, index >>> 0, pointer >>> 0))),
+            : device.SetLight(index >>> 0, readLight(device, index >>> 0, pointer))),
 
         /** @param {any} device @param {number[]} args */
         GetLight: (device, [index, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2171,7 +2170,7 @@ export function createDirect3D8Seam(
             const hr = device.GetLight(index >>> 0, held);
             if (hr === D3D_OK && held.light)
             {
-                writeLight(out >>> 0, held.light);
+                writeLight(out, held.light);
             }
             return hr;
         },
@@ -2187,21 +2186,21 @@ export function createDirect3D8Seam(
             /** @type {{ enabled?: number }} */
             const held = {};
             const hr = device.GetLightEnable(index >>> 0, held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.enabled ?? 0);
+                fields.writeU32(out, held.enabled ?? 0);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
-        SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
+        SetClipPlane: (device, [index, pointer])=>(pointer === 0
             ? D3DERR_INVALIDCALL
             : device.SetClipPlane(index >>> 0, floatsAt(guest, pointer, 4))),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2210,18 +2209,18 @@ export function createDirect3D8Seam(
             const hr = device.GetClipPlane(index >>> 0, held);
             if (hr === D3D_OK && held.plane)
             {
-                fields.writeFloats(out >>> 0, held.plane);
+                fields.writeFloats(out, held.plane);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
         SetClipStatus: (device, [pointer])=>{
-            if ((pointer >>> 0) === 0)
+            if (pointer === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            const raw = fields.readStruct(pointer >>> 0, D3DCLIPSTATUS8);
+            const raw = fields.readStruct(pointer, D3DCLIPSTATUS8);
             return device.SetClipStatus({
                 ClipUnion: raw.ClipUnion,
                 ClipIntersection: raw.ClipIntersection,
@@ -2230,7 +2229,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetClipStatus: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2239,14 +2238,14 @@ export function createDirect3D8Seam(
             const hr = device.GetClipStatus(held);
             if (hr === D3D_OK && held.status)
             {
-                fields.writeStruct(out >>> 0, D3DCLIPSTATUS8, held.status);
+                fields.writeStruct(out, D3DCLIPSTATUS8, held.status);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
         GetTexture: (device, [stage, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2258,7 +2257,7 @@ export function createDirect3D8Seam(
                 // Written whichever way it went: a stage with nothing bound
                 // answers a null pointer rather than leaving the caller's
                 // variable holding the texture it last read.
-                fields.writeU32(wholeAddress(out), held.texture
+                guest.setPtr(out, held.texture
                     ? publisher.publish(held.texture, textureKind(held.texture).interfaces,
                         textureKind(held.texture).id)
                     : 0);
@@ -2271,9 +2270,9 @@ export function createDirect3D8Seam(
             /** @type {{ value?: number }} */
             const held = {};
             const hr = device.GetTextureStageState(stage >>> 0, type >>> 0, held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.value ?? 0);
+                fields.writeU32(out, held.value ?? 0);
             }
             return hr;
         },
@@ -2283,9 +2282,9 @@ export function createDirect3D8Seam(
             /** @type {{ passes?: number }} */
             const held = {};
             const hr = device.ValidateDevice(held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.passes ?? 1);
+                fields.writeU32(out, held.passes ?? 1);
             }
             return hr;
         },
@@ -2317,9 +2316,9 @@ export function createDirect3D8Seam(
             const held = {};
             const hr = device.EndStateBlock(held);
             shadowOf(device)?.slowPath(false);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -2350,7 +2349,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         CreateStateBlock: (device, [type, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2359,7 +2358,7 @@ export function createDirect3D8Seam(
             const hr = device.CreateStateBlock(type >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -2368,7 +2367,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetStreamSource: (device, [index, out, stride])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2377,13 +2376,13 @@ export function createDirect3D8Seam(
             const hr = device.GetStreamSource(index >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.buffer
+                guest.setPtr(out, held.buffer
                     ? publisher.publish(held.buffer, vertexBufferInterfaces,
                         IID_IDirect3DVertexBuffer8)
                     : 0);
-                if ((stride >>> 0) !== 0)
+                if (stride !== 0)
                 {
-                    fields.writeU32(wholeAddress(stride), held.stride ?? 0);
+                    fields.writeU32(stride, held.stride ?? 0);
                 }
             }
             return hr;
@@ -2391,7 +2390,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetIndices: (device, [out, base])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2400,13 +2399,13 @@ export function createDirect3D8Seam(
             const hr = device.GetIndices(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.buffer
+                guest.setPtr(out, held.buffer
                     ? publisher.publish(held.buffer, indexBufferInterfaces,
                         IID_IDirect3DIndexBuffer8)
                     : 0);
-                if ((base >>> 0) !== 0)
+                if (base !== 0)
                 {
-                    fields.writeU32(wholeAddress(base), held.baseVertexIndex ?? 0);
+                    fields.writeU32(base, held.baseVertexIndex ?? 0);
                 }
             }
             return hr;
@@ -2415,13 +2414,13 @@ export function createDirect3D8Seam(
         // A palette is state a program sets and reads back; no texel here is
         // ever looked up through one.
         /** @param {any} device @param {number[]} args */
-        SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
+        SetPaletteEntries: (device, [number, entries])=>(entries === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                new GuestSpan(memory.guest, wholeAddress(entries), PALETTE_BYTES))),
+                new GuestSpan(memory.guest, entries, PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2430,7 +2429,7 @@ export function createDirect3D8Seam(
             const hr = device.GetPaletteEntries(number >>> 0, held);
             if (hr === D3D_OK && held.entries)
             {
-                memory.writeMemory(wholeAddress(out), held.entries);
+                memory.writeMemory(out, held.entries);
             }
             return hr;
         },
@@ -2439,7 +2438,7 @@ export function createDirect3D8Seam(
             device.SetCurrentTexturePalette(number >>> 0),
         /** @param {any} device @param {number[]} args */
         GetCurrentTexturePalette: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2448,7 +2447,7 @@ export function createDirect3D8Seam(
             const hr = device.GetCurrentTexturePalette(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.number ?? 0);
+                fields.writeU32(out, held.number ?? 0);
             }
             return hr;
         },
@@ -2472,14 +2471,14 @@ export function createDirect3D8Seam(
          * @param {any} device @param {number[]} args
          */
         CreateVertexShader: (device, [declaration, code, out])=>{
-            if ((declaration >>> 0) === 0 || (out >>> 0) === 0)
+            if (declaration === 0 || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
             const length = declarationLength(
-                index=>fields.readU32(wholeAddress(declaration) + index * 4));
-            const tokens = (code >>> 0) === 0 ? null : readFunction(code >>> 0);
-            if (length < 0 || ((code >>> 0) !== 0 && !tokens))
+                index=>fields.readU32(declaration + index * 4));
+            const tokens = code === 0 ? null : readFunction(code);
+            if (length < 0 || (code !== 0 && !tokens))
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2489,7 +2488,7 @@ export function createDirect3D8Seam(
                 held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -2504,7 +2503,7 @@ export function createDirect3D8Seam(
         GetVertexShaderFunction: tokensOf('GetVertexShaderFunction'),
 
         /** @param {any} device @param {number[]} args */
-        SetVertexShaderConstant: (device, [register, data, count])=>((data >>> 0) === 0
+        SetVertexShaderConstant: (device, [register, data, count])=>(data === 0
             ? D3DERR_INVALIDCALL
             // No more is read than the file holds; a count past it is refused.
             : device.SetVertexShaderConstant(register >>> 0, floatsAt(guest, data,
@@ -2512,7 +2511,7 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         GetVertexShaderConstant: (device, [register, data, count])=>{
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2521,14 +2520,14 @@ export function createDirect3D8Seam(
             const hr = device.GetVertexShaderConstant(register >>> 0, count >>> 0, held);
             if (hr === D3D_OK && held.values)
             {
-                fields.writeFloats(data >>> 0, held.values);
+                fields.writeFloats(data, held.values);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
         GetVertexShader: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2537,7 +2536,7 @@ export function createDirect3D8Seam(
             const hr = device.GetVertexShader(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -2547,8 +2546,8 @@ export function createDirect3D8Seam(
 
         /** @param {any} device @param {number[]} args */
         CreatePixelShader: (device, [code, out])=>{
-            const tokens = (code >>> 0) === 0 ? null : readFunction(code >>> 0);
-            if (!tokens || (out >>> 0) === 0)
+            const tokens = code === 0 ? null : readFunction(code);
+            if (!tokens || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2557,7 +2556,7 @@ export function createDirect3D8Seam(
             const hr = device.CreatePixelShader(tokens, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -2568,14 +2567,14 @@ export function createDirect3D8Seam(
         GetPixelShaderFunction: tokensOf('GetPixelShaderFunction'),
 
         /** @param {any} device @param {number[]} args */
-        SetPixelShaderConstant: (device, [register, data, count])=>((data >>> 0) === 0
+        SetPixelShaderConstant: (device, [register, data, count])=>(data === 0
             ? D3DERR_INVALIDCALL
             : device.SetPixelShaderConstant(register >>> 0, floatsAt(guest, data,
                 Math.min(count >>> 0, PIXEL_SHADER_CONSTANTS) * 4), count >>> 0)),
 
         /** @param {any} device @param {number[]} args */
         GetPixelShaderConstant: (device, [register, data, count])=>{
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2584,14 +2583,14 @@ export function createDirect3D8Seam(
             const hr = device.GetPixelShaderConstant(register >>> 0, count >>> 0, held);
             if (hr === D3D_OK && held.values)
             {
-                fields.writeFloats(data >>> 0, held.values);
+                fields.writeFloats(data, held.values);
             }
             return hr;
         },
 
         /** @param {any} device @param {number[]} args */
         GetPixelShader: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -2600,7 +2599,7 @@ export function createDirect3D8Seam(
             const hr = device.GetPixelShader(held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -2939,21 +2938,21 @@ export function createDirect3D8Seam(
          * @param {any} root @param {number[]} args
          */
         GetAdapterIdentifier: (root, [adapterIndex, flags, out])=>{
-            if ((adapterIndex >>> 0) !== 0 || (out >>> 0) === 0)
+            if ((adapterIndex >>> 0) !== 0 || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeAdapterIdentifier(out >>> 0, flags >>> 0);
+            writeAdapterIdentifier(out, flags >>> 0);
             return D3D_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         GetAdapterDisplayMode: (root, [, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeDisplayMode(out >>> 0);
+            writeDisplayMode(out);
             return D3D_OK;
         },
 
@@ -2965,11 +2964,11 @@ export function createDirect3D8Seam(
         /** @param {any} root @param {number[]} args */
         EnumAdapterModes: (root, [, mode, out])=>{
             const listed = adapterModes()[mode >>> 0];
-            if ((out >>> 0) === 0 || !listed)
+            if (out === 0 || !listed)
             {
                 return D3DERR_INVALIDCALL;
             }
-            fields.writeStruct(out >>> 0, D3DDISPLAYMODE, {
+            fields.writeStruct(out, D3DDISPLAYMODE, {
                 Width: listed.width,
                 Height: listed.height,
                 RefreshRate: listed.refresh,
@@ -3001,21 +3000,21 @@ export function createDirect3D8Seam(
 
         /** @param {any} root @param {number[]} args */
         GetDeviceCaps: (root, [, , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            writeCaps(out >>> 0, root.caps ?? {});
+            writeCaps(out, root.caps ?? {});
             return D3D_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         CreateDevice: (root, [adapter, deviceType, focus, behaviourFlags, parameters, out])=>{
-            if ((parameters >>> 0) === 0 || (out >>> 0) === 0)
+            if (parameters === 0 || out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
-            const wanted = readPresentParameters(parameters >>> 0, focus >>> 0);
+            const wanted = readPresentParameters(parameters, focus >>> 0);
             /** @type {{ device?: any }} */
             const held = {};
             /** @type {unknown} What the windows hearing of the device waits on. */
@@ -3029,7 +3028,7 @@ export function createDirect3D8Seam(
                 DeviceType: deviceType >>> 0,
                 hFocusWindow: focus >>> 0,
             });
-            writePresentParameters(parameters >>> 0, wanted);
+            writePresentParameters(parameters, wanted);
             if (hr === D3D_OK && held.device)
             {
                 // The window is now this resolution; the reported screen is too.
@@ -3059,7 +3058,7 @@ export function createDirect3D8Seam(
             {
                 // Cleared, because a caller checks the pointer it passed as
                 // often as it checks the result.
-                fields.writeU32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return hr;
             }
             if (allocate)
@@ -3072,7 +3071,7 @@ export function createDirect3D8Seam(
                 // zero, out of the host's sight.
                 /** @type {ReturnType<typeof createShadow>} */
                 /** The objects each run names, a list the device's runs share. */
-                const runObjects = /** @type {any[]} */ ([]);
+                const runObjects = /** @type {any[][]} */ ([]);
                 const shadow = createShadow({
                     ringBytes,
                     allocate,
@@ -3122,7 +3121,7 @@ export function createDirect3D8Seam(
                 held.device.settleGuestRefs = ()=>shadow.sync();
             }
             const result = handBack(held.device, deviceInterfaces, IID_IDirect3DDevice8,
-                out >>> 0, D3DERR_OUTOFVIDEOMEMORY);
+                out, D3DERR_OUTOFVIDEOMEMORY);
             if (result === D3D_OK && taken !== 0)
             {
                 lastDevice = held.device;

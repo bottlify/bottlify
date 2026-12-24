@@ -12,7 +12,7 @@ import {
     moduleKeyOf, openFilm, withLibraryExtension,
 } from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
-import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
+import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
 import { guestFields } from '../system/port.js';
@@ -50,7 +50,7 @@ export async function layerConfig(deps){
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
         programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
-        translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
+        translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
     } = deps;
     // Asked for: made or set after this configuration is read.
@@ -100,22 +100,10 @@ export async function layerConfig(deps){
             {
                 journal().note('heapDelta', heapUsed() - heapAtFrameStart.value);
             }
-            // What the graphics worker finished while this frame ran: why a
-            // present held on its GPU waited - a frame's pipelines and replay,
-            // the GPU's own drawing, or the worker busy.
-            const worker = workerFrameTimes();
-            if (worker !== null)
-            {
-                const from = workerAtFrameStart.value
-                    ?? { frames: 0, toQueueMs: 0, gpuMs: 0, replayMs: 0 };
-                journal().note('gfxFrames', worker.frames - from.frames);
-                journal().note('gfxToQueueMs', Math.round(worker.toQueueMs - from.toQueueMs));
-                journal().note('gfxGpuMs', Math.round(worker.gpuMs - from.gpuMs));
-                journal().note('gfxReplayMs', Math.round(worker.replayMs - from.replayMs));
-            }
+            markWorkerFrame(journal());
         }
         // Run in every build: the frame's samplers feed the translator.
-        journal().endFrame();
+        journal().endFrame(false);
     };
     const openFrame = ()=>{
         journal().beginFrame();
@@ -127,7 +115,7 @@ export async function layerConfig(deps){
             exitsAtFrameStart.value = cpu().translatedExits();
             writtenAtFrameStart.value = cpu().hostWrittenBytes();
             heapAtFrameStart.value = heapUsed();
-            workerAtFrameStart.value = workerFrameTimes();
+            markWorkerFrame();
         }
         framed.value = true;
     };
@@ -201,6 +189,8 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
+            librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
             cork: {
                 cacheVersion: SETTINGS.cork.cacheVersion,
@@ -426,7 +416,7 @@ export async function layerConfig(deps){
                 {
                     return;
                 }
-                journal().write('trace', 'input.press', '{0} {1} at={2} {3}',
+                journal().trace('input.press', '{0} {1} at={2} {3}',
                     press.button, press.down ? 'down' : 'up', `${press.x},${press.y}`,
                     `hwnd=0x${press.hwnd.toString(16)} msg=0x${press.message.toString(16)}`
                     + ` wParam=0x${press.wParam.toString(16)}`
@@ -439,6 +429,8 @@ export async function layerConfig(deps){
             // build composes below -- the device, the presenter, the screen --
             // is the run's and wins over a caller's value of the same name.
             ...options.graphics,
+            // A stretch holds what this thread writes: no other writes the program's memory.
+            ...options.cpu?.stretch ? { countsInGuest: false } : {},
             // A 64-bit process's structures, and none of the layer's i386 code.
             ...long ? {
                 pointerSize: 8,
@@ -492,6 +484,10 @@ export async function layerConfig(deps){
             // draws through it without making one of its own, so a replacement
             // does not reconfigure the canvas or clear the last frame.
             presenter: runPresenter,
+            // The program showed a frame, at whichever API it did.
+            presented: ()=>{
+                core().api('cpu').presented();
+            },
             // Where the graphics worker played a present of a process whose frames
             // another thread shows: its frame ends there.
             framePlayed: ()=>{
@@ -634,7 +630,8 @@ export async function layerConfig(deps){
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
-                void blocks()?.bring?.(space, name);
+                const bundle = blocks();
+                return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
@@ -650,7 +647,10 @@ export async function layerConfig(deps){
             bits: processBits,
             // Where the guest code the engine writes itself goes: a span of its
             // own after the system modules (`engineCode`), not the program's heap.
-            engineCode: (/** @type {number} */ bytes)=>engineCode.take(bytes),
+            engineCode: (/** @type {number} */ bytes, /** @type {boolean} */ apart)=>
+                engineCode.take(bytes, apart),
+            sharedPart: (/** @type {string} */ part, /** @type {() => any} */ place)=>
+                deps.sharedPart()(part, place),
             enginePart: ()=>engineCode.part,
             engineHolds: (/** @type {number} */ address)=>address >= engineCode.end - ENGINE_CODE_BYTES
                 && address < engineCode.end,
@@ -1029,9 +1029,9 @@ export async function layerConfig(deps){
                     (/** @type {string} */ library, /** @type {any} */ from)=>deps
                         .loadLibraryAtRuntime()(library, 0, kernel().currentThread(),
                             from.base ?? 0)),
-                /** @param {string} name */
-                loadError: name=>loadErrors().get(withLibraryExtension(name).toLowerCase()
-                    .replace(/\.dll$/, '')) ?? null,
+                /** @param {string} name @param {any} thread */
+                loadError: (name, thread)=>loadErrors()(thread)
+                    .get(withLibraryExtension(name).toLowerCase().replace(/\.dll$/, '')) ?? null,
                 /** @param {number} handle */
                 dataFile: handle=>dataFiles.get(handle >>> 0) ?? null,
                 /**
@@ -1183,7 +1183,7 @@ export async function layerConfig(deps){
                 }
                 giveBackBlocks();
                 holdBlock(thread, threadBlocks().createThreadBlock({
-                    id: thread.id, stackBase: thread.stackBase ?? thread.stackTop,
+                    id: thread.id, stackBase: thread.stackBase,
                     stackLimit: thread.stackLimit,
                     locals: threadLocals(),
                 }));

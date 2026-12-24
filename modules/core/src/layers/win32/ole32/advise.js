@@ -212,7 +212,9 @@ export function createAdviseFunctions(env){
                         id: IID_IDATAADVISEHOLDER,
                         methods: [
                             {
-                                name: 'Advise', argBytes: 24,
+                                sig: 'HRESULT Advise(IDataObject *pDataObject, FORMATETC *pFetc, '
+                                    + 'DWORD advf, IAdviseSink *pAdvise, DWORD *pdwConnection)',
+                                name: 'Advise',
                                 invoke: async(_self, [data, format, advf, sink, out_])=>{
                                     if (out_ !== 0)
                                     {
@@ -226,7 +228,7 @@ export function createAdviseFunctions(env){
                                     const copy = guest.snapshot(format, F.SIZE);
                                     // The target device is the caller's; the copy keeps none.
                                     copy.fill(0, F.ptd, F.ptd + guest.pointerSize);
-                                    const connection = await sinks.add(wholeAddress(sink),
+                                    const connection = await sinks.add(sink,
                                         advf >>> 0, copy);
                                     if (out_ !== 0)
                                     {
@@ -235,7 +237,7 @@ export function createAdviseFunctions(env){
                                     if ((advf & ADVF_PRIMEFIRST) !== 0 && data !== 0)
                                     {
                                         const thread = env.callerThread();
-                                        await tell(wholeAddress(data), connection, thread);
+                                        await tell(data, connection, thread);
                                         if ((advf & ADVF_ONLYONCE) !== 0)
                                         {
                                             await sinks.remove(connection.id);
@@ -244,23 +246,27 @@ export function createAdviseFunctions(env){
                                     return S_OK;
                                 },
                             },
-                            { name: 'Unadvise', argBytes: 8,
+                            { sig: 'HRESULT Unadvise(DWORD dwConnection)',
+                                name: 'Unadvise',
                                 invoke: (_self, [id])=>sinks.remove(id) },
                             {
-                                name: 'EnumAdvise', argBytes: 8,
+                                sig: 'HRESULT EnumAdvise(IEnumSTATDATA **ppenumAdvise)',
+                                name: 'EnumAdvise',
                                 invoke: (_self, [out_])=>{
                                     if (out_ === 0)
                                     {
                                         return E_INVALIDARG;
                                     }
                                     guest.setPtr(out_, 0);
-                                    return enumerate(connections, wholeAddress(out_));
+                                    return enumerate(connections, out_);
                                 },
                             },
                             {
-                                name: 'SendOnDataChange', argBytes: 16,
+                                sig: 'HRESULT SendOnDataChange(IDataObject *pDataObject, DWORD '
+                                    + 'dwReserved, DWORD advf)',
+                                name: 'SendOnDataChange',
                                 invoke: (_self, [data, , advf])=>
-                                    send(wholeAddress(data), advf >>> 0, env.callerThread()),
+                                    send(data, advf >>> 0, env.callerThread()),
                             },
                         ],
                     }],
@@ -304,7 +310,8 @@ export function createAdviseFunctions(env){
                         id: IID_IOLEADVISEHOLDER,
                         methods: [
                             {
-                                name: 'Advise', argBytes: 12,
+                                sig: 'HRESULT Advise(IAdviseSink *pAdvise, DWORD *pdwConnection)',
+                                name: 'Advise',
                                 invoke: async(_self, [sink, out_])=>{
                                     if (out_ === 0 || sink === 0)
                                     {
@@ -314,30 +321,35 @@ export function createAdviseFunctions(env){
                                         }
                                         return E_INVALIDARG;
                                     }
-                                    const connection = await sinks.add(wholeAddress(sink), 0,
+                                    const connection = await sinks.add(sink, 0,
                                         noFormat);
                                     guest.set32(out_, connection.id);
                                     return S_OK;
                                 },
                             },
-                            { name: 'Unadvise', argBytes: 8,
+                            { sig: 'HRESULT Unadvise(DWORD dwConnection)',
+                                name: 'Unadvise',
                                 invoke: (_self, [id])=>sinks.remove(id) },
                             {
-                                name: 'EnumAdvise', argBytes: 8,
+                                sig: 'HRESULT EnumAdvise(IEnumSTATDATA **ppenumAdvise)',
+                                name: 'EnumAdvise',
                                 invoke: (_self, [out_])=>{
                                     if (out_ === 0)
                                     {
                                         return E_INVALIDARG;
                                     }
                                     guest.setPtr(out_, 0);
-                                    return enumerate(connections, wholeAddress(out_));
+                                    return enumerate(connections, out_);
                                 },
                             },
-                            { name: 'SendOnRename', argBytes: 8,
+                            { sig: 'HRESULT SendOnRename(IMoniker *pmk)',
+                                name: 'SendOnRename',
                                 invoke: (_self, [moniker])=>notify(SINK.ON_RENAME, [moniker]) },
-                            { name: 'SendOnSave', argBytes: 4,
+                            { sig: 'HRESULT SendOnSave(void)',
+                                name: 'SendOnSave',
                                 invoke: ()=>notify(SINK.ON_SAVE, []) },
-                            { name: 'SendOnClose', argBytes: 4,
+                            { sig: 'HRESULT SendOnClose(void)',
+                                name: 'SendOnClose',
                                 invoke: ()=>notify(SINK.ON_CLOSE, []) },
                         ],
                     }],

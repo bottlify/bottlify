@@ -264,6 +264,54 @@ function assertPagesGiven(asked, shared, m){
     }
 }
 
+test('a relink has a worker compile ahead the functions the program entered, and no other',
+    async()=>{
+        const m = machine({ worker: true, translators: 0, relinkAfter: 2, relinkQuiet: 0,
+            batchRegions: 1, maxBatchRegions: 1 }, { shared: true });
+        const fake = fakeTranslator();
+        const starts = [0x2000, 0x3000];
+        try
+        {
+            m.runtime.attachTranslator?.(fake.adapter);
+            starts.forEach((at, i)=>m.write(at, piece(i, 100, 3).code));
+            let answered = 0;
+            for (const at of starts)
+            {
+                m.runtime.noteHot(at, 0, 2);
+                while (m.runtime.entryOf(at) < 0)
+                {
+                    await m.runtime.translatePending();
+                    await later(5);
+                    if (fake.batches.length > answered)
+                    {
+                        const { id, relink, layout, features, options, ahead }
+                            = fake.batches[answered++];
+                        assert.equal(ahead, undefined, 'new code is compiled as it is called');
+                        fake.say({ id, compiled: null,
+                            batch: relinkBatch(relink, layout, features, options) });
+                    }
+                }
+                if (at === starts[0])
+                {
+                    m.runtime.run(m.runtime.entryOf(at), 1000);
+                }
+            }
+            while (fake.batches.length === answered)
+            {
+                await m.runtime.translatePending();
+                await later(5);
+            }
+            const { relink, ahead } = fake.batches[answered];
+            const jobs = relink.jobs.map((/** @type {any} */ job)=>job.entry);
+            assert.deepEqual(new Set(jobs), new Set(starts));
+            assert.deepEqual(ahead, [`r${jobs.indexOf(starts[0])}`]);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
 test('a batch and a relink hand a worker the pages where they lie when the memory is shared,'
     + ' and a copy of each only when it is not', async()=>{
     for (const shared of [true, false])
@@ -318,7 +366,8 @@ test('a silent loan names the current job and a late answer cannot read its work
     let returned = false;
     const space = run.place(WORKER_WORKSPACE_BYTES);
     const m = machine({ worker: true, translators: 0, inFlightMs: 100, holdMs: 0,
-        batchRegions: 2, maxBatchRegions: 2, run: { memory: run.memory, place: ()=>space,
+        batchRegions: 2, maxBatchRegions: 2, run: { memory: run.memory, pages: run.pages,
+            place: ()=>space,
             give(){ returned = true; } } });
     try
     {

@@ -32,11 +32,13 @@ import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } 
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { placeWorkspaceIn } from '../emit/workspace.js';
 import { keyOf } from './entries.js';
+import { runReach } from './layout.js';
 import { PageFlag } from './pages.js';
 import { resetBlockCounts } from './block-profile.js';
 import { baseState, join } from './state.js';
 import { seedRecords } from './cache.js';
 import { createDiagnostics } from './diagnostics.js';
+import { createEntered } from './entered.js';
 import { createVariants } from './variants.js';
 import { createQueue } from './queue.js';
 import { createRegions } from './regions.js';
@@ -46,6 +48,7 @@ import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
+import { createFirstAsked } from './first-asked.js';
 import { createForming } from './forming.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
@@ -106,24 +109,51 @@ export function createCorkRuntime(env){
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decayMisses, inFlight, overdue
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
+    let windowBegan = rt.nowMs();
+    join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
+        everyMs: settings.enteredMs, heldModules: rt.heldModules,
+        spansOf: record=>rt.facts.spans(record.facts),
+        due: ()=>{
+            if (codeShared !== null)
+            {
+                return codeShared.endWindow(settings.enteredMs);
+            }
+            const over = rt.nowMs() - windowBegan >= settings.enteredMs;
+            windowBegan = over ? rt.nowMs() : windowBegan;
+            return over;
+        } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable
-    } = join(rt, createVariants(rt, env.onStackChecks));
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
-        codeWritten,
+        codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
-        closeTranslators, keepHanded
+        closeTranslators
     } = join(rt, createTranslators(rt));
-    const { flushStore, seenWith } = join(rt, createStore(rt));
+    const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt));
     join(rt, createRelink(rt));
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
     }
+    join(rt, createFirstAsked(rt));
     const { translateNow } = join(rt, createForming(rt));
+
+    /**
+     * How many of its bytes the space's run holds now (`inRun`): a read past them leaves for
+     * the interpreter. It only rises, and nothing is translated again for it.
+     *
+     * @param {number} bytes
+     */
+    const runTop = bytes=>view().setUint32(/** @type {number} */ (layout.runTop),
+        runReach(bytes), true);
+    if (layout.runTop !== undefined)
+    {
+        runTop(/** @type {number} */ (layout.runSize));
+    }
 
     // The run loop's own: what the tier has retired in place of misses, all told, once it
     // is installed (not the translator's share); the misses noted since the last decay;
@@ -181,10 +211,8 @@ export function createCorkRuntime(env){
             return entry;
         },
         run(entry, budget){
-            const one = entries.at(entry);
-            const { fn, label } = one;
-            // The heat a relink weighs by.
-            one.heat++;
+            // Counted there: the heat a relink weighs by.
+            const { fn, label } = entries.enter(entry);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profileResetAt !== null
                 && performance.now() >= profileResetAt)
             {
@@ -216,7 +244,7 @@ export function createCorkRuntime(env){
             {
                 // A stack past 4 GiB in a space: moved there by the host or the
                 // interpreter, or by translated code, which left at once.
-                stackCodeSeen('stackFar');
+                stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
             const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             const retired = (counterWord() - before) >>> 0;
@@ -277,7 +305,7 @@ export function createCorkRuntime(env){
                     this.noteHot(record.entry, record.entryTop, 256);
                 }
             }
-            else if (!wide && kind === 'untranslated'
+            else if (kind === 'untranslated'
                 && (code >>> 8 === STACK_FRAME_MISS || code >>> 8 === FIXED_FRAME_MISS))
             {
                 const mask = code >>> 8 === STACK_FRAME_MISS ? 1 : 2;
@@ -290,7 +318,7 @@ export function createCorkRuntime(env){
             {
                 if (code >>> 8 === HELD && retired === 0)
                 {
-                    const split = heldOnEntry(entry, one);
+                    const split = heldOnEntry(entry);
                     if (split)
                     {
                         this.noteHot(split.entry, split.entryTop, 256);
@@ -321,7 +349,7 @@ export function createCorkRuntime(env){
                 const size = pages.staleSize();
                 pages.clearStale();
                 storeIntoBlock(address, size);
-                codeShared?.publish(address, size);
+                tellOthers(address, size);
                 if (wide)
                 {
                     exit.staleAt = address;
@@ -349,7 +377,7 @@ export function createCorkRuntime(env){
             let target = exitTargets.get(address);
             if (target === undefined)
             {
-                target = { count: 0, held: 0, tops: 0, first: -1, last: -1 };
+                target = { count: 0, held: 0, tops: 0, first: -1, last: -1, back: false };
                 exitTargets.set(address, target);
             }
             target.count++;
@@ -361,6 +389,8 @@ export function createCorkRuntime(env){
                 const now = Math.round(performance.now() - bornAt);
                 target.first = target.first < 0 ? now : target.first;
                 target.last = now;
+                // Left for a thousand times and translated: the host goes in there each time.
+                target.back = target.count > 1 && entries.entryOf(address, at) >= 0;
             }
             if (held)
             {
@@ -440,6 +470,21 @@ export function createCorkRuntime(env){
          * from now on (`checkReads` left unset).
          */
         readsFaulted,
+        /**
+         * The host's interpreter met a closed page: the window a region just left held for
+         * was reached, and without it the same access would leave too (`heldMissed`).
+         */
+        closedReached(){
+            heldAt = -1;
+        },
+        /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read is
+         * compared with the run's ends and tests no page. */
+        runWhole: ()=>rt.runWhole(),
+        /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
+        runHoled: ()=>rt.runHoled(),
+        /** The host's space left its run (`inRun`): regions read the frame table from now on. */
+        runLeft: strayed=>rt.framesMapped(undefined, strayed),
+        runTop,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
         /**
@@ -493,16 +538,17 @@ export function createCorkRuntime(env){
         },
         seedRecords,
         attachTranslator,
-        /**
-         * Functions another thread of the run emitted and handed here to keep
-         * (an executor's): kept in the run's cache this runtime writes.
-         * Nothing where it keeps none there.
-         */
-        keepHanded,
         /** The milliseconds emitted on this thread, ever: work no worker took. */
         translatedHere: ()=>rt.emittedHereMs,
         detachTranslator,
-        releaseModules: rt.releaseModules,
+        /** The runtime's end: nothing of it runs after, and what it shared is given back. */
+        releaseModules(){
+            endStore();
+            rt.releaseModules();
+            entries.release();
+            rt.facts.release();
+            rt.releaseClaims();
+        },
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
             try
@@ -523,6 +569,7 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
+                rt.entered.step();
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);

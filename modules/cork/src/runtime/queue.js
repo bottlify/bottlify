@@ -15,6 +15,7 @@
  * from it.
  */
 
+import { createHotWaits } from './hot-waits.js';
 import { ANY_TOP, keyOf } from './entries.js';
 
 /**
@@ -186,8 +187,10 @@ export function createQueue(state){
     // is read for. Bounded like `misses`; the coldest target makes room. With
     // the count, the tops its exits were at, a bit each.
     /** @type {Map<number, { count: number, held: number, tops: number, first: number,
-     *     last: number, way?: Record<string, number> }>} */
+     *     last: number, back: boolean, way?: Record<string, number> }>} */
     const exitTargets = new Map();
+    /** How long what was asked for ran interpreted (`timings`). */
+    const hotWaits = createHotWaits(()=>performance.now());
     /** When the runtime was made, for the exits' times. */
     const bornAt = performance.now();
     /**
@@ -198,6 +201,14 @@ export function createQueue(state){
      * @param {number} address @param {string} step @param {number} [value]
      */
     const noteWay = (address, step, value = Math.round(performance.now() - bornAt))=>{
+        if (settings.timings === true && step === 'queued')
+        {
+            hotWaits.asked(address);
+        }
+        else if (settings.timings === true && step === 'published')
+        {
+            hotWaits.ready(address);
+        }
         const target = exitTargets.get(address);
         if (settings.timings === true && target !== undefined)
         {
@@ -281,6 +292,7 @@ export function createQueue(state){
         buckets,
         HOT_BUCKET,
         heatOf,
+        barrenWhy,
         bucketOf,
         unqueue,
         enqueue,
@@ -299,6 +311,7 @@ export function createQueue(state){
         exitTargets,
         bornAt,
         noteWay,
+        hotWaits,
         EXIT_TARGETS_CAP,
         variantHeat,
         MISSES_CAP,

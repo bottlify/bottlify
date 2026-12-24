@@ -8,28 +8,73 @@ import { lastingI32Table, workspaceTranslation } from '../emit/workspace.js';
 
 /** Words a chunk of rows holds: a region's sets take a few each. */
 const CHUNK_WORDS = 2048;
-/** The chunk rows are taken from, valid in the translation `chunkOf` names. */
-/** @type {Int32Array<ArrayBufferLike>} */
-let chunk = new Int32Array(0);
+/** The chunks the open translation took, by number, and how much of the last is used. A set
+ * names its chunk by the number: one kept for another translation holds no run's memory. */
+/** @type {(Int32Array | undefined)[]} */
+const CHUNKS = [];
+let chunks = 0;
 let chunkUsed = 0;
-let chunkOf = -1;
+/** The translation the chunks and the sets handed out are of. */
+let translation = -1;
+
+/** Sets handed out again in the next translation (`localSet`), and how many are out. */
+const KEPT = 2048;
+/** @type {LocalSet[]} */
+const kept = [];
+let handed = 0;
+
+/** What an earlier translation took is free again. */
+function begin(){
+    if (translation !== workspaceTranslation())
+    {
+        translation = workspaceTranslation();
+        CHUNKS.fill(undefined);
+        chunks = 0;
+        chunkUsed = 0;
+        handed = 0;
+    }
+}
+
+/** @param {number} at @returns {Int32Array} */
+const chunkAt = at=>/** @type {Int32Array} */ (CHUNKS[at]);
 
 /**
- * `length` zeroed words in the workspace for a set's row.
+ * `length` zeroed words of the workspace for a set's row, in the last chunk.
  * @param {number} length
- * @returns {number}  where they begin in `chunk`
+ * @returns {number}  where they begin in it
  */
 function row(length){
-    if (chunkOf !== workspaceTranslation() || chunkUsed + length > chunk.length)
+    begin();
+    if (chunks === 0 || chunkUsed + length > chunkAt(chunks - 1).length)
     {
-        chunk = lastingI32Table(Math.max(CHUNK_WORDS, length));
+        CHUNKS[chunks++] = lastingI32Table(Math.max(CHUNK_WORDS, length));
         chunkUsed = 0;
-        chunkOf = workspaceTranslation();
     }
     const at = chunkUsed;
     chunkUsed += length;
-    chunk.fill(0, at, at + length);
+    chunkAt(chunks - 1).fill(0, at, at + length);
     return at;
+}
+
+/**
+ * An empty set, valid until the translation ends as its words are: its object is one an
+ * earlier translation had, where there is one.
+ * @param {number} [length]  words to start with
+ * @returns {LocalSet}
+ */
+export function localSet(length = 2){
+    begin();
+    if (handed < kept.length)
+    {
+        return kept[handed++].take(length);
+    }
+    const set = new LocalSet(undefined, length);
+    if (kept.length < KEPT)
+    {
+        kept.push(set);
+        handed++;
+    }
+    return set;
 }
 
 /**
@@ -44,11 +89,11 @@ function row(length){
 export class LocalSet {
     /** @param {Iterable<number>} [locals] @param {number} [length]  words to start with */
     constructor(locals, length = 2){
-        const at = row(length);
         /** The chunk the row lies in, where it begins, and its words. */
-        this.rows = chunk;
-        this.at = at;
-        this.length = length;
+        this.chunk = 0;
+        this.at = 0;
+        this.length = 0;
+        this.take(length);
         if (locals !== undefined)
         {
             for (const local of locals)
@@ -58,6 +103,14 @@ export class LocalSet {
         }
     }
 
+    /** Empty, in a row of its own. @param {number} length  in words */
+    take(length){
+        this.at = row(length);
+        this.chunk = chunks - 1;
+        this.length = length;
+        return this;
+    }
+
     /** @param {number} local */
     add(local){
         const word = local >>> 5;
@@ -65,19 +118,20 @@ export class LocalSet {
         {
             this.grow(word + 1);
         }
-        this.rows[this.at + word] |= 1 << (local & 31);
+        chunkAt(this.chunk)[this.at + word] |= 1 << (local & 31);
         return this;
     }
 
     /** The first 32 locals as a mask for a snapshot of the i386 state. */
     lowWord(){
-        return this.length === 0 ? 0 : this.rows[this.at];
+        return this.length === 0 ? 0 : chunkAt(this.chunk)[this.at];
     }
 
     /** @param {number} local */
     has(local){
         const word = local >>> 5;
-        return word < this.length && (this.rows[this.at + word] & 1 << (local & 31)) !== 0;
+        return word < this.length
+            && (chunkAt(this.chunk)[this.at + word] & 1 << (local & 31)) !== 0;
     }
 
     /**
@@ -102,12 +156,12 @@ export class LocalSet {
         {
             this.grow(count, true);
         }
-        const into = this.rows;
+        const into = chunkAt(this.chunk);
         const to = this.at;
-        const from = other.rows;
+        const from = chunkAt(other.chunk);
         const by = other.at;
         const killed = kill === undefined ? 0 : kill.length;
-        const kills = kill === undefined ? from : kill.rows;
+        const kills = kill === undefined ? from : chunkAt(kill.chunk);
         const at = kill === undefined ? 0 : kill.at;
         let grew = 0;
         for (let i = 0; i < count; i++)
@@ -122,8 +176,8 @@ export class LocalSet {
 
     /** Only the locals another set holds too kept. @param {LocalSet} other */
     retainAll(other){
-        const into = this.rows;
-        const from = other.rows;
+        const into = chunkAt(this.chunk);
+        const from = chunkAt(other.chunk);
         for (let i = 0; i < this.length; i++)
         {
             into[this.at + i] &= i < other.length ? from[other.at + i] : 0;
@@ -132,11 +186,11 @@ export class LocalSet {
     }
 
     clear(){
-        this.rows.fill(0, this.at, this.at + this.length);
+        chunkAt(this.chunk).fill(0, this.at, this.at + this.length);
     }
 
     copy(){
-        const copy = new LocalSet(undefined, this.length);
+        const copy = localSet(this.length);
         copy.addAll(this);
         return copy;
     }
@@ -153,7 +207,8 @@ export class LocalSet {
      * @param {number} from
      */
     after(from){
-        const { rows, at } = this;
+        const { at } = this;
+        const rows = chunkAt(this.chunk);
         for (let i = from >>> 5; i < this.length; i++)
         {
             const bits = i === from >>> 5 ? rows[at + i] & -1 << (from & 31) : rows[at + i];
@@ -180,14 +235,15 @@ export class LocalSet {
      */
     grow(length, exact = false){
         const to = exact ? length : Math.max(length, this.length * 2);
-        const from = this.rows;
+        const from = chunkAt(this.chunk);
         const by = this.at;
         const at = row(to);
+        const into = chunkAt(chunks - 1);
         for (let i = 0; i < this.length; i++)
         {
-            chunk[at + i] = from[by + i];
+            into[at + i] = from[by + i];
         }
-        this.rows = chunk;
+        this.chunk = chunks - 1;
         this.at = at;
         this.length = to;
     }

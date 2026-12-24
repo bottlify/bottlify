@@ -46,6 +46,7 @@
  * goes back to the arena.
  */
 
+import { wholeAddress } from '../../../system/address.js';
 import { assembleTo } from './code-arena.js';
 import { imm32 } from '../../../system/x86.js';
 
@@ -266,27 +267,29 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
     /** @param {number} hcb @param {number} cls */
     const classArea = (hcb, cls)=>hcb + CONTROL.CLASSES + (cls << CONTROL.CLASS_SHIFT);
 
-    /** @param {number} address */
-    const slabOf = address=>{
-        const offset = address - dirBase;
-        return offset < 0 || offset >= dirSpan ? undefined : slabs.get(Math.floor(offset / SLAB));
-    };
+    /** @param {Slab} slab @param {number} address */
+    const indexOf = (slab, address)=>(address - slab.base) / slab.cellSize;
 
     /**
-     * The cell starting at `address`, or null for anything else.
-     *
+     * Only the start of a cell names it. A wide reservation may have the same low word.
      * @param {number} address
-     * @returns {{ slab: Slab, index: number } | null}
      */
-    const cellAt = address=>{
-        const slab = slabOf(address >>> 0);
-        if (slab === undefined)
+    const slabAt = address=>{
+        const offset = address - dirBase;
+        if (offset < 0 || offset >= dirSpan)
         {
-            return null;
+            return undefined;
         }
-        const offset = (address >>> 0) - slab.base;
-        const index = Math.floor(offset / slab.cellSize);
-        return index * slab.cellSize === offset && index < slab.cells ? { slab, index } : null;
+        const slab = slabs.get(Math.floor(offset / SLAB));
+        if (slab)
+        {
+            const index = indexOf(slab, address);
+            if (Number.isInteger(index) && index < slab.cells)
+            {
+                return slab;
+            }
+        }
+        return undefined;
     };
 
     /** @param {Slab} slab @param {number} index */
@@ -445,12 +448,13 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         const touched = new Set();
         for (let i = 0; i < taken; i++)
         {
-            const cell = cellAt(memory.readU32(area + CONTROL.ENTRIES + i * 8));
-            if (cell !== null)
+            const address = memory.readU32(area + CONTROL.ENTRIES + i * 8);
+            const slab = slabAt(address);
+            if (slab)
             {
-                cell.slab.free.push(cell.index);
-                listPartial(cell.slab);
-                touched.add(cell.slab);
+                slab.free.push(indexOf(slab, address));
+                listPartial(slab);
+                touched.add(slab);
             }
         }
         memory.copyBytes(area + CONTROL.ENTRIES, area + CONTROL.ENTRIES + taken * 8,
@@ -478,9 +482,10 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             {
                 break;
             }
-            const { slab, index } = /** @type {{ slab: Slab, index: number }} */ (cellAt(address));
+            const slab = /** @type {Slab} */ (slabAt(address));
             memory.writeU32(area + CONTROL.ENTRIES + count * 8, address);
-            memory.writeU32(area + CONTROL.ENTRIES + count * 8 + 4, slotOf(slab, index));
+            memory.writeU32(area + CONTROL.ENTRIES + count * 8 + 4,
+                slotOf(slab, indexOf(slab, address)));
             count++;
         }
         memory.writeU32(area + CONTROL.COUNT, count);
@@ -524,8 +529,8 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         {
             return 0;
         }
-        const { slab, index } = /** @type {{ slab: Slab, index: number }} */ (cellAt(address));
-        memory.writeU16(slotOf(slab, index), size + 1);
+        const slab = /** @type {Slab} */ (slabAt(address));
+        memory.writeU16(slotOf(slab, indexOf(slab, address)), size + 1);
         counts.hostAllocations++;
         return address;
     };
@@ -535,9 +540,9 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
      * the lock is free (half the cache handed back first when it is full),
      * otherwise to the host's own.
      *
-     * @param {{ slab: Slab, index: number }} cell
+     * @param {Slab} slab @param {number} index
      */
-    const freeSmall = ({ slab, index })=>{
+    const freeSmall = (slab, index)=>{
         const slot = slotOf(slab, index);
         if (memory.readU16(slot) === 0)
         {
@@ -567,10 +572,10 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
     };
 
     /**
-     * @param {{ slab: Slab, index: number }} cell
+     * @param {Slab} slab @param {number} index
      * @returns {BlockInfo | null}
      */
-    const blockOfCell = ({ slab, index })=>{
+    const blockOfCell = (slab, index)=>{
         const word = memory.readU16(slotOf(slab, index));
         return word === 0 ? null : {
             address: slab.base + index * slab.cellSize,
@@ -612,7 +617,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
         return bytes;
     };
 
-    return {
+    const guestHeap = {
         /**
          * A heap: its control block's address, which is its handle. 0 when
          * the arena has no room.
@@ -679,18 +684,21 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
          * the small blocks of a heap's owner taken here and every block of
          * either kind found, sized and freed by whichever holds it.
          *
-         * @returns {Backend}
+         * A handle alone asks for the heap's natural alignment.
+         * @returns {Backend & { guestHeap: object,
+         *     allocate: (bytes: number, heap: number) => number }}
          */
         wrap(){
             return {
-                allocate(bytes, options = {}){
+                guestHeap,
+                allocate(bytes, options){
                     // Not before the routines are placed: until then guest memory
                     // may not be there to write a cell's word into, and nothing in
                     // the guest takes a cell back.
-                    const heap = !ready || options.owner === undefined ? undefined
-                        : heaps.get(options.owner);
-                    if (heap !== undefined && bytes <= SMALL_LIMIT
-                        && (options.alignment ?? alignment) <= alignment)
+                    const handle = typeof options === 'number';
+                    const owner = handle ? options : options?.owner;
+                    const heap = ready && bytes <= SMALL_LIMIT ? heaps.get(owner) : undefined;
+                    if (heap && (handle || (options?.alignment ?? alignment) <= alignment))
                     {
                         const address = allocateSmall(heap, bytes);
                         if (address !== 0)
@@ -698,32 +706,36 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                             return address;
                         }
                     }
-                    return allocator.allocate(bytes, options);
+                    return allocator.allocate(bytes, handle ? { owner } : options);
                 },
                 allocateAt: (address, bytes, options)=>
                     allocator.allocateAt(address, bytes, options),
                 free(address){
-                    const cell = cellAt(address);
-                    return cell === null ? allocator.free(address) : freeSmall(cell);
+                    const at = wholeAddress(address);
+                    const slab = slabAt(at);
+                    return slab ? freeSmall(slab, indexOf(slab, at)) : allocator.free(at);
                 },
                 block(address){
-                    const cell = cellAt(address);
-                    return cell === null ? allocator.block(address) : blockOfCell(cell);
+                    const at = wholeAddress(address);
+                    const slab = slabAt(at);
+                    return slab ? blockOfCell(slab, indexOf(slab, at)) : allocator.block(at);
                 },
                 blockContaining: address=>allocator.blockContaining(address),
                 blockAtOrBefore: address=>allocator.blockAtOrBefore(address),
                 blocksAbove: address=>allocator.blocksAbove(address),
                 resize(address, bytes, trim = false){
-                    const cell = cellAt(address);
-                    if (cell === null)
+                    const at = wholeAddress(address);
+                    const slab = slabAt(at);
+                    if (!slab)
                     {
-                        return allocator.resize(address, bytes, trim);
+                        return allocator.resize(at, bytes, trim);
                     }
-                    if (bytes > cell.slab.cellSize || blockOfCell(cell) === null)
+                    const slot = slotOf(slab, indexOf(slab, at));
+                    if (bytes > slab.cellSize || memory.readU16(slot) === 0)
                     {
                         return false;
                     }
-                    memory.writeU16(slotOf(cell.slab, cell.index), bytes + 1);
+                    memory.writeU16(slot, bytes + 1);
                     return true;
                 },
                 freeSpans: ()=>allocator.freeSpans(),
@@ -768,6 +780,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
             return { heaps: heaps.size, cached, ...counts };
         },
     };
+    return guestHeap;
 }
 
 /**

@@ -41,14 +41,17 @@ const SORT_KEY_FLAGS = NORM_IGNORECASE | NORM_IGNORENONSPACE | NORM_IGNORESYMBOL
 
 /** The halfwidth katakana and punctuation, by the fullwidth character each stands for. */
 const HALFWIDTH = new Map();
-for (let code = 0xff61; code <= 0xff9f; code++)
-{
-    const full = String.fromCharCode(code).normalize('NFKC');
-    if (full.length === 1 && !HALFWIDTH.has(full))
+function pairHalfwidth(){
+    for (let code = 0xff61; code <= 0xff9f; code++)
     {
-        HALFWIDTH.set(full, String.fromCharCode(code));
+        const full = String.fromCharCode(code).normalize('NFKC');
+        if (full.length === 1 && !HALFWIDTH.has(full))
+        {
+            HALFWIDTH.set(full, String.fromCharCode(code));
+        }
     }
 }
+pairHalfwidth();
 
 /** @param {number} code */
 const isKatakana = code=>(code >= 0x30a1 && code <= 0x30f6) || code === 0x30fd || code === 0x30fe;
@@ -95,18 +98,27 @@ export function validMapFlags(flags){
 /**
  * The titlecase letters by the small letter each is the capital of: the Greek
  * letters with a prosgegrammeni, which are the simple capitals of the small
- * letters with a ypogegrammeni whose full capital is two letters.
+ * letters with a ypogegrammeni whose full capital is two letters. Made when a
+ * letter first needs one: most programs never do.
  *
- * @type {Map<string, string>}
+ * @type {Map<string, string> | null}
  */
-const TITLECASE_OF = new Map();
-for (let code = 0; code < 0x10000; code++)
-{
-    const character = String.fromCharCode(code);
-    if (/\p{Lt}/u.test(character) && character.toLowerCase().length === 1)
+let titlecaseOf = null;
+/** From the first of them in Unicode's Greek Extended block to the last. */
+const TITLECASE_FIRST = 0x1f88;
+const TITLECASE_LAST = 0x1ffc;
+function findTitlecase(){
+    /** @type {Map<string, string>} */
+    const found = new Map();
+    for (let code = TITLECASE_FIRST; code <= TITLECASE_LAST; code++)
     {
-        TITLECASE_OF.set(character.toLowerCase(), character);
+        const character = String.fromCharCode(code);
+        if (/\p{Lt}/u.test(character))
+        {
+            found.set(character.toLowerCase(), character);
+        }
     }
+    return found;
 }
 
 /**
@@ -122,7 +134,7 @@ for (let code = 0; code < 0x10000; code++)
  * @param {boolean} turkish
  */
 const caseOf = (character, upper, linguistic, turkish)=>{
-    if (character === 'İ' || character === 'ı')
+    if (character === '\u0130' || character === '\u0131')
     {
         if (!linguistic)
         {
@@ -130,19 +142,19 @@ const caseOf = (character, upper, linguistic, turkish)=>{
         }
         if (upper)
         {
-            return character === 'ı' ? 'I' : character;
+            return character === '\u0131' ? 'I' : character;
         }
-        return character === 'İ' ? 'i' : character;
+        return character === '\u0130' ? 'i' : character;
     }
     if (linguistic && turkish)
     {
         if (upper && character === 'i')
         {
-            return 'İ';
+            return '\u0130';
         }
         if (!upper && character === 'I')
         {
-            return 'ı';
+            return '\u0131';
         }
     }
     const changed = upper ? character.toUpperCase() : character.toLowerCase();
@@ -150,7 +162,7 @@ const caseOf = (character, upper, linguistic, turkish)=>{
     {
         return changed;
     }
-    return upper ? TITLECASE_OF.get(character) ?? character : character;
+    return upper ? (titlecaseOf ??= findTitlecase()).get(character) ?? character : character;
 };
 
 /**
@@ -186,7 +198,7 @@ export function mapText(text, flags, isSymbol, turkish){
             }
             if (code === 0x20)
             {
-                return '　';
+                return '\u3000';
             }
             return isCompatibilityForm(code) ? character.normalize('NFKC') : character;
         }).join('').replace(/[\u3040-\u30ff][\u3099\u309a]/g, pair=>pair.normalize('NFC'));
@@ -224,9 +236,9 @@ export function mapText(text, flags, isSymbol, turkish){
             }
             const [base, mark] = character.normalize('NFD');
             const halfBase = HALFWIDTH.get(base);
-            if (halfBase !== undefined && (mark === '゙' || mark === '゚'))
+            if (halfBase !== undefined && (mark === '\u3099' || mark === '\u309a'))
             {
-                return halfBase + (mark === '゙' ? 'ﾞ' : 'ﾟ');
+                return halfBase + (mark === '\u3099' ? '\uff9e' : '\uff9f');
             }
             return character;
         }).join('');

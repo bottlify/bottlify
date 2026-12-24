@@ -15,7 +15,9 @@
  * which has no SID, and its account domain is the machine itself.
  */
 
-import { guestFields } from '../../../system/port.js';
+import { countedString } from '../ntdll/strings.js';
+import { struct } from '../../../system/layout.js';
+import { bufferPort, guestFields } from '../../../system/port.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { toDosError } from '../ntdll/status.js';
 import {
@@ -23,6 +25,7 @@ import {
 } from './tokens.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { utf16le } from '../../../system/text.js';
 
 const STATUS_SUCCESS = 0;
 const STATUS_SOME_NOT_MAPPED = 0x00000107;
@@ -39,21 +42,32 @@ const PolicyPrimaryDomainInformation = 3;
 const PolicyAccountDomainInformation = 5;
 const PolicyDnsDomainInformation = 12;
 
-/** Where Windows keeps the LSA's secrets, a key each, its value under CurrVal. */
-const SECRETS_KEY = 'SECURITY\\Policy\\Secrets';
+/**
+ * Where Windows keeps the LSA's secrets and its accounts, a key each: a secret's value under
+ * CurrVal; an account's rights here as the names it was given, a zero after each.
+ */
+const SECRETS = { key: 'SECURITY\\Policy\\Secrets', value: 'CurrVal' };
+const ACCOUNTS = { key: 'SECURITY\\Policy\\Accounts', value: 'Rights' };
+/** The rights that are no privileges: how an account may log on. */
+const LOGON_RIGHTS = ['Interactive', 'Network', 'Batch', 'Service', 'RemoteInteractive']
+    .flatMap(how=>[`Se${how}LogonRight`, `SeDeny${how}LogonRight`]);
+/** Each right's own spelling, by its name in lower case. */
+const RIGHTS = new Map([...PRIVILEGES.keys(), ...LOGON_RIGHTS]
+    .map(name=>[name.toLowerCase(), name]));
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const REG_BINARY = 3;
 
 /**
- * The machine's LSA secrets: in its registry where there is one (every
- * process of the run reaching the same ones, as the one LSA of a machine is),
- * else in this process alone.
+ * What the machine's LSA keeps under a key: in its registry where there is
+ * one (every process of the run reaching the same, as the one LSA of a machine
+ * is), else in this process alone.
  *
+ * @param {{ key: string, value: string }} place
  * @param {any} [hive]  The registry service.
  * @returns {{ get: (name: string) => Uint8Array | null,
  *     set: (name: string, bytes: Uint8Array) => void, remove: (name: string) => boolean }}
  */
-function secretStore(hive){
+function policyStore(place, hive){
     if (!hive)
     {
         /** @type {Map<string, Uint8Array>} */
@@ -66,24 +80,24 @@ function secretStore(hive){
     }
     const machine = hive.root(HKEY_LOCAL_MACHINE);
     /** @param {string} name */
-    const valueKey = name=>hive.open(machine, `${SECRETS_KEY}\\${name}\\CurrVal`);
+    const valueKey = name=>hive.open(machine, `${place.key}\\${name}\\${place.value}`);
     return {
         get: name=>{
             const key = valueKey(name);
             return key ? hive.getValue(key, '')?.data ?? new Uint8Array(0) : null;
         },
         set: (name, bytes)=>{
-            const { key } = hive.create(machine, `${SECRETS_KEY}\\${name}\\CurrVal`);
+            const { key } = hive.create(machine, `${place.key}\\${name}\\${place.value}`);
             hive.setValue(key, '', REG_BINARY, bytes);
         },
         remove: name=>{
-            const secret = hive.open(machine, `${SECRETS_KEY}\\${name}`);
-            if (!secret)
+            const entry = hive.open(machine, `${place.key}\\${name}`);
+            if (!entry)
             {
                 return false;
             }
-            hive.remove(secret, 'CurrVal');
-            return hive.remove(hive.open(machine, SECRETS_KEY), name) === 'deleted';
+            hive.remove(entry, place.value);
+            return hive.remove(hive.open(machine, place.key), name) === 'deleted';
         },
     };
 }
@@ -102,42 +116,55 @@ const WORKGROUP = 'WORKGROUP';
  * @property {any} [hive]  The registry service, where the secrets are kept.
  */
 
+/** LSA_REFERENCED_DOMAIN_LIST, and LSA_TRUST_INFORMATION (a POLICY_*_DOMAIN_INFO too). */
+const domainListLayout = struct([['ENTRIES', 'u32'], ['DOMAINS', 'ptr']]);
+const domainLayout = struct([['NAME', countedString], ['SID', 'ptr']]);
+/** What a lookup answers a name or a SID with: LSA_TRANSLATED_SID, _SID2 and _NAME. */
+const translatedSid = struct([['USE', 'u32'], ['RID', 'u32'], ['DOMAIN', 'i32']]);
+const translatedSid2 = struct([['USE', 'u32'], ['SID', 'ptr'], ['DOMAIN', 'i32'],
+    ['FLAGS', 'u32']]);
+const translatedName = struct([['USE', 'u32'], ['NAME', countedString], ['DOMAIN', 'i32']]);
+
 /**
  * One block laid out in two passes: the fixed structures first, then each
  * string and SID they point to, the pointers made absolute once the block
  * has an address.
  */
 class Block {
-    /** @param {number} fixed  The size of the structures at its start. */
-    constructor(fixed){
+    /**
+     * @param {number} fixed  The size of the structures at its start.
+     * @param {4 | 8} width  The pointers' in it.
+     */
+    constructor(fixed, width){
         this.size = fixed;
+        this.width = width;
         /** @type {[number, Uint8Array][]} */
         this.blobs = [];
-        /** @type {[number, number, number][]} */
-        this.words = [];
+        /** @type {((port: import('../../../system/port.js').Port, base: number) => void)[]} */
+        this.fields = [];
     }
 
     /** @param {Uint8Array} bytes @returns {number} where it lands, from the start */
     blob(bytes){
         const at = this.size;
         this.blobs.push([at, bytes]);
-        this.size = at + bytes.length + 3 & ~3;
+        this.size = Math.ceil((at + bytes.length) / this.width) * this.width;
         return at;
     }
 
     /** @param {number} at @param {number} value */
     u32(at, value){
-        this.words.push([at, 4, value >>> 0]);
+        this.fields.push(port=>port.set32(at, value));
     }
 
     /** @param {number} at @param {number} value */
     u16(at, value){
-        this.words.push([at, 2, value & 0xffff]);
+        this.fields.push(port=>port.set16(at, value));
     }
 
     /** @param {number} at @param {number} target  An offset in the block, made a pointer. */
     pointer(at, target){
-        this.words.push([at, -4, target]);
+        this.fields.push((port, base)=>port.setPtr(at, base + target));
     }
 
     /**
@@ -150,28 +177,21 @@ class Block {
         const bytes = utf16z(text);
         this.u16(at, text.length * 2);
         this.u16(at + 2, bytes.length);
-        this.pointer(at + 4, this.blob(bytes));
+        this.pointer(at + this.width, this.blob(bytes));
     }
 
     /** @param {LsaHost} host @returns {number} the block's address */
     write(host){
         const base = host.allocate(Math.max(this.size, 4));
         const bytes = new Uint8Array(Math.max(this.size, 4));
-        const view = new DataView(bytes.buffer);
+        const port = bufferPort(bytes, this.width);
         for (const [at, blob] of this.blobs)
         {
             bytes.set(blob, at);
         }
-        for (const [at, width, value] of this.words)
+        for (const put of this.fields)
         {
-            if (width === 2)
-            {
-                view.setUint16(at, value, true);
-            }
-            else
-            {
-                view.setUint32(at, width < 0 ? base + value : value, true);
-            }
+            put(port, base);
         }
         host.guest.setBytes(base, bytes);
         return base;
@@ -196,7 +216,23 @@ const domainSidOf = sid=>{
  */
 export function createLsaFunctions(host){
     const { guest } = host;
-    const secrets = secretStore(host.hive);
+    const width = guest.pointerSize;
+    const DOMAINS = domainListLayout.at(width);
+    const DOMAIN = domainLayout.at(width);
+    const secrets = policyStore(SECRETS, host.hive);
+    const accounts = policyStore(ACCOUNTS, host.hive);
+    /** The rights an account was given by name. @param {string} account  Its SID's text. */
+    const rightsOf = account=>utf16le.decode(accounts.get(account) ?? new Uint8Array(0))
+        .split('\0').filter(Boolean);
+    /** An account with no right left has no entry. @param {string} account @param {string[]} rights */
+    const keepRights = (account, rights)=>{
+        if (rights.length === 0)
+        {
+            accounts.remove(account);
+            return;
+        }
+        accounts.set(account, utf16z(rights.join('\0')));
+    };
     /** The policy handles open, by the address that names each. */
     const policies = new Set();
 
@@ -207,7 +243,7 @@ export function createLsaFunctions(host){
             return null;
         }
         const length = guest.u16(at);
-        const buffer = guest.u32(at + 4);
+        const buffer = guest.ptr(at + width);
         return buffer ? guest.text(buffer, true, length, true) : '';
     };
     /** @param {number} at */
@@ -219,6 +255,18 @@ export function createLsaFunctions(host){
         const count = guest.u8(at + 1);
         // Read before the guest runs again: the lookups take it in the call.
         return guest.u8(at) === 1 && count <= 15 ? guestFields(guest, at, 8 + 4 * count) : null;
+    };
+
+    /**
+     * The rights an array of LSA_UNICODE_STRINGs names, spelled as Windows spells them; null
+     * where one is no right there is.
+     *
+     * @param {number} names @param {number} count @returns {string[] | null}
+     */
+    const rightsNamed = (names, count)=>{
+        const found = Array.from({ length: count >>> 0 }, (_, at)=>
+            RIGHTS.get((unicodeAt(wholeAddress(names) + at * 2 * width) ?? '').toLowerCase()));
+        return found.includes(undefined) ? null : /** @type {string[]} */ (found);
     };
 
     /**
@@ -243,17 +291,18 @@ export function createLsaFunctions(host){
             },
             /** @returns {number} LSA_REFERENCED_DOMAIN_LIST, written */
             write: ()=>{
-                const block = new Block(8);
-                block.u32(0, domains.length);
+                const block = new Block(DOMAINS.SIZE, width);
+                block.u32(DOMAINS.ENTRIES, domains.length);
                 if (domains.length > 0)
                 {
-                    const trust = block.blob(new Uint8Array(12 * domains.length));
-                    block.pointer(4, trust);
+                    const trust = block.blob(new Uint8Array(DOMAIN.SIZE * domains.length));
+                    block.pointer(DOMAINS.DOMAINS, trust);
                     domains.forEach((entry, at)=>{
-                        block.string(trust + at * 12, entry.name);
+                        block.string(trust + at * DOMAIN.SIZE + DOMAIN.NAME, entry.name);
                         if (entry.sid)
                         {
-                            block.pointer(trust + at * 12 + 8, block.blob(entry.sid));
+                            block.pointer(trust + at * DOMAIN.SIZE + DOMAIN.SID,
+                                block.blob(entry.sid));
                         }
                     });
                 }
@@ -288,18 +337,18 @@ export function createLsaFunctions(host){
             return STATUS_INVALID_PARAMETER;
         }
         const list = domainList();
-        const stride = second ? 16 : 12;
-        const block = new Block(stride * (count >>> 0));
+        const SID = (second ? translatedSid2 : translatedSid).at(width);
+        const block = new Block(SID.SIZE * (count >>> 0), width);
         let mapped = 0;
         for (let at = 0; at < (count >>> 0); at++)
         {
-            const written = unicodeAt((names >>> 0) + at * 8) ?? '';
+            const written = unicodeAt(wholeAddress(names) + at * 2 * width) ?? '';
             const found = written === '' ? null : accountNamed(written);
-            const entry = at * stride;
+            const entry = at * SID.SIZE;
             if (found === null)
             {
                 block.u32(entry, SidTypeUnknown);
-                block.u32(entry + (second ? 8 : 8), 0xffffffff);
+                block.u32(entry + SID.DOMAIN, 0xffffffff);
                 continue;
             }
             mapped++;
@@ -308,16 +357,16 @@ export function createLsaFunctions(host){
             block.u32(entry, found.use);
             if (second)
             {
-                block.pointer(entry + 4, block.blob(sid));
+                block.pointer(entry + SID.SID, block.blob(sid));
             }
             else
             {
-                block.u32(entry + 4, found.sid.subAuthorities.at(-1) ?? 0);
+                block.u32(entry + SID.RID, found.sid.subAuthorities.at(-1) ?? 0);
             }
-            block.u32(entry + 8, list.index(found.domain, domainSid));
+            block.u32(entry + SID.DOMAIN, list.index(found.domain, domainSid));
         }
-        guest.set32(sidsOut, block.write(host));
-        guest.set32(domainsOut, list.write());
+        guest.setPtr(sidsOut, block.write(host));
+        guest.setPtr(domainsOut, list.write());
         return lookupStatus(mapped, count >>> 0);
     };
 
@@ -341,7 +390,7 @@ export function createLsaFunctions(host){
                 }
                 const handle = host.allocate(4);
                 policies.add(handle >>> 0);
-                guest.set32(out, handle);
+                guest.setPtr(out, handle);
                 return STATUS_SUCCESS;
             },
         },
@@ -383,7 +432,7 @@ export function createLsaFunctions(host){
                     return secrets.remove(name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
                 }
                 const length = guest.u16(data);
-                const buffer = guest.u32(data + 4);
+                const buffer = guest.ptr(wholeAddress(data) + width);
                 // The secret becomes the registry's own value: its bytes kept there.
                 secrets.set(name, buffer === 0 ? new Uint8Array(0)
                     : guest.snapshot(buffer, length));
@@ -414,13 +463,14 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_OBJECT_NAME_NOT_FOUND;
                 }
-                const block = wholeAddress(host.allocate(8 + secret.length + 2));
-                const bytes = new Uint8Array(8 + secret.length + 2);
-                const view = new DataView(bytes.buffer);
-                view.setUint16(0, secret.length, true);
-                view.setUint16(2, secret.length, true);
-                view.setUint32(4, block + 8, true);
-                bytes.set(secret, 8);
+                const head = 2 * width;
+                const block = wholeAddress(host.allocate(head + secret.length + 2));
+                const bytes = new Uint8Array(head + secret.length + 2);
+                const port = bufferPort(bytes, width);
+                port.set16(0, secret.length);
+                port.set16(2, secret.length);
+                port.setPtr(width, block + head);
+                bytes.set(secret, head);
                 guest.setBytes(block, bytes);
                 guest.setPtr(out, block);
                 return STATUS_SUCCESS;
@@ -474,27 +524,27 @@ export function createLsaFunctions(host){
                 {
                     case PolicyAuditEventsInformation:
                         // POLICY_AUDIT_EVENTS_INFO: off, no options, no events.
-                        block = new Block(12);
+                        block = new Block(3 * width, width);
                         break;
                     case PolicyPrimaryDomainInformation:
-                        block = new Block(12);
+                        block = new Block(DOMAIN.SIZE, width);
                         block.string(0, WORKGROUP);
                         break;
                     case PolicyAccountDomainInformation:
                     {
-                        block = new Block(12);
+                        block = new Block(DOMAIN.SIZE, width);
                         block.string(0, COMPUTER_NAME);
                         const machine = accountNamed(COMPUTER_NAME);
                         if (machine)
                         {
-                            block.pointer(8, block.blob(sidBytes(machine.sid)));
+                            block.pointer(DOMAIN.SID, block.blob(sidBytes(machine.sid)));
                         }
                         break;
                     }
                     case PolicyDnsDomainInformation:
                         // Three names, the domain's GUID and its SID: a
                         // workgroup's name and nothing else.
-                        block = new Block(44);
+                        block = new Block(3 * 2 * width + 16 + width, width);
                         block.string(0, WORKGROUP);
                         break;
                     default:
@@ -506,8 +556,69 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * No account here was granted a right by name: the account has its
-         * rights through its groups, so its own entry is not found.
+         * The account's entry is made with its first right. The rights are kept and told; a
+         * token already made has the privileges its user logged on with, as in Windows.
+         */
+        LsaAddAccountRights: {
+            sig: 'NTSTATUS LsaAddAccountRights(LSA_HANDLE, PSID AccountSid, '
+                + 'PLSA_UNICODE_STRING UserRights, ULONG CountOfRights)',
+            /** @param {number[]} args */
+            handler: ([policy, sid, names, count])=>{
+                if (!isPolicy(policy))
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+                const account = sidAt(sid);
+                if (account === null || (wholeAddress(names) === 0 && (count >>> 0) !== 0))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                const given = rightsNamed(names, count);
+                if (given === null)
+                {
+                    return STATUS_NO_SUCH_PRIVILEGE;
+                }
+                const text = sidText(account);
+                keepRights(text, [...new Set([...rightsOf(text), ...given])]);
+                return STATUS_SUCCESS;
+            },
+        },
+
+        LsaRemoveAccountRights: {
+            sig: 'NTSTATUS LsaRemoveAccountRights(LSA_HANDLE, PSID AccountSid, '
+                + 'BOOLEAN AllRights, PLSA_UNICODE_STRING UserRights, ULONG CountOfRights)',
+            /** @param {number[]} args */
+            handler: ([policy, sid, all, names, count])=>{
+                if (!isPolicy(policy))
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+                const account = sidAt(sid);
+                const every = (all & 0xff) !== 0;
+                if (account === null
+                    || (!every && wholeAddress(names) === 0 && (count >>> 0) !== 0))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                const text = sidText(account);
+                const taken = every ? [] : rightsNamed(names, count);
+                if (taken === null)
+                {
+                    return STATUS_NO_SUCH_PRIVILEGE;
+                }
+                const held = rightsOf(text);
+                if (held.length === 0)
+                {
+                    return STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+                keepRights(text, every ? [] : held.filter(right=>!taken.includes(right)));
+                return STATUS_SUCCESS;
+            },
+        },
+
+        /**
+         * The rights the account was given by name, not those of its groups: one given none
+         * has no entry to find.
          */
         LsaEnumerateAccountRights: {
             sig: 'NTSTATUS LsaEnumerateAccountRights(LSA_HANDLE, PSID AccountSid, '
@@ -518,13 +629,22 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (sidAt(sid) === null || wholeAddress(rights) === 0 || wholeAddress(count) === 0)
+                const account = sidAt(sid);
+                if (account === null || wholeAddress(rights) === 0 || wholeAddress(count) === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.setPtr(rights, 0);
-                guest.set32(count, 0);
-                return STATUS_OBJECT_NAME_NOT_FOUND;
+                const held = rightsOf(sidText(account));
+                guest.set32(count, held.length);
+                if (held.length === 0)
+                {
+                    guest.setPtr(rights, 0);
+                    return STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+                const block = new Block(held.length * 2 * width, width);
+                held.forEach((name, at)=>block.string(at * 2 * width, name));
+                guest.setPtr(rights, block.write(host));
+                return STATUS_SUCCESS;
             },
         },
 
@@ -562,24 +682,25 @@ export function createLsaFunctions(host){
                     return STATUS_INVALID_PARAMETER;
                 }
                 const list = domainList();
-                const block = new Block(16 * (count >>> 0));
+                const NAME = translatedName.at(width);
+                const block = new Block(NAME.SIZE * (count >>> 0), width);
                 let mapped = 0;
                 for (let at = 0; at < (count >>> 0); at++)
                 {
-                    const sid = sidAt(guest.u32(sids + at * 4));
+                    const sid = sidAt(guest.ptr(wholeAddress(sids) + at * width));
                     const found = sid === null ? null : accountOfSid(sid);
-                    const entry = at * 16;
+                    const entry = at * NAME.SIZE;
                     if (found === null)
                     {
                         block.u32(entry, SidTypeUnknown);
-                        block.string(entry + 4, sid === null ? '' : sidText(sid));
-                        block.u32(entry + 12, 0xffffffff);
+                        block.string(entry + NAME.NAME, sid === null ? '' : sidText(sid));
+                        block.u32(entry + NAME.DOMAIN, 0xffffffff);
                         continue;
                     }
                     mapped++;
                     block.u32(entry, found.use);
-                    block.string(entry + 4, found.name);
-                    block.u32(entry + 12, list.index(found.domain,
+                    block.string(entry + NAME.NAME, found.name);
+                    block.u32(entry + NAME.DOMAIN, list.index(found.domain,
                         domainSidOf(sidBytes(found.sid))));
                 }
                 guest.setPtr(namesOut, block.write(host));
@@ -609,7 +730,7 @@ export function createLsaFunctions(host){
                     guest.setPtr(out, 0);
                     return STATUS_NO_SUCH_PRIVILEGE;
                 }
-                const block = new Block(8);
+                const block = new Block(2 * width, width);
                 block.string(0, name);
                 guest.setPtr(out, block.write(host));
                 return STATUS_SUCCESS;
@@ -633,9 +754,9 @@ export function createLsaFunctions(host){
                 {
                     if ((out >>> 0) !== 0)
                     {
-                        const block = new Block(8);
+                        const block = new Block(2 * width, width);
                         block.string(0, text);
-                        guest.set32(out, block.write(host));
+                        guest.setPtr(out, block.write(host));
                     }
                 }
                 return STATUS_SUCCESS;

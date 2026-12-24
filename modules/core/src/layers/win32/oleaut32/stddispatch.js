@@ -20,7 +20,6 @@
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { GUID_NULL } from '../../../system/guid.js';
-import { wholeAddress } from '../common/pointers.js';
 
 export const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
@@ -69,55 +68,65 @@ export function createStdDispatchObjects(host){
     const isNull = riid=>riid !== 0 && guest.guid(riid) === GUID_NULL;
 
     const DISPATCH_TAIL = Object.freeze([
-        { name: 'GetTypeInfoCount', argBytes: 8,
+        { sig: 'HRESULT GetTypeInfoCount(UINT *pctinfo)',
+            name: 'GetTypeInfoCount',
             /** @param {unknown} object @param {number[]} args */
             invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(wholeAddress(out), 1);
+                guest.set32(out, 1);
                 return S_OK;
             } },
-        { name: 'GetTypeInfo', argBytes: 16,
+        { sig: 'HRESULT GetTypeInfo(UINT iTInfo, LCID lcid, ITypeInfo **ppTInfo)',
+            name: 'GetTypeInfo',
             /** @param {{ state: StdDispatchState }} object @param {number[]} args */
             invoke: ({ state }, [index, , out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 if ((index >>> 0) !== 0)
                 {
                     return DISP_E_BADINDEX;
                 }
-                guest.set32(wholeAddress(out), state.typeInfo);
+                guest.setPtr(out, state.typeInfo);
                 return callMethod(state.typeInfo, TYPEINFO_ADDREF, []).then(()=>S_OK);
             } },
-        { name: 'GetIDsOfNames', argBytes: 24,
-            /** @param {{ state: StdDispatchState }} object @param {number[]} args */
-            invoke: ({ state }, [riid, names, count, , ids])=>(!isNull(riid >>> 0)
-                ? DISP_E_UNKNOWNINTERFACE
-                : callMethod(state.typeInfo, TYPEINFO_GETIDSOFNAMES,
-                    [names >>> 0, count >>> 0, ids >>> 0])) },
-        { name: 'Invoke', argBytes: 36,
-            /** @param {{ state: StdDispatchState }} object @param {number[]} args */
-            invoke: ({ state }, [dispid, riid, , flags, params, result, exception, argError])=>
-                (!isNull(riid >>> 0) ? DISP_E_UNKNOWNINTERFACE
-                    : callMethod(state.typeInfo, TYPEINFO_INVOKE, [state.self, dispid,
-                        flags & 0xffff, params >>> 0, result >>> 0, exception >>> 0,
-                        argError >>> 0])) },
+        { sig: 'HRESULT GetIDsOfNames(REFIID riid, LPOLESTR *rgszNames, UINT cNames, LCID lcid, '
+                + 'DISPID *rgDispId)',
+        name: 'GetIDsOfNames',
+        /** @param {{ state: StdDispatchState }} object @param {number[]} args */
+        invoke: ({ state }, [riid, names, count, , ids])=>(!isNull(riid)
+            ? DISP_E_UNKNOWNINTERFACE
+            : callMethod(state.typeInfo, TYPEINFO_GETIDSOFNAMES,
+                [names, count >>> 0, ids])) },
+        { sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
+                + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, UINT '
+                + '*puArgErr)',
+        name: 'Invoke',
+        /** @param {{ state: StdDispatchState }} object @param {number[]} args */
+        invoke: ({ state }, [dispid, riid, , flags, params, result, exception, argError])=>
+            (!isNull(riid) ? DISP_E_UNKNOWNINTERFACE
+                : callMethod(state.typeInfo, TYPEINFO_INVOKE, [state.self, dispid,
+                    flags & 0xffff, params, result, exception,
+                    argError])) },
     ]);
 
     // An aggregate's IDispatch answers for the outer object in all three.
     const DELEGATING = Object.freeze([
-        { name: 'QueryInterface', argBytes: 12,
+        { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
+            name: 'QueryInterface',
             /** @param {{ state: StdDispatchState }} object @param {number[]} args */
-            invoke: ({ state }, [riid, out])=>callMethod(state.outer, 0, [riid >>> 0, out >>> 0]) },
-        { name: 'AddRef', argBytes: 4,
+            invoke: ({ state }, [riid, out])=>callMethod(state.outer, 0, [riid, out]) },
+        { sig: 'ULONG AddRef(void)',
+            name: 'AddRef',
             /** @param {{ state: StdDispatchState }} object */
             invoke: ({ state })=>callMethod(state.outer, 1, []) },
-        { name: 'Release', argBytes: 4,
+        { sig: 'ULONG Release(void)',
+            name: 'Release',
             /** @param {{ state: StdDispatchState }} object */
             invoke: ({ state })=>callMethod(state.outer, 2, []) },
     ]);
@@ -127,28 +136,29 @@ export function createStdDispatchObjects(host){
     // with that pointer has to be the outer's too, or every QueryInterface
     // and Release pair takes one from the object that aggregates this.
     const INNER_UNKNOWN = Object.freeze([
-        { name: 'QueryInterface', argBytes: 12,
+        { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
+            name: 'QueryInterface',
             /** @param {any} adapter @param {number[]} args */
             invoke: (adapter, [riid, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                const asked = (riid >>> 0) === 0 ? null : guest.guid(riid);
+                const asked = riid === 0 ? null : guest.guid(riid);
                 if (asked === IID_IUNKNOWN)
                 {
                     adapter.addRef();
-                    guest.set32(wholeAddress(out), host.publish(adapter, IID_IUNKNOWN));
+                    guest.setPtr(out, host.publish(adapter, IID_IUNKNOWN));
                     return S_OK;
                 }
                 if (asked !== IID_IDISPATCH)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     return E_NOINTERFACE;
                 }
                 const pointer = host.publish(adapter, IID_IDISPATCH);
                 return callMethod(adapter.state.outer, 1, []).then(()=>{
-                    guest.set32(wholeAddress(out), pointer);
+                    guest.setPtr(out, pointer);
                     return S_OK;
                 });
             } },

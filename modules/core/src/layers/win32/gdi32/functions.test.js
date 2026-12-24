@@ -2335,6 +2335,21 @@ test('a palette refreshes only the DIB sections that still exist', ()=>{
     assert.equal(held.dependents.length, 0);
 });
 
+test('reading a window drawable at each swap makes nothing', async()=>{
+    const { gdi } = setup();
+    const hdc = gdi.windowContext(HWND, { left: 10, top: 20, right: 650, bottom: 500 });
+    let width = 0;
+    let key = '';
+    const made = await bytesPerCall(()=>{
+        const drawable = gdi.describeDrawable(hdc);
+        width = drawable?.width ?? 0;
+        key = drawable?.key ?? '';
+    });
+    assert.equal(width, 640);
+    assert.equal(key, `window:${HWND}`);
+    assert.ok(made < 4, `${made} bytes a drawable`);
+});
+
 test('every DC of a window is one drawable, and any other DC is its own', ()=>{
     // The pixel format belongs to the window: a program sets it on one DC,
     // releases that DC, and creates its context on the next one.
@@ -2355,7 +2370,14 @@ test('every DC of a window is one drawable, and any other DC is its own', ()=>{
     assert.equal(gdi.describeDrawable(0x7777), null, 'and a stranger is not a drawable at all');
 
     const bounded = gdi.windowContext(HWND, { left: 10, top: 20, right: 650, bottom: 500 });
-    assert.deepEqual(gdi.describeDrawable(bounded),
+    /** @param {number} hdc */
+    const description = hdc=>{
+        const drawable = gdi.describeDrawable(hdc);
+        assert.ok(drawable);
+        const { key, window, width, height, memory } = drawable;
+        return { key, window, width, height, memory };
+    };
+    assert.deepEqual(description(bounded),
         { key: keyOf(first), window: HWND, width: 640, height: 480, memory: false },
         'a window context is the size of the area it was given');
     assert.equal(gdi.describeDrawable(memoryDc)?.memory, true,

@@ -29,10 +29,11 @@ import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { createComObject } from '../ole32/objects.js';
 import { mediaTypes } from '../common/media-type.js';
-import { describe } from './describe.js';
+import { describe, handlersOf } from '../common/com-interface.js';
 import {
     IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER, IID_IMEM_ALLOCATOR,
-    IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS, VTABLE,
+    IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
+    MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -98,21 +99,28 @@ const IID_IENUM_PINS = '{56A86892-0AD4-11CE-B03A-0020AF0BA770}';
 const IID_IENUM_MEDIA_TYPES = '{89C31040-846B-11CE-97D3-00AA0055595A}';
 const IID_IQUALITY_CONTROL = '{56A868A5-0AD4-11CE-B03A-0020AF0BA770}';
 
-/** IMemInputPin. @type {[string, number][]} */
+/** IMemInputPin. */
 const IMEM_INPUT_PIN_SLOTS = [
-    ['GetAllocator', 1],
-    ['NotifyAllocator', 2],
-    ['GetAllocatorRequirements', 1],
-    ['Receive', 1],
-    ['ReceiveMultiple', 3],
-    ['ReceiveCanBlock', 0],
+    'HRESULT GetAllocator(IMemAllocator **ppAllocator)',
+    'HRESULT NotifyAllocator(IMemAllocator *pAllocator, BOOL bReadOnly)',
+    'HRESULT GetAllocatorRequirements(ALLOCATOR_PROPERTIES *pProps)',
+    'HRESULT Receive(IMediaSample *pSample)',
+    'HRESULT ReceiveMultiple(IMediaSample **pSamples, long nSamples, long *nSamplesProcessed)',
+    'HRESULT ReceiveCanBlock(void)',
 ];
-/** IEnumPins and IEnumMediaTypes share their shape. @type {[string, number][]} */
-const IENUM_SLOTS = [['Next', 3], ['Skip', 1], ['Reset', 0], ['Clone', 1]];
+/** IEnumPins and IEnumMediaTypes share their shape. */
+const IENUM_SLOTS = [
+    'HRESULT Next(ULONG celt, IUnknown **rgelt, ULONG *pceltFetched)',
+    'HRESULT Skip(ULONG celt)',
+    'HRESULT Reset(void)',
+    'HRESULT Clone(IUnknown **ppEnum)',
+];
 /** IQualityControl. `Notify` takes a Quality by value: four words and a REFERENCE_TIME. */
-const IQUALITY_CONTROL_SLOTS = /** @type {import('./describe.js').Slot[]} */ ([
+const IQUALITY_CONTROL_SLOTS = /** */ ([
     // Quality by value: 24 bytes, a pointer to a copy at 64 bits.
-    ['Notify', 7, { structs: { 2: 6 } }], ['SetSink', 1]]);
+    'HRESULT Notify(IBaseFilter *pSelf, Quality q)',
+    'HRESULT SetSink(IQualityControl *piqc)',
+]);
 
 export const GUID_NULL = '{00000000-0000-0000-0000-000000000000}';
 export const MEDIATYPE_STREAM = '{E436EB83-524F-11CE-9F53-0020AF0BA770}';
@@ -130,10 +138,7 @@ const STATE_RUNNING = 2;
 const PINDIR_INPUT = 0;
 const PINDIR_OUTPUT = 1;
 
-/** FILTER_INFO and PIN_INFO hold their names inline, this many wide characters. */
-const MAX_NAME = 128;
 const NAME_BYTES = MAX_NAME * 2;
-const PIN_INFO = { FILTER: 0, DIRECTION: 4, NAME: 8, BYTES: 8 + NAME_BYTES };
 
 /** IPin's slots this calls on a peer, IUnknown's three counted. */
 const PIN = { QueryDirection: 9, EnumMediaTypes: 12 };
@@ -146,7 +151,7 @@ const ALLOCATOR = { Commit: 5, Decommit: 6, GetBuffer: 7 };
 /** IMediaSample's. */
 const SAMPLE = {
     GetPointer: 3, GetSize: 4, SetTime: 6, SetSyncPoint: 8, SetPreroll: 10,
-    SetActualDataLength: 12, SetDiscontinuity: 16, SetMediaTime: 18,
+    SetActualDataLength: 12, GetMediaType: 13, SetDiscontinuity: 16, SetMediaTime: 18,
 };
 /** IMemInputPin::Receive's, and IPin's that travel downstream. */
 const RECEIVE = 6;
@@ -159,6 +164,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {(address: number, length: number) => number | Promise<number>} [write]
  *           Fill the allocator's sample directly. Only S_OK delivers it.
  * @property {number} [length]  Required capacity for a direct write.
+ * @property {(type: MediaType) => number} [retype]  Told the type the allocator gave the
+ *           sample, where the peer changes the connection's on the way; the sample is written
+ *           in it, `length` read after, and a failure is the delivery's.
  * @property {Uint8Array} [data]  bytes the filter made
  * @property {{ at: number, length: number }} [held]  or bytes in guest memory, a block
  *           the filter holds until the delivery is done, copied from there guest to guest
@@ -178,12 +186,13 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.
  * @property {(address: number) => void} free
- * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
+ * @property {(entry: number, args: any[], thread: any) => Promise<number>} callGuest
+ *           Its arguments numbers, or a quadword by value a bigint in a 64-bit process.
  * @property {() => any} currentThread
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  * @property {(clsid: string, iid: string) => number | Promise<number>} createInstance
  *           A class of this process made for an interface, one reference held; 0 refused.
- * @property {{ deliver: (entry: number, args: number[], done?: (answer: number) => void,
+ * @property {{ deliver: (entry: number, args: any[], done?: (answer: number) => void,
  *     tag?: any) => void }} [notices]
  *           The graph's streaming thread: a sample pushed downstream, an end of
  *           stream, is a call made from it, in order, never from the thread
@@ -320,7 +329,7 @@ export function createFilterBase(host){
     /**
      * A method of one of the program's objects, on the thread the program is in.
      *
-     * @param {number} self @param {number} slot @param {number[]} [args]
+     * @param {number} self @param {number} slot @param {(number | bigint)[]} [args]
      */
     const call = async(self, slot, args = [])=>(await host.callGuest(guest.method(self, slot),
         [self, ...args], host.currentThread())) >>> 0;
@@ -349,7 +358,8 @@ export function createFilterBase(host){
      * every other call made from it; what it answers. With no streaming thread
      * (a host that gives none) it is called as any other.
      *
-     * @param {number} self @param {number} slot @param {number[]} [args] @param {any} [tag]
+     * @param {number} self @param {number} slot @param {(number | bigint)[]} [args]
+     * @param {any} [tag]
      * @returns {Promise<number>}
      */
     const callStreaming = (self, slot, args = [], tag)=>{
@@ -362,11 +372,14 @@ export function createFilterBase(host){
             answer=>resolve(answer >>> 0), tag));
     };
 
-    /** @param {number} value @returns {[number, number]} a LONGLONG's two words */
-    const quad = value=>{
-        const whole = Math.trunc(value);
-        return [whole % 0x1_0000_0000 >>> 0, Math.floor(whole / 0x1_0000_0000) >>> 0];
-    };
+    /**
+     * Eight bytes by value as a method's arguments: the two words an i386 stack takes, or the
+     * one quadword of x86-64.
+     *
+     * @param {bigint} bits @returns {(number | bigint)[]}
+     */
+    const quad = bits=>(guest.pointerSize === 8 ? [BigInt.asUintN(64, bits)]
+        : [Number(BigInt.asUintN(32, bits)), Number(BigInt.asUintN(32, bits >> 32n))]);
 
     /**
      * How a delivery is called: from the streaming thread, for a filter that
@@ -375,7 +388,7 @@ export function createFilterBase(host){
      * caller is the streaming thread already.
      *
      * @param {Pin} pin @param {boolean} direct
-     * @returns {(self: number, slot: number, args?: number[]) => Promise<number>}
+     * @returns {(self: number, slot: number, args?: (number | bigint)[]) => Promise<number>}
      */
     const caller = (pin, direct)=>(direct ? call
         : (self, slot, args = [])=>callStreaming(self, slot, args, pin.filter));
@@ -415,6 +428,21 @@ export function createFilterBase(host){
             if (!media)
             {
                 return E_UNEXPECTED;
+            }
+            if (sample.retype)
+            {
+                guest.setPtr(scratch, 0);
+                const given = await invoke(media, SAMPLE.GetMediaType, [scratch]);
+                const type = given === S_OK ? guest.ptr(scratch) : 0;
+                if (type)
+                {
+                    const taken = sample.retype(readMediaType(type));
+                    deleteMediaType(type);
+                    if (failed(taken))
+                    {
+                        return taken;
+                    }
+                }
             }
             guest.setPtr(scratch + 4, 0);
             const pointer = await invoke(media, SAMPLE.GetPointer, [scratch + 4]);
@@ -509,8 +537,9 @@ export function createFilterBase(host){
         }
         const double = new DataView(new ArrayBuffer(8));
         double.setFloat64(0, rate, true);
-        return caller(pin, direct)(pin.peer, PIN_STREAM.NewSegment, [...quad(start),
-            ...quad(stop), double.getUint32(0, true), double.getUint32(4, true)]);
+        return caller(pin, direct)(pin.peer, PIN_STREAM.NewSegment, [
+            BigInt(Math.trunc(start)), BigInt(Math.trunc(stop)), double.getBigUint64(0, true),
+        ].flatMap(quad));
     };
 
     /**
@@ -583,12 +612,12 @@ export function createFilterBase(host){
         /** @type {Record<string, (s: typeof state, args: number[]) => number>} */
         const methods = {
             Next: (s, [count, out, fetched])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 // More than one asked for needs a count to say how many came.
-                if ((count >>> 0) > 1 && (fetched >>> 0) === 0)
+                if ((count >>> 0) > 1 && fetched === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -598,7 +627,7 @@ export function createFilterBase(host){
                     guest.setPtr(out + given * guest.pointerSize, give(s.items[s.position++]));
                     given++;
                 }
-                if ((fetched >>> 0) !== 0)
+                if (fetched !== 0)
                 {
                     guest.set32(fetched, given);
                 }
@@ -615,7 +644,7 @@ export function createFilterBase(host){
                 return S_OK;
             },
             Clone: (s, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -764,7 +793,7 @@ export function createFilterBase(host){
     const pinMethods = {
         /** HRESULT Connect(IPin *pReceivePin, const AM_MEDIA_TYPE *pmt) */
         Connect: async(pin, [peer, given])=>{
-            if ((peer >>> 0) === 0)
+            if (peer === 0)
             {
                 return E_POINTER;
             }
@@ -780,10 +809,10 @@ export function createFilterBase(host){
             {
                 return VFW_E_NOT_STOPPED;
             }
-            const wanted = (given >>> 0) === 0 ? null : readMediaType(given);
+            const wanted = given === 0 ? null : readMediaType(given);
             /** @type {MediaType[]} */
             const candidates = wanted && !partial(wanted) ? [wanted]
-                : [...pin.spec.types?.(pin) ?? [], ...await peerTypes(peer >>> 0)]
+                : [...pin.spec.types?.(pin) ?? [], ...await peerTypes(peer)]
                     .filter(type=>!wanted || fits(wanted, type));
             for (const type of candidates)
             {
@@ -791,17 +820,17 @@ export function createFilterBase(host){
                 {
                     continue;
                 }
-                await addRef(peer >>> 0);
+                await addRef(peer);
                 pin.peer = peer;
                 pin.type = type;
                 if (pin.spec.allocator)
                 {
-                    pin.memInput = await queryInterface(peer >>> 0, IID_IMEM_INPUT_PIN);
+                    pin.memInput = await queryInterface(peer, IID_IMEM_INPUT_PIN);
                     const decided = pin.memInput === 0 ? VFW_E_NO_TRANSPORT
                         : await decideAllocator(pin);
                     if (failed(decided))
                     {
-                        await call(peer >>> 0, VTABLE.PinDisconnect);
+                        await call(peer, VTABLE.PinDisconnect);
                         await dropConnection(pin);
                         return decided;
                     }
@@ -809,7 +838,7 @@ export function createFilterBase(host){
                 const told = await pin.spec.connected?.(pin, type, peer) ?? S_OK;
                 if (failed(told))
                 {
-                    await call(peer >>> 0, VTABLE.PinDisconnect);
+                    await call(peer, VTABLE.PinDisconnect);
                     await dropConnection(pin);
                     return told;
                 }
@@ -819,7 +848,7 @@ export function createFilterBase(host){
         },
         /** HRESULT ReceiveConnection(IPin *pConnector, const AM_MEDIA_TYPE *pmt) */
         ReceiveConnection: async(pin, [peer, given])=>{
-            if ((peer >>> 0) === 0 || (given >>> 0) === 0)
+            if (peer === 0 || given === 0)
             {
                 return E_POINTER;
             }
@@ -848,7 +877,7 @@ export function createFilterBase(host){
             {
                 return VFW_E_INVALID_DIRECTION;
             }
-            await addRef(peer >>> 0);
+            await addRef(peer);
             pin.peer = peer;
             pin.type = type;
             const told = await pin.spec.connected?.(pin, type, peer) ?? S_OK;
@@ -873,7 +902,7 @@ export function createFilterBase(host){
         },
         /** HRESULT ConnectedTo(IPin **pPin) */
         ConnectedTo: async(pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -887,7 +916,7 @@ export function createFilterBase(host){
         },
         /** HRESULT ConnectionMediaType(AM_MEDIA_TYPE *pmt) */
         ConnectionMediaType: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -896,27 +925,25 @@ export function createFilterBase(host){
                 guest.fill(out, 0, media.SIZE);
                 return VFW_E_NOT_CONNECTED;
             }
-            writeMediaType(out >>> 0, pin.type);
+            writeMediaType(out, pin.type);
             return S_OK;
         },
         /** HRESULT QueryPinInfo(PIN_INFO *pInfo) */
         QueryPinInfo: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            const info = new Uint8Array(PIN_INFO.BYTES);
-            const fields = new DataView(info.buffer);
-            fields.setUint32(PIN_INFO.FILTER, handFilter(pin.filter), true);
-            fields.setUint32(PIN_INFO.DIRECTION,
-                pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT, true);
-            info.set(wideInline(pin.spec.name, MAX_NAME), PIN_INFO.NAME);
-            guest.setBytes(out, info);
+            const info = PIN_INFO.at(guest.pointerSize);
+            guest.setPtr(out + info.pFilter, handFilter(pin.filter));
+            guest.set32(out + info.dir,
+                pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT);
+            guest.setBytes(out + info.achName, wideInline(pin.spec.name, MAX_NAME));
             return S_OK;
         },
         /** HRESULT QueryDirection(PIN_DIRECTION *pPinDir) */
         QueryDirection: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -925,7 +952,7 @@ export function createFilterBase(host){
         },
         /** HRESULT QueryId(LPWSTR *Id) */
         QueryId: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -941,7 +968,7 @@ export function createFilterBase(host){
         },
         /** HRESULT QueryAccept(const AM_MEDIA_TYPE *pmt) */
         QueryAccept: async(pin, [given])=>{
-            if ((given >>> 0) === 0)
+            if (given === 0)
             {
                 return E_POINTER;
             }
@@ -949,7 +976,7 @@ export function createFilterBase(host){
         },
         /** HRESULT EnumMediaTypes(IEnumMediaTypes **ppEnum) */
         EnumMediaTypes: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1008,7 +1035,7 @@ export function createFilterBase(host){
     const memInputMethods = {
         /** HRESULT GetAllocator(IMemAllocator **ppAllocator) */
         GetAllocator: async(pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1027,13 +1054,13 @@ export function createFilterBase(host){
         },
         /** HRESULT NotifyAllocator(IMemAllocator *pAllocator, BOOL bReadOnly) */
         NotifyAllocator: async(pin, [allocator])=>{
-            if ((allocator >>> 0) === 0)
+            if (allocator === 0)
             {
                 return E_POINTER;
             }
             if (pin.allocator !== allocator)
             {
-                await addRef(allocator >>> 0);
+                await addRef(allocator);
                 if (pin.allocator !== 0)
                 {
                     await release(pin.allocator);
@@ -1045,7 +1072,7 @@ export function createFilterBase(host){
         GetAllocatorRequirements: ()=>E_NOTIMPL,
         /** HRESULT Receive(IMediaSample *pSample) */
         Receive: async(pin, [sample])=>{
-            if ((sample >>> 0) === 0)
+            if (sample === 0)
             {
                 return E_POINTER;
             }
@@ -1072,7 +1099,7 @@ export function createFilterBase(host){
                     break;
                 }
             }
-            if ((processed >>> 0) !== 0)
+            if (processed !== 0)
             {
                 guest.set32(processed, done);
             }
@@ -1085,7 +1112,7 @@ export function createFilterBase(host){
     const filterMethods = {
         /** HRESULT GetClassID(CLSID *pClassID) */
         GetClassID: (filter, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1106,7 +1133,7 @@ export function createFilterBase(host){
          * paused with no sample has not: VFW_S_STATE_INTERMEDIATE).
          */
         GetState: async(filter, [timeout, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1117,12 +1144,12 @@ export function createFilterBase(host){
         },
         /** HRESULT SetSyncSource(IReferenceClock *pClock) */
         SetSyncSource: async(filter, [clock])=>{
-            if ((clock >>> 0) !== 0)
+            if (clock !== 0)
             {
-                await addRef(clock >>> 0);
+                await addRef(clock);
             }
             const before = filter.clock;
-            filter.clock = clock >>> 0;
+            filter.clock = clock;
             if (before !== 0)
             {
                 await release(before);
@@ -1131,7 +1158,7 @@ export function createFilterBase(host){
         },
         /** HRESULT GetSyncSource(IReferenceClock **pClock) */
         GetSyncSource: async(filter, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1144,7 +1171,7 @@ export function createFilterBase(host){
         },
         /** HRESULT EnumPins(IEnumPins **ppEnum) */
         EnumPins: (filter, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1155,7 +1182,7 @@ export function createFilterBase(host){
         },
         /** HRESULT FindPin(LPCWSTR Id, IPin **ppPin) */
         FindPin: (filter, [id, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1166,7 +1193,7 @@ export function createFilterBase(host){
         },
         /** HRESULT QueryFilterInfo(FILTER_INFO *pInfo) */
         QueryFilterInfo: async(filter, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1183,7 +1210,7 @@ export function createFilterBase(host){
         /** HRESULT JoinFilterGraph(IFilterGraph *pGraph, LPCWSTR pName) */
         JoinFilterGraph: (filter, [graph, name])=>{
             filter.graph = graph;
-            filter.name = (name >>> 0) === 0 ? '' : guest.wstr(name,
+            filter.name = name === 0 ? '' : guest.wstr(name,
                 NAME_BYTES);
             return S_OK;
         },
@@ -1267,7 +1294,7 @@ export function createFilterBase(host){
                     return owner ? owner.release() : 0;
                 }
                 const [riid, out] = args;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -1323,8 +1350,10 @@ export function createFilterBase(host){
                 aggregatable: spec.aggregatable ?? true,
                 interfaces: [
                     describe(IID_IBASE_FILTER, IBASE_FILTER_SLOTS, ownMethods),
-                    describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS, ownMethods),
-                    describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1), ownMethods),
+                    describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
+                        handlersOf(IMEDIA_FILTER_SLOTS, ownMethods)),
+                    describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1),
+                        handlersOf(IMEDIA_FILTER_SLOTS.slice(0, 1), ownMethods)),
                     ...spec.interfaces?.(filter) ?? [],
                 ],
                 destroy: ()=>{
@@ -1367,7 +1396,6 @@ export function createFilterBase(host){
         defineFilter, makePin, mediaType, readMediaType, writeMediaType, createMediaType,
         deleteMediaType, call, queryInterface, addRef, release, qualityControl,
         changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, deliver,
-        dropConnection,
-        deliverEndOfStream, deliverNewSegment, deliverFlush,
+        dropConnection, quad, deliverEndOfStream, deliverNewSegment, deliverFlush,
     };
 }

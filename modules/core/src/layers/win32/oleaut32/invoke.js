@@ -22,6 +22,7 @@
  * with nothing pointing back here.
  */
 
+import { pointerWidth } from '../common/pointers.js';
 import { DISPPARAMS, EXCEPINFO, VARIANT, setScalarVariant } from '../common/variant.js';
 import {
     TKIND_ALIAS, TKIND_DISPATCH, TKIND_ENUM, TKIND_INTERFACE,
@@ -73,7 +74,6 @@ const DISP_E_EXCEPTION = 0x80020009 | 0;
 const DISP_E_BADPARAMCOUNT = 0x8002000e | 0;
 
 const VARIANT_VALUE = 8;
-const WORD = 4;
 
 /**
  * @typedef {import('./typelib.js').TypeLibrary} TypeLibrary
@@ -97,7 +97,7 @@ const WORD = 4;
  * @typedef {Object} InvokeHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => boolean }} heap
- * @property {(entry: number, args: number[]) => Promise<number>} call
+ * @property {(entry: number, args: (number | bigint)[]) => Promise<number>} call
  *           Calls a guest routine, stdcall, and resolves with EAX.
  * @property {(pvar: number) => void} clearVariant
  * @property {(bstr: number) => string} readBstr
@@ -107,18 +107,10 @@ const WORD = 4;
  */
 
 /**
- * @param {Uint8Array} bytes
- * @returns {number[]} the bytes as little-endian words, padded to whole words
+ * A value as a parameter of the method holds it: four bytes, eight, or an address.
+ *
+ * @typedef {{ bytes: 4 | 8, value: number | bigint } | { bytes: 'ptr', value: number }} Laid
  */
-function wordsOf(bytes){
-    const words = [];
-    for (let at = 0; at < bytes.length; at += WORD)
-    {
-        words.push((bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16)
-            | (bytes[at + 3] << 24)) >>> 0);
-    }
-    return words;
-}
 
 /**
  * Which VARTYPE a described type is passed and returned as. An alias is
@@ -171,30 +163,28 @@ const isNumeric = vt=>[VT_I2, VT_I4, VT_R4, VT_R8, VT_CY, VT_DATE, VT_BOOL, VT_E
     VT_I1, VT_UI1, VT_UI2, VT_UI4, VT_INT, VT_UINT, VT_HRESULT].includes(vt);
 
 /**
- * A number as the words a method reads it from.
+ * A number as a method reads it.
  *
  * @param {number} vt @param {number} number
- * @returns {number[]}
+ * @returns {Laid}
  */
-function numberWords(vt, number){
-    const bytes = new Uint8Array(8);
-    const view = new DataView(bytes.buffer);
+function numberLaid(vt, number){
+    const view = new DataView(new ArrayBuffer(8));
     switch (vt)
     {
         case VT_R4:
             view.setFloat32(0, number, true);
-            return wordsOf(bytes.subarray(0, 4));
+            return { bytes: 4, value: view.getUint32(0, true) };
         case VT_R8:
         case VT_DATE:
             view.setFloat64(0, number, true);
-            return wordsOf(bytes);
+            return { bytes: 8, value: view.getBigUint64(0, true) };
         case VT_CY:
-            view.setBigInt64(0, BigInt(Math.round(number * 10000)), true);
-            return wordsOf(bytes);
+            return { bytes: 8, value: BigInt.asUintN(64, BigInt(Math.round(number * 10000))) };
         case VT_BOOL:
-            return [number !== 0 ? 0xffff : 0];
+            return { bytes: 4, value: number !== 0 ? 0xffff : 0 };
         default:
-            return [Math.trunc(number) >>> 0];
+            return { bytes: 4, value: Math.trunc(number) >>> 0 };
     }
 }
 
@@ -250,6 +240,25 @@ export function createInvoker(host){
     const ERROR = EXCEPINFO.at(guest.pointerSize);
     // One slot per parameter. A VARIANT is the largest value a method can fill.
     const SLOT_BYTES = VARIANT_BYTES;
+    const { quadword } = pointerWidth(guest.pointerSize);
+
+    /** The words of a call a laid value is passed in. @param {Laid} laid */
+    const passed = laid=>(typeof laid.value === 'bigint' ? quadword(laid.value) : [laid.value]);
+    /** @param {number} at @param {Laid} laid */
+    const store = (at, laid)=>{
+        if (laid.bytes === 'ptr')
+        {
+            guest.setPtr(at, laid.value);
+        }
+        else if (typeof laid.value === 'bigint')
+        {
+            guest.set64(at, laid.value);
+        }
+        else
+        {
+            guest.set32(at, laid.value);
+        }
+    };
 
     /**
      * Reads a variant, and the value behind a reference.
@@ -343,7 +352,7 @@ export function createInvoker(host){
         }
 
         /** Words pushed after the interface pointer, first parameter first. */
-        /** @type {number[]} */
+        /** @type {(number | bigint)[]} */
         const words = [];
         /** @type {number[]} */
         const temporaryStrings = [];
@@ -437,17 +446,21 @@ export function createInvoker(host){
                         + ` from VARTYPE ${value.vt} to a pointer to ${element}`);
                     return giveUp(DISP_E_TYPEMISMATCH, position);
                 }
-                const bytes = new Uint8Array(laid.length * WORD);
-                const view = new DataView(bytes.buffer);
-                laid.forEach((word, at)=>view.setUint32(at * WORD, word, true));
-                guest.setBytes(slot, bytes);
+                store(slot, laid);
                 words.push(slot);
                 continue;
             }
 
             if (wanted === VT_VARIANT)
             {
-                for (let offset = 0; offset < VARIANT_BYTES; offset += WORD)
+                if (guest.pointerSize === 8)
+                {
+                    // Of more than eight bytes: x64 passes the address of a copy.
+                    guest.copy(slot, argument, VARIANT_BYTES);
+                    words.push(slot);
+                    continue;
+                }
+                for (let offset = 0; offset < VARIANT_BYTES; offset += 4)
                 {
                     words.push(guest.u32(argument + offset));
                 }
@@ -467,7 +480,7 @@ export function createInvoker(host){
                     `${type.name}.${fn.name}: no conversion from VARTYPE ${value.vt} to ${wanted}`);
                 return giveUp(DISP_E_TYPEMISMATCH, position);
             }
-            words.push(...laid);
+            words.push(...passed(laid));
         }
 
         const entry = guest.method(instance, slotOf(library, fn));
@@ -520,11 +533,11 @@ export function createInvoker(host){
     };
 
     /**
-     * A variant's value as the words a parameter of type `vt` is passed in.
+     * A variant's value as a parameter of type `vt` holds it.
      *
      * @param {number} vt @param {VariantValue} value
      * @param {number[]} temporaryStrings  Where a BSTR made for the call is noted.
-     * @returns {number[] | null} null when there is no conversion
+     * @returns {Laid | null} null when there is no conversion
      */
     const layOut = (vt, value, temporaryStrings)=>{
         const source = value.vt & VT_TYPEMASK;
@@ -532,11 +545,11 @@ export function createInvoker(host){
         {
             if (source === VT_BSTR)
             {
-                return [value.pointer];
+                return { bytes: 'ptr', value: value.pointer };
             }
             if (source === VT_EMPTY || source === VT_NULL)
             {
-                return [0];
+                return { bytes: 'ptr', value: 0 };
             }
             const text = value.text ?? (value.number === null ? null : String(value.number));
             if (text === null)
@@ -545,15 +558,15 @@ export function createInvoker(host){
             }
             const bstr = host.allocateBstr(text);
             temporaryStrings.push(bstr);
-            return [bstr];
+            return { bytes: 'ptr', value: bstr };
         }
         if (vt === VT_DISPATCH || vt === VT_UNKNOWN)
         {
             if (source === VT_DISPATCH || source === VT_UNKNOWN)
             {
-                return [value.pointer];
+                return { bytes: 'ptr', value: value.pointer };
             }
-            return source === VT_EMPTY || source === VT_NULL ? [0] : null;
+            return source === VT_EMPTY || source === VT_NULL ? { bytes: 'ptr', value: 0 } : null;
         }
         if (isNumeric(vt))
         {
@@ -562,7 +575,7 @@ export function createInvoker(host){
             {
                 return null;
             }
-            return numberWords(vt, number);
+            return numberLaid(vt, number);
         }
         return null;
     };

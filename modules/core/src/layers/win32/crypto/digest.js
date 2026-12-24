@@ -91,10 +91,13 @@ const MD5_S = [
 
 /** The MD5 sine table, computed rather than transcribed: K[i] = |sin(i+1)| * 2^32. */
 const MD5_K = new Uint32Array(64);
-for (let i = 0; i < 64; i++)
-{
-    MD5_K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+function fillSines(){
+    for (let i = 0; i < 64; i++)
+    {
+        MD5_K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+    }
 }
+fillSines();
 
 /**
  * MD4's compression (RFC 1320): three rounds of sixteen steps over the

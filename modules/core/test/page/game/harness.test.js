@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
+    executorsAnswered,
 } from './harness.js';
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
@@ -432,3 +433,24 @@ test('allocation for a window of profiler frames', async()=>{
         translateMs: 0, exits: 0, heapDelta: undefined, gfxDone: 3, 'idle-gpu': 4 });
     assert.ok(heap < 115000, `${heap} B/window`);
 });
+
+test('the final report waits for an executor that has not answered yet, and no longer than told',
+    async()=>{
+        const row = (/** @type {number} */ index, /** @type {boolean} */ waiting)=>(waiting
+            ? { index, waiting, answer: 'not answered yet' } : { index, regions: 3 });
+        const process = (/** @type {any[]} */ executors)=>
+            [{ name: 'cpu', metrics: { executors } }];
+        let asks = 0;
+        // The second process's executor answers at the fourth ask.
+        const answered = await executorsAnswered(async()=>[process([row(1, false)]), null,
+            process([row(1, false), row(2, ++asks < 4)])], { forMs: 5000, everyMs: 1 });
+        assert.deepEqual([asks, answered], [4, 0]);
+        // One whose link refuses says so: that is an answer.
+        assert.equal(await executorsAnswered(async()=>[process([{ index: 1,
+            answer: 'not answered: LinkRecordRefused' }])], { forMs: 5000, everyMs: 1 }), 0);
+        const from = performance.now();
+        assert.equal(await executorsAnswered(async()=>[process([row(1, true)])],
+            { forMs: 40, everyMs: 5 }), 1, 'the one that never answered');
+        assert.ok(performance.now() - from >= 40);
+        assert.equal(await executorsAnswered(async()=>[], { forMs: 5000, everyMs: 1 }), 0);
+    });

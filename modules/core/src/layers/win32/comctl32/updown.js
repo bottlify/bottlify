@@ -42,15 +42,17 @@
  * Holding an arrow down steps once: the auto-repeat on a timer is not done.
  */
 
+import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL, COLOR_3DFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT,
-    after, pointOf,
+    pointOf,
 } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { notifyWindow } from './notify.js';
+import { notifyWindow, sendNotify } from './notify.js';
+import { NMUPDOWN, fieldsIn } from './structs.js';
 import { EVENT_OBJECT_VALUECHANGE, CHILDID_SELF, raiseEvent } from './winevents.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const UPDOWN_CLASS = 'msctls_updown32';
@@ -89,7 +91,6 @@ export const UDM_GETUNICODEFORMAT = 0x2006;
 
 /** UDN_DELTAPOS: UDN_FIRST (-721) minus one. */
 export const UDN_DELTAPOS = -722;
-const WM_NOTIFY = 0x004e;
 const WM_NOTIFYFORMAT = 0x0055;
 const WM_GETTEXT = 0x000d;
 const WM_SETTEXT = 0x000c;
@@ -105,8 +106,6 @@ const VK_LEFT = 0x25;
 const VK_RIGHT = 0x27;
 const WS_EX_CLIENTEDGE = 0x00000200;
 
-/** NMUPDOWN: an NMHDR, then iPos and iDelta. */
-const NMUPDOWN_SIZE = 20;
 /** How wide the control is across its arrows, its border included. */
 export const DEFAULT_WIDTH = 16;
 /** How far it overlaps an edit buddy's sunken edge, to look part of it. */
@@ -179,6 +178,8 @@ export const parsePosition = (text, base)=>{
  */
 export function createUpDownProcedure(host, tk, subclassing){
     const { guest } = host;
+    const { get, put, getInts, putInts } = fieldsIn(guest);
+    const STEP = NMUPDOWN.at(guest.pointerSize);
     /** The buddy's subclass procedure, made the first time a buddy is hooked. */
     let buddyProc = 0;
 
@@ -341,22 +342,15 @@ export function createUpDownProcedure(host, tk, subclassing){
             // "Up" is toward the upper end, which may be the lower number.
             const sign = held.upper < held.lower ? -direction : direction;
             const delta = sign * (held.accel[0]?.inc ?? 1);
-            const bytes = new Uint8Array(NMUPDOWN_SIZE);
-            const view = new DataView(bytes.buffer);
-            view.setUint32(0, record.hwnd >>> 0, true);
-            view.setUint32(4, record.id >>> 0, true);
-            view.setInt32(8, UDN_DELTAPOS, true);
-            view.setInt32(12, held.pos, true);
-            view.setInt32(16, delta, true);
-            const asked = parent === 0 ? { refused: false, delta }
-                : withBuffer(parent, WM_NOTIFY, record.id & 0xffff, bytes, thread,
-                    (address, answer)=>({
-                        refused: (answer | 0) !== 0,
-                        // The parent may change the step it is told of.
-                        delta: address === 0 ? delta
-                            : guest.i32(address + 16),
-                    }));
-            return after(asked, (/** @type {{ refused: boolean, delta: number }} */ answer)=>{
+            const asked = sendNotify(host, record, parent, UDN_DELTAPOS, STEP.SIZE, thread, at=>{
+                put(at, STEP, 'iPos', held.pos);
+                put(at, STEP, 'iDelta', delta);
+            }, (at, answer)=>({ refused: (answer | 0) !== 0,
+                // The parent may change the step it is told of.
+                delta: get(at, STEP, 'iDelta') }));
+            return after(asked, (/** @type {any} */ told)=>{
+                // Nobody to ask, or no memory to ask in: the step is its own.
+                const answer = typeof told === 'number' ? { refused: false, delta } : told;
                 if (answer.refused)
                 {
                     return 0;
@@ -549,7 +543,8 @@ export function createUpDownProcedure(host, tk, subclassing){
                 });
             }
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintArrows(record, hdc);
                     return 0;
                 });
@@ -559,11 +554,10 @@ export function createUpDownProcedure(host, tk, subclassing){
                 const point = pointOf(message.lParam);
                 const { up } = arrowsOf(record, tk.clientRect(record));
                 const direction = tk.contains(up, point.x, point.y) ? 1 : -1;
-                held.pressed = direction;
                 const focused = classOf(held.buddy) === 'edit' && host.live(held.buddy)
                     ? host.setFocus(held.buddy, thread) : 0;
-                return after(focused, ()=>{
-                    host.setCapture(record.hwnd);
+                return after(after(focused, ()=>host.setCapture(record.hwnd, thread)), ()=>{
+                    held.pressed = direction;
                     return after(act(record, direction, thread), ()=>0);
                 });
             }
@@ -574,11 +568,8 @@ export function createUpDownProcedure(host, tk, subclassing){
                 }
                 held.pressed = 0;
                 host.invalidate(record);
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                return after(tell(record, SB_ENDSCROLL, thread), ()=>0);
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+                    ()=>after(tell(record, SB_ENDSCROLL, thread), ()=>0));
             }
             case WM_CAPTURECHANGED:
                 held.pressed = 0;
@@ -612,11 +603,11 @@ export function createUpDownProcedure(host, tk, subclassing){
             case UDM_GETRANGE32:
                 if ((message.wParam >>> 0) !== 0)
                 {
-                    host.guest.set32(message.wParam, held.lower);
+                    putInts(messageWord(message), [held.lower]);
                 }
                 if ((message.lParam >>> 0) !== 0)
                 {
-                    host.guest.set32(message.lParam, held.upper);
+                    putInts(messageAddress(message), [held.upper]);
                 }
                 return 0;
             case UDM_SETPOS:
@@ -630,7 +621,7 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return after(readBuddy(record, thread), read=>{
                     if ((message.lParam >>> 0) !== 0)
                     {
-                        host.guest.set32(message.lParam, read ? 0 : 1);
+                        putInts(messageAddress(message), [read ? 0 : 1]);
                     }
                     return held.pos;
                 });
@@ -652,23 +643,25 @@ export function createUpDownProcedure(host, tk, subclassing){
                 return held.base;
             case UDM_SETACCEL: {
                 const count = message.wParam >>> 0;
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 if (count === 0 || at === 0)
                 {
                     return 0;
                 }
+                // UDACCELs, two UINTs each.
+                const given = getInts(at, count * 2);
                 held.accel = Array.from({ length: count }, (_, index)=>({
-                    sec: guest.u32(at + index * 8), inc: guest.u32(at + index * 8 + 4),
+                    sec: given[index * 2] >>> 0, inc: given[index * 2 + 1] >>> 0,
                 }));
                 return 1;
             }
             case UDM_GETACCEL: {
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 const count = Math.min(message.wParam >>> 0, held.accel.length);
-                for (let index = 0; index < (at === 0 ? 0 : count); index++)
+                if (at !== 0)
                 {
-                    host.guest.set32(at + index * 8, held.accel[index].sec);
-                    host.guest.set32(at + index * 8 + 4, held.accel[index].inc);
+                    putInts(at, held.accel.slice(0, count).flatMap(
+                        (/** @type {{ sec: number, inc: number }} */ { sec, inc })=>[sec, inc]));
                 }
                 return held.accel.length;
             }

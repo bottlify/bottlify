@@ -23,7 +23,7 @@
 
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource, listResources } from '../../loader/internal/resources.js';
-import { dibToBgra, groupImageId } from '../user32/cursors.js';
+import { dibToBgra, groupImageId, iconImage } from '../user32/cursors.js';
 
 const RT_ICON = 3;
 const RT_GROUP_ICON = 14;
@@ -85,14 +85,14 @@ const u32Of = (bytes, at)=>(at + 4 <= bytes.length
     ? (bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0 : 0);
 
 /**
- * The picture of one icon image: its DIB, its hot spot the centre as every
- * icon's is. Null for an image this cannot read (a PNG-compressed one).
+ * The picture of one icon image, its hot spot the centre as every
+ * icon's is. Null for an image this cannot read.
  *
  * @param {Uint8Array} bits
  * @returns {import('../user32/cursors.js').CursorPicture | null}
  */
 const pictureOf = bits=>{
-    const picture = dibToBgra(bits);
+    const picture = iconImage(bits);
     return picture
         ? { ...picture, hotSpot: { x: picture.width >>> 1, y: picture.height >>> 1 } }
         : null;

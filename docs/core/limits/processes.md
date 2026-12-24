@@ -93,7 +93,10 @@
   (`ERROR_ACCESS_DENIED`). `PROC_THREAD_ATTRIBUTE_JOB_LIST` makes a child in the jobs it names,
   each nested under the one before; a handle that names no job fails `CreateProcess`
   (`ERROR_INVALID_HANDLE`), a job of another hierarchy refuses the child (`ERROR_ACCESS_DENIED`)
-  after the jobs before it heard it come and go. The job's other limits are kept and read back, not
+  after the jobs before it heard it come and go. `PROC_THREAD_ATTRIBUTE_PARENT_PROCESS` makes the
+  process it names the child's parent; a handle that names no process fails `CreateProcess`
+  (`ERROR_INVALID_HANDLE`), and a child of another process than its creator inherits none of that
+  process's handles (said once). The job's other limits are kept and read back, not
   enforced, and this
   process's own exit is told to no port. Not exported, as on Windows 7: the
   synchronization barrier, `GetProcessInformation` and job objects.
@@ -130,8 +133,8 @@
   across the processes on the engine's thread at the edges of their turns: what one writes the
   other reads from its next turn on, and two views in one process agree from one turn to the next,
   not within one. Each turn compares the views of every section with two views or more, so its
-  cost grows with the bytes shared. A view of a file, and a process in a worker of its own, keep a
-  copy of their own.
+  cost grows with the bytes shared. A process in a worker of its own agrees with itself alone.
+  Views of a file: [Files](README.md#files).
 - Named pipes are the run's, one namespace for every process wherever it runs: byte and message
   pipes, overlapped reads and connects completed through their event and completion port, and a
   pipe end a child inherits (`bInheritHandles`, or a STARTUPINFOEX handle list) under its parent's
@@ -143,7 +146,8 @@
   flags (inheritable, protected from close). A child in a worker of its own
   inherits pipe ends and open files: a file there is opened on the same terms, its pointer the
   parent's open's, read and moved across the link on each read and write, and the parent's hold
-  on it lasts until that child ends. A file handed as a standard handle is one of these, so it
+  on it lasts until that child ends; a duplicated standard handle, of either kind, is let go where
+  that child is a window program. A file handed as a standard handle is one of these, so it
   must be inheritable, as on Windows. A child's standard handles are the ones its STARTUPINFO names with
   `STARTF_USESTDHANDLES`, or else its parent's own, copied as they are when it inherits handles
   (one it does not inherit names nothing there) and NULL when it inherits none; a console child

@@ -163,16 +163,16 @@ export function threadCallsCode({ at, trap, lock }){
  *            mov ecx, ebx
  *            call calls             ; the trap: RAX = { routine, base }..., 0
  *            mov rsi, rax
- *     next:  mov eax, [rsi]
- *            test eax, eax
+ *     next:  mov rax, [rsi]
+ *            test rax, rax
  *            jz done
- *            mov ecx, [rsi+4]       ; hinstDLL
+ *            mov rcx, [rsi+8]       ; hinstDLL
  *            mov edx, ebx           ; fdwReason
  *            xor r8d, r8d           ; lpvReserved
  *            mov rdi, rsp
  *            call rax
  *            mov rsp, rdi
- *            add rsi, 8
+ *            add rsi, 16
  *            jmp next
  *     done:  mov ecx, lock
  *            call LeaveCriticalSection
@@ -182,8 +182,8 @@ export function threadCallsCode({ at, trap, lock }){
  *            pop rbx
  *            ret
  *
- * Every address lies below 4 GiB, so the list keeps its dwords and a 32-bit
- * move of one zero-extends it whole.
+ * The list keeps quadwords: a program with no relocations lies past 4 GiB. The lock and
+ * the trap are the process's own, below it, where a 32-bit move zero-extends one whole.
  *
  * @param {{ at: number, trap: number, lock?: LoaderLock | null }} options
  * @returns {Uint8Array}
@@ -205,15 +205,15 @@ export function longThreadCallsCode({ at, trap, lock }){
     /** @param {number} routine */
     const locked = routine=>(lock ? [0xb9, ...imm32(lock.address), ...call(routine)] : []);
     const body = [
-        0x8b, 0x4e, 0x04,
+        0x48, 0x8b, 0x4e, 0x08,
         0x89, 0xda,
         0x45, 0x31, 0xc0,
         0x48, 0x89, 0xe7,
         0xff, 0xd0,
         0x48, 0x89, 0xfc,
-        0x48, 0x83, 0xc6, 0x08,
+        0x48, 0x83, 0xc6, 0x10,
     ];
-    const test = [0x8b, 0x06, 0x85, 0xc0, 0x74, body.length + 2];
+    const test = [0x48, 0x8b, 0x06, 0x48, 0x85, 0xc0, 0x74, body.length + 2];
     const back = -(test.length + body.length + 2);
     return new Uint8Array([
         ...start,
@@ -282,18 +282,17 @@ export function createThreadCalls(host){
         let at = tables.get(key);
         if (at === undefined)
         {
-            const bytes = new Uint8Array(pairs.length * 8 + 4);
-            const view = new DataView(bytes.buffer);
-            pairs.forEach(([each, base], index)=>{
-                view.setUint32(index * 8, each, true);
-                view.setUint32(index * 8 + 4, base, true);
-            });
-            at = host.allocate(bytes.length);
+            // A pointer's width each, zero past the last pair.
+            const width = host.long ? 8 : 4;
+            const size = (2 * pairs.length + 1) * width;
+            at = host.allocate(size);
             if (at === 0)
             {
                 return 0;
             }
-            guest.setBytes(at, bytes);
+            pairs.flat().forEach((address, i)=>guest.setPtr(/** @type {number} */ (at)
+                + i * width, address));
+            guest.setPtr(at + size - width, 0);
             tables.set(key, at);
         }
         return at;
@@ -314,7 +313,7 @@ export function createThreadCalls(host){
         }
         // Nobody told, rather than a list read from address zero.
         return tableOf(ordered.flatMap(image=>
-            image.routines.map(each=>[each >>> 0, image.base >>> 0]))) || tableOf([]);
+            image.routines.map(each=>[each, image.base]))) || tableOf([]);
     };
 
     const place = ()=>{

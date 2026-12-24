@@ -60,7 +60,9 @@ function debuggerOf(children, extra = {}, table = new Map()){
         block: (/** @type {any} */ who, /** @type {string} */ why, /** @type {any} */ timed)=>
             blocked.push({ who, timed }),
         wake: (/** @type {any} */ who, /** @type {number} */ value)=>woken.push([who, value]),
-        clock: { virtualTime: ()=>1000, wallClock: ()=>0 },
+        timeNow: ()=>1000,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>1000 - 3, wallClock: ()=>0 },
         onTimeout: (/** @type {(thread: any) => void} */ handler)=>expiries.push(handler),
     };
     let slot = 0;

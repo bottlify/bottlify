@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
-import { hashOfPlan, hashPlan } from '../region.js';
+import { NO_FACTS } from './region-facts.js';
+import { hashOfWords } from './region-words.js';
+import { SUMMARY_PARTS } from './summary.js';
 import { ANY_TOP, TransferPath, slotOf } from './entries.js';
 import { Tables, hashSlotsOf } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -50,6 +52,17 @@ function readSlot(view, at, index){
         empty: view.getUint8(at + 11) };
 }
 
+/** Pairs that lie one after another, as a map. @param {ArrayLike<number>} pairs */
+function mapOf(pairs){
+    /** @type {Map<number, number>} */
+    const map = new Map();
+    for (let i = 0; i < pairs.length; i += 2)
+    {
+        map.set(pairs[i], pairs[i + 1]);
+    }
+    return map;
+}
+
 /** @param {object} state */
 export function createTransferChecks(state){
     const rt = /** @type {import('./state.js').State} */ (state);
@@ -64,16 +77,24 @@ export function createTransferChecks(state){
     /** @type {Record<string, any>[]} */
     const first = [];
     const counts = { checked, mismatches: 0, first };
-    /** @type {WeakMap<RegionRecord, { stamp: string, plan: import('../region.js').HashPlan,
+    /** @type {WeakMap<RegionRecord, { stamp: string, summary: import('./summary.js').RegionSummary,
      *     labels: Map<number, number>, privateLabels?: Map<number, number> }>} */
     const published = new WeakMap();
 
     /** @param {RegionRecord} record */
     const pagesOf = record=>{
+        if (record.facts === NO_FACTS)
+        {
+            return { written: null, changed: null, moved: null, gone: true };
+        }
         const before = published.get(record);
-        const changed = before ? hashOfPlan(read, before.plan) !== record.hash : null;
-        const moved = before ? rt.stamp(record.pages) !== before.stamp : null;
-        for (const [page, [lo, hi]] of record.extents)
+        const changed = before
+            ? hashOfWords(read, before.summary, 0, SUMMARY_PARTS) !== record.hash : null;
+        const moved = before ? rt.stamp(rt.facts.pages(record.facts)) !== before.stamp : null;
+        /** @type {[number, number, number][]} */
+        const pieces = [];
+        rt.facts.granules(record.facts, (...piece)=>pieces.push(piece));
+        for (const [page, lo, hi] of pieces)
         {
             const flags = codePages.get(page);
             const [from, to] = codePages.codeRange(page);
@@ -203,21 +224,20 @@ export function createTransferChecks(state){
         bind(fn, start){
             starts.set(fn, start);
         },
-        /** @param {RegionRecord} record @param {import('../region.js').Region} region
-         * @param {import('./summary.js').RegionSummary | null} summary
+        /** @param {RegionRecord} record @param {import('./summary.js').RegionSummary} summary
          * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
-        publish(record, region, summary, built){
-            published.set(record, { stamp: rt.stamp(record.pages),
-                plan: summary?.plan ?? hashPlan(region), labels: new Map(built.labels),
-                privateLabels: built.privateLabels && new Map(built.privateLabels) });
+        publish(record, summary, built){
+            published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
+                summary, labels: mapOf(built.labels),
+                privateLabels: built.privateLabels && mapOf(built.privateLabels) });
         },
         /** A relink must keep public labels but can renumber private copies.
-         * @param {RegionRecord} record @param {[number, number][] | undefined} pairs */
+         * @param {RegionRecord} record @param {ArrayLike<number> | undefined} pairs */
         relink(record, pairs){
             const known = published.get(record);
             if (known)
             {
-                known.privateLabels = pairs && new Map(pairs);
+                known.privateLabels = pairs && mapOf(pairs);
             }
         },
         /** @param {() => WebAssembly.Instance} instance */

@@ -49,7 +49,7 @@ const IID_IAUDIO_SESSION_CONTROL = '{F4B1A599-7266-4319-A8CA-E70ACB11E8CD}';
 const IID_IAUDIO_SESSION_CONTROL2 = '{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}';
 const GUID_NULL = '{00000000-0000-0000-0000-000000000000}';
 export const IID_IAUDIO_SESSION_MANAGER = '{BFA971F1-4D5E-40BB-935E-967039BFBEE4}';
-const IID_IAUDIO_SESSION_MANAGER2 = '{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}';
+export const IID_IAUDIO_SESSION_MANAGER2 = '{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}';
 const IID_IAUDIO_SESSION_ENUMERATOR = '{E2F5BB11-0570-40CA-ACDD-3AA01277DEE8}';
 
 const S_OK = 0;
@@ -361,14 +361,7 @@ export function createAudioClients(host, endpoint){
         return stream.end;
     };
 
-    /** The PCM ring accepts partial frames and consumes each piece before returning.
-     * @param {{ write: (bytes: Uint8Array) => number }} track @param {number} offset
-     * @param {Uint8Array} bytes */
-    const writePcm = (track, offset, bytes)=>{
-        track.write(bytes);
-        return track;
-    };
-    /** @param {any} stream */
+    /** What the program released, into the track as far as it has room. @param {any} stream */
     const feed = stream=>{
         const track = stream.track;
         const room = track.capacityFrames ?? Math.round(stream.format.rate / 5);
@@ -381,7 +374,7 @@ export function createAudioClients(host, endpoint){
                 break;
             }
             const take = Math.min(free, stream.end - stream.head);
-            guest.foldBytes(stream.scratch + stream.head, take, writePcm, track);
+            track.writeMade(take, guest.snapshot, stream.scratch + stream.head);
             stream.head += take;
             stream.queued -= take;
             if (stream.head === stream.end)
@@ -495,13 +488,19 @@ export function createAudioClients(host, endpoint){
         return S_OK;
     };
 
+    // The calls a player makes at every wake take their arguments by index: a function V8 has not
+    // compiled yet makes an iterator to spread them, and one called a hundred times a second stays
+    // so for a long time.
     /** @type {import('./objects.js').ComInterfaceDescriptor} */
     const renderClient = {
         id: IID_IAUDIO_RENDER_CLIENT,
         methods: [
             { sig: 'HRESULT GetBuffer(UINT32 NumFramesRequested, BYTE **ppData)',
-                name: 'GetBuffer', invoke: ({ state: stream }, [frames, out])=>{
-                    if ((out >>> 0) === 0)
+                name: 'GetBuffer', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const frames = args[0];
+                    const out = args[1];
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -529,7 +528,10 @@ export function createAudioClients(host, endpoint){
                     return S_OK;
                 } },
             { sig: 'HRESULT ReleaseBuffer(UINT32 NumFramesWritten, DWORD dwFlags)',
-                name: 'ReleaseBuffer', invoke: ({ state: stream }, [frames, flags])=>{
+                name: 'ReleaseBuffer', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const frames = args[0];
+                    const flags = args[1];
                     if (stream.held === null)
                     {
                         return (frames >>> 0) === 0 ? S_OK : AUDCLNT_E_OUT_OF_ORDER;
@@ -586,7 +588,7 @@ export function createAudioClients(host, endpoint){
             /** Bytes a second, in shared mode. */
             { sig: 'HRESULT GetFrequency(UINT64 *pu64Frequency)',
                 name: 'GetFrequency', invoke: ({ state: stream }, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -594,13 +596,16 @@ export function createAudioClients(host, endpoint){
                     return S_OK;
                 } },
             { sig: 'HRESULT GetPosition(UINT64 *pu64Position, UINT64 *pu64QPCPosition)',
-                name: 'GetPosition', invoke: ({ state: stream }, [out, qpc])=>{
-                    if ((out >>> 0) === 0)
+                name: 'GetPosition', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const out = args[0];
+                    const qpc = args[1];
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     setTicks(out, played(stream) * stream.format.blockAlign);
-                    if ((qpc >>> 0) !== 0)
+                    if (qpc !== 0)
                     {
                     // In 100 ns units, on the clock everything else reads.
                         setTicks(qpc, host.now() * 10000 + 1);
@@ -609,7 +614,7 @@ export function createAudioClients(host, endpoint){
                 } },
             { sig: 'HRESULT GetCharacteristics(DWORD *pdwCharacteristics)',
                 name: 'GetCharacteristics', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -636,7 +641,7 @@ export function createAudioClients(host, endpoint){
                 } },
             { sig: 'HRESULT GetMasterVolume(float *pfLevel)',
                 name: 'GetMasterVolume', invoke: ({ state: { session } }, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_NULL_REFERENCE;
                     }
@@ -651,7 +656,7 @@ export function createAudioClients(host, endpoint){
                 } },
             { sig: 'HRESULT GetMute(BOOL *pbMute)',
                 name: 'GetMute', invoke: ({ state: { session } }, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_NULL_REFERENCE;
                     }
@@ -664,11 +669,11 @@ export function createAudioClients(host, endpoint){
     /**
      * IAudioStreamVolume and IChannelAudioVolume: the same five calls over a
      * stream's own channels and over the session's. The session's takes an
-     * event context after each level, and refuses a null as a remote call
-     * does, where the stream's answers E_POINTER.
+     * event context (`context`, as a signature has it) after each level, and
+     * refuses a null as a remote call does, where the stream's answers E_POINTER.
      *
-     * @param {string} id @param {(stream: any) => number[]} levels @param {number} context
-     * @param {number} nullError
+     * @param {string} id @param {(stream: any) => number[]} levels
+     * @param {string} context @param {number} nullError
      * @returns {import('./objects.js').ComInterfaceDescriptor}
      */
     const channelVolume = (id, levels, context, nullError)=>({
@@ -676,30 +681,31 @@ export function createAudioClients(host, endpoint){
         methods: [
             { sig: 'HRESULT GetChannelCount(UINT32 *pdwCount)',
                 name: 'GetChannelCount', invoke: ({ state: stream }, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return nullError;
                     }
                     guest.set32(out, levels(stream).length);
                     return S_OK;
                 } },
-            { sig: 'HRESULT SetChannelVolume(UINT32 dwIndex, const float fLevel[, LPCGUID])',
-                name: 'SetChannelVolume', argBytes: 12 + context, invoke: (object, [index, bits])=>{
-                    const stream = object.state;
-                    const list = levels(stream);
-                    const level = floatOf(bits);
-                    if ((index >>> 0) >= list.length || !(level >= 0 && level <= 1))
-                    {
-                        return E_INVALIDARG;
-                    }
-                    list[index >>> 0] = level;
-                    stream.session.streams.forEach(applyVolume);
-                    return S_OK;
-                } },
+            { sig: 'HRESULT SetChannelVolume(UINT32 dwIndex, const float fLevel'
+                + `${context})`,
+            name: 'SetChannelVolume', invoke: (object, [index, bits])=>{
+                const stream = object.state;
+                const list = levels(stream);
+                const level = floatOf(bits);
+                if ((index >>> 0) >= list.length || !(level >= 0 && level <= 1))
+                {
+                    return E_INVALIDARG;
+                }
+                list[index >>> 0] = level;
+                stream.session.streams.forEach(applyVolume);
+                return S_OK;
+            } },
             { sig: 'HRESULT GetChannelVolume(UINT32 dwIndex, float *pfLevel)',
                 name: 'GetChannelVolume', invoke: ({ state: stream }, [index, out])=>{
                     const list = levels(stream);
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return nullError;
                     }
@@ -710,33 +716,34 @@ export function createAudioClients(host, endpoint){
                     guest.setF32(out, list[index >>> 0]);
                     return S_OK;
                 } },
-            { sig: 'HRESULT SetAllVolumes(UINT32 dwCount, const float *pfVolumes[, LPCGUID])',
-                name: 'SetAllVolumes', argBytes: 12 + context, invoke: (object, [count, at])=>{
-                    const stream = object.state;
-                    const list = levels(stream);
-                    if ((at >>> 0) === 0)
-                    {
-                        return nullError;
-                    }
-                    if ((count >>> 0) !== list.length)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    const wanted = list.map((_, index)=>guest.f32((at >>> 0) + index * 4));
-                    if (!wanted.every(level=>level >= 0 && level <= 1))
-                    {
-                        return E_INVALIDARG;
-                    }
-                    wanted.forEach((level, index)=>{
-                        list[index] = level;
-                    });
-                    stream.session.streams.forEach(applyVolume);
-                    return S_OK;
-                } },
+            { sig: 'HRESULT SetAllVolumes(UINT32 dwCount, const float *pfVolumes'
+                + `${context})`,
+            name: 'SetAllVolumes', invoke: (object, [count, at])=>{
+                const stream = object.state;
+                const list = levels(stream);
+                if (at === 0)
+                {
+                    return nullError;
+                }
+                if ((count >>> 0) !== list.length)
+                {
+                    return E_INVALIDARG;
+                }
+                const wanted = list.map((_, index)=>guest.f32(at + index * 4));
+                if (!wanted.every(level=>level >= 0 && level <= 1))
+                {
+                    return E_INVALIDARG;
+                }
+                wanted.forEach((level, index)=>{
+                    list[index] = level;
+                });
+                stream.session.streams.forEach(applyVolume);
+                return S_OK;
+            } },
             { sig: 'HRESULT GetAllVolumes(UINT32 dwCount, float *pfVolumes)',
                 name: 'GetAllVolumes', invoke: ({ state: stream }, [count, at])=>{
                     const list = levels(stream);
-                    if ((at >>> 0) === 0)
+                    if (at === 0)
                     {
                         return nullError;
                     }
@@ -744,15 +751,15 @@ export function createAudioClients(host, endpoint){
                     {
                         return E_INVALIDARG;
                     }
-                    list.forEach((level, index)=>guest.setF32((at >>> 0) + index * 4, level));
+                    list.forEach((level, index)=>guest.setF32(at + index * 4, level));
                     return S_OK;
                 } },
         ],
     });
-    const streamVolume = channelVolume(IID_IAUDIO_STREAM_VOLUME, stream=>stream.volumes, 0,
+    const streamVolume = channelVolume(IID_IAUDIO_STREAM_VOLUME, stream=>stream.volumes, '',
         E_POINTER);
     const sessionChannels = channelVolume(IID_ICHANNEL_AUDIO_VOLUME,
-        stream=>stream.session.channels, 4, E_NULL_REFERENCE);
+        stream=>stream.session.channels, ', LPCGUID EventContext', E_NULL_REFERENCE);
 
 
     /** A session's identifier. @param {any} session */
@@ -766,7 +773,7 @@ export function createAudioClients(host, endpoint){
     const controlMethods = [
         { sig: 'HRESULT GetState(AudioSessionState *pRetVal)',
             name: 'GetState', invoke: ({ state: { session } }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
@@ -776,11 +783,11 @@ export function createAudioClients(host, endpoint){
             } },
         { sig: 'HRESULT GetDisplayName(LPWSTR *pRetVal)',
             name: 'GetDisplayName', invoke: ({ state: { session } },
-                [out])=>((out >>> 0) === 0 ? E_POINTER
+                [out])=>(out === 0 ? E_POINTER
                 : handOutString(out, session.name)) },
         { sig: 'HRESULT SetDisplayName(LPCWSTR Value, LPCGUID EventContext)',
             name: 'SetDisplayName', invoke: ({ state: { session } }, [text])=>{
-                if ((text >>> 0) === 0)
+                if (text === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
@@ -789,11 +796,11 @@ export function createAudioClients(host, endpoint){
             } },
         { sig: 'HRESULT GetIconPath(LPWSTR *pRetVal)',
             name: 'GetIconPath', invoke: ({ state: { session } },
-                [out])=>((out >>> 0) === 0 ? E_POINTER
+                [out])=>(out === 0 ? E_POINTER
                 : handOutString(out, session.icon)) },
         { sig: 'HRESULT SetIconPath(LPCWSTR Value, LPCGUID EventContext)',
             name: 'SetIconPath', invoke: ({ state: { session } }, [text])=>{
-                if ((text >>> 0) === 0)
+                if (text === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
@@ -802,7 +809,7 @@ export function createAudioClients(host, endpoint){
             } },
         { sig: 'HRESULT GetGroupingParam(GUID *pRetVal)',
             name: 'GetGroupingParam', invoke: ({ state: { session } }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
@@ -818,7 +825,7 @@ export function createAudioClients(host, endpoint){
             } },
         { sig: 'HRESULT SetGroupingParam(LPCGUID Override, LPCGUID EventContext)',
             name: 'SetGroupingParam', invoke: ({ state: { session } }, [guid])=>{
-                if ((guid >>> 0) === 0)
+                if (guid === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
@@ -841,24 +848,25 @@ export function createAudioClients(host, endpoint){
          * HRESULT RegisterAudioSessionNotification(IAudioSessionEvents *NewNotifications):
          * kept; nothing outside the program changes its session here to be told of.
          */
-        { name: 'RegisterAudioSessionNotification', argBytes: 8,
+        { sig: 'HRESULT RegisterAudioSessionNotification(IAudioSessionEvents *NewNotifications)',
+            name: 'RegisterAudioSessionNotification',
             invoke: ({ state: { session } }, [events])=>{
-                if ((events >>> 0) === 0)
+                if (events === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
-                session.listeners.add(events >>> 0);
+                session.listeners.add(events);
                 return S_OK;
             } },
         { sig: 'HRESULT UnregisterAudioSessionNotification(IAudioSessionEvents *NewNotifications)',
             name: 'UnregisterAudioSessionNotification', invoke: ({ state: { session } },
                 [events])=>
             {
-                if ((events >>> 0) === 0)
+                if (events === 0)
                 {
                     return E_NULL_REFERENCE;
                 }
-                return session.listeners.delete(events >>> 0) ? S_OK : E_NOT_FOUND;
+                return session.listeners.delete(events) ? S_OK : E_NOT_FOUND;
             } },
     ];
 
@@ -875,17 +883,17 @@ export function createAudioClients(host, endpoint){
              */
             { sig: 'HRESULT GetSessionIdentifier(LPWSTR *pRetVal)',
                 name: 'GetSessionIdentifier', invoke: ({ state: { session } },
-                    [out])=>((out >>> 0) === 0 ? E_POINTER
+                    [out])=>(out === 0 ? E_POINTER
                     : handOutString(out, sessionName(session))) },
             /** That, and this process. */
             { sig: 'HRESULT GetSessionInstanceIdentifier(LPWSTR *pRetVal)',
                 name: 'GetSessionInstanceIdentifier', invoke: ({ state: { session } },
-                    [out])=>((out >>> 0) === 0 ? E_POINTER
+                    [out])=>(out === 0 ? E_POINTER
                     : handOutString(out,
                         `${sessionName(session)}|1%b${host.processId?.() ?? 0}`)) },
             { sig: 'HRESULT GetProcessId(DWORD *pRetVal)',
                 name: 'GetProcessId', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -937,7 +945,7 @@ export function createAudioClients(host, endpoint){
             name: 'Initialize', invoke: (object, args)=>{
                 const stream = object.state;
                 const [mode, flags, durationLow, durationHigh, , , format, session] = args;
-                if ((format >>> 0) === 0)
+                if (format === 0)
                 {
                     return E_POINTER;
                 }
@@ -997,7 +1005,7 @@ export function createAudioClients(host, endpoint){
                 {
                     stream.track.paused = true;
                 }
-                stream.session = sessionOf((session >>> 0) === 0 ? GUID_NULL
+                stream.session = sessionOf(session === 0 ? GUID_NULL
                     : guest.guid(session));
                 stream.session.streams.add(stream);
                 applyVolume(stream);
@@ -1009,7 +1017,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
                     }
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1022,7 +1030,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
                     }
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1030,12 +1038,14 @@ export function createAudioClients(host, endpoint){
                     return S_OK;
                 } },
             { sig: 'HRESULT GetCurrentPadding(UINT32 *pNumPaddingFrames)',
-                name: 'GetCurrentPadding', invoke: ({ state: stream }, [out])=>{
+                name: 'GetCurrentPadding', invoke: (object, args)=>{
+                    const stream = object.state;
+                    const out = args[0];
                     if (!stream.initialized)
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
                     }
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1048,11 +1058,11 @@ export function createAudioClients(host, endpoint){
             { sig: 'HRESULT IsFormatSupported(AUDCLNT_SHAREMODE ShareMode, '
                   + 'const WAVEFORMATEX *pFormat, WAVEFORMATEX **ppClosestMatch)',
             name: 'IsFormatSupported', invoke: (_, [mode, format, closest])=>{
-                if ((closest >>> 0) !== 0)
+                if (closest !== 0)
                 {
                     guest.setPtr(closest, 0);
                 }
-                if ((format >>> 0) === 0)
+                if (format === 0)
                 {
                     return E_POINTER;
                 }
@@ -1064,7 +1074,7 @@ export function createAudioClients(host, endpoint){
                 {
                     return E_INVALIDARG;
                 }
-                if ((closest >>> 0) === 0)
+                if (closest === 0)
                 {
                     return E_POINTER;
                 }
@@ -1088,7 +1098,7 @@ export function createAudioClients(host, endpoint){
             } },
             { sig: 'HRESULT GetMixFormat(WAVEFORMATEX **ppDeviceFormat)',
                 name: 'GetMixFormat', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1099,15 +1109,15 @@ export function createAudioClients(host, endpoint){
             { sig: 'HRESULT GetDevicePeriod(REFERENCE_TIME *phnsDefaultDevicePeriod, '
                   + 'REFERENCE_TIME *phnsMinimumDevicePeriod)',
             name: 'GetDevicePeriod', invoke: (_, [byDefault, least])=>{
-                if ((byDefault >>> 0) === 0 && (least >>> 0) === 0)
+                if (byDefault === 0 && least === 0)
                 {
                     return E_POINTER;
                 }
-                if ((byDefault >>> 0) !== 0)
+                if (byDefault !== 0)
                 {
                     setTicks(byDefault, DEFAULT_PERIOD);
                 }
-                if ((least >>> 0) !== 0)
+                if (least !== 0)
                 {
                     setTicks(least, MINIMUM_PERIOD);
                 }
@@ -1211,7 +1221,7 @@ export function createAudioClients(host, endpoint){
             { sig: 'HRESULT GetService(REFIID riid, void **ppv)',
                 name: 'GetService', invoke: (object, [iid, out])=>{
                     const stream = object.state;
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
                         guest.setPtr(out, 0);
                     }
@@ -1219,7 +1229,7 @@ export function createAudioClients(host, endpoint){
                     {
                         return AUDCLNT_E_NOT_INITIALIZED;
                     }
-                    if ((iid >>> 0) === 0 || (out >>> 0) === 0)
+                    if (iid === 0 || out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1289,7 +1299,7 @@ export function createAudioClients(host, endpoint){
         return S_OK;
     };
     /** The session a manager's call names: GUID_NULL, or none, is the default one. @param {number} at */
-    const namedSession = at=>sessionOf((at >>> 0) === 0 ? GUID_NULL : guest.guid(at));
+    const namedSession = at=>sessionOf(at === 0 ? GUID_NULL : guest.guid(at));
     /** The session interfaces a control is made of, whoever hands it out. */
     const controlInterfaces = ()=>[sessionControl, sessionControl2, simpleVolume, sessionChannels];
 
@@ -1302,7 +1312,7 @@ export function createAudioClients(host, endpoint){
         { sig: 'HRESULT GetAudioSessionControl(LPCGUID AudioSessionGuid, DWORD StreamFlags, '
               + 'IAudioSessionControl **SessionControl)',
         name: 'GetAudioSessionControl', invoke: (_, [guid, , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1311,7 +1321,7 @@ export function createAudioClients(host, endpoint){
         { sig: 'HRESULT GetSimpleAudioVolume(LPCGUID AudioSessionGuid, DWORD StreamFlags, '
               + 'ISimpleAudioVolume **AudioVolume)',
         name: 'GetSimpleAudioVolume', invoke: (_, [guid, , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -1325,7 +1335,7 @@ export function createAudioClients(host, endpoint){
         methods: [
             { sig: 'HRESULT GetCount(int *SessionCount)',
                 name: 'GetCount', invoke: ({ state }, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1334,7 +1344,7 @@ export function createAudioClients(host, endpoint){
                 } },
             { sig: 'HRESULT GetSession(int SessionCount, IAudioSessionControl **Session)',
                 name: 'GetSession', invoke: ({ state }, [index, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1360,7 +1370,7 @@ export function createAudioClients(host, endpoint){
              */
             { sig: 'HRESULT GetSessionEnumerator(IAudioSessionEnumerator **SessionEnum)',
                 name: 'GetSessionEnumerator', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -1369,19 +1379,19 @@ export function createAudioClients(host, endpoint){
             { sig: 'HRESULT RegisterSessionNotification(IAudioSessionNotification *Sess'
                 + 'ionNotification)',
             name: 'RegisterSessionNotification', invoke: (_,
-                [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+                [sink])=>(sink === 0 ? E_POINTER : S_OK) },
             { sig: 'HRESULT UnregisterSessionNotification(IAudioSessionNotification *Sess'
                 + 'ionNotification)',
             name: 'UnregisterSessionNotification', invoke: (_,
-                [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+                [sink])=>(sink === 0 ? E_POINTER : S_OK) },
             { sig: 'HRESULT RegisterDuckNotification(LPCWSTR sessionID, '
-                  + 'IAudioVolumeDuckNotification *)',
+                  + 'IAudioVolumeDuckNotification *duckNotification)',
             name: 'RegisterDuckNotification', invoke: (_, [,
-                sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+                sink])=>(sink === 0 ? E_POINTER : S_OK) },
             { sig: 'HRESULT Unregis'
                 + 'terDuckNotification(IAudioVolumeDuckNotification *duckNotification)',
             name: 'UnregisterDuckNotification', invoke: (_,
-                [sink])=>((sink >>> 0) === 0 ? E_POINTER : S_OK) },
+                [sink])=>(sink === 0 ? E_POINTER : S_OK) },
         ],
     };
 
@@ -1394,11 +1404,12 @@ export function createAudioClients(host, endpoint){
             }
         },
         /**
-         * The endpoint's session manager written to `out`.
+         * The endpoint's session manager written to `out`, as either of its interfaces.
          *
-         * @param {number} out
+         * @param {string} id @param {number} out
          */
-        manager: out=>handOutSession(null, [sessionManager, sessionManager2], out),
+        manager: (id, out)=>handOutSession(null, id === IID_IAUDIO_SESSION_MANAGER2
+            ? [sessionManager2, sessionManager] : [sessionManager, sessionManager2], out),
         /**
          * A new, uninitialized client written to `out`.
          *

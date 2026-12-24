@@ -1,4 +1,3 @@
-import { wholeAddress } from '../../../system/address.js';
 import { guestFields } from '../../../system/port.js';
 /*
  * Copyright © 2026 Bottlify Project
@@ -121,14 +120,14 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
      * @returns {number | Promise<number>}
      */
     const tell = (to, about, messages, hr)=>{
-        if (messages.length === 0 || (to >>> 0) === 0 || !callGuest)
+        if (messages.length === 0 || to === 0 || !callGuest)
         {
             return hr;
         }
         const thread = currentThread?.();
         return messages.reduce((/** @type {Promise<unknown>} */ before, [file, line, id])=>
-            before.then(()=>callGuest({ entry: to >>> 0,
-                args: [file >>> 0, line >>> 0, 0, id, textOf(id), about >>> 0], thread })),
+            before.then(()=>callGuest({ entry: to,
+                args: [file, line >>> 0, 0, id, textOf(id), about], thread })),
         Promise.resolve()).then(()=>hr);
     };
 
@@ -182,8 +181,8 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
             open = true;
             version = 0;
             failed = false;
-            callback = to >>> 0;
-            context = about >>> 0;
+            callback = to;
+            context = about;
             return S_OK;
         },
 
@@ -194,11 +193,11 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
          * @param {number[]} args
          */
         Instruction: ([file, line, at, count])=>{
-            if ((count >>> 0) === 0 || (at >>> 0) === 0 || !open)
+            if ((count >>> 0) === 0 || at === 0 || !open)
             {
                 return E_FAIL;
             }
-            const tokens = guestFields(memory.guest, wholeAddress(at), (count >>> 0) * 4);
+            const tokens = guestFields(memory.guest, at, (count >>> 0) * 4);
             const first = tokens.getUint32(0, true);
             if (version === 0)
             {

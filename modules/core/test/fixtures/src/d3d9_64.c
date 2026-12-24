@@ -10,12 +10,15 @@
  * in their 64-bit layouts (D3DPRESENT_PARAMETERS, D3DDEVICE_CREATION_PARAMETERS),
  * an interface or a locked pointer written whole into an eight-byte out
  * parameter, a float argument in an XMM register, and a frame: a clear and a
- * triangle from a vertex buffer, another from the program's memory, presented.
+ * triangle from a vertex buffer, others from the program's memory, below and
+ * past 4 GiB, with a shader and its constants from there, presented.
  * Each check prints a line; the exit code counts the checks that failed.
  *
  * Written against the interfaces' slots rather than d3d9.h, which this
  * build does not have: METHOD(object, slot, type) is the slot's function.
  */
+
+#include "far-memory.h"
 
 typedef unsigned long DWORD;
 typedef unsigned int UINT;
@@ -99,6 +102,8 @@ __declspec(dllimport) void *__stdcall Direct3DCreate9(UINT version);
 #define PRESENT 17
 #define GET_BACK_BUFFER 18
 #define CREATE_VERTEX_BUFFER 26
+#define GET_RENDER_TARGET_DATA 32
+#define CREATE_OFFSCREEN_PLAIN_SURFACE 36
 #define BEGIN_SCENE 41
 #define END_SCENE 42
 #define CLEAR 43
@@ -106,25 +111,37 @@ __declspec(dllimport) void *__stdcall Direct3DCreate9(UINT version);
 #define GET_N_PATCH_MODE 80
 #define DRAW_PRIMITIVE 81
 #define DRAW_PRIMITIVE_UP 83
+#define DRAW_INDEXED_PRIMITIVE_UP 84
 #define SET_FVF 89
+#define CREATE_VERTEX_SHADER 91
+#define SET_VERTEX_SHADER 92
+#define SET_VERTEX_SHADER_CONSTANT_F 94
+#define GET_VERTEX_SHADER_CONSTANT_F 95
 #define SET_STREAM_SOURCE 100
 /* IDirect3DVertexBuffer9 */
 #define LOCK 11
 #define UNLOCK 12
 /* IDirect3DSurface9 */
 #define SURFACE_GET_DESC 12
+#define SURFACE_LOCK_RECT 13
+#define SURFACE_UNLOCK_RECT 14
 
 #define D3D_SDK_VERSION 32
 #define D3DDEVTYPE_HAL 1
 #define D3DCREATE_SOFTWARE_VERTEXPROCESSING 0x20
 #define D3DFMT_X8R8G8B8 22
+#define D3DFMT_INDEX16 101
 #define D3DSWAPEFFECT_DISCARD 1
 #define D3DPOOL_MANAGED 1
+#define D3DPOOL_SYSTEMMEM 2
+#define D3DFVF_XYZ 0x002
 #define D3DFVF_XYZRHW 0x004
 #define D3DFVF_DIFFUSE 0x040
 #define D3DCLEAR_TARGET 1
 #define D3DPT_TRIANGLELIST 4
 #define D3DBACKBUFFER_TYPE_MONO 0
+/* A draw too large for a copy beside the call: its vertices are lent where they lie. */
+#define MANY_TRIANGLES 1000
 #define WS_OVERLAPPEDWINDOW 0x00cf0000
 
 /* What an out parameter holds before the call: a high half a 32-bit write leaves. */
@@ -257,6 +274,100 @@ int mainCRTStartup(void)
     };
     HRESULT drawnUp = METHOD(device, DRAW_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
         const void *, UINT))(device, D3DPT_TRIANGLELIST, 1, small, sizeof(VERTEX));
+    /* The program's vertices and indices past 4 GiB. */
+    typedef struct
+    {
+        VERTEX few[3];
+        unsigned short indices[3];
+        DWORD code[16];
+        float constants[8], back[8];
+        void *shader;
+        struct { int Pitch; void *pBits; } locked;
+        struct { float x, y, z; DWORD color; } moved[3];
+        VERTEX many[3 * MANY_TRIANGLES];
+    } FAR_MEMORY;
+    FAR_MEMORY *far = far_memory(sizeof(FAR_MEMORY));
+    check("memory past 4 GiB", far != 0);
+    HRESULT drawnFar = -1;
+    if (far)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            far->few[i] = small[i];
+            far->few[i].x += 0.25f;
+            far->indices[i] = (unsigned short)i;
+        }
+        drawnFar = METHOD(device, DRAW_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
+            const void *, UINT))(device, D3DPT_TRIANGLELIST, 1, far->few, sizeof(VERTEX));
+        for (int i = 0; i < 3; i++)
+        {
+            far->few[i].x += 0.25f;
+        }
+        drawnFar |= METHOD(device, DRAW_INDEXED_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
+            UINT, UINT, const void *, UINT, const void *, UINT))(device, D3DPT_TRIANGLELIST, 0,
+            3, 1, far->indices, D3DFMT_INDEX16, far->few, sizeof(VERTEX));
+    }
+    check("and two draws from there", drawnFar == 0);
+    HRESULT drawnMany = -1, madeShader = -1, setConstants = -1, gotConstants = -1;
+    HRESULT drawnShaded = -1;
+    int same = 0;
+    if (far)
+    {
+        for (int i = 0; i < 3 * MANY_TRIANGLES; i++)
+        {
+            far->many[i] = small[i % 3];
+            far->many[i].x += 0.75f;
+        }
+        drawnMany = METHOD(device, DRAW_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
+            const void *, UINT))(device, D3DPT_TRIANGLELIST, MANY_TRIANGLES, far->many,
+            sizeof(VERTEX));
+        /* vs_1_1; dcl_position v0; add oPos, v0, c3; mov oD0, c4 */
+        static const DWORD code[] = { 0xfffe0101, 0x0000001f, 0x80000000, 0x900f0000,
+            0x00000002, 0xc00f0000, 0x90e40000, 0xa0e40003, 0x00000001, 0xd00f0000, 0xa0e40004,
+            0x0000ffff };
+        for (int i = 0; i < sizeof(code) / sizeof(code[0]); i++)
+        {
+            far->code[i] = code[i];
+        }
+        for (int i = 0; i < 8; i++)
+        {
+            far->constants[i] = i < 4 ? 0.0f : 0.2125f + (float)i;
+        }
+        far->shader = STALE;
+        madeShader = METHOD(device, CREATE_VERTEX_SHADER, HRESULT (*)(void *, const DWORD *,
+            void **))(device, far->code, &far->shader);
+        setConstants = METHOD(device, SET_VERTEX_SHADER_CONSTANT_F, HRESULT (*)(void *, UINT,
+            const float *, UINT))(device, 3, far->constants, 2);
+        gotConstants = METHOD(device, GET_VERTEX_SHADER_CONSTANT_F, HRESULT (*)(void *, UINT,
+            float *, UINT))(device, 3, far->back, 2);
+        same = 1;
+        for (int i = 0; i < 8; i++)
+        {
+            same &= far->back[i] == far->constants[i];
+        }
+    }
+    check("a draw of a thousand triangles from there", drawnMany == 0);
+    check("a shader made of code there, written there whole",
+        madeShader == 0 && far && whole(far->shader));
+    check("its constants set from there and read back there",
+        setConstants == 0 && gotConstants == 0 && same);
+    if (madeShader == 0)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            far->moved[i].x = i == 1 ? 0.5f : 0.0f;
+            far->moved[i].y = i == 2 ? 0.5f : 0.0f;
+            far->moved[i].z = 0.5f;
+        }
+        METHOD(device, SET_VERTEX_SHADER, HRESULT (*)(void *, void *))(device, far->shader);
+        METHOD(device, SET_FVF, HRESULT (*)(void *, DWORD))(device, D3DFVF_XYZ | D3DFVF_DIFFUSE);
+        drawnShaded = METHOD(device, DRAW_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
+            const void *, UINT))(device, D3DPT_TRIANGLELIST, 1, far->moved,
+            sizeof(far->moved[0]));
+        METHOD(device, SET_VERTEX_SHADER, HRESULT (*)(void *, void *))(device, 0);
+        METHOD(far->shader, RELEASE, DWORD (*)(void *))(far->shader);
+    }
+    check("and a draw with them", drawnShaded == 0);
     HRESULT ended = METHOD(device, END_SCENE, HRESULT (*)(void *))(device);
     check("a scene draws a triangle from the buffer and one from memory",
         began == 0 && drawn == 0 && drawnUp == 0 && ended == 0);
@@ -271,6 +382,23 @@ int mainCRTStartup(void)
         D3DSURFACE_DESC *))(surface, &description) == 0;
     check("GetBackBuffer writes the surface whole, and its description is the back buffer's",
         described && description.Width == 64 && description.Height == 48);
+    /* The picture read back: its frames are through the GPU once it is locked. */
+    void *copy = STALE;
+    HRESULT read = METHOD(device, CREATE_OFFSCREEN_PLAIN_SURFACE, HRESULT (*)(void *, UINT, UINT,
+        UINT, UINT, void **, HANDLE *))(device, 64, 48, D3DFMT_X8R8G8B8, D3DPOOL_SYSTEMMEM, &copy,
+        0);
+    if (read == 0 && whole(surface) && far)
+    {
+        far->locked.pBits = STALE;
+        read = METHOD(device, GET_RENDER_TARGET_DATA, HRESULT (*)(void *, void *, void *))(device,
+            surface, copy);
+        read |= METHOD(copy, SURFACE_LOCK_RECT, HRESULT (*)(void *, void *, const void *, DWORD))(
+            copy, &far->locked, 0, 0);
+        METHOD(copy, SURFACE_UNLOCK_RECT, HRESULT (*)(void *))(copy);
+        METHOD(copy, RELEASE, DWORD (*)(void *))(copy);
+    }
+    check("the picture is read back, its lock written past 4 GiB",
+        read == 0 && far && whole(far->locked.pBits) && far->locked.Pitch >= 64 * 4);
     if (whole(surface))
     {
         METHOD(surface, RELEASE, DWORD (*)(void *))(surface);

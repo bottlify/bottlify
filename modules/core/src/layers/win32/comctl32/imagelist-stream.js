@@ -23,6 +23,7 @@
  * called through its vtable with the bytes in guest memory.
  */
 
+import { BITMAPFILEHEADER, fieldsIn } from './structs.js';
 import { guestFields } from '../../../system/port.js';
 import { createImageListIcons } from './imagelist-icon.js';
 import { createImageLists } from './imagelist.js';
@@ -42,8 +43,7 @@ const E_INVALIDARG = 0x80070057 | 0;
 
 const TILE_COLUMNS = 4;
 
-/** BITMAPFILEHEADER: 'BM', then the sizes, packed to two bytes. */
-const BITMAPFILEHEADER_SIZE = 14;
+const HEADERS = BITMAPFILEHEADER.at();
 const BITMAP_MAGIC = 0x4d42;
 const BITMAPINFOHEADER_SIZE = 40;
 /** The largest header a DIB may carry, BITMAPV5HEADER. */
@@ -96,6 +96,7 @@ const headerBytes = fields=>{
  */
 function createImageListStreams(host, lists){
     const { guest } = host;
+    const { put } = fieldsIn(guest);
     /**
      * Whether everything a stream is used through is here: guest memory to
      * hold its bytes, and a way to call its methods.
@@ -193,16 +194,16 @@ function createImageListStreams(host, lists){
      * @returns {Promise<import('./imagelist.js').Dib | null>}
      */
     const readDib = async(stream, thread)=>{
-        const HEAD = BITMAPFILEHEADER_SIZE + BITMAPINFOHEADER_SIZE;
+        const HEAD = HEADERS.SIZE + BITMAPINFOHEADER_SIZE;
         // The headers say how big the rest is; the whole is read into one block
         // where it then lies, the headers moved there guest to guest.
         const made = await readStream(stream, HEAD, thread, (view, from)=>{
-            const size = view.getUint32(BITMAPFILEHEADER_SIZE, true);
-            const width = view.getInt32(BITMAPFILEHEADER_SIZE + 4, true);
-            const height = view.getInt32(BITMAPFILEHEADER_SIZE + 8, true);
-            const bitCount = view.getUint16(BITMAPFILEHEADER_SIZE + 14, true);
-            const compression = view.getUint32(BITMAPFILEHEADER_SIZE + 16, true);
-            const used = view.getUint32(BITMAPFILEHEADER_SIZE + 32, true);
+            const size = view.getUint32(HEADERS.SIZE, true);
+            const width = view.getInt32(HEADERS.SIZE + 4, true);
+            const height = view.getInt32(HEADERS.SIZE + 8, true);
+            const bitCount = view.getUint16(HEADERS.SIZE + 14, true);
+            const compression = view.getUint32(HEADERS.SIZE + 16, true);
+            const used = view.getUint32(HEADERS.SIZE + 32, true);
             if (view.getUint16(0, true) !== BITMAP_MAGIC || size < BITMAPINFOHEADER_SIZE
                 || size > BITMAPV5HEADER_SIZE || width <= 0 || height === 0
                 || !DIB_BIT_COUNTS.has(bitCount)
@@ -225,7 +226,7 @@ function createImageListStreams(host, lists){
                 return null;
             }
             const info = size + table;
-            const length = BITMAPFILEHEADER_SIZE + info + bits;
+            const length = HEADERS.SIZE + info + bits;
             const at = scratch.allocate(length);
             if (at === 0)
             {
@@ -286,10 +287,9 @@ function createImageListStreams(host, lists){
                     for (const dib of dibs)
                     {
                         // bfSize is the headers' size, as Windows writes it.
-                        guest.set16(dib.at, BITMAP_MAGIC);
-                        guest.set32(dib.at + 2, BITMAPFILEHEADER_SIZE + dib.info);
-                        guest.set32(dib.at + 6, 0);
-                        guest.set32(dib.at + 10, BITMAPFILEHEADER_SIZE + dib.info);
+                        Object.entries({ bfType: BITMAP_MAGIC, bfReserved: 0,
+                            bfSize: HEADERS.SIZE + dib.info, bfOffBits: HEADERS.SIZE + dib.info })
+                            .forEach(([name, value])=>put(dib.at, HEADERS, name, value));
                         if (await callMethod(wholeAddress(stream), SLOT_STREAM_WRITE,
                             [dib.at, dib.length, 0], thread) < 0)
                         {

@@ -19,7 +19,8 @@ import { execFileSync } from 'node:child_process';
 import { Fault, interpret, blockState } from './interp.js';
 import { createState } from './ir.js';
 import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
-import { PageFlag } from './runtime/pages.js';
+import { PageFlag, createPageTable } from './runtime/pages.js';
+import { blockState64, interpret64 } from './interp64.js';
 
 /** A little machine and a state over it. */
 function machine(){
@@ -212,6 +213,66 @@ for (const wide of [false, true])
         };
         assert.equal(state.memory.read(0x50004, 1), 87);
         assert.equal(calls, 2);
+    });
+}
+
+for (const wide of [false, true])
+{
+    test(`a string's run faults as a store where its destination cannot be brought, as a read`
+        + ` where its source cannot, ${wide ? 8 : 4}-byte entries`, ()=>{
+        const layout = ownLayout({ ramBase: 0, ramSize: 1 << 20, stateAt: 1 << 20,
+            hashSlots: 1 << 16, address: wide ? 'i64' : 'i32', entryBytes: wide ? 8 : 4 });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const table = new (wide ? BigInt64Array : Int32Array)(memory.buffer, mmuAt(layout), 16);
+        const ram = new Uint8Array(memory.buffer, layout.ramBase, layout.ramSize);
+        const state = blockState({ memory, layout });
+        mapFrame(table, nullFrameOf(layout), 5, -1, FRAME_OUT);
+        /** @type {{ frameAway: (frame: number) => boolean }} */ (
+            /** @type {unknown} */ (state)).frameAway = ()=>false;
+        const HERE = 0x20010;
+        const AWAY = 0x50010;
+        for (const [what, code, to, from, sees] of /** @type {[string, number[], number, number,
+            { address: number, write: boolean }][]} */ ([
+                ['rep movsb to it', [0xf3, 0xa4], AWAY, HERE, { address: AWAY, write: true }],
+                ['rep movsd to it', [0xf3, 0xa5], AWAY, HERE, { address: AWAY, write: true }],
+                ['rep stosb to it', [0xf3, 0xaa], AWAY, HERE, { address: AWAY, write: true }],
+                ['rep movsb from it', [0xf3, 0xa4], HERE, AWAY, { address: AWAY, write: false }]]))
+        {
+            // The run made at once, and the instruction.
+            const size = code[1] === 0xa5 ? 4 : 1;
+            assert.throws(()=>state.memory.repeat?.(code[1] !== 0xaa, to, from, size, 8, 0, false),
+                sees, `${what}, its run`);
+            ram.set([...code, 0xf4], 0x1000);
+            Object.assign(state, { eip: 0x1000, halted: false });
+            state.reg.set([8], 1);
+            state.reg.set([from, to], 6);
+            assert.throws(()=>interpret(state, 100), sees, what);
+        }
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a 16-byte store into a closed page faults as a store, at its first byte there, and`
+        + ` stores nothing before it, ${bits} bits`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const ram = new Uint8Array(memory.buffer, layout.ramBase, layout.ramSize);
+        createPageTable(memory, layout).markRange(0x40000, 0x1000, PageFlag.INACCESSIBLE);
+        ram.set([0x66, 0x0f, 0x7f, 0x07, 0xf4], 0x1000); //  movdqa [edi], xmm0; hlt
+        ram.set([0xf3, 0x0f, 0x7f, 0x07, 0xf4], 0x1100); //  movdqu [edi], xmm0; hlt
+        ram.fill(0xcc, 0x3fff0, 0x40010);
+        for (const [code, edi, address] of [[0x1000, 0x40180, 0x40180], [0x1100, 0x3fff8, 0x40000]])
+        {
+            const long = bits === 64;
+            const state = /** @type {any} */ (long ? blockState64({ memory, layout })
+                : blockState({ memory, layout }));
+            const run = /** @type {any} */ (long ? interpret64 : interpret);
+            Object.assign(state, { eip: code, rip: BigInt(code), halted: false });
+            (long ? state.r : state.reg)[7] = long ? BigInt(edi) : edi;
+            assert.throws(()=>run(state, 10), { address, write: true });
+            assert.ok(ram.subarray(0x3fff0, 0x40000).every(byte=>byte === 0xcc), 'none before it');
+        }
     });
 }
 

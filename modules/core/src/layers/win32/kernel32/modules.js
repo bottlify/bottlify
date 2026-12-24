@@ -39,6 +39,7 @@ const SEPARATOR = String.fromCharCode(92);
 /** ERROR_MOD_NOT_FOUND, ERROR_PROC_NOT_FOUND. */
 const ERROR_MOD_NOT_FOUND = 126;
 const ERROR_PROC_NOT_FOUND = 127;
+const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_INVALID_PARAMETER = 87;
 
 /** LoadLibraryEx's LOAD_LIBRARY_SEARCH_* flags: where a library is looked for instead. */
@@ -153,6 +154,8 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  * @property {(name: string | null) => ModuleRecord | null} find
  *           A module by name; null asks for the running program's own image.
  * @property {(base: number) => ModuleRecord | null} byBase
+ * @property {(path: string) => string | null} [pathThere]  A path in full, null
+ *           for one that names nothing on the volume.
  * @property {(code: number) => void} setLastError
  * @property {() => string} imagePath  The path the running program was loaded from.
  * @property {(name: string) => string | null} [libraryHome]  The folder a library this
@@ -166,8 +169,9 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  *           instead of the standard ones.
  * @property {(name: string) => string | undefined} [environmentVariable]  A variable
  *           of the process's environment as it is now: PATH, the standard search's end.
- * @property {(name: string) => number | null} [loadError]
- *           Why `load` answered zero for that name, when it was not that nothing
+ * @property {(thread: any, code: number) => void} [setLastErrorOn]  A waited call's thread's.
+ * @property {(name: string, thread: any) => number | null} [loadError]
+ *           Why the thread's `load` answered zero for that name, when it was not that nothing
  *           was found: ERROR_BAD_EXE_FORMAT for a file that is no image for the
  *           process. Null: ERROR_MOD_NOT_FOUND.
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose HMODULE is a quadword
@@ -261,11 +265,21 @@ export function createModuleFunctions(host){
         // A path's trailing spaces are not part of it: Windows drops them
         // from a name as it makes it a path ("kernel32   " is kernel32.dll).
         const name = asked.replace(/ +$/, '');
+        // Named before anything waits: by then another thread is the running one.
+        const thread = host.currentThread?.();
         /** @param {number} base @param {string} [tried] */
         const settle = (base, tried = name)=>{
             if (base === 0)
             {
-                host.setLastError(host.loadError?.(tried) ?? ERROR_MOD_NOT_FOUND);
+                const code = host.loadError?.(tried, thread) ?? ERROR_MOD_NOT_FOUND;
+                if (thread && host.setLastErrorOn)
+                {
+                    host.setLastErrorOn(thread, code);
+                }
+                else
+                {
+                    host.setLastError(code);
+                }
             }
             return base;
         };
@@ -681,14 +695,20 @@ export function createModuleFunctions(host){
             handler: ([path])=>{
                 const directory = wholeAddress(path) === 0 ? ''
                     : guest.wstr(wholeAddress(path), MAX_NAME * 2);
-                if (!/^([a-z]:\\|\\\\)/i.test(directory))
+                if (!/^([a-z]:)?\\/i.test(directory))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
+                const found = host.pathThere ? host.pathThere(directory) : directory;
+                if (found === null)
+                {
+                    host.setLastError(ERROR_FILE_NOT_FOUND);
+                    return 0;
+                }
                 const cookie = nextCookie;
                 nextCookie += 4;
-                userDirectories.set(cookie, directory);
+                userDirectories.set(cookie, found);
                 return cookie;
             },
         },

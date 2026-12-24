@@ -22,9 +22,8 @@ page or the core's `EngineConfig` parts from it.
 | `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. |
 | `workerUrl` | beside the runtime | Where `translator.worker.js` is, when a bundler moves it. |
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
-| `kept` | none | The run's cache the functions emitted are kept in (`KeptStore`), read in place by every thread of the run; absent, none is kept and a relink emits each again. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
-| `sharedCode` | none | Where the process's record of code shared between its executors lies, which executor this runtime is, and its thread's identity in the run's memory (a writer of the record's journal), when other executors share its page flags. |
+| `sharedCode` | none | Where the process's record of code shared between its executors lies, and which executor this runtime is, when other executors share its page flags. |
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
 | `awaited` | none | Whether another executor waits for this one's answer: forming and lookups stop at the next region while it does. |
@@ -62,11 +61,13 @@ the reference arm of a differential gate.
 | `wasmInterpreter` | `true` | `false` runs the JavaScript interpreter alone (the core's host). |
 | `precise` | `false` | x87 exception flags, signalling NaNs, underflow, C1 and the flags an instruction leaves undefined kept as the processor keeps them; the conformance tests and the hardware corpus turn it on. |
 | `exactNaN` | `false` | Every NaN a float operation makes carries x86's sign, not the host's. |
+| `flatSpace` | `true` | A 32-bit process's memory asked for as one run, which its translated code addresses with no table read; the frame table where none is had, and once the run is left. `false` keeps every process to the table. |
 | `checkReads` | unset | `true` tests every read's pages from the start, `false` never closes a page; unset, reads are wrapped into RAM until the program first faults on a closed page, and tested from then on. |
 | `looseStacks` | `true` | `false` tests the pages of every store through `esp`. |
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
+| `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
 | `formDepth` | 1 | Levels of callees formed in that may keep direct calls of their own (0: leaves alone); 2 and 3 measured slower. |
@@ -77,6 +78,8 @@ the reference arm of a differential gate.
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
 | `x87Shapes` | `true` | `false` checks every x87 register access rather than the stack's shape once at an entry. |
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
+| `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
+| `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
 | `timings` | `false` | The translator's phases timed: forming, lookups, emitting, encoding, storing, instantiating and publishing, and the record of long holds. |
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
@@ -95,7 +98,7 @@ default is the product's.
 | Setting | Default | What it moves |
 | --- | --- | --- |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
-| `leaveBatchBytes` | 64 KiB | A stored batch no instance of which runs here is left, its wanted regions made again alone, only where it is mostly unwanted and the unwanted part is more wasm than this. |
+| `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 64 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |

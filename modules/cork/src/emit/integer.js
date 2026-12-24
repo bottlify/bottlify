@@ -26,22 +26,22 @@ import { emitCrt } from './crt.js';
 import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
 export { translatesLong } from './long-ops.js';
-import { AF, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
+import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
-import { LocalSet } from '../wasm/local-set.js';
+import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlags }
     from './region.js';
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedAddress, placedPointer,
+    stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
 import { atState, atTables, intoState, intoTables, pageFlagsAt, helperMemory }
@@ -66,10 +66,6 @@ const ARITH_ALL = CF | PF | AF | ZF | SF | OF;
  * @param {E} e
  */
 const isLong = e=>e.width.bits === 64;
-
-/** A quadword immediate's value. @param {Operand} operand */
-const quadOf = operand=>BigInt.asIntN(64, BigInt(operand.upper ?? 0) << 32n
-    | BigInt(/** @type {number} */ (operand.value) >>> 0));
 
 /** The opcodes of an operation of `size` bytes: a quadword's i64, the rest i32. @param {number} size */
 const opsOf = size=>(size === 8 ? I64 : I32);
@@ -110,7 +106,7 @@ function addStack(e, delta){
     const esp = registerLocal(e, 4);
     if (isLong(e))
     {
-        e.b.localGet(esp).i64const(BigInt(delta)).op(I64.add).localSet(esp);
+        e.b.localGet(esp).i64const(delta).op(I64.add).localSet(esp);
         return;
     }
     e.b.localGet(esp).i32const(delta).op(I32.add).localSet(esp);
@@ -348,12 +344,15 @@ function callAndReturn(e, next, target, mechanism){
     if (call !== undefined)
     {
         call.previous = e.callSites[e.blockIndex];
+        // Without path stores no flow says which of the record's fields are read past
+        // the return; that no flag is says none is, as at a way out (`exitWithKind`).
+        call.emptied = !e.pathStores && (e.flagsLiveAt(next) & ARITH_FLAGS) === 0;
         e.callSites[e.blockIndex] = call;
         if (e.pathStores)
         {
-            call.must = e.segment?.must.copy() ?? new LocalSet();
+            call.must = e.segment?.must.copy() ?? localSet();
             call.exposed = e.segment?.exposed;
-            call.after = new LocalSet();
+            call.after = localSet();
             e.sites.push(call);
         }
     }
@@ -398,7 +397,7 @@ function callAndReturn(e, next, target, mechanism){
     {
         x87AfterCall(e, next, top);
     }
-    e.checkFrameAssumptions(next);
+    e.checkFrameAssumptions(next, true);
     // Every way on writes its own `eip`.
     leftUnwritten(e, Local.eip);
     e.returned = true;
@@ -606,10 +605,10 @@ function countLinked(context, b, count){
  * mscorlib went that way.
  *
  * @param {import('./region.js').RegionEmitter} e
- * @param {() => void} [taken]  long mode's: what the `ret` does on this way alone, rsp
- *     moved (`returnLong`)
+ * @param {number} [popped]  long mode's: what the `ret` moves rsp by on this way alone
+ *     (`returnLong`)
  */
-function returnToCall(e, taken){
+function returnToCall(e, popped = 0){
     const { b, layout, context } = e;
     const depth = layout.regs + CallStack.DEPTH;
     atState(context, b).loadAt('i32', depth).localTee(Local.t1);
@@ -623,7 +622,7 @@ function returnToCall(e, taken){
         b.op(I64.extendU);
         if (e.layout.codeBase)
         {
-            b.i64const(BigInt(e.layout.codeBase)).op(I64.or);
+            b.i64const(e.layout.codeBase).op(I64.or);
         }
         b.localGet(Local.t64b).op(I64.eq);
     }
@@ -632,7 +631,10 @@ function returnToCall(e, taken){
         b.localGet(Local.eip).op(I32.eq);
     }
     e.openIf('returns');
-    taken?.();
+    if (popped > 0)
+    {
+        addStack(e, popped);
+    }
     e.countMechanism(Mechanism.RET_TO_CALL);
     atState(context, b).localGet(Local.t1).i32const(1).op(I32.sub)
         .storeAt('i32', depth);
@@ -685,68 +687,7 @@ function predictCall(e){
     // address down: from the lowest up, the same eight callees cost 3 to 4 %
     // more of the loop in V8's code, for no reason found in what is emitted.
     const sorted = [...callees].sort((one, two)=>one - two);
-    /** @param {number} from @param {number} to */
-    const compare = (from, to)=>{
-        if (to - from > PREDICT_CHAIN)
-        {
-            const middle = from + to >> 1;
-            if (whole)
-            {
-                b.localGet(LONG_WIDE).i64const(codeAddress(e, sorted[middle])).op(I64.ltU);
-            }
-            else
-            {
-                b.localGet(Local.count).i32const(sorted[middle] | 0).op(I32.ltU);
-            }
-            e.openIf('below');
-            compare(from, middle);
-            b.else();
-            compare(middle, to);
-            e.close();
-            return;
-        }
-        for (const callee of sorted.slice(from, to).reverse())
-        {
-            if (whole)
-            {
-                b.localGet(LONG_WIDE).i64const(codeAddress(e, callee)).op(I64.eq);
-            }
-            else
-            {
-                b.localGet(Local.count).i32const(callee | 0).op(I32.eq);
-            }
-            e.openIf('predicted');
-            if (e.context.check)
-            {
-                b.i32const(TransferPath.predicted).i32const(e.region.entry);
-                if (whole)
-                {
-                    b.localGet(LONG_WIDE).op(I64.wrap);
-                }
-                else
-                {
-                    b.localGet(Local.count);
-                }
-                if (!e.x87.active && e.mmLocals.size > 0)
-                {
-                    b.i32const(0).i32const(-1);
-                    e.mmxTopReset();
-                    b.select();
-                }
-                else
-                {
-                    b.i32const(e.x87.current?.top ?? -1);
-                }
-                b.i32const(guestOf(callee))
-                    .i64const(BigInt(e.entryLabel(/** @type {number} */ (e.labels.get(callee)))))
-                    .call(e.context.check.hook);
-            }
-            e.countMechanism(Mechanism.CALL_PREDICTED);
-            e.jumpTo(callee);
-            e.close();
-        }
-    };
-    compare(0, sorted.length);
+    comparePredicted(e, sorted, 0, sorted.length, whole);
     if (e.staleCheck)
     {
         e.close();
@@ -754,9 +695,76 @@ function predictCall(e){
 }
 
 /**
+ * The target compared with `sorted` from `from` to `to`, halved while longer than a chain.
+ * @param {E} e @param {number[]} sorted @param {number} from @param {number} to
+ * @param {boolean} whole  whether the target is the quadword in `LONG_WIDE`
+ */
+function comparePredicted(e, sorted, from, to, whole){
+    const { b } = e;
+    if (to - from > PREDICT_CHAIN)
+    {
+        const middle = from + to >> 1;
+        if (whole)
+        {
+            b.localGet(LONG_WIDE).i64const(codeAddress(e, sorted[middle])).op(I64.ltU);
+        }
+        else
+        {
+            b.localGet(Local.count).i32const(sorted[middle] | 0).op(I32.ltU);
+        }
+        e.openIf('below');
+        comparePredicted(e, sorted, from, middle, whole);
+        b.else();
+        comparePredicted(e, sorted, middle, to, whole);
+        e.close();
+        return;
+    }
+    for (const callee of sorted.slice(from, to).reverse())
+    {
+        if (whole)
+        {
+            b.localGet(LONG_WIDE).i64const(codeAddress(e, callee)).op(I64.eq);
+        }
+        else
+        {
+            b.localGet(Local.count).i32const(callee | 0).op(I32.eq);
+        }
+        e.openIf('predicted');
+        if (e.context.check)
+        {
+            b.i32const(TransferPath.predicted).i32const(e.region.entry);
+            if (whole)
+            {
+                b.localGet(LONG_WIDE).op(I64.wrap);
+            }
+            else
+            {
+                b.localGet(Local.count);
+            }
+            if (!e.x87.active && e.mmLocals.size > 0)
+            {
+                b.i32const(0).i32const(-1);
+                e.mmxTopReset();
+                b.select();
+            }
+            else
+            {
+                b.i32const(e.x87.current?.top ?? -1);
+            }
+            b.i32const(guestOf(callee))
+                .i64const(e.entryLabel(/** @type {number} */ (e.labels.get(callee))))
+                .call(e.context.check.hook);
+        }
+        e.countMechanism(Mechanism.CALL_PREDICTED);
+        e.jumpTo(callee);
+        e.close();
+    }
+}
+
+/**
  * Whether an indirect call's target is tested against the code block after its
  * push rather than before (`nearTarget`): in a space past 4 GiB, whose other
- * block it may call into, the call made (`leaveFar`).
+ * block it may call into, the call made (`leaveFarCall`).
  *
  * @param {E} e
  */
@@ -775,6 +783,10 @@ function farPastPrediction(e){
     return isLong(e) && exit.kind === 'indirect' && exit.predicted === true;
 }
 
+/** The address after an instruction, worked out where it is read: past the small integers
+ * it is a number made anew. @param {Instruction} instruction */
+const nextOf = instruction=>(instruction.eip + instruction.length) >>> 0;
+
 /**
  * Emits one instruction. Answers false when it is not one this file
  * translates; nothing is emitted then.
@@ -788,7 +800,6 @@ export function emitInstruction(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
     const dst = operands[0], src = operands[1];
-    const next = (instruction.eip + instruction.length) >>> 0;
     if (e.context.leaveOut.size > 0 && e.context.leaveOut.has(classOf(instruction)))
     {
         // Left to the other executor by the run's configuration.
@@ -817,7 +828,7 @@ export function emitInstruction(e, instruction, flagsLive){
         case 'bound':
             return true;
         case 'hlt':
-            e.exitAt(next, Exit.HALT);
+            e.exitAt(nextOf(instruction), Exit.HALT);
             e.dead = true;
             return true;
         case 'crt':
@@ -913,10 +924,13 @@ export function emitInstruction(e, instruction, flagsLive){
         }
         case 'rdtsc':
             // The time-stamp counter, read through the host's import (the
-            // host's clock): the low word to eax, the high word to edx.
+            // host's clock): the low word to eax, the high word to edx. The host is
+            // told what is left of the budget: what ran between two reads.
             e.countMechanism(Mechanism.RDTSC);
             // i64.trunc_sat_f64_u: the host's count is a whole double.
-            b.call(e.context.rdtsc).op(0xfc, [0x07]).localSet(Local.t64);
+            b.localGet(Local.budget).call(e.context.rdtsc);
+            atState(e.context, b).loadAt('f64', e.layout.tsc);
+            b.op(0xfc, [0x07]).localSet(Local.t64);
             b.localGet(Local.t64).op(I64.wrap);
             writeReg(e, 0, 4, false);
             b.localGet(Local.t64).i64const(32n).op(I64.shrU).op(I64.wrap);
@@ -1279,7 +1293,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 // which the host answers the same.
                 if (e.context.trap === undefined || e.x87.hasMmx)
                 {
-                    e.exitAt(next, Exit.TRAP);
+                    e.exitAt(nextOf(instruction), Exit.TRAP);
                     e.dead = true;
                     return true;
                 }
@@ -1295,7 +1309,7 @@ export function emitInstruction(e, instruction, flagsLive){
                     // the machine has, where the exit to the host's loop cost
                     // a round of it for every call.
                     e.charge();
-                    b.i32const(next).localSet(Local.eip);
+                    b.i32const(nextOf(instruction)).localSet(Local.eip);
                     x87Normalise(e);
                     e.storeState();
                     e.resetRun();
@@ -1315,7 +1329,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 // and the program going on after the write unless the
                 // handler moved EIP, in which case the region leaves there.
                 e.charge();
-                b.i32const(next).localSet(Local.eip);
+                b.i32const(nextOf(instruction)).localSet(Local.eip);
                 e.storeState();
                 e.resetRun();
                 getReg32(e, 0);
@@ -1328,7 +1342,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 endTurnIfAsked(e);
                 e.exitDynamic(Exit.UNTRANSLATED);
                 e.close();
-                e.checkFrameAssumptions(next);
+                e.checkFrameAssumptions(nextOf(instruction));
                 e.trapped = true;
                 return true;
             }
@@ -1419,7 +1433,6 @@ function emitValueCase(e, instruction, flagsLive){
     const { b } = e;
     const { op, operands, size } = instruction;
     const dst = operands[0], src = operands[1];
-    const next = (instruction.eip + instruction.length) >>> 0;
     switch (op)
     {
         case 'sldt':
@@ -1661,6 +1674,8 @@ function emitValueCase(e, instruction, flagsLive){
             push(e, size);
             return true;
         case 'call':
+        {
+            const next = nextOf(instruction);
             if (dst.kind !== 'rel')
             {
                 // The target is read before the push moves esp (`call [esp+8]`
@@ -1772,6 +1787,7 @@ function emitValueCase(e, instruction, flagsLive){
             }
             e.dead = true;
             return true;
+        }
         case 'enter':
         {
             if (/** @type {number} */ (src.value) !== 0)
@@ -1958,8 +1974,13 @@ function emitValueCase(e, instruction, flagsLive){
 
 /** @param {E} e @param {Instruction} instruction */
 function leaveFarCall(e, instruction){
-    leaveFar(e, LONG_WIDE, ()=>e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE),
-        ()=>addStack(e, 8));
+    openBeyond(e, LONG_WIDE);
+    addStack(e, 8);
+    e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE);
+    if (closeBeyond(e))
+    {
+        e.exitFar(LONG_WIDE);
+    }
 }
 
 /**
@@ -1968,7 +1989,7 @@ function leaveFarCall(e, instruction){
  *
  * @param {E} e @param {number} at
  */
-const codeAddress = (e, at)=>BigInt(at) + BigInt(e.layout.codeBase ?? 0);
+const codeAddress = (e, at)=>at + (e.layout.codeBase ?? 0);
 
 /**
  * Pushes, as an i32, whether the i64 code address on the stack lies outside
@@ -1977,34 +1998,38 @@ const codeAddress = (e, at)=>BigInt(at) + BigInt(e.layout.codeBase ?? 0);
  * @param {E} e
  */
 const outsideBlock = e=>e.b.i64const(32n).op(I64.shrU)
-    .i64const(BigInt(e.layout.codeBase ?? 0) >> 32n).op(I64.ne);
+    .i64const(Math.floor((e.layout.codeBase ?? 0) / 2 ** 32)).op(I64.ne);
 
 /**
  * Inside the guard of a target outside the code block, in the i64 local
- * `local`: in a space's other block, the instruction done, a far exit
- * there (`exitFar`), which the host takes into that block's runtime; past the
- * space, or in long mode's 4 GiB, which has no other block, a leave before
- * the instruction (`before`), what it did put back first (`undo`); `done`
- * finishes the instruction before the far exit.
+ * `local`: what follows, up to `closeBeyond`, leaves before the instruction for
+ * a target past the space, or any target in long mode's 4 GiB, which has no
+ * other block.
  *
- * @param {E} e @param {number} local @param {() => void} before
- * @param {() => void} [undo] @param {() => void} [done]
+ * @param {E} e @param {number} local
  */
-function leaveFar(e, local, before, undo, done){
-    const { b } = e;
+function openBeyond(e, local){
+    if (e.layout.space !== undefined)
+    {
+        e.b.localGet(local).i64const(e.layout.space).op(I64.geU);
+        e.openIf('beyond');
+    }
+}
+
+/**
+ * Whether the space has another block the target may lie in: the instruction is then
+ * finished and left by a far exit (`exitFar`), which the host takes into that block's
+ * runtime.
+ *
+ * @param {E} e
+ */
+function closeBeyond(e){
     if (e.layout.space === undefined)
     {
-        undo?.();
-        before();
-        return;
+        return false;
     }
-    b.localGet(local).i64const(BigInt(e.layout.space)).op(I64.geU);
-    e.openIf('beyond');
-    undo?.();
-    before();
     e.close();
-    done?.();
-    e.exitFar(local);
+    return true;
 }
 
 /**
@@ -2023,7 +2048,12 @@ function nearTarget(e, instruction){
     b.localTee(LONG_WIDE);
     outsideBlock(e);
     e.openGuard('far', EMPTY);
-    leaveFar(e, LONG_WIDE, ()=>e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE));
+    openBeyond(e, LONG_WIDE);
+    e.exitBefore(instruction.eip, Exit.UNTRANSLATED, RARE);
+    if (closeBeyond(e))
+    {
+        e.exitFar(LONG_WIDE);
+    }
     e.close();
     b.localGet(LONG_WIDE).op(I64.wrap);
 }
@@ -2048,7 +2078,7 @@ function returnLong(e, instruction){
     // The wasm call waiting for it first, as `ret`'s 32-bit form does.
     if (e.context.callReturn)
     {
-        returnToCall(e, ()=>addStack(e, popped));
+        returnToCall(e, popped);
     }
     const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
     for (let i = 0; i < returns.length; i++)
@@ -2071,9 +2101,14 @@ function returnLong(e, instruction){
     e.openGuard('farReturn', EMPTY);
     // Past the space, #GP, or in a space past 4 GiB the interpreter's to fault; in
     // its other code block, the return made and a far exit there.
-    leaveFar(e, Local.t64b, ()=>e.exitBefore(instruction.eip,
-        e.layout.codeBase === undefined ? Exit.FAULT : Exit.UNTRANSLATED,
-        e.layout.codeBase === undefined ? 13 : 0), undefined, ()=>addStack(e, popped));
+    openBeyond(e, Local.t64b);
+    e.exitBefore(instruction.eip, e.layout.codeBase === undefined ? Exit.FAULT
+        : Exit.UNTRANSLATED, e.layout.codeBase === undefined ? 13 : 0);
+    if (closeBeyond(e))
+    {
+        addStack(e, popped);
+        e.exitFar(Local.t64b);
+    }
     e.close();
     addStack(e, popped);
     e.charge();
@@ -2090,9 +2125,10 @@ function returnLong(e, instruction){
  */
 function leaveLong(e, size){
     const { b } = e;
-    windowAddress(e, ()=>b.localGet(registerLocal(e, 5)));
+    b.localGet(registerLocal(e, 5));
+    windowAddress(e);
     checkAccess(e, size, { window: true });
-    b.localGet(registerLocal(e, 5)).i64const(BigInt(size)).op(I64.add)
+    b.localGet(registerLocal(e, 5)).i64const(size).op(I64.add)
         .localSet(registerLocal(e, 4));
     b.localGet(Local.addr);
     if (size === 2)
@@ -2122,17 +2158,19 @@ function moveIfLong(e, instruction){
     b.localSet(held);
     if (instruction.size === 4)
     {
-        writeOp(e, dst, ()=>{
-            b.localGet(held);
-            readOp(e, dst);
-            e.pushCondition(/** @type {number} */ (instruction.cc));
-            b.select();
-        }, true);
+        const offset = beginWrite(e, dst);
+        b.localGet(held);
+        readOp(e, dst);
+        e.pushCondition(/** @type {number} */ (instruction.cc));
+        b.select();
+        finishWrite(e, dst, offset, true);
         return;
     }
     e.pushCondition(/** @type {number} */ (instruction.cc));
     e.openIf('move', EMPTY);
-    writeOp(e, dst, ()=>b.localGet(held), true);
+    const offset = beginWrite(e, dst);
+    b.localGet(held);
+    finishWrite(e, dst, offset, true);
     e.close();
 }
 
@@ -2161,17 +2199,17 @@ function bitScanQuad(e, instruction, flagsLive){
         b.localGet(Local.t64b).i64const(0n).op(I64.ne);
         e.openIf('nonzero', EMPTY);
     }
-    writeOp(e, dst, ()=>{
-        b.localGet(Local.t64b);
-        if (instruction.op === 'bsf')
-        {
-            b.op(I64.ctz);
-        }
-        else
-        {
-            b.op(I64.clz).i64const(63n).op(I64.xor);
-        }
-    }, true);
+    const offset = beginWrite(e, dst);
+    b.localGet(Local.t64b);
+    if (instruction.op === 'bsf')
+    {
+        b.op(I64.ctz);
+    }
+    else
+    {
+        b.op(I64.clz).i64const(63n).op(I64.xor);
+    }
+    finishWrite(e, dst, offset, true);
     e.close();
     return true;
 }
@@ -2256,13 +2294,18 @@ export function prepare(e, operand, options){
         else
         {
             const held = windowed(e, operand, options?.store === true);
-            checkAccess(e, operand.size, { ...options, window: held === 'window',
-                whole: held !== 'low' });
+            HELD_ACCESS.store = options?.store === true;
+            HELD_ACCESS.window = held === 'window';
+            HELD_ACCESS.whole = held !== 'low';
+            checkAccess(e, operand.size, HELD_ACCESS);
             return;
         }
         checkAccess(e, operand.size, options);
     }
 }
+
+/** `prepare`'s options of a long-mode access, which `checkAccess` reads as it starts. */
+const HELD_ACCESS = { store: false, window: false, whole: false };
 
 /**
  * Pushes the address an access of `operand`, its address in `addr`, loads or
@@ -2347,7 +2390,7 @@ function windowed(e, operand, store){
             else
             {
                 // A space's: the constant whole, past 4 GiB for an image there.
-                b.i64const(BigInt(disp)).localSet(e.space.whole);
+                b.i64const(disp).localSet(e.space.whole);
             }
             return 'whole';
         }
@@ -2385,7 +2428,8 @@ function windowed(e, operand, store){
         b.localSet(Local.addr);
         return 'low';
     }
-    windowAddress(e, ()=>emitAddress64(e, operand));
+    emitAddress64(e, operand);
+    windowAddress(e);
     return 'window';
 }
 
@@ -2410,7 +2454,7 @@ export function emitAddress64(e, operand, withSegment = true){
         const scale = operand.scale ?? 1;
         if (scale > 1)
         {
-            b.i64const(BigInt(Math.log2(scale))).op(I64.shl);
+            b.i64const(Math.log2(scale)).op(I64.shl);
         }
         if (pushed)
         {
@@ -2421,7 +2465,7 @@ export function emitAddress64(e, operand, withSegment = true){
     const disp = (operand.disp ?? 0) + (operand.rip ? e.layout.codeBase ?? 0 : 0);
     if (disp !== 0 || !pushed)
     {
-        b.i64const(BigInt(disp));
+        b.i64const(disp);
         if (pushed)
         {
             b.op(I64.add);
@@ -2520,6 +2564,11 @@ export function readOp(e, operand){
         case 'reg':
         {
             const reg = /** @type {number} */ (operand.reg);
+            if (operand.size === 1 && !operand.high && e.hasByte(reg))
+            {
+                b.localGet(e.byteLocal(reg));
+                return;
+            }
             b.localGet(registerLocal(e, reg));
             if (isLong(e))
             {
@@ -2546,7 +2595,7 @@ export function readOp(e, operand){
         case 'imm':
             if (operand.size === 8)
             {
-                b.i64const(quadOf(operand));
+                b.i64Of(/** @type {number} */ (operand.value) | 0, (operand.upper ?? 0) | 0);
                 return;
             }
             b.i32const(/** @type {number} */ (operand.value));
@@ -2651,13 +2700,29 @@ function finishWrite(e, operand, offset, exact = false){
  */
 export function writeReg(e, reg, size, high, exact = false){
     const { b } = e;
-    const local = registerLocal(e, reg);
     if (isLong(e))
     {
-        writeLongReg(e, local, size, high, exact);
+        writeLongReg(e, registerLocal(e, reg), size, high, exact);
         return;
     }
-    if (size === 4 || !high && widenedNext(e, reg, size))
+    if (size === 1 && !high && e.owing)
+    {
+        if (!exact)
+        {
+            b.i32const(0xff).op(I32.and);
+        }
+        b.localSet(e.byteLocal(reg));
+        e.oweByte(reg);
+        return;
+    }
+    if (size === 4)
+    {
+        e.dropByte(reg);
+        b.localSet(registerLocal(e, reg));
+        return;
+    }
+    const local = registerLocal(e, reg);
+    if (!high && widenedNext(e, reg, size))
     {
         b.localSet(local);
         return;
@@ -2792,7 +2857,8 @@ function push(e, size){
         }
         else
         {
-            windowAddress(e, ()=>b.localGet(rsp).i64const(BigInt(size)).op(I64.sub));
+            b.localGet(rsp).i64const(size).op(I64.sub);
+            windowAddress(e);
         }
         if (!looseStackStore(e, size))
         {
@@ -2850,7 +2916,6 @@ const STACK_RUN = 3;
  * an access. Null for any other push or pop.
  *
  * @param {E} e @param {'push' | 'pop'} kind
- * @returns {{ base: number, offset: number, last: boolean, moves: number } | null}
  */
 function stackRun(e, kind){
     const { emitting } = e;
@@ -2876,9 +2941,15 @@ function stackRun(e, kind){
         }
     }
     const j = e.at - run.from;
-    return { base: run.base, offset: 4 * (kind === 'push' ? run.length - 1 - j : j),
-        last: j === run.length - 1, moves: 4 * run.length };
+    RUN_ACCESS.base = run.base;
+    RUN_ACCESS.offset = 4 * (kind === 'push' ? run.length - 1 - j : j);
+    RUN_ACCESS.last = j === run.length - 1;
+    RUN_ACCESS.moves = 4 * run.length;
+    return RUN_ACCESS;
 }
+
+/** What `stackRun` answers, read before it is asked again. */
+const RUN_ACCESS = { base: 0, offset: 0, last: false, moves: 0 };
 
 /**
  * How many instructions from `from` on make a run of `kind` (`stackRun`).
@@ -2927,12 +2998,12 @@ function arithmetic(e, instruction, flagsLive){
     {
         // No flag read: the operands need no place in the record, as `logic`'s.
         prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
-        writeOp(e, dst, ()=>{
-            readOp(e, dst);
-            readOp(e, src);
-            b.op(op === 'add' ? ops.add : ops.sub);
-            mask(e, size);
-        });
+        const offset = beginWrite(e, dst);
+        readOp(e, dst);
+        readOp(e, src);
+        b.op(op === 'add' ? ops.add : ops.sub);
+        mask(e, size);
+        finishWrite(e, dst, offset);
         return;
     }
     if (withCarry)
@@ -2950,38 +3021,38 @@ function arithmetic(e, instruction, flagsLive){
         e.oweResult(size);
         return;
     }
-    const compute = ()=>{
+    if (op === 'xadd')
+    {
+        const offset = beginWrite(e, src);
         getOperand(e, Local.op1, size);
-        getOperand(e, Local.op2, size);
-        b.op(op === 'add' || op === 'adc' || op === 'xadd' ? ops.add : ops.sub);
-        if (withCarry)
+        finishWrite(e, src, offset);
+    }
+    const offset = op === 'cmp' ? 0 : beginWrite(e, dst);
+    getOperand(e, Local.op1, size);
+    getOperand(e, Local.op2, size);
+    b.op(op === 'add' || op === 'adc' || op === 'xadd' ? ops.add : ops.sub);
+    if (withCarry)
+    {
+        b.localGet(Local.cin);
+        if (size === 8)
         {
-            b.localGet(Local.cin);
-            if (size === 8)
-            {
-                b.op(I64.extendU);
-            }
-            b.op(op === 'adc' ? ops.add : ops.sub);
+            b.op(I64.extendU);
         }
-        mask(e, size);
-        if (flagsLive || op === 'cmp')
-        {
-            const kind = op === 'add' || op === 'xadd' ? Kind.ADD : op === 'adc' ? Kind.ADC
-                : op === 'sbb' ? Kind.SBB : Kind.SUB;
-            e.record(kind, size);
-        }
-    };
+        b.op(op === 'adc' ? ops.add : ops.sub);
+    }
+    mask(e, size);
+    if (flagsLive || op === 'cmp')
+    {
+        const kind = op === 'add' || op === 'xadd' ? Kind.ADD : op === 'adc' ? Kind.ADC
+            : op === 'sbb' ? Kind.SBB : Kind.SUB;
+        e.record(kind, size);
+    }
     if (op === 'cmp')
     {
-        compute();
         b.drop();
         return;
     }
-    if (op === 'xadd')
-    {
-        writeOp(e, src, ()=>getOperand(e, Local.op1, size));
-    }
-    writeOp(e, dst, compute);
+    finishWrite(e, dst, offset);
 }
 
 /**
@@ -2994,23 +3065,21 @@ function logic(e, instruction, flagsLive){
     const { op, operands, size } = instruction;
     const dst = operands[0], src = operands[1];
     prepare(e, dst.kind === 'mem' ? dst : src, THROUGH);
-    const compute = ()=>{
-        readOp(e, dst);
-        readOp(e, src);
-        const ops = opsOf(size);
-        b.op(op === 'and' || op === 'test' ? ops.and : op === 'or' ? ops.or : ops.xor);
-        if (flagsLive || op === 'test')
-        {
-            e.record(Kind.LOGIC, size);
-        }
-    };
+    const offset = op === 'test' ? 0 : beginWrite(e, dst);
+    readOp(e, dst);
+    readOp(e, src);
+    const ops = opsOf(size);
+    b.op(op === 'and' || op === 'test' ? ops.and : op === 'or' ? ops.or : ops.xor);
+    if (flagsLive || op === 'test')
+    {
+        e.record(Kind.LOGIC, size);
+    }
     if (op === 'test')
     {
-        compute();
         b.drop();
         return;
     }
-    writeOp(e, dst, compute);
+    finishWrite(e, dst, offset);
 }
 
 /**
@@ -3051,17 +3120,6 @@ function shift(e, instruction, flagsLive){
         e.materialise();
     }
     const value = flagsLive ? Local.op1 : size === 8 ? Local.t64b : Local.t1;
-    /** The value as read, sign-extended for sar. */
-    const pushValue = ()=>{
-        if (value === Local.op1)
-        {
-            getOperand(e, value, size);
-        }
-        else
-        {
-            b.localGet(value);
-        }
-    };
     readOp(e, dst);
     if (arith && size < 4)
     {
@@ -3086,41 +3144,38 @@ function shift(e, instruction, flagsLive){
     {
         b.i32const(staticCount).localSet(Local.count);
     }
-    const pushCount = ()=>{
-        b.localGet(Local.count);
-        if (size === 8)
+    const offset = beginWrite(e, dst);
+    shiftedValue(e, value, size);
+    b.localGet(Local.count);
+    if (size === 8)
+    {
+        b.op(I64.extendU);
+    }
+    if (op === 'shl' || op === 'sal')
+    {
+        b.op(ops.shl);
+        // A count of the width or more leaves zero (i32.shl wraps the count).
+        if (size < 4)
         {
-            b.op(I64.extendU);
+            // select(val1, val2, cond): the mask is 0 when the count reaches the width.
+            b.i32const(0);
+            b.i32const(-1);
+            b.localGet(Local.count);
+            b.i32const(bits).op(I32.geU);
+            b.op(0x1b);
+            b.op(I32.and);
         }
-    };
-    writeOp(e, dst, ()=>{
-        pushValue();
-        pushCount();
-        if (op === 'shl' || op === 'sal')
-        {
-            b.op(ops.shl);
-            // A count of the width or more leaves zero (i32.shl wraps the count).
-            if (size < 4)
-            {
-                // select(val1, val2, cond): the mask is 0 when the count reaches the width.
-                b.i32const(0);
-                b.i32const(-1);
-                b.localGet(Local.count);
-                b.i32const(bits).op(I32.geU);
-                b.op(0x1b);
-                b.op(I32.and);
-            }
-        }
-        else
-        {
-            b.op(arith ? ops.shrS : ops.shrU);
-        }
-        mask(e, size);
-        if (flagsLive)
-        {
-            e.record(Kind.SHIFT, size);
-        }
-    });
+    }
+    else
+    {
+        b.op(arith ? ops.shrS : ops.shrU);
+    }
+    mask(e, size);
+    if (flagsLive)
+    {
+        e.record(Kind.SHIFT, size);
+    }
+    finishWrite(e, dst, offset);
     if (flagsLive)
     {
         // CF: the last bit shifted out. OF: shl -> msb(result) ^ CF; shr -> msb(original);
@@ -3172,7 +3227,9 @@ function shift(e, instruction, flagsLive){
         if (writesAnyway)
         {
             b.else();
-            writeOp(e, dst, ()=>pushValue(), true);
+            const unshifted = beginWrite(e, dst);
+            shiftedValue(e, value, size);
+            finishWrite(e, dst, unshifted, true);
         }
         e.close();
         if (flagsLive)
@@ -3182,6 +3239,19 @@ function shift(e, instruction, flagsLive){
         }
     }
     return true;
+}
+
+/** The value a shift read, sign-extended for sar, from the record or from beside it.
+ * @param {E} e @param {number} local @param {number} size */
+function shiftedValue(e, local, size){
+    if (local === Local.op1)
+    {
+        getOperand(e, local, size);
+    }
+    else
+    {
+        e.b.localGet(local);
+    }
 }
 
 /**
@@ -3223,11 +3293,11 @@ function rotate(e, instruction, flagsLive){
     if (size === 8)
     {
         // A quadword's: the result kept in an i64 local, its flags read from it.
-        writeOp(e, dst, ()=>{
-            readOp(e, dst);
-            b.localGet(Local.count).op(I64.extendU).op(op === 'rol' ? I64.rotl : I64.rotr)
-                .localTee(Local.t64b);
-        });
+        const offset = beginWrite(e, dst);
+        readOp(e, dst);
+        b.localGet(Local.count).op(I64.extendU).op(op === 'rol' ? I64.rotl : I64.rotr)
+            .localTee(Local.t64b);
+        finishWrite(e, dst, offset);
         if (flagsLive)
         {
             b.localGet(Local.count).i32const(0).op(I32.ne);
@@ -3266,28 +3336,28 @@ function rotate(e, instruction, flagsLive){
             b.i32const(bits).op(I32_EXTRA.remU);
         }
     };
-    writeOp(e, dst, ()=>{
-        readOp(e, dst);
-        if (size === 4)
-        {
-            pushN();
-            b.op(op === 'rol' ? I32_EXTRA.rotl : I32_EXTRA.rotr);
-        }
-        else
-        {
-            b.localSet(Local.t2);
-            b.localGet(Local.t2);
-            pushN();
-            b.op(op === 'rol' ? I32.shl : I32.shrU);
-            b.localGet(Local.t2).i32const(bits);
-            pushN();
-            b.op(I32.sub).op(op === 'rol' ? I32.shrU : I32.shl);
-            b.op(I32.or);
-            mask(e, size);
-        }
-        b.localSet(Local.t1);
-        b.localGet(Local.t1);
-    });
+    const offset = beginWrite(e, dst);
+    readOp(e, dst);
+    if (size === 4)
+    {
+        pushN();
+        b.op(op === 'rol' ? I32_EXTRA.rotl : I32_EXTRA.rotr);
+    }
+    else
+    {
+        b.localSet(Local.t2);
+        b.localGet(Local.t2);
+        pushN();
+        b.op(op === 'rol' ? I32.shl : I32.shrU);
+        b.localGet(Local.t2).i32const(bits);
+        pushN();
+        b.op(I32.sub).op(op === 'rol' ? I32.shrU : I32.shl);
+        b.op(I32.or);
+        mask(e, size);
+    }
+    b.localSet(Local.t1);
+    b.localGet(Local.t1);
+    finishWrite(e, dst, offset);
     if (flagsLive)
     {
         b.localGet(Local.count).i32const(0).op(I32.ne);
@@ -3399,38 +3469,38 @@ function rotateCarry(e, instruction, flagsLive){
     // n, as an i64 shift count
     b.localGet(Local.count).i32const(bits + 1).op(I32_EXTRA.remU).op(I64.extendU)
         .localSet(Local.t64b);
-    writeOp(e, dst, ()=>{
-        // V = carry:value
-        readOp(e, dst);
-        b.op(I64.extendU).localGet(Local.t2).op(I64.extendU).i64const(BigInt(bits)).op(I64.shl)
-            .op(I64.or).localSet(Local.t64);
-        if (!left)
-        {
-            // rcr's OF is from the value before: msb(value) ^ carry in.
-            b.localGet(Local.t64).op(I64.wrap).i32const(sign).op(I32.and).i32const(0).op(I32.ne)
-                .localGet(Local.t2).op(I32.xor).localSet(Local.t2);
-        }
-        b.localGet(Local.t64).localGet(Local.t64b).op(left ? I64.shl : I64.shrU);
-        b.localGet(Local.t64).i64const(BigInt(bits + 1)).localGet(Local.t64b).op(I64.sub)
-            .op(left ? I64.shrU : I64.shl);
-        b.op(I64.or).i64const((1n << BigInt(bits + 1)) - 1n).op(I64.and).localSet(Local.t64);
-        b.localGet(Local.t64).op(I64.wrap);
-        mask(e, size);
-        b.localSet(Local.t1);
-        b.localGet(Local.t1);
-    });
+    const offset = beginWrite(e, dst);
+    // V = carry:value
+    readOp(e, dst);
+    b.op(I64.extendU).localGet(Local.t2).op(I64.extendU).i64const(bits).op(I64.shl)
+        .op(I64.or).localSet(Local.t64);
+    if (!left)
+    {
+        // rcr's OF is from the value before: msb(value) ^ carry in.
+        b.localGet(Local.t64).op(I64.wrap).i32const(sign).op(I32.and).i32const(0).op(I32.ne)
+            .localGet(Local.t2).op(I32.xor).localSet(Local.t2);
+    }
+    b.localGet(Local.t64).localGet(Local.t64b).op(left ? I64.shl : I64.shrU);
+    b.localGet(Local.t64).i64const(bits + 1).localGet(Local.t64b).op(I64.sub)
+        .op(left ? I64.shrU : I64.shl);
+    b.op(I64.or).i64const((1n << BigInt(bits + 1)) - 1n).op(I64.and).localSet(Local.t64);
+    b.localGet(Local.t64).op(I64.wrap);
+    mask(e, size);
+    b.localSet(Local.t1);
+    b.localGet(Local.t1);
+    finishWrite(e, dst, offset);
     if (flagsLive)
     {
         b.localGet(Local.count).i32const(0).op(I32.ne);
         e.openIf('rotated', EMPTY);
         b.localGet(Local.flags).i32const(~(CF | OF)).op(I32.and).localSet(Local.flags);
-        b.localGet(Local.t64).i64const(BigInt(bits)).op(I64.shrU).op(I64.wrap).i32const(1)
+        b.localGet(Local.t64).i64const(bits).op(I64.shrU).op(I64.wrap).i32const(1)
             .op(I32.and);
         e.orFlag(CF);
         if (left)
         {
             b.localGet(Local.t1).i32const(sign).op(I32.and).i32const(0).op(I32.ne);
-            b.localGet(Local.t64).i64const(BigInt(bits)).op(I64.shrU).op(I64.wrap).i32const(1)
+            b.localGet(Local.t64).i64const(bits).op(I64.shrU).op(I64.wrap).i32const(1)
                 .op(I32.and).op(I32.xor);
         }
         else
@@ -3479,29 +3549,29 @@ function rotateCarry64(e, dst, left, flagsLive){
                 .localSet(Local.t0);
         }
     }
-    writeOp(e, dst, ()=>{
-        b.localGet(Local.t64);
+    const offset = beginWrite(e, dst);
+    b.localGet(Local.t64);
+    n();
+    b.op(left ? I64.shl : I64.shrU);
+    b.localGet(Local.t2).op(I64.extendU);
+    if (left)
+    {
         n();
-        b.op(left ? I64.shl : I64.shrU);
-        b.localGet(Local.t2).op(I64.extendU);
-        if (left)
-        {
-            n();
-            b.i64const(1n).op(I64.sub);
-        }
-        else
-        {
-            rest();
-        }
-        b.op(I64.shl).op(I64.or);
-        b.localGet(Local.t64).i64const(1n).op(left ? I64.shrU : I64.shl);
+        b.i64const(1n).op(I64.sub);
+    }
+    else
+    {
         rest();
-        b.op(left ? I64.shrU : I64.shl).op(I64.or);
-        if (flagsLive && left)
-        {
-            b.localTee(Local.t64b);
-        }
-    });
+    }
+    b.op(I64.shl).op(I64.or);
+    b.localGet(Local.t64).i64const(1n).op(left ? I64.shrU : I64.shl);
+    rest();
+    b.op(left ? I64.shrU : I64.shl).op(I64.or);
+    if (flagsLive && left)
+    {
+        b.localTee(Local.t64b);
+    }
+    finishWrite(e, dst, offset);
     if (flagsLive)
     {
         b.localGet(Local.flags).i32const(~(CF | OF)).op(I32.and).localSet(Local.flags);
@@ -3553,46 +3623,46 @@ function shiftDouble(e, instruction, flagsLive){
         b.localGet(Local.count).i32const(0).op(I32.ne);
         e.openIf('shifting', EMPTY);
     }
-    writeOp(e, dst, ()=>{
-        if (size === 8)
+    const offset = beginWrite(e, dst);
+    if (size === 8)
+    {
+        readOp(e, dst);
+        b.localSet(kept);
+        b.localGet(kept).localGet(Local.count).op(I64.extendU)
+            .op(left ? I64.shl : I64.shrU);
+        readOp(e, src);
+        b.i64const(64n).localGet(Local.count).op(I64.extendU).op(I64.sub)
+            .op(left ? I64.shrU : I64.shl);
+        b.op(I64.or);
+    }
+    else if (size === 4)
+    {
+        readOp(e, dst);
+        b.localSet(Local.t2);
+        b.localGet(Local.t2).localGet(Local.count).op(left ? I32.shl : I32.shrU);
+        readOp(e, src);
+        b.i32const(32).localGet(Local.count).op(I32.sub).op(left ? I32.shrU : I32.shl);
+        b.op(I32.or);
+    }
+    else
+    {
+        // shld: dst:src, the result in the high half; shrd: src:dst, in the low.
+        readOp(e, left ? dst : src);
+        b.i32const(16).op(I32.shl);
+        readOp(e, left ? src : dst);
+        b.op(I32.or).localSet(Local.t2);
+        b.localGet(Local.t2).localGet(Local.count).op(left ? I32.shl : I32.shrU);
+        if (left)
         {
-            readOp(e, dst);
-            b.localSet(kept);
-            b.localGet(kept).localGet(Local.count).op(I64.extendU)
-                .op(left ? I64.shl : I64.shrU);
-            readOp(e, src);
-            b.i64const(64n).localGet(Local.count).op(I64.extendU).op(I64.sub)
-                .op(left ? I64.shrU : I64.shl);
-            b.op(I64.or);
+            b.i32const(16).op(I32.shrU);
         }
-        else if (size === 4)
-        {
-            readOp(e, dst);
-            b.localSet(Local.t2);
-            b.localGet(Local.t2).localGet(Local.count).op(left ? I32.shl : I32.shrU);
-            readOp(e, src);
-            b.i32const(32).localGet(Local.count).op(I32.sub).op(left ? I32.shrU : I32.shl);
-            b.op(I32.or);
-        }
-        else
-        {
-            // shld: dst:src, the result in the high half; shrd: src:dst, in the low.
-            readOp(e, left ? dst : src);
-            b.i32const(16).op(I32.shl);
-            readOp(e, left ? src : dst);
-            b.op(I32.or).localSet(Local.t2);
-            b.localGet(Local.t2).localGet(Local.count).op(left ? I32.shl : I32.shrU);
-            if (left)
-            {
-                b.i32const(16).op(I32.shrU);
-            }
-            mask(e, size);
-        }
-        if (flagsLive)
-        {
-            e.record(Kind.SHIFT, size);
-        }
-    });
+        mask(e, size);
+    }
+    if (flagsLive)
+    {
+        e.record(Kind.SHIFT, size);
+    }
+    finishWrite(e, dst, offset);
     if (flagsLive)
     {
         b.localGet(Local.flags).i32const(~(CF | OF)).op(I32.and).localSet(Local.flags);
@@ -3655,6 +3725,20 @@ function shiftDouble(e, instruction, flagsLive){
     return true;
 }
 
+/** Pushes an operand sign-extended from its width, one below a dword's.
+ * @param {E} e @param {Operand} operand @param {number} size */
+function readSigned(e, operand, size){
+    readOp(e, operand);
+    if (size === 1)
+    {
+        e.b.op(I32_EXTRA.extend8s);
+    }
+    else if (size === 2)
+    {
+        e.b.op(I32_EXTRA.extend16s);
+    }
+}
+
 /**
  * imul in its three forms: CF and OF say whether the signed product fit.
  *
@@ -3664,18 +3748,6 @@ function imul(e, instruction, flagsLive){
     const { b } = e;
     const { operands, size } = instruction;
     const bits = size * 8;
-    /** Pushes an operand sign-extended from its width. @param {Operand} operand */
-    const readSigned = operand=>{
-        readOp(e, operand);
-        if (size === 1)
-        {
-            b.op(I32_EXTRA.extend8s);
-        }
-        else if (size === 2)
-        {
-            b.op(I32_EXTRA.extend16s);
-        }
-    };
     if (operands.length === 1)
     {
         if (size === 8)
@@ -3690,9 +3762,9 @@ function imul(e, instruction, flagsLive){
             prepare(e, operands[0]);
             getReg32(e, 0);
             b.op(size === 1 ? I32_EXTRA.extend8s : I32_EXTRA.extend16s);
-            readSigned(operands[0]);
+            readSigned(e, operands[0], size);
             b.op(I32_EXTRA.mul).localSet(Local.t1);
-            wideResult(e, size, ()=>b.localGet(Local.t1));
+            wideResult(e, size);
             if (flagsLive)
             {
                 e.eagerWrite(CF | OF);
@@ -3709,7 +3781,7 @@ function imul(e, instruction, flagsLive){
         prepare(e, operands[0]);
         getReg32(e, 0);
         b.op(I64.extendS);
-        readSigned(operands[0]);
+        readSigned(e, operands[0], size);
         b.op(I64.extendS).op(I64.mul).localSet(Local.t64);
         b.localGet(Local.t64).op(I64.wrap);
         writeReg(e, 0, 4, false);
@@ -3730,7 +3802,9 @@ function imul(e, instruction, flagsLive){
         }
         return true;
     }
-    const [dst, a, c] = operands.length === 3 ? operands : [operands[0], operands[0], operands[1]];
+    const dst = operands[0];
+    const a = operands.length === 3 ? operands[1] : dst;
+    const c = operands[operands.length - 1];
     prepare(e, a.kind === 'mem' ? a : c);
     if (size === 8)
     {
@@ -3739,13 +3813,13 @@ function imul(e, instruction, flagsLive){
         b.localSet(Local.t64);
         readOp(e, c);
         b.localSet(Local.t64b);
-        writeOp(e, dst, ()=>{
-            b.localGet(Local.t64).localGet(Local.t64b).op(I64.mul);
-            if (flagsLive)
-            {
-                b.localTee(LONG_WIDE + 2);
-            }
-        });
+        const offset = beginWrite(e, dst);
+        b.localGet(Local.t64).localGet(Local.t64b).op(I64.mul);
+        if (flagsLive)
+        {
+            b.localTee(LONG_WIDE + 2);
+        }
+        finishWrite(e, dst, offset);
         if (flagsLive)
         {
             productHigh(e, true);
@@ -3763,25 +3837,25 @@ function imul(e, instruction, flagsLive){
         readOp(e, a);
         readOp(e, c);
         b.op(I32.mul).localSet(Local.t1);
-        writeOp(e, dst, ()=>{
-            b.localGet(Local.t1);
-            mask(e, size);
-        });
+        const offset = beginWrite(e, dst);
+        b.localGet(Local.t1);
+        mask(e, size);
+        finishWrite(e, dst, offset);
         return true;
     }
-    readSigned(a);
+    readSigned(e, a, size);
     b.op(I64.extendS);
-    readSigned(c);
+    readSigned(e, c, size);
     b.op(I64.extendS).op(I64.mul).localSet(Local.t64);
-    writeOp(e, dst, ()=>{
-        b.localGet(Local.t64).op(I64.wrap);
-        mask(e, size);
-    });
+    const offset = beginWrite(e, dst);
+    b.localGet(Local.t64).op(I64.wrap);
+    mask(e, size);
+    finishWrite(e, dst, offset);
     if (flagsLive)
     {
         e.eagerWrite(CF | OF);
         // Fits when the product equals its own truncation, sign-extended back.
-        b.localGet(Local.t64).i64const(BigInt(64 - bits)).op(I64.shl).i64const(BigInt(64 - bits))
+        b.localGet(Local.t64).i64const(64 - bits).op(I64.shl).i64const(64 - bits)
             .op(I64.shrS).localGet(Local.t64).op(I64.ne);
         b.localSet(Local.t1);
         b.localGet(Local.t1);
@@ -3813,7 +3887,7 @@ function mul(e, instruction, flagsLive){
         b.i32const(MASKS[widthCode(size)]).op(I32.and);
         readOp(e, operands[0]);
         b.op(I32_EXTRA.mul).localSet(Local.t1);
-        wideResult(e, size, ()=>b.localGet(Local.t1));
+        wideResult(e, size);
         if (flagsLive)
         {
             e.eagerWrite(CF | OF);
@@ -4158,27 +4232,27 @@ function divideNarrow(e, instruction){
     // quotient low, remainder high: as one value of twice the width.
     b.localGet(Local.t0).i32const(MASKS[widthCode(size)]).op(I32.and)
         .localGet(Local.t2).i32const(bits).op(I32.shl).op(I32.or).localSet(Local.t1);
-    wideResult(e, size, ()=>b.localGet(Local.t1));
+    wideResult(e, size);
     return true;
 }
 
 /**
- * Writes a value twice the width of `size` where the processor puts it: ax
+ * Writes `t1`, a value twice the width of `size`, where the processor puts it: ax
  * for a byte (al low, ah high), dx:ax for a word.
  *
- * @param {E} e @param {number} size @param {() => void} pushValue
+ * @param {E} e @param {number} size
  */
-function wideResult(e, size, pushValue){
+function wideResult(e, size){
     const { b } = e;
     if (size === 1)
     {
-        pushValue();
+        b.localGet(Local.t1);
         writeReg(e, 0, 2, false);
         return;
     }
-    pushValue();
+    b.localGet(Local.t1);
     writeReg(e, 0, 2, false);
-    pushValue();
+    b.localGet(Local.t1);
     b.i32const(16).op(I32.shrU);
     writeReg(e, 2, 2, false);
 }
@@ -4239,22 +4313,22 @@ function bitTest(e, instruction, flagsLive){
     }
     if (op !== 'bt')
     {
-        writeOp(e, dst, ()=>{
-            b.localGet(Local.t1);
-            b.i32const(1).localGet(Local.count).op(I32.shl);
-            if (op === 'bts')
-            {
-                b.op(I32.or);
-            }
-            else if (op === 'btr')
-            {
-                b.i32const(-1).op(I32.xor).op(I32.and);
-            }
-            else
-            {
-                b.op(I32.xor);
-            }
-        });
+        const into = beginWrite(e, dst);
+        b.localGet(Local.t1);
+        b.i32const(1).localGet(Local.count).op(I32.shl);
+        if (op === 'bts')
+        {
+            b.op(I32.or);
+        }
+        else if (op === 'btr')
+        {
+            b.i32const(-1).op(I32.xor).op(I32.and);
+        }
+        else
+        {
+            b.op(I32.xor);
+        }
+        finishWrite(e, dst, into);
     }
     return true;
 }
@@ -4307,11 +4381,10 @@ function bitTestLong(e, instruction, flagsLive){
             b.localGet(Local.t2);
         }
         b.i32const(bits - 1).op(I32.and).localSet(Local.count);
-        windowAddress(e, ()=>{
-            emitAddress64(e, dst);
-            b.localGet(LONG_WIDE).i64const(BigInt(Math.log2(bits))).op(I64.shrS)
-                .i64const(BigInt(Math.log2(size))).op(I64.shl).op(I64.add);
-        });
+        emitAddress64(e, dst);
+        b.localGet(LONG_WIDE).i64const(Math.log2(bits)).op(I64.shrS)
+            .i64const(Math.log2(size)).op(I64.shl).op(I64.add);
+        windowAddress(e);
         checkAccess(e, size, { window: true });
     }
     else
@@ -4367,30 +4440,30 @@ function bitTestLong(e, instruction, flagsLive){
     }
     if (op !== 'bt')
     {
-        writeOp(e, dst, ()=>{
-            b.localGet(value);
-            pushBit();
-            if (op === 'bts')
+        const into = beginWrite(e, dst);
+        b.localGet(value);
+        pushBit();
+        if (op === 'bts')
+        {
+            b.op(ops.or);
+        }
+        else if (op === 'btr')
+        {
+            if (size === 8)
             {
-                b.op(ops.or);
-            }
-            else if (op === 'btr')
-            {
-                if (size === 8)
-                {
-                    b.i64const(-1n);
-                }
-                else
-                {
-                    b.i32const(-1);
-                }
-                b.op(ops.xor).op(ops.and);
+                b.i64const(-1n);
             }
             else
             {
-                b.op(ops.xor);
+                b.i32const(-1);
             }
-        }, true);
+            b.op(ops.xor).op(ops.and);
+        }
+        else
+        {
+            b.op(ops.xor);
+        }
+        finishWrite(e, dst, into, true);
     }
 }
 
@@ -4620,15 +4693,12 @@ function decimal(e, instruction){
     return true;
 }
 
-/** The bytes a unit of the budget pays for in the bulk paths, as a shift (`bulkTurn`). */
-const BULK_UNIT_SHIFT = 4;
-
 /**
  * What the bulk paths share (`bulkString`, `bulkScan`), with the step, +size
  * or -size, in t2: `run` leaves in t0 the elements of a turn -- as many as
- * ecx, the budget and the whole elements on each pointer's current page the
- * way the step goes allow -- and `clear` whether a pointer's page has none of
- * some flags.
+ * ecx and the whole elements on each pointer's current page the way the step
+ * goes allow -- and `clear` whether a pointer's page has none of
+ * some flags and its frame is not away, the frame taken for the turn (`takeFrame`).
  *
  * @param {E} e @param {number} size
  * @param {() => void} [up]  pushes whether the step goes up: the 32-bit step in `t2` is
@@ -4671,12 +4741,6 @@ function bulkTurn(e, size, up = ()=>e.b.localGet(Local.t2).i32const(size).op(I32
         /** @param {number[]} pointers */
         run(pointers){
             b.localGet(registerLocal(e, 1)).localSet(Local.t0);
-            // The elements the budget pays for, the budget taken at a page's
-            // worth at most so the shift cannot overflow.
-            const page = 4096 >> BULK_UNIT_SHIFT;
-            b.localGet(Local.budget).i32const(page).localGet(Local.budget).i32const(page)
-                .op(I32.ltS).select().i32const(BULK_UNIT_SHIFT - elementShift).op(I32.shl);
-            minInto();
             for (const pointer of pointers)
             {
                 room(pointer);
@@ -4686,7 +4750,9 @@ function bulkTurn(e, size, up = ()=>e.b.localGet(Local.t2).i32const(size).op(I32
         /** @param {number} pointer @param {number} bits */
         clear(pointer, bits){
             b.localGet(pointer).i32const(12).op(I32.shrU)
-                .loadAt('i32_8u', table).i32const(bits).op(I32.and).op(I32.eqz);
+                .loadAt('i32_8u', table).i32const(bits).op(I32.and);
+            takeFrame(e, pointer);
+            b.op(I32.or).op(I32.eqz);
         },
     };
 }
@@ -4724,19 +4790,12 @@ function countSet(e, instruction){
 }
 
 /**
- * A `rep movs` or `rep stos` of a count its block set (`mov ecx, 18; rep
- * movsd`: a compiler's copy of a structure, its clearing of one) and of few
- * bytes, made in place where the bulk path would take it whole in one turn:
- * DF clear, the budget for it, each run on one page with no flag the bulk
- * path tests, and the destination not just ahead of the source. Loads and
- * stores going up, sixteen bytes at a time where the engine has vectors and
- * eight where not, then the registers, the count and the budget as the bulk
- * path leaves them. It stands ahead of the instruction's loop: there the
- * count is the block's own, and each condition is a branch to the loop. The
- * bulk path's turn for a run of
- * 72 bytes was a call of the memory's copy and the reckoning of a turn about
- * it: a sound mixer's filter that copies its state for every sample spent
- * four parts in ten of its time there.
+ * A `rep movs` or `rep stos` of few bytes whose count its block set (`mov ecx, 18; rep
+ * movsd`: a structure's copy or clearing), made in place by loads and stores: DF clear, each
+ * run on one page with no flag the bulk path tests, the destination not just ahead of the
+ * source. Ahead of the instruction's loop, where the count is still the block's own; anything
+ * else branches to the loop. The bulk path's turn costs a call of the memory's copy: a sound
+ * mixer's filter that copies 72 bytes a sample spent four parts in ten of its time there.
  *
  * @param {E} e @param {Instruction} instruction
  */
@@ -4754,7 +4813,6 @@ function shortString(e, instruction){
     const esi = registerLocal(e, 6);
     const edi = registerLocal(e, 7);
     const movs = op === 'movs';
-    const units = (bytes + (1 << BULK_UNIT_SHIFT) - 1) >> BULK_UNIT_SHIFT;
     const simd = e.context.features.simd;
     // Each condition a branch to the bulk path of its own: one value of them
     // all was a flag made of every test, each time.
@@ -4767,16 +4825,16 @@ function shortString(e, instruction){
         bulk();
         b.localGet(pointer).i32const(12).op(I32.shrU)
             .loadAt('i32_8u', table).i32const(bits).op(I32.and);
+        takeFrame(e, pointer);
+        b.op(I32.or);
         bulk();
     };
     b.localGet(Local.flags).i32const(DF).op(I32.and);
     bulk();
-    b.localGet(Local.budget).i32const(units).op(I32.ltS);
-    bulk();
-    clean(edi, PageFlag.INACCESSIBLE | STORE_FLAGS);
+    clean(edi, e.context.shut | STORE_FLAGS);
     if (movs)
     {
-        clean(esi, PageFlag.INACCESSIBLE);
+        clean(esi, e.context.shut);
         // 0 < the destination's lead on the source < the run's bytes.
         b.localGet(edi).localGet(esi).op(I32.sub).i32const(1).op(I32.sub)
             .i32const(bytes - 1).op(I32.ltU);
@@ -4837,11 +4895,6 @@ function shortString(e, instruction){
         b.localGet(pointer).i32const(bytes).op(I32.add).localSet(pointer);
     }
     b.i32const(0).localSet(ecx);
-    b.localGet(Local.budget).i32const(units).op(I32.sub).localTee(Local.budget)
-        .i32const(0).op(I32.leS);
-    e.openGuard('shortSpent', EMPTY);
-    e.exitAt(instruction.eip, Exit.BUDGET);
-    e.close();
     b.br(e.depthOf('done'));
     e.close();
 }
@@ -4849,23 +4902,15 @@ function shortString(e, instruction){
 /**
  * A `rep movs` or `rep stos` takes, per turn of its loop, every element that
  * lies wholly on the current page of each pointer the way DF goes (as far as
- * ecx and the budget go) at once: one flag test of those pages --
+ * ecx goes) at once: one flag test of those pages --
  * inaccessible for either, code for the destination -- then one
- * `memory.copy`, or a fill, over the bytes the run spans, with ecx, the
- * pointers, the count and the budget moved by the whole run. Anything else
+ * `memory.copy`, or a fill, over the bytes the run spans, with ecx and the
+ * pointers moved by the whole run. Anything else
  * takes the per-element path after it: an element across a page, a flagged
  * page, and a copy whose destination lies just ahead of its source the way
  * the copy goes (the processor reads there what it has just written, which a
- * memmove does not). What the run leaves -- registers, memory, count, the
- * budget exit on the instruction -- is what as many single elements leave.
- *
- * The budget is charged a unit for every 16 bytes the run moves, a begun one
- * whole, where the per-element path charges an element: the quantum is how
- * long a thread may hold the machine, and a fill or a copy of 16 bytes costs
- * about what one translated instruction does. Charged an element, a `rep` of
- * bytes would end its slice sixteen times as often as its time does, and
- * each end costs a turn of the host's scheduler and the rest of the `rep` on
- * an interpreter tier.
+ * memmove does not). What the run leaves is what as many single elements
+ * leave.
  *
  * @param {E} e @param {Instruction} instruction
  */
@@ -4879,16 +4924,14 @@ function bulkString(e, instruction){
     const movs = op === 'movs';
     const up = ()=>b.localGet(Local.t2).i32const(size).op(I32.eq);
     const turn = bulkTurn(e, size);
-    b.localGet(Local.budget).i32const(0).op(I32.gtS);
-    e.openIf('bulk', EMPTY);
     turn.run(movs ? [edi, esi] : [edi]);
     b.localGet(Local.t0).i32const(elementShift).op(I32.shl).localSet(Local.t1);
     b.localGet(Local.t0).i32const(0).op(I32.ne);
-    turn.clear(edi, PageFlag.INACCESSIBLE | STORE_FLAGS);
+    turn.clear(edi, e.context.shut | STORE_FLAGS);
     b.op(I32.and);
     if (movs)
     {
-        turn.clear(esi, PageFlag.INACCESSIBLE);
+        turn.clear(esi, e.context.shut);
         b.op(I32.and);
         // Not 0 < the destination's lead on the source, the way the copy
         // goes, < the run's bytes: (lead - 1) >=u (bytes - 1).
@@ -4909,7 +4952,7 @@ function bulkString(e, instruction){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        placedAddress(e);
+        inFrame(e, pointer, ()=>placedAddress(e));
     };
     if (movs)
     {
@@ -4951,14 +4994,7 @@ function bulkString(e, instruction){
             .localSet(pointer);
     }
     b.localGet(ecx).localGet(Local.t0).op(I32.sub).localSet(ecx);
-    b.localGet(Local.budget).localGet(Local.t1).i32const((1 << BULK_UNIT_SHIFT) - 1).op(I32.add)
-        .i32const(BULK_UNIT_SHIFT).op(I32.shrU).op(I32.sub).localSet(Local.budget);
-    b.localGet(Local.budget).i32const(0).op(I32.leS);
-    e.openGuard('bulkSpent', EMPTY);
-    e.exitAt(instruction.eip, Exit.BUDGET);
-    e.close();
     b.br(e.depthOf('again'));
-    e.close();
     e.close();
 }
 
@@ -5012,7 +5048,7 @@ function bulkRunLong(e, instruction, step){
     {
         b.localGet(pointer).op(I64.wrap).localSet(/** @type {number} */ (low.get(pointer)));
     }
-    b.localGet(step).i64const(BigInt(size)).op(I64.eq).localSet(Local.t2);
+    b.localGet(step).i64const(size).op(I64.eq).localSet(Local.t2);
     // As many elements as rcx counts, a page's worth at most.
     b.localGet(rcx).i64const(4096n).localGet(rcx).i64const(4096n).op(I64.ltU).select()
         .op(I64.wrap).localSet(Local.t0);
@@ -5023,11 +5059,11 @@ function bulkRunLong(e, instruction, step){
     }
     b.localGet(Local.t0).i32const(elementShift).op(I32.shl).localSet(Local.t1);
     b.localGet(Local.t0).i32const(0).op(I32.ne);
-    turn.clear(Local.addr, PageFlag.INACCESSIBLE | STORE_FLAGS);
+    turn.clear(Local.addr, e.context.shut | STORE_FLAGS);
     b.op(I32.and);
     if (movs)
     {
-        turn.clear(Local.pflags, PageFlag.INACCESSIBLE);
+        turn.clear(Local.pflags, e.context.shut);
         b.op(I32.and);
         // Not 0 < the destination's lead on the source, the way the copy
         // goes, < the run's bytes: (lead - 1) >=u (bytes - 1).
@@ -5058,7 +5094,7 @@ function bulkRunLong(e, instruction, step){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        placedAddress(e);
+        inFrame(e, pointer, ()=>placedAddress(e));
     };
     lowest(Local.addr);
     if (movs)
@@ -5084,15 +5120,14 @@ function bulkRunLong(e, instruction, step){
 /**
  * A `repe` or `repne` `cmps` or `scas` passes over, per turn of its loop, the
  * elements that do not stop it among those that lie wholly on the pointers'
- * current pages the way DF goes (as far as ecx and the budget go), all but
+ * current pages the way DF goes (as far as ecx goes), all but
  * the last of them: a loop of a load, or two, and a compare, with ecx and
- * the pointers moved past them and the budget charged by their bytes as
- * `bulkString` charges. The element after them -- the one that stops the
- * instruction, or the last of the pages or of the count -- then takes the
+ * the pointers moved past them. The element after them -- the one that stops
+ * the instruction, or the last of the pages or of the count -- then takes the
  * per-element path, which sets the flags from it, tests the stop condition
- * and the budget, and faults on its page: however the instruction leaves --
- * done, out of budget, at a fault on the next page -- it leaves with the
- * flags of the last element it ran, as the processor does. A page that
+ * and faults on its page: done or at a fault on the next page, the
+ * instruction leaves with the flags of the last element it ran, as the
+ * processor does. A page that
  * cannot be read, an element across a page, and the last element on the way
  * take the per-element path alone.
  *
@@ -5108,15 +5143,13 @@ function bulkScan(e, instruction){
     const edi = registerLocal(e, 7);
     const cmps = op === 'cmps';
     const turn = bulkTurn(e, size);
-    b.localGet(Local.budget).i32const(0).op(I32.gtS);
-    e.openIf('passing', EMPTY);
     turn.run(cmps ? [edi, esi] : [edi]);
     b.localGet(Local.t0).i32const(1).op(I32.gtU);
-    turn.clear(edi, PageFlag.INACCESSIBLE);
+    turn.clear(edi, e.context.shut);
     b.op(I32.and);
     if (cmps)
     {
-        turn.clear(esi, PageFlag.INACCESSIBLE);
+        turn.clear(esi, e.context.shut);
         b.op(I32.and);
     }
     e.openIf('passPages', EMPTY);
@@ -5139,14 +5172,14 @@ function bulkScan(e, instruction){
     e.openLoop('pass');
     if (cmps)
     {
-        b.localGet(Local.addr).localGet(Local.t1).op(I32.add)
-            .load(loadKind(size), ramAt(ramBase));
+        inFrame(e, esi, ()=>b.localGet(Local.addr).localGet(Local.t1).op(I32.add)
+            .load(loadKind(size), ramAt(ramBase)));
     }
     else
     {
         b.localGet(Local.count);
     }
-    b.localGet(Local.addr).load(loadKind(size), ramAt(ramBase));
+    inFrame(e, edi, ()=>b.localGet(Local.addr).load(loadKind(size), ramAt(ramBase)));
     // repe stops on a difference, repne on an equal pair.
     b.op(prefixes.rep ? I32.ne : I32.eq);
     b.brIf(e.depthOf('stops'));
@@ -5166,16 +5199,13 @@ function bulkScan(e, instruction){
         .op(I32.xor).localGet(Local.t1).op(I32.sub).localSet(Local.t0);
     b.localGet(ecx).localGet(Local.t0).i32const(elementShift).op(I32.shrU).op(I32.sub)
         .localSet(ecx);
-    b.localGet(Local.budget).localGet(Local.t0).i32const((1 << BULK_UNIT_SHIFT) - 1).op(I32.add)
-        .i32const(BULK_UNIT_SHIFT).op(I32.shrU).op(I32.sub).localSet(Local.budget);
-    e.close();
     e.close();
 }
 
 /**
  * The string instructions, with and without a repeat prefix: a loop over
- * ecx with the direction from DF, each iteration counted as one
- * instruction against the budget.
+ * ecx with the direction from DF. A `rep` is one instruction, run whole, as a
+ * processor counts its retired ones and as both interpreters do.
  *
  * @param {E} e @param {Instruction} instruction
  */
@@ -5195,7 +5225,7 @@ function stringInstruction(e, instruction){
     const step = long ? LONG_WIDE + 2 : Local.t2;
     if (long)
     {
-        b.i64const(BigInt(-size)).i64const(BigInt(size));
+        b.i64const(-size).i64const(size);
     }
     else
     {
@@ -5213,18 +5243,6 @@ function stringInstruction(e, instruction){
     const compare = op === 'cmps' || op === 'scas';
     if (repeat)
     {
-        // Each iteration is counted as one instruction, and the instruction
-        // itself once more when it completes: N + 1 for N iterations, where a
-        // slice that stops it has charged the iterations it ran alone (and the
-        // interpreter counts a whole rep as one). The budget is looked at every
-        // iteration, and a slice that runs out in the middle leaves with EIP on
-        // the instruction, whose remaining count is what ecx, esi and edi then
-        // hold. Long mode's counts a `rep` as one instruction, run whole, as its
-        // interpreter counts and runs it.
-        if (!long)
-        {
-            e.blockRetired--;
-        }
         const bulky = !long && (op === 'movs' || op === 'stos')
             && e.context.undo === undefined && !fsSource;
         // Long mode's: pointers below 4 GiB (`bulkStringLong`).
@@ -5260,12 +5278,12 @@ function stringInstruction(e, instruction){
     // Each access is checked where it happens; a fault inside a `rep` leaves
     // EIP on the instruction with the count and the pointers as far as they
     // got, which is what the processor does too.
-    const counted = !repeat || long;
     /** @param {number} pointer */
     const checkedLoad = pointer=>{
         if (long)
         {
-            windowAddress(e, ()=>b.localGet(pointer));
+            b.localGet(pointer);
+            windowAddress(e);
         }
         else
         {
@@ -5276,7 +5294,7 @@ function stringInstruction(e, instruction){
             }
             b.localSet(Local.addr);
         }
-        checkAccess(e, size, { counted, window: long });
+        checkAccess(e, size, { window: long });
         b.localGet(Local.addr).load(size === 8 ? 'i64' : loadKind(size),
             ram(e));
     };
@@ -5287,13 +5305,14 @@ function stringInstruction(e, instruction){
     const checkedStore = (pointer, pushValue)=>{
         if (long)
         {
-            windowAddress(e, ()=>b.localGet(pointer));
+            b.localGet(pointer);
+            windowAddress(e);
         }
         else
         {
             b.localGet(pointer).localSet(Local.addr);
         }
-        checkAccess(e, size, { counted, store: true, window: long });
+        checkAccess(e, size, { store: true, window: long });
         noteStore(e, size);
         b.localGet(Local.addr);
         pushValue();
@@ -5368,15 +5387,9 @@ function stringInstruction(e, instruction){
         {
             b.localGet(ecx).i32const(1).op(I32.sub).localSet(ecx);
         }
-        if (!long)
-        {
-            b.localGet(Local.budget).i32const(1).op(I32.sub).localSet(Local.budget);
-        }
         if (compare)
         {
-            // rep: stop when not equal; repne: stop when equal. Before the
-            // budget: an iteration that met its stop has ended the
-            // instruction, and a slice leaving on it would resume the scan.
+            // rep: stop when not equal; repne: stop when equal.
             b.localGet(Local.res).op(long ? I64.eqz : I32.eqz);
             if (prefixes.rep)
             {
@@ -5384,20 +5397,9 @@ function stringInstruction(e, instruction){
             }
             b.brIf(e.depthOf('done'));
         }
-        if (!long)
-        {
-            b.localGet(Local.budget).i32const(0).op(I32.leS);
-            e.openGuard('spent', EMPTY);
-            e.exitAt(instruction.eip, Exit.BUDGET);
-            e.close();
-        }
         b.br(e.depthOf('again'));
         e.close();
         e.close();
-        if (!long)
-        {
-            e.blockRetired++;
-        }
         e.pending = null;
     }
     return true;
@@ -5421,7 +5423,7 @@ function casesByEntry(e){
     const { b } = e;
     const table = e.region.blocks[e.blockIndex].exit.table;
     if (table === undefined || isLong(e) || !wrapsRead(e, false)
-        || table.address + 4 * table.entries.length > e.layout.ramSize
+        || table.address + 4 * table.entries.length > fixedEnd(e)
         || e.layout.space !== undefined)
     {
         return false;
@@ -5461,6 +5463,36 @@ function casesByEntry(e){
 }
 
 /**
+ * Pushes the register a switch's table is indexed by, its low half: it only picks which
+ * case's address the target is matched with, and a case is taken only on a match, so an
+ * index past the low half picks a case the target does not name.
+ *
+ * @param {E} e @param {import('../region.js').SwitchTable} table
+ */
+function pushSwitchIndex(e, table){
+    e.b.localGet(registerLocal(e, table.index));
+    if (isLong(e))
+    {
+        e.b.op(I64.wrap);
+    }
+}
+
+/**
+ * Keeps a switch's index before the instruction that reads its table, which may write the
+ * index's register over (`SwitchTable.before`), for the jump that follows (`switchCases`).
+ *
+ * @param {E} e @param {Instruction} instruction  the one about to be emitted
+ */
+export function keepSwitchIndex(e, instruction){
+    const table = e.region.blocks[e.blockIndex].exit.table;
+    if (table?.before !== undefined && table.before === guestOf(instruction.eip))
+    {
+        pushSwitchIndex(e, table);
+        e.b.localSet(e.lazyLocal(ValType.i32, 'switchIndex'));
+    }
+}
+
+/**
  * A switch's jump (`SwitchTable`, the target already in `eip`, long mode's whole
  * in `LONG_WIDE`): the index picks its case by a `br_table`, and a case whose
  * table entry still names the target it was formed with is a jump inside the
@@ -5483,36 +5515,18 @@ function switchCases(e){
     }
     // Charged once, at the block's depth, for every way out below.
     e.charge();
-    if (table.before !== undefined)
-    {
-        // The table's read wrote the index over (MSVC's `mov eax, [rcx + rax*4 + d];
-        // add rax, rcx; jmp rax`): the register holds the target, not the index, so
-        // the target alone picks the case, matched with each in turn.
-        // ponytail: a compare per case; a br_table on the index saved at `before`
-        // if a switch of hundreds of cases shows in a profile.
-        for (const target of cases)
-        {
-            e.markArm();
-            // Long mode's alone (`region-switch64.js`): the whole target in `LONG_WIDE`.
-            b.localGet(LONG_WIDE).i64const(codeAddress(e, target)).op(I64.eq);
-            e.openIf('case');
-            e.jumpTo(target);
-            e.close();
-        }
-        return;
-    }
     e.open('switchOut', EMPTY);
     for (let k = cases.length - 1; k >= 0; k--)
     {
         e.open(controlName('case', k), EMPTY);
     }
-    b.localGet(registerLocal(e, table.index));
-    if (isLong(e))
+    if (table.before === undefined)
     {
-        // The low half alone: the index only picks which case's address the
-        // target is matched with, and a case is taken only on a match, so an
-        // index past the low half picks a case the target does not name.
-        b.op(I64.wrap);
+        pushSwitchIndex(e, table);
+    }
+    else
+    {
+        b.localGet(e.lazyLocal(ValType.i32, 'switchIndex'));
     }
     b.brTable(table.entries.map(target=>{
         const k = cases.indexOf(target);

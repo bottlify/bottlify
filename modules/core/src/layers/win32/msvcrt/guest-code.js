@@ -382,7 +382,7 @@ export function guestMemory(host){
             {
                 throw new Error('guest code: no guest function can be run from here');
             }
-            return host.call(fn >>> 0, args.map(arg=>arg >>> 0)) | 0;
+            return host.call(fn, args.map(wholeAddress)) | 0;
         },
         // Who pops the arguments is the x86's business; the answer is the same.
         callStd: (fn, ...args)=>{
@@ -390,7 +390,7 @@ export function guestMemory(host){
             {
                 throw new Error('guest code: no guest function can be run from here');
             }
-            return host.call(fn >>> 0, args.map(arg=>arg >>> 0)) | 0;
+            return host.call(fn, args.map(wholeAddress)) | 0;
         },
         host: ()=>{
             throw new Error('guest code: host() is answered only in a handler with a fallback');

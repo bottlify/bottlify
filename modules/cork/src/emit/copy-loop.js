@@ -25,9 +25,9 @@ import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
-import { belowFourGiB, ramAt } from './memory.js';
+import { belowFourGiB, inFrame, ramAt, takeFrames } from './memory.js';
 import { pageFlagsAt } from './bases.js';
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../region.js').Block} Block */
@@ -97,7 +97,8 @@ export function copyLoopOf(block){
  * with more than a back edge's test left over, the destination is not 1 to 7
  * bytes ahead of the source (where a byte loop reads what it has just written
  * and an eight-byte move would not), and the source's pages are readable and
- * the destination's writable, with no code and no watch. Then the bytes go
+ * the destination's writable, with no code and no watch, each side in one run of
+ * frames, none of them away (`takeFrames`). Then the bytes go
  * forward eight at a time and the rest by four, two and one -- the same bytes
  * the loop writes, as a destination eight or more ahead of its source reads
  * every byte after it was written either way -- esi and edi move past the run,
@@ -145,9 +146,13 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
     b.op(I32.leS);
     out();
     rangeFlags(e, esi, bytes);
-    b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.i32const(e.context.shut).op(I32.and);
     rangeFlags(e, edi, bytes);
-    b.i32const(PageFlag.INACCESSIBLE | STORE_FLAGS).op(I32.and).op(I32.or);
+    b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
+    out();
+    takeFrames(e, esi, bytes);
+    takeFrames(e, edi, bytes);
+    b.op(I32.or);
     out();
     copyRun(e, edi, esi, bytes, at, left, size);
     b.localGet(esi).localGet(bytes).op(I32.add).localSet(esi);
@@ -259,7 +264,8 @@ export function indexedCopyOf(block){
  * reads and writes lie in the 4 GiB window and apart, the budget pays for
  * every turn with more than a back edge's test left over, and the source's
  * pages are readable and the destination's writable, with no code and no
- * watch. Then the bytes go eight at a time, the registers come out as the
+ * watch, each side in one run of frames, none of them away. Then the bytes go eight at a
+ * time, the registers come out as the
  * last turn leaves them -- the index past it, its copy at it, the byte
  * register the last byte (or the copy, where they are one) -- the budget is
  * charged the loop's instructions for every turn, the compare
@@ -300,7 +306,7 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     {
         b.i64const(1n).op(I64.sub);
     }
-    b.localTee(Local.t64).i64const(BigInt(COPY_RUN_LIMIT)).op(I64.geU);
+    b.localTee(Local.t64).i64const(COPY_RUN_LIMIT).op(I64.geU);
     out();
     b.localGet(Local.t64).op(I64.wrap).i32const(1).op(I32.add).localSet(turns);
     // Each side's lowest byte, its whole run in the window: the first turn's
@@ -309,7 +315,7 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         [loop.source, loop.sourceDisp, from], [loop.target, loop.targetDisp, to]]))
     {
         b.localGet(registerLocal(e, base)).localGet(index).op(I64.add)
-            .i64const(BigInt(disp)).op(I64.add);
+            .i64const(disp).op(I64.add);
         if (step < 0)
         {
             b.localGet(turns).op(I64.extendU).op(I64.sub).i64const(1n).op(I64.add);
@@ -332,12 +338,18 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     b.op(I32.leS);
     out();
     rangeFlags(e, from, turns);
-    b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.i32const(e.context.shut).op(I32.and);
     rangeFlags(e, to, turns);
-    b.i32const(PageFlag.INACCESSIBLE | STORE_FLAGS).op(I32.and).op(I32.or);
+    b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
     out();
     // Both runs lie below 4 GiB, as tested above.
-    belowFourGiB(e, ()=>copyRun(e, to, from, turns, at, left, 1));
+    belowFourGiB(e, ()=>{
+        takeFrames(e, from, turns);
+        takeFrames(e, to, turns);
+        b.op(I32.or);
+        out();
+        copyRun(e, to, from, turns, at, left, 1);
+    });
     // The registers as the last turn leaves them: the byte, the index's
     // copy at the last turn, the index past it.
     if (loop.copy !== loop.value)
@@ -347,13 +359,14 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         {
             b.localGet(turns).op(I32.add).i32const(1).op(I32.sub);
         }
-        b.load('i32_8u', ramAt(ram)).op(I64.extendU).localSet(registerLocal(e, loop.value));
+        inFrame(e, from, ()=>b.load('i32_8u', ramAt(ram)));
+        b.op(I64.extendU).localSet(registerLocal(e, loop.value));
     }
-    b.localGet(turns).op(I64.extendU).i64const(BigInt(step)).op(I64.mul).localGet(index)
+    b.localGet(turns).op(I64.extendU).i64const(step).op(I64.mul).localGet(index)
         .op(I64.add).localSet(index);
     if (loop.copy >= 0)
     {
-        b.localGet(index).i64const(BigInt(step)).op(I64.sub).localSet(registerLocal(e, loop.copy));
+        b.localGet(index).i64const(step).op(I64.sub).localSet(registerLocal(e, loop.copy));
     }
     b.localGet(Local.budget).localGet(charge).op(I32.sub).localSet(Local.budget);
     if (profile !== null)
@@ -408,9 +421,9 @@ function rangeFlags(e, pointer, bytes){
 
 /**
  * Copies `bytes` (a whole number of `size`-byte elements) from the address in
- * `from` to the one in `to`, forward: eight at a time while eight are left,
- * then by four, two and one. The two do not overlap, or the destination lies
- * eight or more ahead: what a byte loop writes either way.
+ * `from` to the one in `to`, forward by eight, then four, two and one: what a byte loop
+ * writes, as the two do not overlap or the destination lies eight or more ahead. Each
+ * side's frames were taken (`takeFrames`).
  *
  * @param {E} e @param {number} to @param {number} from @param {number} bytes
  * @param {number} at @param {number} left  scratch
@@ -427,10 +440,19 @@ function copyRun(e, to, from, bytes, at, left, size){
     // larger region).
     b.i32const(0).localSet(at);
     b.localGet(bytes).localSet(left);
-    const word = ()=>{
+    /**
+     * An element moved, `at` bytes into the two runs, each in its frames.
+     * @param {'i64' | 'i32' | 'i32_16u' | 'i32_8u'} load
+     * @param {'i64' | 'i32' | 'i32_16' | 'i32_8'} store
+     */
+    const move = (load, store)=>{
         b.localGet(to).localGet(at).op(I32.add);
-        b.localGet(from).localGet(at).op(I32.add).load('i64', { ...ramAt(ram), align: 0 });
-        b.store('i64', { ...ramAt(ram), align: 0 });
+        inFrame(e, from, ()=>b.localGet(from).localGet(at).op(I32.add)
+            .load(load, { ...ramAt(ram), align: 0 }));
+        inFrame(e, to, ()=>b.store(store, { ...ramAt(ram), align: 0 }));
+    };
+    const word = ()=>{
+        move('i64', 'i64');
         b.localGet(at).i32const(8).op(I32.add).localSet(at);
         b.localGet(left).i32const(8).op(I32.sub).localSet(left);
     };
@@ -459,9 +481,7 @@ function copyRun(e, to, from, bytes, at, left, size){
         }
         b.localGet(left).i32const(step).op(I32.and);
         e.openIf('copyRest');
-        b.localGet(to).localGet(at).op(I32.add);
-        b.localGet(from).localGet(at).op(I32.add).load(load, { ...ramAt(ram), align: 0 });
-        b.store(store, { ...ramAt(ram), align: 0 });
+        move(load, store);
         if (step > 1)
         {
             b.localGet(at).i32const(step).op(I32.add).localSet(at);

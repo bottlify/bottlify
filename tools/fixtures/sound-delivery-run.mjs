@@ -19,17 +19,10 @@
  * machine woke the audio thread late (SOUND_DEBUG prints it beside the gaps).
  */
 
-import { Worker, parentPort, workerData } from 'node:worker_threads';
-import { fileURLToPath } from 'node:url';
-import { buildSync } from 'esbuild';
-import { connectSound } from '../../modules/core/src/layers/audio/output/directory.js';
+import { parentPort, workerData } from 'node:worker_threads';
 import { createApp } from '../../modules/core/src/index.js';
+import { listen } from '../lib/audio-thread.mjs';
 import { RATE, TONE_HZ, directSoundTone, waveOutTone, wasapiTone } from './tone-program.mjs';
-
-/** worklet.js with what it imports, one script as the build ships it: it imports mix.js. */
-const WORKLET = buildSync({ entryPoints: [fileURLToPath(new URL(
-    '../../modules/core/src/layers/audio/output/worklet.js', import.meta.url))],
-bundle: true, write: false, format: 'iife', target: 'es2022' }).outputFiles[0].text;
 
 /** A game's frame on the main thread, in rounds of the busy loop. */
 const HEAVY_FRAME = 10_000_000;
@@ -39,66 +32,6 @@ const PROGRAMS = { wasapi: ()=>wasapiTone(), 'wasapi-busy': ()=>wasapiTone({ bus
     'wasapi-heavy': ()=>wasapiTone({ busy: true,
         work: Number(process.env.SOUND_WORK ?? HEAVY_FRAME) }),
     waveout: waveOutTone, dsound: directSoundTone };
-
-/**
- * The page's audio thread: a worker that runs the real worklet over the
- * run's sound table, a block of 128 frames every 128/48000 s by its own clock
- * whatever the engine is doing, and keeps the left channel it played. The
- * tables each process plays into are handed to it as the page's speaker
- * hands them (`speaker.js`), and taken between two blocks.
- *
- * @param {any} app @param {number} seconds
- */
-function listen(app, seconds){
-    const heard = new SharedArrayBuffer(Math.ceil(seconds * RATE) * 4);
-    const stop = new SharedArrayBuffer(4);
-    // The most the machine woke the audio thread late, in ms: past a block's
-    // worth of slack the gaps are the machine's, not the engine's.
-    const late = new SharedArrayBuffer(8);
-    const device = connectSound(app.soundOutput());
-    const worker = new Worker(`
-        const { workerData } = require('node:worker_threads');
-        const vm = require('node:vm');
-        let registered = null;
-        class AudioWorkletProcessor {
-            constructor(){ this.port = { onmessage: null, postMessage(){} }; }
-        }
-        const context = vm.createContext({ AudioWorkletProcessor,
-            registerProcessor: (name, cls)=>{ registered = cls; },
-            Atomics, Math, Float32Array, Int32Array, Uint8Array, ArrayBuffer, SharedArrayBuffer,
-            sampleRate: ${RATE} });
-        vm.runInContext(workerData.worklet, context);
-        const processor = new registered({
-            processorOptions: { output: workerData.output, channels: 2 } });
-        const heard = new Float32Array(workerData.heard);
-        const stop = new Int32Array(workerData.stop);
-        const late = new Float64Array(workerData.late);
-        const nap = new Int32Array(new SharedArrayBuffer(4));
-        const block = 128;
-        const started = performance.now();
-        for (let at = 0; at + block <= heard.length && Atomics.load(stop, 0) === 0; at += block)
-        {
-            const due = started + at / ${RATE} * 1000;
-            const wait = due - performance.now();
-            if (wait > 0) Atomics.wait(nap, 0, 0, wait);
-            late[0] = Math.max(late[0], performance.now() - due);
-            const out = [[new Float32Array(block), new Float32Array(block)]];
-            processor.process([], out);
-            heard.set(out[0][0], at);
-        }
-    `, { eval: true, workerData: { output: device.output, heard, stop, late, worklet: WORKLET } });
-    // Taken now: a run longer than the listening has the worker gone before it is asked to stop.
-    const exited = new Promise(resolve=>worker.once('exit', resolve));
-    return {
-        heard: new Float32Array(heard),
-        lateMs: ()=>new Float64Array(late)[0],
-        done: ()=>{
-            Atomics.store(new Int32Array(stop), 0, 1);
-            device.close();
-            return exited;
-        },
-    };
-}
 
 /**
  * What came out: where the tone starts and ends, how much of it sounded - its
@@ -176,7 +109,7 @@ const app = await createApp({ host: 'thread', executable: program(),
     imagePath: 'C:\\tone.exe', windows: workerData.windows,
     audio: { drained: true, sampleRate: RATE }, cork: { config: { worker: true } },
     ...workerData.across ? { concurrency: 2 } : {} });
-const ear = listen(app, 12);
+const ear = await listen(app.soundOutput(), { rate: RATE, seconds: 12 });
 // The engine's thread held now and then, as a busy frame holds a page's: the
 // worklet plays on regardless, and what reaches it must already be there.
 const { everyMs, ms } = workerData.stall ?? {};

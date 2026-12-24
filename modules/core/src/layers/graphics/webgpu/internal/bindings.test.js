@@ -79,10 +79,12 @@ for (let round = 0; round < 5; round++) finds();
 const session = new Session();
 session.connect();
 await session.post('HeapProfiler.enable');
-// The least of five windows: what tier-up makes is not in the last of them.
+// The least of the windows: what tier-up makes is not in the last of them.
 let least = Infinity;
-for (let window = 0; window < 5; window++)
+for (let window = 0; window < 20 && least >= 2048; window++)
 {
+// The optimised code, made on another thread, is taken in between two turns.
+await new Promise(resolve=>setImmediate(resolve));
 await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
     includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 finds();
@@ -425,6 +427,26 @@ test('queued uniform slots survive other submits and expire when their page is r
     assert.equal(rooms.figures().held, 0);
 });
 
+test('uniforms given back are the next recording\'s, and one recording\'s alone', ()=>{
+    const gpu = createFakeDevice();
+    const rooms = createScratches(freshSpace('recorded').hold);
+    const nextPage = ()=>rooms.scratch('webgpu/uniforms');
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+        staging: nextPage(), nextPage });
+    const first = pool.recording();
+    first.reserve(4);
+    first.release();
+    first.release();
+    const second = pool.recording();
+    const third = pool.recording();
+    assert.equal(second, first, 'not made anew');
+    assert.notEqual(third, second, 'given back twice, it is given out once');
+    assert.equal(second.bytes, 0, 'nothing reserved in it yet');
+    second.reserve(4);
+    assert.equal(second.pages, 1);
+    pool.release();
+});
+
 test('the groups are held two generations: one asked for again moves to the newer, one not'
     + ' asked for goes, and the held count stays bounded however many are made', ()=>{
     const gpu = createFakeDevice();
@@ -508,10 +530,12 @@ for (let round = 0; round < 5; round++) lays();
 const session = new Session();
 session.connect();
 await session.post('HeapProfiler.enable');
-// The least of five windows: what tier-up makes is not in the last of them.
+// The least of the windows: what tier-up makes is not in the last of them.
 let least = Infinity;
-for (let window = 0; window < 5; window++)
+for (let window = 0; window < 20 && least >= 2048; window++)
 {
+// The optimised code, made on another thread, is taken in between two turns.
+await new Promise(resolve=>setImmediate(resolve));
 await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
     includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 lays();

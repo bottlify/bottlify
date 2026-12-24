@@ -20,7 +20,8 @@ import { createMemory } from '@bottlify/cellar';
 import * as engine from '../../../cork/src/index.js';
 import { createCorkHost } from '../layers/cpu/internal/cork-host.js';
 import { createWriteClock } from '../layers/cpu/internal/write-clock.js';
-import { backDisjoint, testAccount } from '../layers/cpu/testing.fixture.js';
+import { backDisjoint } from '../layers/cpu/disjoint-frames.fixture.js';
+import { testAccount } from '../layers/cpu/testing.fixture.js';
 import { createHandleTable } from '../layers/kernel/internal/handles.js';
 import { createAccessors } from '../layers/memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../layers/memory/internal/regions.js';
@@ -29,6 +30,7 @@ import { createFileFunctions } from '../layers/win32/kernel32/files.js';
 import { accessibleSpan } from '../layers/win32/kernel32/process-memory.js';
 import { PAGE_STATE, createHeapFunctions } from '../layers/win32/kernel32/heap.js';
 import { mountBundle } from './bundle-mount.js';
+import * as recordFrames from '../../../cork/src/runtime/record-frame.js';
 import { openRunCache } from './run-cache.js';
 import { fullOfFrames } from './full-of-frames.fixture.js';
 import { createEvents } from '../events.js';
@@ -96,9 +98,12 @@ async function containerOf(codecs, blockSize = BLOCK){
  * The bundle mounted on a run's cache, its `fetch` seeing every request.
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch
- * @param {{ budget?: number, local?: boolean, retry?: any, home?: any }} [options]
+ * @param {{ budget?: number, local?: boolean, retry?: any, home?: any,
+ *     framesOf?: () => Promise<typeof recordFrames | null> }} [options]
  */
-async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, home } = {}){
+async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, home,
+    framesOf = async()=>recordFrames } = {})
+{
     const run = home ?? await openRunCache({ budget });
     const events = createEvents();
     /** @type {any[]} */
@@ -107,9 +112,13 @@ async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, 
     /** @type {any[]} */
     const losses = [];
     events.on('loss', (/** @type {any} */ payload)=>losses.push(payload));
+    /** @type {any[]} */
+    const divergences = [];
+    events.on('divergence', (/** @type {any} */ payload)=>divergences.push(payload));
     const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: {
-        fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run }));
-    return { run, bundle, retries, losses, close(){
+        fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run,
+    framesOf }));
+    return { run, bundle, retries, losses, divergences, close(){
         bundle.stop();
         run.close();
     } };
@@ -500,6 +509,86 @@ test('a block let go of by the run\'s cache is fetched again as a body when a re
         run.close();
     }
 });
+
+test('a bundle on this device with no engine loaded says a read waits, and answers it whole',
+    async()=>{
+        const { file, container } = await containerOf('SDZS');
+        const { fetch } = recording(container);
+        const run = await mounted(Object.assign(fetch, { now: ()=>assert.fail('read at once') }),
+            { local: true, framesOf: async()=>null });
+        try
+        {
+            assert.equal(run.divergences.length, 1);
+            assert.match(run.divergences[0].detail, /no engine is loaded/);
+            assert.equal(run.bundle.bringNow, undefined);
+            const place = run.bundle.source.placeOf('game.dat');
+            assert.equal(place.atOnce, false, 'a call parks for it');
+            const got = Buffer.alloc(file.length);
+            await readOf(run.bundle, 0, file.length, (bytes, at)=>got.set(bytes, at));
+            assert.ok(got.equals(Buffer.from(file)));
+            assert.deepEqual(run.losses, []);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
+test('a bundle on this device brings a block back before it answers, whatever packed it',
+    async()=>{
+        const { file, container } = await containerOf('SDZS');
+        const { fetch } = recording(container);
+        const now = (/** @type {number} */ offset, /** @type {Uint8Array} */ into)=>{
+            into.set(container.subarray(offset, offset + into.length));
+            return true;
+        };
+        const run = await mounted(Object.assign(fetch, { now }), { local: true });
+        try
+        {
+            const place = run.bundle.source.placeOf('game.dat');
+            assert.equal(place.atOnce, true, 'no call has to park for it');
+            for (let block = 0; block < 4; block++)
+            {
+                const name = `${place.prefix}${place.firstBlock + block}`;
+                run.run.reader.drop(`${place.space}/${name}`);
+                assert.equal(run.bundle.bringNow(place.space, name), true);
+                assert.deepEqual(run.run.reader.with(`${place.space}/${name}`,
+                    (/** @type {Uint8Array} */ body)=>Buffer.from(body)),
+                Buffer.from(file.subarray(block * BLOCK, (block + 1) * BLOCK)), `block ${block}`);
+            }
+            assert.equal(run.bundle.bringNow(place.space, `${place.prefix}nothing`), false);
+            assert.equal(run.bundle.bringNow('elsewhere', `${place.prefix}0`), false);
+            assert.deepEqual(run.losses, []);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
+test('a block the device does not answer is a loss, and a bundle to be waited for has none at once',
+    async()=>{
+        const { container } = await containerOf('SS');
+        const failing = await mounted(Object.assign(recording(container).fetch, {
+            now: ()=>{
+                throw new Error('gone');
+            } }), { local: true });
+        const waited = await mounted(recording(container).fetch);
+        try
+        {
+            const place = failing.bundle.source.placeOf('game.dat');
+            assert.equal(failing.bundle.bringNow(place.space,
+                `${place.prefix}${place.firstBlock}`), false);
+            assert.match(failing.losses[0].detail, /not read again.*gone/);
+            assert.equal(waited.bundle.bringNow, undefined);
+            assert.notEqual(waited.bundle.source.placeOf('game.dat').atOnce, true);
+        }
+        finally
+        {
+            failing.close();
+            waited.close();
+        }
+    });
 
 for (const stop of [false, true])
 {

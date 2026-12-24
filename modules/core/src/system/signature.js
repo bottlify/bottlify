@@ -18,8 +18,8 @@
 /** Integer types of eight bytes, and the eight-byte structures passed whole in one slot. */
 const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
     'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
-    '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'CY', 'CURRENCY', 'POINT', 'POINTL', 'SIZE',
-    'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
+    '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'LUID', 'CY', 'CURRENCY', 'POINT', 'POINTL',
+    'SIZE', 'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
     // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
     'uint64', 'SteamAPICall_t', 'CSteamID', 'CGameID']);
 /** Floating types of eight bytes. */
@@ -30,7 +30,7 @@ const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclam
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
     ['D3DXVECTOR4', 4], ['D3DXCOLOR', 4], ['D3DCOLORVALUE', 4], ['D2D1_COLOR_F', 4],
-    ['PROPVARIANT', 4], ['MSG', 7]]);
+    ['PROPVARIANT', 4], ['MSG', 7], ['Quality', 6]]);
 
 /**
  * @typedef {Object} Layout
@@ -230,7 +230,17 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
     'PCCERT_CONTEXT', 'PCCRL_CONTEXT', 'PCCTL_CONTEXT', 'PIDLIST_ABSOLUTE', 'PIDLIST_RELATIVE',
     'PITEMID_CHILD', '_invalid_parameter_handler', '_purecall_handler', '_PNH',
     'PTOP_LEVEL_EXCEPTION_FILTER',
-    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list']);
+    '_onexit_t', '_se_translator_function', '_tls_callback_type', 'terminate_function',
+    'unexpected_function',
+    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list',
+    // d3dx9: `typedef const char *D3DXHANDLE`, a name given where a handle is.
+    'SNB', 'D3DXHANDLE']);
+
+/**
+ * The types of a routine of the program's by how Windows' headers name them: WNDPROC, an
+ * ...ENUMPROCA, LOCALE_ENUMPROCEX, WAITORTIMERCALLBACK, ACMDRIVERENUMCB.
+ */
+const ROUTINE = /(?:PROC(?:[AW]|EX|EXEX)?|CALLBACK(?:FUNC)?|(?:ENUM|FETCH)CB)$/;
 
 /** Words a signature's return type may carry that are not its type. */
 const NOT_TYPE = new RegExp(String.raw`\b(WINAPI|CALLBACK|APIENTRY|__stdcall|__cdecl|CDECL|`
@@ -355,9 +365,8 @@ function pointerWords(params, addresses, sizes){
         if (sizes ? (named === 'size_t' || named === 'SIZE_T') && !type.includes('*')
             : type.includes('*') || type.includes('[')
             || (returnsPointer(named) && !(addresses && SIZES.has(named)))
-            // A routine of the program's (WNDPROC, TIMERPROC, an ...ENUMPROCA) is an
-            // address to call, whole or not at all.
-            || (addresses && /PROC[AW]?$/.test(named)))
+            // An address to call, whole or not at all.
+            || (addresses && ROUTINE.test(named)))
         {
             found.push(word);
         }
@@ -437,10 +446,11 @@ const KIND_TYPES = [
     ['f32', [...SINGLE]],
     ['f64', [...DOUBLE]],
     ['size', [...SIZES]],
-    ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t']],
+    ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
+        'OAHWND', 'OAEVENT', 'SHANDLE_PTR']],
     ['handle', ['HANDLE']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
-    ['struct', ['FILETIME', 'POINT', 'POINTL', 'SIZE', 'SIZEL', ...STRUCT.keys()]],
+    ['struct', ['FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL', ...STRUCT.keys()]],
 ];
 
 /**
@@ -485,7 +495,7 @@ export function kindOf(written){
     {
         return known;
     }
-    if (returnsPointer(type) || /PROC[AW]?$/.test(type))
+    if (returnsPointer(type) || ROUTINE.test(type))
     {
         return 'ptr';
     }
@@ -563,6 +573,8 @@ export function resultKindOf(written){
  * @property {Record<number, number>} structs  Each wide structure's first dword and size.
  * @property {number[]} addresses  The dwords that hold an address, taken whole.
  * @property {number[]} sizes  The dwords that hold a `size_t`, taken whole.
+ * @property {Record<number, 'iptr' | 'uptr'>} numbers  Each other pointer-sized integer's dword
+ *     (LONG_PTR, WPARAM), taken whole by its sign.
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
@@ -580,7 +592,7 @@ export const answersAddress = name=>name.startsWith('??0')
 
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
-    'addresses', 'sizes', 'returns']);
+    'addresses', 'sizes', 'numbers', 'returns']);
 
 /**
  * A signature in its parts: the result's type as written, the name, and the
@@ -615,17 +627,50 @@ export function partsOf(sig){
         params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
 }
 
+/** The pointer-sized integers that are a size: one past a dword is the largest there is. */
+const COUNTS = new Set(['size_t', 'SIZE_T']);
+
+/**
+ * The dwords that hold a pointer-sized integer which is no size, by its sign: what a program
+ * keeps in one is its own - an index, a hash, an address - and comes back as it was given.
+ *
+ * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
+ */
+function numbersOf(params, shift){
+    /** @type {Record<number, 'iptr' | 'uptr'>} */
+    const numbers = {};
+    let word = shift;
+    for (const { written, kind, words } of parametersOf(params))
+    {
+        if (kind === 'iptr' || (kind === 'size' && !COUNTS.has(firstWord(
+            written.replace(NOT_TYPE, ' ').trim()))))
+        {
+            numbers[word] = kind === 'iptr' ? 'iptr' : 'uptr';
+        }
+        word += words;
+    }
+    return numbers;
+}
+
 /** @type {Map<string, Shape>} */
 const shapes = new Map();
+
+/**
+ * An interface's methods in vtable order, each by the signature a header gives it: its name,
+ * the dwords of its arguments after `this`, and the signature, from which every table that is
+ * made of them (`bridge/internal/vtable.js`) reads the rest.
+ *
+ * @param {readonly string[]} signatures  `RET Name(params)`, without `this`
+ * @returns {[name: string, words: number, sig: string][]}
+ */
+export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
+    declarationOf(sig, { method: true }).argBytes / 4 - 1, sig]);
 
 /**
  * A signature's call, as the 32-bit stack lays it out: what a spec declared
  * once by `sig` needs no field for. A C++ method's `this` (`method`: on the
  * stack, in `argBytes`; `thiscall`: in ECX, not) is dword 0 and moves every
- * parameter one dword on.
- *
- * A method's addresses and sizes are not derived: its interface pointer and
- * out-pointers are the COM layer's to place.
+ * parameter one dword on, and is an address as they are.
  *
  * @param {string} sig
  * @param {{ method?: boolean, thiscall?: boolean }} [form]
@@ -672,8 +717,9 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
         quadwords,
         floats,
         structs,
-        addresses: method ? [] : placed(pointerWords(args, true, false)),
-        sizes: method ? [] : placed(pointerWords(args, false, true)),
+        addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
+        sizes: placed(pointerWords(args, false, true)),
+        numbers: numbersOf(params, shift),
     };
     if (resultOf(result) === 'address')
     {
@@ -705,7 +751,11 @@ function applyFields(derived, spec){
  * whether the function answers an address (`answersAddress`). A thiscall's
  * `this`, its first dword, is an address.
  *
- * @param {{ sig?: string } & Partial<Shape>} spec
+ * `wholeSizes`: a function whose size may be past 4 GiB (a reservation's, a view's) is handed it
+ * whole, as any pointer-sized integer. Any other is handed the largest dword for such a size,
+ * which it refuses as it refuses that many bytes.
+ *
+ * @param {{ sig?: string, wholeSizes?: boolean } & Partial<Shape>} spec
  * @param {{ method?: boolean, thiscall?: boolean, name?: string }} [form]
  * @returns {Partial<Shape>}
  */
@@ -718,6 +768,7 @@ export function shapeOf(spec, form){
     }
     if (form?.thiscall)
     {
+        // A decorated name with no signature beside it has its `this` all the same.
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
     }
     if (derived.returns === undefined && form?.name !== undefined && answersAddress(form.name))
@@ -738,8 +789,16 @@ export function shapeOf(spec, form){
             .filter(([at, size])=>Number(at) + size <= words));
         derived.addresses = derived.addresses?.filter(at=>at < words);
         derived.sizes = derived.sizes?.filter(at=>at < words);
+        derived.numbers = Object.fromEntries(Object.entries(derived.numbers ?? {})
+            .filter(([at])=>Number(at) < words));
     }
     applyFields(derived, spec);
+    if (spec.wholeSizes && derived.sizes)
+    {
+        derived.numbers = { ...derived.numbers,
+            ...Object.fromEntries(derived.sizes.map(at=>[at, 'uptr'])) };
+        derived.sizes = [];
+    }
     return derived;
 }
 

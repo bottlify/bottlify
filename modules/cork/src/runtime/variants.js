@@ -21,8 +21,7 @@ import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
-import { throughStack, usesX87 } from './summary.js';
-import { spansHold } from './spans.js';
+import { usesX87 } from './summary.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -30,18 +29,28 @@ import { spansHold } from './spans.js';
 export { usesX87 };
 
 /**
- * How often a region leaves held before it is translated again with each block
- * testing its own windows (`heldMissed`): past what one page of code written
+ * How often a region leaves held before it is translated again with each access
+ * a window of its own (`heldMissed`): past what one page of code written
  * under it, or one fault, leaves it.
  */
 const HELD_OWN = 64;
+/**
+ * The translated instructions those leaves must fall within, counted by spans of this many:
+ * rarer, all of them cost under 1 % of the run, and a region without its windows runs up to
+ * half as many instructions again for good.
+ */
+const HELD_SPAN = 2 ** 25;
+/** The pages of the low 4 GiB, all a stack lies on. */
+const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
+ * @param {(strayed: boolean) => void} [onFramesMapped]  told once flat addressing ends, on every
+ *     executor, and whether for what some executor's code left to an interpreter
  */
-export function createVariants(state, onStackChecks){
+export function createVariants(state, onStackChecks, onFramesMapped){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -75,13 +84,14 @@ export function createVariants(state, onStackChecks){
         let known = precisionAt.get(region.entry);
         if (known === undefined)
         {
-            const single = (view().getUint16(layout.x87Control, true) & 0x300) === 0;
-            known = { precision: /** @type {X87Precision} */ (single ? 'narrow' : 'wide'),
-                misses: 0 };
+            known = { precision: precisionSet(), misses: 0 };
             precisionAt.set(region.entry, known);
         }
         return known.precision;
     };
+    /** The precision control the program has set now. @returns {X87Precision} */
+    const precisionSet = ()=>((view().getUint16(layout.x87Control, true) & 0x300) === 0
+        ? 'narrow' : 'wide');
     /** The x87 entries by the precision control they are compiled for. */
     const precisionCounts = ()=>{
         const counted = { wide: 0, narrow: 0, mixed: 0 };
@@ -99,7 +109,7 @@ export function createVariants(state, onStackChecks){
     const roundedKeys = new Set();
     /**
      * key(entry, top) of the regions that kept leaving held (`heldMissed`): formed
-     * again with every block testing its own windows.
+     * again with every access a window of its own.
      * @type {Set<number>}
      */
     const ownKeys = new Set();
@@ -113,7 +123,7 @@ export function createVariants(state, onStackChecks){
     const frameMissed = (eip, mask)=>{
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
             ((record.frameFallback ?? 0) & mask) === 0
-            && spansHold(record.spans, eip));
+            && rt.facts.holds(record.facts, eip));
         for (const record of going)
         {
             const key = keyOf(record.entry, record.entryTop);
@@ -131,17 +141,23 @@ export function createVariants(state, onStackChecks){
      *
      * @param {import('../region.js').Region} region @param {number} entryTop
      */
-    const precisionFlags = (region, entryTop)=>{
-        const precision = precisionOf(region);
+    const precisionFlags = (region, entryTop)=>
+        flagsOf(precisionOf(region), region.entry, entryTop);
+    /** The same for a region not formed yet, should it hold x87 code.
+     * @param {number} entry @param {number} entryTop */
+    const precisionNow = (entry, entryTop)=>flagsOf(settings.wideFirst !== true ? 'mixed'
+        : precisionAt.get(entry)?.precision ?? precisionSet(), entry, entryTop);
+    /** @param {X87Precision} precision @param {number} entry @param {number} entryTop */
+    const flagsOf = (precision, entry, entryTop)=>{
         const noStackRun = layout.stackHi !== undefined
             && view().getUint32(layout.stackHi, true) === 0;
 
         return { wide: precision === 'wide', narrow: precision === 'narrow',
             floats: precision === 'narrow' && settings.floatSingles !== false
-                && !roundedKeys.has(keyOf(region.entry, entryTop)),
-            frameFallback: (frameFallbacks.get(keyOf(region.entry, entryTop)) ?? 0)
+                && !roundedKeys.has(keyOf(entry, entryTop)),
+            frameFallback: (frameFallbacks.get(keyOf(entry, entryTop)) ?? 0)
                 | (noStackRun ? 1 : 0),
-            ownWindows: ownKeys.has(keyOf(region.entry, entryTop)) };
+            ownWindows: ownKeys.has(keyOf(entry, entryTop)) };
     };
     /**
      * What a job's emitter is told of its precision: nothing for `mixed`, the
@@ -171,8 +187,19 @@ export function createVariants(state, onStackChecks){
      * loose execution before the next stack access (`stackFar`).
      * @param {number} page  absolute guest page
      */
-    const watchable = page=>!loose || page >= 2 ** 32 / GUEST_PAGE
+    const watchable = page=>!loose || page >= LOW_PAGES
         || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
+    /**
+     * Whether code run at `entry` may bring in code at `address`: code on a stack only where
+     * `entry` lies on one too. A block no one has run yet - a case of a table read wrong, a
+     * branch never taken - would otherwise end the loose stores of the whole process
+     * (`stackCodeSeen`); once it runs it is asked for by its own address.
+     * @param {number} entry @param {number} address
+     */
+    const bringsIn = (entry, address)=>(layout.codeBase ?? 0) !== 0
+        || watchable(address >>> 12) || !watchable(entry >>> 12);
+    /** What ended the loose stores, in words; null while they last or where none were. */
+    let stacksTestedFor = /** @type {string | null} */ (null);
     /** key(entry, top) of the x87 regions whose shape test kept failing: formed checked. */
     const checkedKeys = new Set();
 
@@ -182,21 +209,23 @@ export function createVariants(state, onStackChecks){
      * through esp untested go, and every region from now on tests them -- a
      * store through esp could write the code itself. So too where a stack lies
      * past 4 GiB in far chunks (`stackFar`): reached only through its frames,
-     * which an access through rsp's low half would miss.
+     * which an access through rsp's low half would miss. `said`: the reason in
+     * words, for the diagnostics.
      */
-    const stackCodeSeen = (/** @type {'stackCode' | 'stackFar'} */ why = 'stackCode')=>{
+    const stackCodeSeen = (/** @type {'stackCode' | 'stackFar'} */ why, /** @type {string} */ said)=>{
         if (!loose)
         {
             return;
         }
         loose = false;
+        stacksTestedFor = said;
         counts[why]++;
         codeShared?.raise(SharedSwitch.STACKS_TESTED);
         // Once checked, this block will not notice a later translation on a
         // stack. Tell the image on the first switch, including a high rsp.
-        onStackChecks?.(why);
+        onStackChecks?.(why, said);
         const on = new Set([...regions].filter(record=>record.loose)
-            .flatMap(record=>[...record.pages]));
+            .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
@@ -222,9 +251,11 @@ export function createVariants(state, onStackChecks){
         dropWrapped();
     };
     /** The regions that wrapped their reads into RAM go. */
-    const dropWrapped = ()=>{
-        const on = new Set([...regions].filter(record=>record.wrapped)
-            .flatMap(record=>[...record.pages]));
+    const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
+    /** @param {(record: import('./state.js').RegionRecord) => boolean} which */
+    const dropWhere = which=>{
+        const on = new Set([...regions].filter(which)
+            .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
@@ -239,6 +270,12 @@ export function createVariants(state, onStackChecks){
     let mapped = false;
     /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
     let closedUnderFlat = false;
+    /**
+     * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
+     * its reads until the host says none has (`runWhole`), then compares with the run's ends.
+     * Its stores through esp too: a stack may lie in any memory of the program's.
+     */
+    let holed = layout.runBase !== undefined;
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -274,11 +311,38 @@ export function createVariants(state, onStackChecks){
             flatPageClosed();
         }
     };
+    /** Everything mapped in the run has its memory, and will: the regions that test their
+     * reads or the stack for it go. */
+    const runWhole = ()=>{
+        if (!holed)
+        {
+            return;
+        }
+        holed = false;
+        if (!mapped)
+        {
+            dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
+        }
+    };
+    /** One may be from now on, until the host says none is again. */
+    const runHoled = ()=>{
+        if (holed)
+        {
+            return;
+        }
+        holed = true;
+        if (!mapped)
+        {
+            counts.readSwitches++;
+            dropWhere(record=>record.wrapped === true || record.loose === true);
+        }
+    };
     /** Where and when flat addressing ended, for the report.
      * @type {{ frame: number | undefined, retired: number } | null} */
     let mappedAt = null;
-    /** @param {number} [frame]  the first frame flat addressing did not find */
-    const framesMapped = frame=>{
+    /** @param {number} [frame]  the first frame flat addressing did not find
+     * @param {boolean} [strayed]  its code left too much to an interpreter for such */
+    const framesMapped = (frame, strayed = false)=>{
         if (mapped)
         {
             return;
@@ -286,13 +350,14 @@ export function createVariants(state, onStackChecks){
         mapped = true;
         mappedAt = { frame, retired: rt.corkRetired ?? 0 };
         counts.mapSwitches++;
-        codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
+        codeShared?.raise(SharedSwitch.FRAMES_MAPPED | (strayed ? SharedSwitch.STRAYED : 0));
         const on = new Set([...regions].filter(record=>record.flat)
-            .flatMap(record=>[...record.pages]));
+            .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
             rt.invalidatePage(page);
         }
+        onFramesMapped?.(strayed);
     };
     // What a host wrote before this runtime was made, the runtime's own frames past the RAM
     // among it (`closeFramesPastRam`).
@@ -313,7 +378,7 @@ export function createVariants(state, onStackChecks){
         const under = single ? 'narrow' : 'wide';
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
             (single ? record.wide : record.narrow) === true
-            && spansHold(record.spans, eip));
+            && rt.facts.holds(record.facts, eip));
         for (const record of going)
         {
             const known = precisionAt.get(record.entry);
@@ -355,7 +420,7 @@ export function createVariants(state, onStackChecks){
             return;
         }
         const long = layout.bits === 64;
-        const plan = planRegion([block], { reach: false, frames: true, long,
+        const plan = planRegion([block], { reach: false, readsTested: true, long,
             masked: record.wrapped, codeBase: layout.codeBase ?? 0 });
         const first = plan.blocks[0].get(0);
         if (!first)
@@ -391,20 +456,29 @@ export function createVariants(state, onStackChecks){
     let heldAddress = 0;
     /** @type {RegionRecord[]} */
     let leaving = [];
+    let heldSpan = 0;
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (!record.ownWindows && !ownKeys.has(keyOf(record.entry, record.entryTop))
-            && spansHold(record.spans, heldAddress)
-            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN)
+        if (record.ownWindows || !rt.facts.holds(record.facts, heldAddress))
+        {
+            return;
+        }
+        record.heldMisses = record.heldSpan === heldSpan ? (record.heldMisses ?? 0) + 1 : 1;
+        record.heldSpan = heldSpan;
+        // The key last: it is a number past 31 bits, an object of the heap each time.
+        if (record.heldMisses >= HELD_OWN
+            && !ownKeys.has(keyOf(record.entry, record.entryTop)))
         {
             leaving.push(record);
         }
     };
-    /** A window behind a branch can fail even when the branch is never taken.
-     * Rebuild frequent misses with each block testing only its own windows.
+    /** A window can fail for a branch never taken, or lie over a seam of the frames that
+     * none of its accesses crosses: every turn of its loop then left to the host.
+     * Rebuild frequent misses with each access a window of its own.
      * @param {number} eip */
     const heldMissed = eip=>{
         heldAddress = eip;
+        heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
         byPage.get(eip >>> 12)?.forEach(countHeld);
         if (leaving.length === 0)
         {
@@ -431,7 +505,7 @@ export function createVariants(state, onStackChecks){
     const floatMissed = eip=>{
         counts.floatMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>record.floats === true
-            && spansHold(record.spans, eip)
+            && rt.facts.holds(record.facts, eip)
             && (record.floatMisses = (record.floatMisses ?? 0) + 1) >= settings.checkedAfter);
         for (const record of going)
         {
@@ -508,19 +582,25 @@ export function createVariants(state, onStackChecks){
         precisionCounts,
         roundedKeys,
         precisionFlags,
+        precisionNow,
+        checkedKeys,
         precisionJob,
         get readsChecked(){
-            return readsChecked || closedUnderFlat && !mapped && settings.checkReads !== false;
+            return readsChecked
+                || (closedUnderFlat || holed) && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
         get mappedAt(){ return mappedAt; },
         framesWritten,
         framesMapped,
         flatPageClosed,
-        get loose(){ return loose; },
+        runWhole,
+        runHoled,
+        get loose(){ return loose && (mapped || !holed); },
         stackPages,
         watchable,
-        throughStack,
+        bringsIn,
+        get stacksTestedFor(){ return stacksTestedFor; },
         stackCodeSeen,
         readsFaulted,
         precisionMissed,

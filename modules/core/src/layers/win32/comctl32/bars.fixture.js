@@ -21,6 +21,7 @@ import { createImageLists } from './imagelist.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 export const MSG_BUFFER = 0x13000;
 export const TEXT = 0x13100;
@@ -142,18 +143,8 @@ export function setupBars(gdiEngine){
     let windowService = null;
     // The screen as the engine composes it, its surfaces in memory of their
     // own: a window's pixels are larger than the fake guest memory.
-    /** @type {Map<number, Uint8Array>} */
-    const pixels = new Map();
-    let pixelsNext = 0x10000000;
     const screen = createScreen({
-        allocate: (/** @type {number} */ bytes)=>{
-            const at = pixelsNext;
-            pixelsNext += (bytes + 15) & ~15;
-            pixels.set(at, new Uint8Array(bytes));
-            return at;
-        },
-        bytesAt: (/** @type {number} */ at, /** @type {number} */ length)=>
-            (pixels.get(at) ?? new Uint8Array(0)).subarray(0, length),
+        ...pixelMemory(),
         size: ()=>SCREEN,
         surfaceOf: (/** @type {number} */ hwnd)=>windowService?.surfaceOf(hwnd) ?? null,
         windows: ()=>windowService?.surfaces() ?? [],
@@ -240,15 +231,7 @@ export function setupBars(gdiEngine){
         callerThread: ()=>THREAD,
         park: ()=>({ parked: true }),
         idle: ()=>new Promise(()=>{}),
-        dc: ()=>({
-            /** @param {number} hwnd @param {any} bounds */
-            get: (hwnd, bounds = null)=>gdi.windowContext(hwnd, bounds),
-            background: ()=>gdi.windowContext(0, null, true),
-            /** @param {number} hdc @param {any} bounds */
-            rebind: (hdc, bounds)=>gdi.rebindWindowContext(hdc, bounds),
-            /** @param {number} hwnd @param {number} hdc */
-            release: (hwnd, hdc)=>gdi.table.ReleaseDC.handler([hwnd, hdc]),
-        }),
+        dc: ()=>gdi.windowDcs,
         windowService: service=>{
             refreshContext = service.refreshContext;
             windowService = service;

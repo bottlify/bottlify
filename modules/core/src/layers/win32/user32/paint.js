@@ -35,7 +35,7 @@ import { PAINTSTRUCT, RECT, readRect, userLayouts, writeFields, writeRect } from
 import { readText } from './unicode.js';
 import { boundsOf, intersectArea, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 
 /** DrawText's flags. */
 const DT_CENTER = 0x0001;
@@ -188,9 +188,9 @@ const DCX_INTERSECTRGN = 0x0080;
  *           table, which this layer cannot reach, so it arrives as a service or
  *           not at all.
  * @property {() => any} [dc]
- *           The device-context service, when the build has one: `get(hwnd,
- *           bounds)` makes a DC for a window over the screen rectangle given,
- *           `release(hwnd, hdc)` gives it back. Absent in a build that cannot draw.
+ *           `get(hwnd, bounds, client)` and `rebind(hdc, bounds, hwnd, client)`
+ *           give GDI both rectangles for this layout. A class DC follows
+ *           the requesting window. `release(hwnd, hdc)` returns a DC.
  * @property {any} [draw]
  *           The window manager's own drawing, over a DC: fills, text and the
  *           measure of the selected font. Absent with `dc`.
@@ -833,10 +833,10 @@ export function createPaintFunctions(options){
      * GetDCEx gave it taken in or out, and during a paint the part the
      * paint is of.
      *
-     * @param {number} hdc @param {HeldContext} entry
+     * @param {number} hdc @param {HeldContext} entry @param {Rect} [area]
      */
-    const clipHeld = (hdc, entry)=>{
-        const area = entry.whole
+    const clipHeld = (hdc, entry, area)=>{
+        area ??= entry.whole
             ? geometry.windowRect(entry.record) : geometry.clientRect(entry.record);
         let visible = visibleArea(entry.record, entry.whole, area);
         if (entry.region)
@@ -884,7 +884,8 @@ export function createPaintFunctions(options){
     const contextOn = (record, whole = false, flags = 0, region = 0)=>{
         const kind = kindOf(record, whole, flags);
         const owner = kind === 'own' ? record : kind === 'class' ? options.classOf?.(record) : null;
-        const area = whole ? geometry.windowRect(record) : geometry.clientRect(record);
+        const client = geometry.clientRect(record);
+        const area = whole ? geometry.windowRect(record) : client;
         let hdc = owner?.keptContext ?? 0;
         let entry = held.get(hdc);
         if (entry)
@@ -897,11 +898,11 @@ export function createPaintFunctions(options){
                 entry.region = null;
                 entry.limit = null;
             }
-            contexts()?.rebind?.(hdc, area);
+            contexts()?.rebind?.(hdc, area, record.hwnd, client);
         }
         else
         {
-            hdc = contexts()?.get(record.hwnd, area) ?? 0;
+            hdc = contexts()?.get(record.hwnd, area, client) ?? 0;
             if (hdc === 0)
             {
                 return 0;
@@ -924,7 +925,7 @@ export function createPaintFunctions(options){
             entry.region = given === 0 ? null
                 : { handle: given, exclude: (flags & DCX_EXCLUDERGN) !== 0 };
         }
-        clipHeld(hdc, entry);
+        clipHeld(hdc, entry, area);
         return hdc;
     };
 
@@ -1038,10 +1039,10 @@ export function createPaintFunctions(options){
         // Set first: re-clipping draws nothing, but it reaches the drawing
         // layer, which asks again.
         entry.revision = revision;
-        const area = entry.whole
-            ? geometry.windowRect(entry.record) : geometry.clientRect(entry.record);
-        contexts()?.rebind?.(hdc >>> 0, area);
-        clipHeld(hdc >>> 0, entry);
+        const client = geometry.clientRect(entry.record);
+        const area = entry.whole ? geometry.windowRect(entry.record) : client;
+        contexts()?.rebind?.(hdc >>> 0, area, entry.record.hwnd, client);
+        clipHeld(hdc >>> 0, entry, area);
     };
 
     /**
@@ -1259,7 +1260,9 @@ export function createPaintFunctions(options){
      *
      * @param {number[]} args @param {boolean} wide
      */
-    const drawState = ([hdc, brush, proc, data, length, x, y, cx, cy, flags], wide)=>{
+    const drawState = ([hdc, brush, proc, given, length, x, y, cx, cy, flags], wide)=>{
+        // Text, a picture's handle, or a procedure's own value, which nothing here reads.
+        const data = wholeAddress(Number(given));
         void brush;
         void proc;
         const DST_TEXT = 1;
@@ -1278,14 +1281,15 @@ export function createPaintFunctions(options){
         if (kind === DST_TEXT || kind === DST_PREFIXTEXT)
         {
             // No text is a failure, not a read of address zero.
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return 0;
             }
             // A length of 0 is a terminated string.
-            const string = (length | 0) > 0
-                ? readCounted(data, length | 0, wide)
-                : readText(host, data >>> 0, wide, 0x10000);
+            const units = lowDword(length) | 0;
+            const string = units > 0
+                ? readCounted(data, units, wide)
+                : readText(host, data, wide, 0x10000);
             const sized = (cx | 0) > 0 && (cy | 0) > 0;
             const bounds = { left: x | 0, top: y | 0,
                 right: sized ? (x | 0) + (cx | 0) : 0x7fff,
@@ -1313,7 +1317,7 @@ export function createPaintFunctions(options){
         }
         else if (kind === DST_BITMAP)
         {
-            draw.bitmap(h, x | 0, y | 0, data >>> 0);
+            draw.bitmap(h, x | 0, y | 0, data);
         }
         else
         {

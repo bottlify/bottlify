@@ -56,6 +56,7 @@ import {
     writeSize,
     writeTextMetrics,
     writeTextMetricsW,
+    isDashed,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
@@ -856,15 +857,45 @@ export function createGdiFunctions(host){
             : { width: 1, height: 1, bitCount: 1 };
     };
 
+    /** @typedef {{ left: number, top: number, right: number, bottom: number }} Rect */
+
+    // A DC is its own drawable. The client follows the window, a memory
+    // DC follows the selected bitmap, and a pbuffer has its own size.
+    /** @param {any} dc */
+    const drawableSize = dc=>dc.kind === 'memory' ? objects.get(dc.bitmap)?.attributes : screen;
+    const drawable = {
+        /** @this {any} */
+        get memory(){
+            return this.kind === 'memory';
+        },
+        /** @this {any} */
+        get width(){
+            const client = this.client;
+            return client ? client.right - client.left
+                : drawableSize(this)?.width ?? 1;
+        },
+        /** @this {any} */
+        get height(){
+            const client = this.client;
+            return client ? client.bottom - client.top
+                : drawableSize(this)?.height ?? 1;
+        },
+    };
+
     /**
      * @param {number} window  Zero for the screen, which is a window like any other here.
      * @param {'window' | 'memory' | 'display'} kind
      */
     const createContext = (window, kind)=>{
         const dc = {
+            __proto__: drawable,
             hdc: 0,
             window,
             kind,
+            /** @type {string | null} The drawable's pixel format belongs to this key. */
+            key: null,
+            /** @type {Rect | null} The client area even when bounds include the frame. */
+            client: null,
             /**
              * Where on the screen a window context draws, or null for all of
              * it. The drawing layer binds the context to that view.
@@ -877,9 +908,10 @@ export function createGdiFunctions(host){
             /** The bitmap a surface's DC brought with it, and takes away again. */
             defaultBitmap: 0,
             /**
-             * An OpenGL pbuffer's size, for its DC: OpenGL's drawable, not GDI's.
-             *
-             * @type {{ width: number, height: number } | null}
+             * A pbuffer is read on the graphics worker. Only the pbuffer's
+             * own fields travel there, never the DC or its GDI selections.
+             * @type {{ key: string, window: number, width: number, height: number,
+             *     memory: boolean } | null}
              */
             pbuffer: null,
             pen: stockObject(BLACK_PEN),
@@ -2735,7 +2767,7 @@ export function createGdiFunctions(host){
                     guest.setBytes(block, bytes);
                     guest.fill(block + enumSize, 0, metricSize);
                     (wide ? writeTextMetricsW : writeTextMetrics)(guest, block + enumSize, metrics);
-                    answer = (await call(proc >>> 0,
+                    answer = (await call(proc,
                         [block, block + enumSize, strike ? RASTER_FONTTYPE : ENUMERATED_FONTTYPE,
                             /** @type {number} */ (lParam)], thread)) | 0;
                     if (answer === 0)
@@ -3364,6 +3396,14 @@ export function createGdiFunctions(host){
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
+                }
+                // Dashes are drawn for a cosmetic pen of the four named styles alone.
+                if (user || kind === PS_ALTERNATE
+                    || geometric && isDashed(kind))
+                {
+                    host.divergence?.('ExtCreatePen', user || kind === PS_ALTERNATE
+                        ? 'a pen of its own dashes draws whole lines'
+                        : 'a dashed geometric pen draws whole lines');
                 }
                 return objects.create('pen', {
                     style: kind, width: width | 0, color: pattern ? 0 : color >>> 0,
@@ -5519,8 +5559,56 @@ export function createGdiFunctions(host){
         };
     };
 
+    /**
+     * The bounds are where GDI draws. On a whole-window DC the client
+     * that OpenGL draws into is smaller. A null rectangle means the screen.
+     * @param {number} hwnd @param {Rect | null} bounds
+     * @param {boolean} [background] @param {Rect | null} [client]
+     */
+    const windowContext = (hwnd, bounds, background = false, client = bounds)=>{
+        const dc = createContext(hwnd >>> 0, 'window');
+        dc.bounds = bounds;
+        dc.client = client;
+        dc.background = background;
+        return dc.hdc;
+    };
+
     return {
         table: aliased,
+        windowContext,
+        windowDcs: {
+            /** @param {number} hwnd @param {Rect | null} [bounds] @param {Rect | null} [client] */
+            get: (hwnd, bounds = null, client = bounds)=>windowContext(hwnd, bounds, false, client),
+            background: ()=>windowContext(0, null, true),
+            /** @param {number} hwnd @param {number} hdc */
+            release: (hwnd, hdc)=>table.ReleaseDC.handler([hwnd, hdc]),
+
+            /**
+             * A class DC can move to another window even at the same bounds.
+             * @param {number} hdc @param {Rect} bounds @param {number} hwnd @param {Rect} client
+             */
+            rebind(hdc, bounds, hwnd, client){
+                const dc = dcOf(hdc);
+                if (!dc || dc.kind !== 'window')
+                {
+                    return;
+                }
+                dc.client = client;
+                const was = dc.bounds;
+                if (dc.window !== (hwnd >>> 0))
+                {
+                    dc.window = hwnd >>> 0;
+                    dc.key = null;
+                }
+                else if (was && was.left === bounds.left && was.top === bounds.top
+                    && was.right === bounds.right && was.bottom === bounds.bottom)
+                {
+                    return;
+                }
+                dc.bounds = bounds;
+                dc.boundSurface = null;
+            },
+        },
 
         /**
          * A bitmap's size, or null for a handle that is not a bitmap: what an
@@ -5683,49 +5771,6 @@ export function createGdiFunctions(host){
             record.attributes = { left: rect.left, top: rect.top, right: rect.right,
                 bottom: rect.bottom };
             return true;
-        },
-
-        /**
-         * A device context over a window, told where on the screen the window's
-         * client area is. That rectangle is what the context is bound to when
-         * it first draws; a context made without one draws on the whole screen,
-         * which is what GetDC(NULL) means.
-         *
-         * @param {number} hwnd
-         * @param {{ left: number, top: number, right: number, bottom: number } | null} bounds
-         * @param {boolean} [background]  The desktop's background rather than the screen.
-         * @returns {number} A device context handle.
-         */
-        windowContext(hwnd, bounds, background = false){
-            const dc = createContext(hwnd >>> 0, 'window');
-            dc.bounds = bounds;
-            // The desktop's background, which every window is composed over;
-            // a screen context draws on what the screen shows.
-            dc.background = background;
-            return dc.hdc;
-        },
-
-        /**
-         * A window's context moved to where its window now is on the screen:
-         * the next draw binds it to the pixels there.
-         *
-         * @param {number} hdc
-         * @param {{ left: number, top: number, right: number, bottom: number }} bounds
-         */
-        rebindWindowContext(hdc, bounds){
-            const dc = contexts.get(hdc >>> 0);
-            if (!dc || dc.kind !== 'window')
-            {
-                return;
-            }
-            const was = dc.bounds;
-            if (was && was.left === bounds.left && was.top === bounds.top
-                && was.right === bounds.right && was.bottom === bounds.bottom)
-            {
-                return;
-            }
-            dc.bounds = { ...bounds };
-            dc.boundSurface = null;
         },
 
         /**
@@ -6282,53 +6327,34 @@ export function createGdiFunctions(host){
          */
         createPbufferDc(width, height){
             const dc = createContext(0, 'memory');
-            dc.pbuffer = { width, height };
+            dc.pbuffer = { key: `pbuffer:${dc.hdc}`, window: 0, width, height, memory: false };
             return dc.hdc;
         },
 
         /**
-         * What a device context draws on, for the pixel-format negotiation
-         * that OPENGL32 keeps. A window's contexts all name the window, so a
-         * format set on one DC is found by the next DC of the same window --
-         * which is where Windows keeps it, and how a program that releases
-         * and reacquires its DC still has its format. Any other context is
-         * its own drawable.
-         *
+         * Borrow the live drawable read-only for this call. A window owns
+         * its pixel format across DCs. A bitmap or pbuffer DC names itself.
          * @param {number} hdc
          * @returns {{ key: string, window: number, width: number, height: number,
          *     memory: boolean } | null}
          */
         describeDrawable(hdc){
-            const dc = contexts.get(hdc >>> 0);
+            const dc = dcOf(hdc);
             if (!dc)
             {
                 return null;
             }
             if (dc.pbuffer)
             {
-                return { key: `pbuffer:${dc.hdc}`, window: 0, width: dc.pbuffer.width,
-                    height: dc.pbuffer.height, memory: false };
+                return dc.pbuffer;
             }
-            // A DC a program took once and keeps (CS_OWNDC, as SDL's) is over
-            // the window as it is now: OpenGL sizes its default framebuffer by
-            // this, and a window made full-screen after the DC was taken drew
-            // at the size it was created.
-            if (dc.kind === 'window' && dc.window !== 0)
+            if (dc.window)
             {
+                // A window can have moved since the last paint, or had none.
                 host.windowContextCurrent?.(hdc >>> 0);
             }
-            const bounds = dc.bounds;
-            const size = bounds
-                ? { width: bounds.right - bounds.left, height: bounds.bottom - bounds.top }
-                : surfaceOf(dc);
-            const own = dc.kind === 'window' && dc.window !== 0;
-            return {
-                key: own ? `window:${dc.window}` : `dc:${dc.hdc}`,
-                window: own ? dc.window : 0,
-                width: size.width,
-                height: size.height,
-                memory: dc.kind === 'memory',
-            };
+            dc.key ??= dc.window ? `window:${dc.window}` : `dc:${dc.hdc}`;
+            return dc;
         },
 
         /**

@@ -159,39 +159,43 @@ function typeNamed(name){
     return basicType(name) ?? null;
 }
 
-for (const [section, name, returnName, paramNames, outs, bias] of GLSL_CATALOG)
-{
-    const returns = typeNamed(returnName);
-    const params = paramNames.map(typeNamed);
-    if (!returns || params.some(p=>!p))
+/** The catalogue's functions whose types are all known here. */
+function addModern(){
+    for (const [section, name, returnName, paramNames, outs, bias] of GLSL_CATALOG)
     {
-        SKIPPED_PROTOTYPES.push(`${name}(${paramNames.join(', ')})`);
-        continue;
+        const returns = typeNamed(returnName);
+        const params = paramNames.map(typeNamed);
+        if (!returns || params.some(p=>!p))
+        {
+            SKIPPED_PROTOTYPES.push(`${name}(${paramNames.join(', ')})`);
+            continue;
+        }
+        const typed = /** @type {GlslType[]} */ (params);
+        /** @type {('in' | 'out' | 'inout')[]} */
+        const directions = typed.map((_, k)=>(outs.includes(k * 2) ? 'out'
+            : outs.includes(k * 2 + 1) ? 'inout' : 'in'));
+        const own = Math.max(SINCE[name] ?? 110, overloadSince(name, typed));
+        const types = [...new Set([returnName, ...paramNames].map(n=>n.replace(/\[\]$/, '')))];
+        const since = Math.max(own, ...types.map(n=>typeSince(n) ?? 110));
+        /** @type {ModernOverload} */
+        const overload = Object.freeze({
+            name, params: typed, directions, returns, since, own, types,
+            compatibility: COMPATIBILITY_SECTIONS.has(section),
+            // A lookup with an explicit bias computes a level of detail from
+            // derivatives, which only fragments have.
+            stages: bias ? FRAGMENT : STAGES[name] ?? null,
+            stage: null,
+        });
+        let list = MODERN.get(name);
+        if (!list)
+        {
+            list = [];
+            MODERN.set(name, list);
+        }
+        list.push(overload);
     }
-    const typed = /** @type {GlslType[]} */ (params);
-    /** @type {('in' | 'out' | 'inout')[]} */
-    const directions = typed.map((_, k)=>(outs.includes(k * 2) ? 'out'
-        : outs.includes(k * 2 + 1) ? 'inout' : 'in'));
-    const own = Math.max(SINCE[name] ?? 110, overloadSince(name, typed));
-    const types = [...new Set([returnName, ...paramNames].map(n=>n.replace(/\[\]$/, '')))];
-    const since = Math.max(own, ...types.map(n=>typeSince(n) ?? 110));
-    /** @type {ModernOverload} */
-    const overload = Object.freeze({
-        name, params: typed, directions, returns, since, own, types,
-        compatibility: COMPATIBILITY_SECTIONS.has(section),
-        // A lookup with an explicit bias computes a level of detail from
-        // derivatives, which only fragments have.
-        stages: bias ? FRAGMENT : STAGES[name] ?? null,
-        stage: null,
-    });
-    let list = MODERN.get(name);
-    if (!list)
-    {
-        list = [];
-        MODERN.set(name, list);
-    }
-    list.push(overload);
 }
+addModern();
 
 /**
  * The overloads of a built-in function a shader of `language` has, in any

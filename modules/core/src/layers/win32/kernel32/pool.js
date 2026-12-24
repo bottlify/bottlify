@@ -32,26 +32,14 @@
 import { createThreadpoolApi } from './threadpool-api.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
-import { imm32 } from '../../../system/x86.js';
+import { ENDED, JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, waitLoopCode, writeJob }
+    from '../common/job-loop.js';
 
 /** A pool this size runs more callbacks at once than a program has reason to ask for. */
 const MAX_THREADS = 32;
 
-/** What the asking trap answers when the record holds a callback to run. */
-const RUN = 0x10000;
-/** What the loop hands the trap after a callback returned, and the first time it asks. */
-const RAN = 0x20000;
-
-/**
- * The record a callback is handed through: the routine, then six arguments,
- * as many as the widest callback takes (a thread pool I/O's).
- */
-const RECORD = {
-    ENTRY: 0,
-    ARGS: 4,
-    COUNT: 6,
-    SIZE: 28,
-};
+/** The widest callback's arguments, a thread pool I/O's. */
+const ARGUMENTS = 6;
 
 /** CompletionEvent's value for "wait here until the callbacks have finished". */
 const INVALID_HANDLE_VALUE = 0xffffffff;
@@ -91,103 +79,6 @@ const CURRENT_PROCESS = 0xffffffff;
 const CURRENT_THREAD = 0xfffffffe;
 
 /**
- * The loop, as x86. `fetch` is the trap and `at` is where these bytes will be,
- * because the call to the trap is relative.
- *
- *            sub esp, 28            ; the record, on this thread's own stack
- *            mov eax, RAN
- *     loop:  push eax               ; what the last call answered
- *            lea ecx, [esp+4]
- *            push ecx               ; where the host writes the next callback
- *            call fetch             ; stdcall: EAX = RUN when the record is filled
- *            test eax, eax
- *            jz exit                ; 0: the thread is done
- *            cmp eax, RUN
- *            jne loop
- *            mov ebx, esp
- *            push dword [ebx+24]    ; the six arguments, last first
- *            ...
- *            push dword [ebx+4]
- *            call dword [ebx]
- *            mov esp, ebx           ; however many of the six the routine took
- *            mov eax, RAN
- *            jmp loop
- *     exit:  add esp, 28
- *            ret 4                  ; to where a thread that returns ends
- *
- * The stack pointer is put back from EBX, which a routine keeps, because the
- * callbacks differ in how many arguments they take and who removes them. The
- * record's address is the callback instance a callback is handed: it is the
- * running callback's own, as Windows' instance lives on the pool thread's
- * stack.
- *
- * @param {number} fetch
- * @param {number} at
- * @returns {Uint8Array}
- */
-export function poolLoopCode(fetch, at){
-    const relative = (fetch - (at + 19)) | 0;
-    /** @param {number} value */
-    return new Uint8Array([
-        0x83, 0xec, RECORD.SIZE,
-        0xb8, ...imm32(RAN),
-        0x50,
-        0x8d, 0x4c, 0x24, 0x04,
-        0x51,
-        0xe8, ...imm32(relative),
-        0x85, 0xc0,
-        0x74, 0x26,
-        0x3d, ...imm32(RUN),
-        0x75, 0xea,
-        0x89, 0xe3,
-        0xff, 0x73, 0x18,
-        0xff, 0x73, 0x14,
-        0xff, 0x73, 0x10,
-        0xff, 0x73, 0x0c,
-        0xff, 0x73, 0x08,
-        0xff, 0x73, 0x04,
-        0xff, 0x13,
-        0x89, 0xdc,
-        0xb8, ...imm32(RAN),
-        0xeb, 0xcb,
-        0x83, 0xc4, RECORD.SIZE,
-        0xc2, 0x04, 0x00,
-    ]);
-}
-
-/**
- * The loop of a registered wait's thread, as x86: the wait handle is the
- * thread's parameter, kept in EBX across the two traps.
- *
- *            mov ebx, [esp+4]
- *     loop:  push ebx
- *            call wait              ; stdcall: the wait on the object, its answer in EAX
- *            push eax
- *            push ebx
- *            call after             ; stdcall: the callback handed to the pool; 0 to stop
- *            test eax, eax
- *            jnz loop
- *            ret 4
- *
- * @param {number} wait @param {number} after @param {number} at
- * @returns {Uint8Array}
- */
-function waitLoopCode(wait, after, at){
-    /** @param {number} value */
-    return new Uint8Array([
-        0x8b, 0x5c, 0x24, 0x04,
-        0x53,
-        0xe8, ...imm32((wait - (at + 10)) | 0),
-        0x50,
-        0x53,
-        0xe8, ...imm32((after - (at + 17)) | 0),
-        0x85, 0xc0,
-        0x75, 0xef,
-        0xc2, 0x04, 0x00,
-    ]);
-}
-
-/**
  * @typedef {import('./pool-types.js').ThreadPoolHost} ThreadPoolHost
  * @typedef {import('./pool-types.js').Job} Job
  * @typedef {import('./pool-types.js').Instance} Instance
@@ -217,6 +108,7 @@ function waitLoopCode(wait, after, at){
 export function createThreadPool(host){
     const { guest } = host;
     const { kernel } = host;
+    const width = guest.pointerSize;
 
     /** @param {string} name @param {number} max @returns {Lane} */
     const makeLane = (name, max)=>({ name, max, threads: 0, idle: [], backlog: [], starting: 0 });
@@ -248,11 +140,7 @@ export function createThreadPool(host){
     const give = (worker, job)=>{
         worker.job = job;
         const args = job.instanced ? [worker.record, ...job.args] : job.args;
-        guest.set32(worker.record + RECORD.ENTRY, job.entry);
-        for (let index = 0; index < RECORD.COUNT; index++)
-        {
-            guest.set32(worker.record + RECORD.ARGS + index * 4, args[index] ?? 0);
-        }
+        writeJob(guest, worker.record, ARGUMENTS, job.entry, args);
     };
 
     /** @param {Waiter[]} waiters @param {number} outstanding */
@@ -400,7 +288,7 @@ export function createThreadPool(host){
         if (lane.retiring?.())
         {
             retire(worker);
-            return 0;
+            return ENDED;
         }
         // Idle, it waits alertably, as Windows' pool threads do: a routine
         // queued to it runs there and then (`apc.js`), and the loop asks again.
@@ -419,14 +307,15 @@ export function createThreadPool(host){
         }
         if (loop === 0)
         {
-            const trap = host.register('<thread-pool>', { argBytes: 8, handler: fetch });
-            const size = poolLoopCode(0, 0).length;
-            const at = (host.allocateCode ?? host.allocate)(size);
+            const trap = host.register('<thread-pool>', { argBytes: JOB_TRAP_BYTES,
+                handler: fetch });
+            const code = jobLoopCode(trap, ARGUMENTS, width);
+            const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
             {
                 return false;
             }
-            guest.setBytes(at, poolLoopCode(trap, at));
+            guest.setBytes(at, code);
             loop = at;
         }
         const thread = makeThread({ entry: loop, name: lane.name,
@@ -710,7 +599,7 @@ export function createThreadPool(host){
         kernel.cancelTimer(timer.clock);
         timer.period = period;
         timer.spent = false;
-        const now = kernel.clock.virtualTime();
+        const now = kernel.timeNow();
         if (due === 0)
         {
             fire(timer);
@@ -765,7 +654,7 @@ export function createThreadPool(host){
         }
         /** @type {Timer} */
         const timer = {
-            handle, queue, callback: callback >>> 0, parameter: parameter >>> 0,
+            handle, queue, callback, parameter,
             period: 0, spent: false, cancelled: false, outstanding: 0, waiters: [],
             clock: kernel.createTimer({ name: 'timer queue timer' }),
         };
@@ -908,7 +797,7 @@ export function createThreadPool(host){
     const startTimeout = wait=>{
         if (wait.timeout !== INFINITE && wait.home)
         {
-            wait.home.deadlines.move(wait.id, kernel.clock.virtualTime() + wait.timeout);
+            wait.home.deadlines.move(wait.id, kernel.timeNow() + wait.timeout);
         }
     };
 
@@ -940,10 +829,7 @@ export function createThreadPool(host){
         }
         const now = kernel.clock.virtualTime();
         const nearest = home.deadlines.soonest();
-        const bytes = new Uint8Array(objects.length * 4);
-        const view = new DataView(bytes.buffer);
-        objects.forEach((object, index)=>view.setUint32(index * 4, object, true));
-        guest.setBytes(home.handles, bytes);
+        objects.forEach((object, index)=>guest.setPtr(home.handles + index * width, object));
         return /** @type {NonNullable<ThreadPoolHost['waitFor']>} */ (host.waitFor)(
             objects.length, home.handles,
             nearest === Infinity ? INFINITE : Math.max(0, Math.ceil(nearest - now)));
@@ -1070,17 +956,17 @@ export function createThreadPool(host){
             const step = host.register('<registered-wait>', { argBytes: 4, handler: waitStep });
             const done = host.register('<registered-wait-done>',
                 { argBytes: 8, handler: waitDone });
-            const size = waitLoopCode(0, 0, 0).length;
-            const at = (host.allocateCode ?? host.allocate)(size);
+            const code = waitLoopCode(step, done, width);
+            const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
             {
                 return null;
             }
-            guest.setBytes(at, waitLoopCode(step, done, at));
+            guest.setBytes(at, code);
             waitLoop = at;
         }
         const id = host.allocate(4);
-        const handles = id === 0 ? 0 : host.allocate(MAXIMUM_WAIT_OBJECTS * 4);
+        const handles = id === 0 ? 0 : host.allocate(MAXIMUM_WAIT_OBJECTS * width);
         if (handles === 0)
         {
             host.free?.(id);
@@ -1127,8 +1013,8 @@ export function createThreadPool(host){
             return ERROR_NOT_ENOUGH_MEMORY;
         }
         /** @type {Wait} */
-        const wait = { handle, object: object >>> 0, callback: callback >>> 0,
-            context: context >>> 0, timeout: timeout >>> 0, id: home.deadlines.claim(),
+        const wait = { handle, object: object >>> 0, callback, context,
+            timeout: timeout >>> 0, id: home.deadlines.claim(),
             once: (flags & WT_EXECUTEONLYONCE) !== 0,
             inWaitThread: (flags & WT_EXECUTEINWAITTHREAD) !== 0, cancelled: false,
             spent: false, outstanding: 0, waiters: [] };
@@ -1291,7 +1177,7 @@ export function createThreadPool(host){
                     {
                         return fail(made);
                     }
-                    guest.set32(wholeAddress(out), made.handle);
+                    guest.setPtr(wholeAddress(out), made.handle);
                     return 1;
                 },
             },
@@ -1388,7 +1274,7 @@ export function createThreadPool(host){
                     {
                         return fail(made);
                     }
-                    guest.set32(wholeAddress(out), made.handle);
+                    guest.setPtr(wholeAddress(out), made.handle);
                     return 1;
                 },
             },
@@ -1437,7 +1323,7 @@ export function createThreadPool(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    dispatch({ entry: wholeAddress(routine), args: [wholeAddress(context)],
+                    dispatch({ entry: routine, args: [context],
                         owner: workItems });
                     return 1;
                 },

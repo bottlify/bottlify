@@ -22,7 +22,7 @@
  */
 
 import { encodeAnsi } from './locale.js';
-import { STARTF_USESTDHANDLES, STARTUPINFO, writeStartupInfo } from './startup-info.js';
+import { STARTF_USESTDHANDLES, startupInfoLayout, writeStartupInfo } from './startup-info.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
@@ -33,9 +33,6 @@ import { signed } from '../../../system/signature.js';
 /** Error codes this file can produce. */
 const ERROR_ENVVAR_NOT_FOUND = 203;
 const ERROR_INVALID_PARAMETER = 87;
-
-/** sizeof(STARTUPINFO) in a 64-bit process, whose pointers and handles are eight bytes. */
-const STARTUPINFO_SIZE64 = 104;
 
 /**
  * The key under which the table answers the variables as they are now, for
@@ -62,7 +59,6 @@ const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
  * @property {(code: number) => void} setLastError
  * @property {() => string} commandLine
  * @property {() => Record<string, string>} environment
- * @property {number} [pointerSize]  8 in a 64-bit process; absent, 4.
  * @property {() => import('./startup-info.js').StartupRecord | null} [startup]
  *           What the parent's CreateProcess was handed, null for a process
  *           no parent described.
@@ -435,20 +431,13 @@ export function createEnvironmentFunctions(host){
             argBytes: 4,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [info])=>{
-                if (host.pointerSize === 8)
-                {
-                    // The 64-bit layout carries only its size: the parent's record
-                    // is not laid out at that width yet.
-                    guest.fill(wholeAddress(info), 0, STARTUPINFO_SIZE64);
-                    guest.set32(wholeAddress(info), STARTUPINFO_SIZE64);
-                    return 0;
-                }
                 const record = host.startup?.() ?? null;
                 strings ??= {
                     desktop: record?.desktop == null ? 0 : place(record.desktop, wide),
                     title: record?.title == null ? 0 : place(record.title, wide),
                 };
                 const at = wholeAddress(info);
+                const S = startupInfoLayout.at(guest.pointerSize);
                 writeStartupInfo(guest, at, record, strings);
                 // No standard handles were handed: the ANSI form answers
                 // INVALID_HANDLE_VALUE for each, the wide form leaves the
@@ -459,9 +448,9 @@ export function createEnvironmentFunctions(host){
                 {
                     return 0;
                 }
-                guest.set32(at + STARTUPINFO.STD_INPUT, handed ? record.stdInput : 0xffffffff);
-                guest.set32(at + STARTUPINFO.STD_OUTPUT, handed ? record.stdOutput : 0xffffffff);
-                guest.set32(at + STARTUPINFO.STD_ERROR, handed ? record.stdError : 0xffffffff);
+                guest.setIptr(at + S.STD_INPUT, handed ? record.stdInput | 0 : -1);
+                guest.setIptr(at + S.STD_OUTPUT, handed ? record.stdOutput | 0 : -1);
+                guest.setIptr(at + S.STD_ERROR, handed ? record.stdError | 0 : -1);
                 return 0;
             },
         };
@@ -750,7 +739,7 @@ export function createUserenvFunctions(host){
                     return 0;
                 }
                 const block = host.block() >>> 0;
-                guest.set32(wholeAddress(out), block);
+                guest.setPtr(wholeAddress(out), block);
                 return block === 0 ? 0 : 1;
             },
         },

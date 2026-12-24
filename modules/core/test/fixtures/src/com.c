@@ -61,6 +61,7 @@ __declspec(dllimport) void __stdcall PostQuitMessage(int code);
 #define HKEY_CLASSES_ROOT ((void *)0x80000000)
 #define KEY_WRITE 0x20006
 #define REG_SZ 1
+#define RPC_E_SERVERFAULT ((long)0x80010105)
 #define TYPE_INFO_COUNT 7
 
 static const GUID CLSID_Served =
@@ -120,8 +121,15 @@ static long __stdcall GetTypeInfoCount(Object *self, void *count)
     *(unsigned *)count = TYPE_INFO_COUNT;
     return S_OK;
 }
+/* A method that faults: the caller's answer, and nothing more to the server. */
+static long __stdcall GetTypeInfo(Object *self, unsigned index, unsigned locale, void **info)
+{
+    (void)self; (void)locale; (void)info;
+    return *(volatile long *)(__SIZE_TYPE__)index;
+}
 static const Vtbl objectVtbl = {
-    ObjectQueryInterface, ObjectAddRef, ObjectRelease, { (void *)GetTypeInfoCount, 0, 0, 0 },
+    ObjectQueryInterface, ObjectAddRef, ObjectRelease,
+    { (void *)GetTypeInfoCount, (void *)GetTypeInfo, 0, 0 },
 };
 static Object object = { &objectVtbl };
 
@@ -214,6 +222,14 @@ static int use(void)
     {
         unsigned count = 0;
         check("client: a call made in the server, its answer written back",
+            ((long(__stdcall *)(Object *, unsigned *))served->vtbl->methods[0])(served, &count)
+                == S_OK && count == TYPE_INFO_COUNT);
+        void *info = 0;
+        check("client: a method that faults in the server is answered RPC_E_SERVERFAULT",
+            ((long(__stdcall *)(Object *, unsigned, unsigned, void **))served->vtbl->methods[1])
+                (served, 0, 0, &info) == RPC_E_SERVERFAULT && !info);
+        count = 0;
+        check("client: and the server goes on serving",
             ((long(__stdcall *)(Object *, unsigned *))served->vtbl->methods[0])(served, &count)
                 == S_OK && count == TYPE_INFO_COUNT);
         served->vtbl->Release(served);

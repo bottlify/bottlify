@@ -337,3 +337,29 @@ test('SHCreateDirectoryEx makes every directory of a full path', async()=>{
     assert.equal(createDirectoryPath(w.deps, 'relative\\dir'), ERROR_BAD_PATHNAME);
     assert.equal(createDirectoryPath(w.deps, 'C:\\work\\test1.txt'), 80, 'ERROR_FILE_EXISTS');
 });
+
+test('a copy whose read fails closes both files and leaves no part of itself', async()=>{
+    const { volume, run, exists } = await workspace();
+    const { open, close, readInto } = volume;
+    const held = new Set();
+    volume.open = (/** @type {string} */ path, /** @type {any} */ mode)=>{
+        const node = open.call(volume, path, mode);
+        held.add(node);
+        return node;
+    };
+    volume.close = (/** @type {any} */ node)=>{
+        held.delete(node);
+        close.call(volume, node);
+    };
+    const fails = async()=>{
+        await Promise.resolve();
+        throw new Error('device');
+    };
+    volume.readInto = fails;
+    volume.read = fails;
+    await assert.rejects(async()=>run(FO_COPY, FOF_NO_UI, ['C:\\work\\test1.txt'],
+        ['C:\\work\\copy.txt']), /device/);
+    assert.equal(held.size, 0);
+    volume.readInto = readInto;
+    assert.ok(!exists('copy.txt'));
+});

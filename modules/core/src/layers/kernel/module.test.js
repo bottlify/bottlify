@@ -299,6 +299,7 @@ test('a thread ended by another keeps its stack', async()=>{
     kernel.createThread({ entry: 0x00402000, name: 'second' });
 
     kernel.runOnce();
+    kernel.sleep(first, 1000);
     kernel.runOnce();
     assert.notEqual(kernel.currentThread(), first);
     kernel.exitThread(first, 1);
@@ -333,6 +334,7 @@ test('a thread said to have ended itself gives its stack back whoever is running
     kernel.createThread({ entry: 0x00402000, name: 'second' });
 
     kernel.runOnce();
+    kernel.sleep(first, 1000);
     kernel.runOnce();
     assert.notEqual(kernel.currentThread(), first);
     kernel.exitThread(first, 1, true);
@@ -457,7 +459,8 @@ test('a disposed kernel answers harmlessly rather than throwing', async()=>{
     assert.deepEqual(kernel.threads(), []);
     assert.equal(kernel.threadCount(), 0);
     assert.equal(kernel.processes.count(), 0);
-    assert.deepEqual(kernel.runOnce(), { ran: null, instructions: 0, switched: false });
+    assert.deepEqual(kernel.runOnce(), { ran: null, instructions: 0, switched: false,
+        elsewhere: false, rung: undefined });
     assert.deepEqual(kernel.diagnosticsSnapshot(), {});
     assert.deepEqual(kernel.pages(), {});
     assert.deepEqual(kernel.syncObjects(), []);
@@ -478,7 +481,9 @@ test('a disposed kernel answers harmlessly rather than throwing', async()=>{
     assert.equal(kernel.waitAll([event], thread), kernel.WaitResult.FAILED);
     assert.deepEqual(kernel.waitAny([event], thread),
         { index: -1, result: kernel.WaitResult.FAILED });
-    assert.deepEqual(kernel.setEvent(event), []);
+    const before = event.signalled;
+    kernel.setEvent(event);
+    assert.equal(event.signalled, before);
     kernel.resetEvent(event);
     assert.equal(kernel.releaseMutex(event, thread), false);
     assert.equal(kernel.releaseSemaphore(event, 1), 0);
@@ -628,8 +633,9 @@ test('a parked thread resumes on the stack it was told, however far the stub got
     kernel.wake(thread, 0);
     kernel.runOnce();
 
-    assert.deepEqual(resumed, [{ eip: RETURN, esp: TRAP_ESP + 12, returnValue: 0 }],
-        'the thread comes back at its return address with the stack at rest');
+    assert.deepEqual(resumed, [{ eip: RETURN, esp: TRAP_ESP + 12, returnValue: 0,
+        registers: null }],
+    'the thread comes back at its return address with the stack at rest');
 });
 
 test('a wake of a thread that is not waiting answers false and leaves its answer alone', async()=>{
@@ -792,6 +798,45 @@ test('the cpu layer is given the guest\'s clock, for the time-stamp counter', as
     assert.equal(kernel.clock.virtualTime(), 250);
     await kernelModule.dispose();
 });
+
+test('a sleep is as long as asked from the moment it began, not from the last credit', async()=>{
+    const { kernel } = await makeKernel();
+    let owed = 12;
+    kernel.refreshClockWith(()=>{
+        const credit = owed;
+        owed = 0;
+        kernel.clock.advance(credit);
+    });
+    const thread = kernel.createThread({ entry: 0x00402000, name: 'asleep' });
+    kernel.sleep(thread, 20);
+    assert.equal(kernel.nextDeadline(), 32);
+    await kernelModule.dispose();
+});
+
+test('a program that asks the time has it as it is, and a thread whose wait came due sleeps on',
+    async()=>{
+        const { kernel } = await makeKernel();
+        let owed = 0;
+        kernel.refreshClockWith(()=>{
+            const credit = owed;
+            owed = 0;
+            kernel.clock.advance(credit);
+        });
+        /** @type {number[]} */
+        const told = [];
+        kernel.clock.whenMoved(()=>told.push(kernel.clock.virtualTime()));
+        const asleep = kernel.createThread({ entry: 0x00402000, name: 'asleep' });
+        kernel.block(asleep, 'a sleep', { deadline: 5, result: 0 });
+        owed = 12;
+        assert.equal(kernel.timeNow(), 12);
+        assert.deepEqual(told, [12], 'whoever mirrors the clock is told');
+        assert.equal(asleep.state, kernel.ThreadState.BLOCKED,
+            'nobody is woken inside the call that asked');
+        owed = 3;
+        assert.equal(kernel.wallNow() - kernel.clock.wallClock(), 0);
+        assert.equal(kernel.clock.virtualTime(), 15);
+        await kernelModule.dispose();
+    });
 
 test('a thread ended while it waits leaves the queue, and a live waiter gets the signal', async()=>{
     const { kernel } = await makeKernel();

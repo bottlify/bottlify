@@ -26,7 +26,8 @@ import {
 } from './paint.js';
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
-import { createObjectFunctions } from './objects.js';
+import { createObjectFunctions, resourceKey } from './objects.js';
+import { POPUP_CLASS, createMenuTracking } from './menu-track.js';
 import { createDialogFunctions } from './dialogs.js';
 import { createDesktopFunctions } from './desktops.js';
 import { createRawInput } from './rawinput.js';
@@ -41,25 +42,27 @@ import {
 } from './frame.js';
 import {
     COLOR_3DDKSHADOW, COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
-    DLGWINDOWEXTRA, DWLP_DLGPROC, HTCLIENT, HTNOWHERE, HTTRANSPARENT, SB_LINEDOWN, SB_ENDSCROLL,
+    DLGWINDOWEXTRA, dialogLongs, HTCLIENT, HTNOWHERE, HTTRANSPARENT, SB_LINEDOWN, SB_ENDSCROLL,
     SB_LINEUP,
     SB_THUMBPOSITION, SB_THUMBTRACK, WM_LBUTTONUP, thumbOf, thumbValue,
     SB_PAGEDOWN, SB_PAGEUP, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTEXT,
+    WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTEXT, WM_PRINTCLIENT,
     WM_GETTEXTLENGTH, WM_HSCROLL, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCHITTEST, WM_SETFOCUS, WM_SETTEXT, WM_SHOWWINDOW, WM_SYSCOMMAND, WM_VSCROLL,
     createControlProcedures, pointOf,
 } from './controls.js';
 import {
-    putFields,
     readMessage,
     readRect,
     readWindowClass,
     userLayouts,
+    writeActivation,
     writeFields,
     writeMessage,
+    writeMouseHook,
     writeRect,
-    writeWindowClass,
+    writeWindowClass, lowLevelBytes,
+    BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import { convertCharacter, readText, translated, writeText } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
@@ -67,8 +70,10 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { addressParams, forwarded, paramsOf, wholeAddress, wideOf }
-    from '../common/pointers.js';
+import {
+    addressParams, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn, pointerWidth,
+    wholeAddress, wideOf,
+} from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
@@ -141,6 +146,7 @@ const WM_NCLBUTTONDOWN = 0x00a1;
 const WM_RBUTTONDOWN = 0x0204;
 const WM_MBUTTONDOWN = 0x0207;
 const WM_MOUSELAST = 0x020d;
+const WM_CANCELMODE = 0x001f;
 const WM_KEYFIRST = 0x0100;
 const WM_KEYLAST = 0x0108;
 const WM_CAPTURECHANGED = 0x0215;
@@ -156,6 +162,11 @@ const MA_ACTIVATE = 1;
 const MA_ACTIVATEANDEAT = 2;
 const MA_NOACTIVATE = 3;
 const MA_NOACTIVATEANDEAT = 4;
+/** How far a button's double click is from its press among the messages. */
+const DOUBLE_CLICK = 2;
+/** The double click's rectangle around the first press. */
+const SM_CXDOUBLECLK = 36;
+const SM_CYDOUBLECLK = 37;
 /** The presses, client and non-client, that activate the window they land in. */
 const PRESSES = new Set([WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, 0x020b,
     WM_NCLBUTTONDOWN, 0x00a4, 0x00a7, 0x00ab]);
@@ -165,6 +176,8 @@ const SC_CLOSE = 0xf060;
 const SC_MINIMIZE = 0xf020;
 const SC_MAXIMIZE = 0xf030;
 const SC_RESTORE = 0xf120;
+const SC_MOUSEMENU = 0xf090;
+const SC_KEYMENU = 0xf100;
 /** SW_RESTORE: back from minimised or maximised. */
 const SW_RESTORE = 9;
 /** System colours the frame is painted from. */
@@ -178,7 +191,6 @@ const COLOR_BACKGROUND = 1;
 const PAINT_HOLD_MS = 250;
 const COLOR_ACTIVECAPTION = 2;
 const COLOR_INACTIVECAPTION = 3;
-const COLOR_MENU = 4;
 const COLOR_CAPTIONTEXT = 9;
 const COLOR_APPWORKSPACE = 12;
 const COLOR_INACTIVECAPTIONTEXT = 19;
@@ -334,17 +346,25 @@ const WH_MOUSE_LL = 14;
  * @param {'mouse' | 'keyboard'} kind @param {number} message
  */
 const lowLevelMessage = (kind, message)=>{
-    const DOUBLE_CLICKS = new Map([[0x0203, 0x0201], [0x0206, 0x0204], [0x0209, 0x0207],
-        [0x020d, 0x020b]]);
-    return kind === 'mouse' ? DOUBLE_CLICKS.get(message) ?? message : message;
+    if (kind === 'mouse')
+    {
+        switch (message)
+        {
+            case 0x0203: return 0x0201;
+            case 0x0206: return 0x0204;
+            case 0x0209: return 0x0207;
+            case 0x020d: return 0x020b;
+        }
+    }
+    return message;
 };
 
 /**
  * A low-level hook's structure as its process lays it out. The structures are
- * put together as a 32-bit process's, dwords one after another with
- * dwExtraInfo last; in a 64-bit process dwExtraInfo is a ULONG_PTR on an
- * eight-byte boundary - 24 bytes into an MSLLHOOKSTRUCT of 32, 16 into a
- * KBDLLHOOKSTRUCT of 24 - its upper half zero.
+ * put together as a 32-bit process's, dwords one after another, with a
+ * dwExtraInfo of eight bytes last (`lowLevelBytes`): a 32-bit process has its
+ * low half, a 64-bit one the whole on an eight-byte boundary - 24 bytes into an
+ * MSLLHOOKSTRUCT of 32, 16 into a KBDLLHOOKSTRUCT of 24.
  *
  * @param {number} type  WH_MOUSE_LL or WH_KEYBOARD_LL
  * @param {Uint8Array} bytes @param {boolean} wide
@@ -352,9 +372,9 @@ const lowLevelMessage = (kind, message)=>{
 export const lowLevelLayout = (type, bytes, wide)=>{
     if (!wide)
     {
-        return bytes;
+        return bytes.subarray(0, bytes.length - 4);
     }
-    const extraFrom = bytes.length - 4;
+    const extraFrom = bytes.length - 8;
     const extraAt = type === WH_MOUSE_LL ? 24 : 16;
     const laid = new Uint8Array(extraAt + 8);
     laid.set(bytes.subarray(0, extraFrom));
@@ -380,8 +400,8 @@ const lowLevelStructure = (kind, message)=>{
         const WM_MOUSEHWHEEL = 0x020e;
         const carries = [WM_MOUSEWHEEL, WM_MOUSEHWHEEL, 0x020b, 0x020c, 0x020d]
             .includes(message.message);
-        return new Uint8Array(new Uint32Array([(message.x ?? 0) >>> 0, (message.y ?? 0) >>> 0,
-            carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time, 0]).buffer);
+        return lowLevelBytes([(message.x ?? 0) >>> 0, (message.y ?? 0) >>> 0,
+            carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time]);
     }
     const LLKHF_EXTENDED = 0x01, LLKHF_ALTDOWN = 0x20, LLKHF_UP = 0x80;
     const VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, RIGHT_SHIFT_SCAN = 0x36;
@@ -403,7 +423,7 @@ const lowLevelStructure = (kind, message)=>{
     const flags = (extended ? LLKHF_EXTENDED : 0)
         | (((message.lParam >>> 29) & 1) !== 0 ? LLKHF_ALTDOWN : 0)
         | ((message.lParam >>> 31) !== 0 ? LLKHF_UP : 0);
-    return new Uint8Array(new Uint32Array([vk, scan, flags, time, 0]).buffer);
+    return lowLevelBytes([vk, scan, flags, time]);
 };
 const GLOBAL_ONLY_HOOKS = [WH_JOURNALRECORD, WH_JOURNALPLAYBACK, WH_SYSMSGFILTER, WH_KEYBOARD_LL,
     WH_MOUSE_LL];
@@ -528,6 +548,7 @@ const RESTORING = new Set([1, 9, 10]);
 const RESTORED_BY = new Set([...RESTORING, 3, 4, 0xcc]);
 const WS_MINIMIZE = 0x20000000;
 const WS_MAXIMIZE = 0x01000000;
+const WS_MAXIMIZEBOX = 0x00010000;
 const WS_EX_TOPMOST = 0x00000008;
 
 /**
@@ -651,15 +672,21 @@ const ISMEX_REPLIED = 8;
 
 /**
  * The message whose block a sender in another process lends the receiver:
- * COPYDATASTRUCT's three words, then the bytes it points at.
+ * a COPYDATASTRUCT, then the bytes it points at.
  */
 const WM_COPYDATA = 0x004a;
-const COPYDATASTRUCT_SIZE = 12;
+/** WM_PRINT and what of the window it asks for, in lParam. */
+const WM_PRINT = 0x0317;
+const PRF_CHECKVISIBLE = 0x01;
+const PRF_NONCLIENT = 0x02;
+const PRF_CLIENT = 0x04;
+const PRF_ERASEBKGND = 0x08;
+const PRF_CHILDREN = 0x10;
+const PRF_OWNED = 0x20;
 /** The longest text a message carries to another process, in characters. */
 const MAX_CARRIED_TEXT = 0x10000;
 
 /** TrackMouseEvent's request, its flags, and the messages its tracking posts. */
-const TRACKMOUSEEVENT_SIZE = 16;
 const TME_HOVER = 0x00000001;
 const TME_LEAVE = 0x00000002;
 const TME_NONCLIENT = 0x00000010;
@@ -957,6 +984,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           kernel32's WaitForMultipleObjects, by its own arguments. What a
  *           wait that also watches the queue defers the handles to; absent, a
  *           wait on handles fails and a wait on the queue alone still works.
+ * @property {() => number} [timeNow]  `now` brought up to the host's clock.
  * @property {() => number} [now]
  *           The guest's clock in milliseconds, for a wait with a deadline.
  * @property {(service: WindowService) => void} [windowService]
@@ -1029,6 +1057,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           A copy that stays inside the guest is one the person cannot paste
  *           anywhere they would want to.
  * @property {(text: string) => void} [say]  Where a program's own words go.
+ * @property {(text: string) => void} [note]  The journal, for what is worth a line once.
  */
 
 /**
@@ -1076,6 +1105,10 @@ class WindowTable extends Map {
  */
 export function createWindowFunctions(host){
     const { guest } = host;
+    const pointers = pointerWidth(guest.pointerSize);
+    const DWLP = dialogLongs.at(guest.pointerSize);
+    const [TRACK, COPIED, REFUSED, FLASH] = [TRACKMOUSEEVENT, COPYDATASTRUCT, BSMINFO, FLASHWINFO]
+        .map(layout=>structIn(guest, layout));
     /**
      * The structures a handler here reads and writes, at the process's
      * width: a 64-bit process's have their pointers, handles and message
@@ -1707,7 +1740,7 @@ export function createWindowFunctions(host){
             return 1;
         }
         const clock = host.now ?? (()=>0);
-        const deadline = how.timeout === undefined ? Infinity : clock() + how.timeout;
+        const deadline = how.timeout === undefined ? Infinity : fromNow(how.timeout);
         return (async()=>{
             while (!sent.replied)
             {
@@ -1817,7 +1850,8 @@ export function createWindowFunctions(host){
     const carriedOf = (message, wParam, lParam, unicode)=>{
         if (message === WM_COPYDATA && lParam !== 0)
         {
-            const [data, count, at] = [0, 4, 8].map(offset=>guest.u32(lParam + offset));
+            const [data, count, at] = ['dwData', 'cbData', 'lpData']
+                .map(name=>COPIED.get(lParam, name));
             const bytes = count > 0 && at !== 0 ? checkedSpan(guest, at, count)
                 : new GuestSpan(guest, 0, 0);
             return { kind: 'copydata', data, bytes };
@@ -1864,7 +1898,7 @@ export function createWindowFunctions(host){
             return 1;
         }
         const clock = host.now ?? (()=>0);
-        const deadline = how.timeout === undefined ? Infinity : clock() + how.timeout;
+        const deadline = how.timeout === undefined ? Infinity : fromNow(how.timeout);
         return (async()=>{
             for (;;)
             {
@@ -1968,7 +2002,7 @@ export function createWindowFunctions(host){
         if (carried)
         {
             const size = carried.kind === 'copydata'
-                ? COPYDATASTRUCT_SIZE + carried.bytes.length
+                ? COPIED.SIZE + carried.bytes.length
                 : carried.kind === 'text' ? carried.bytes.length + (carried.terminator ?? 0)
                     : carried.bytes;
             lent = host.allocate?.(Math.max(size, 1)) ?? 0;
@@ -1980,9 +2014,9 @@ export function createWindowFunctions(host){
             {
                 if (carried.kind === 'copydata')
                 {
-                    guest.set32s(lent, [carried.data, carried.bytes.length,
-                        carried.bytes.length > 0 ? lent + COPYDATASTRUCT_SIZE : 0]);
-                    deliverBytes(lent + COPYDATASTRUCT_SIZE, carried.bytes);
+                    COPIED.put(lent, { dwData: carried.data, cbData: carried.bytes.length,
+                        lpData: carried.bytes.length > 0 ? lent + COPIED.SIZE : 0 });
+                    deliverBytes(lent + COPIED.SIZE, carried.bytes);
                 }
                 else if (carried.kind === 'text')
                 {
@@ -2086,6 +2120,9 @@ export function createWindowFunctions(host){
             return result;
         });
     };
+
+    /** When a wait of `ms` from now is over, on the clock `host.now` reads. @param {number} ms */
+    const fromNow = ms=>(host.timeNow?.() ?? host.now?.() ?? 0) + ms;
 
     /**
      * The QS_* mask of each thread's last MsgWaitForMultipleObjects that
@@ -2670,7 +2707,10 @@ export function createWindowFunctions(host){
         return true;
     };
 
-    const geometry = createGeometry(hwnd=>windows.get(hwnd >>> 0) ?? null);
+    /** What the menu objects answer of menus, once they are made. @type {any} */
+    let menus = null;
+    const geometry = createGeometry(hwnd=>windows.get(hwnd >>> 0) ?? null,
+        record=>menus?.barHeight(record) ?? MENU_HEIGHT);
 
     /**
      * The window the program is active through.
@@ -2811,24 +2851,17 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const askActivate = (target, how, thread)=>{
-        if (chainOf(WH_CBT, thread).length === 0)
+        if (!nextHook(WH_CBT, thread))
         {
             return 0;
         }
         const at = host.allocate?.(L.CBTACTIVATESTRUCT.SIZE) ?? 0;
-        if (at !== 0)
-        {
-            const bytes = new Uint8Array(L.CBTACTIVATESTRUCT.SIZE);
-            putFields(new DataView(bytes.buffer), 0, L.CBTACTIVATESTRUCT,
-                { fMouse: how === WA_CLICKACTIVE ? 1 : 0, hWndActive: active });
-            guest.setBytes(at, bytes);
-        }
-        return andThen(callHook(WH_CBT, null, [HCBT_ACTIVATE, target, at], thread), answer=>{
+        return withGuestBlock(host, at, ()=>{
             if (at !== 0)
             {
-                host.release?.(at);
+                writeActivation(guest, at, L, how === WA_CLICKACTIVE, active);
             }
-            return answer;
+            return callHook(WH_CBT, null, [HCBT_ACTIVATE, target, at], thread);
         });
     };
 
@@ -3195,8 +3228,13 @@ export function createWindowFunctions(host){
 
     /** The window that has the mouse, or zero. */
     let captured = 0;
-    /** @param {number} hwnd */
-    const setCapture = hwnd=>{
+    /**
+     * Gives the mouse to a window, or to none, and tells the window that had it - the same one
+     * taking it again too (Wine's msg.c, test_DoubleSetCapture). Answers which that was.
+     *
+     * @param {number} hwnd @param {unknown} [thread] @returns {number | Promise<number>}
+     */
+    const setCapture = (hwnd, thread = host.callerThread?.())=>{
         const previous = captured;
         captured = live(hwnd) ? hwnd >>> 0 : 0;
         // The run routes the page's pointer to the window holding it.
@@ -3205,17 +3243,51 @@ export function createWindowFunctions(host){
         {
             endDrag();
         }
-        return previous;
+        return live(previous) ? andThen(tellOwner(previous, WM_CAPTURECHANGED, 0, captured, thread),
+            ()=>previous) : previous;
     };
-    const releaseCapture = ()=>{
-        const previous = captured;
-        captured = 0;
-        directory.noteCapture?.(0, processId);
-        endDrag();
-        if (previous !== 0 && live(previous))
+    /** @param {unknown} [thread] */
+    const releaseCapture = thread=>setCapture(0, thread);
+
+    /**
+     * The class's menu by its id or its name, the name read now: the program may write over it
+     * once the class is registered. None for a name that cannot be read.
+     *
+     * @param {number} name  lpszMenuName. @param {boolean} unicode
+     */
+    const menuKeyOf = (name, unicode)=>{
+        try
         {
-            host.queue.post({ hwnd: previous, message: WM_CAPTURECHANGED, wParam: 0, lParam: 0 });
+            return resourceKey(host, name, unicode);
         }
+        catch (e){
+            if (/** @type {{ code?: string }} */ (e)?.code !== 'GUEST_ACCESS')
+            {
+                throw e;
+            }
+            host.divergence?.('RegisterClass', 'a menu name that cannot be read: no menu');
+            return 0;
+        }
+    };
+
+    /**
+     * The menu of its class a window made without one has, a menu of its own out of the module
+     * that makes it or the one that registered the class.
+     *
+     * @param {any} cls @param {number} instance
+     * @returns {number} its handle, or zero
+     */
+    const classMenu = (cls, instance)=>{
+        const key = cls?.menuKey ?? 0;
+        const menu = key === 0 ? 0 : menus.load(instance, key) || menus.load(cls.instance, key);
+        if (menu !== 0 && !cls.menuNoted)
+        {
+            cls.menuNoted = true;
+            const named = typeof key === 'string' ? `"${key}"` : key;
+            host.note?.(`the class ${cls.baseName ?? cls.name} names a menu, ${named}: `
+                + 'its windows made with none have it');
+        }
+        return menu;
     };
 
     /**
@@ -3244,6 +3316,7 @@ export function createWindowFunctions(host){
         // A handle registers the procedure behind it, reading what it reads.
         const behind = procBehind(fields.wndProc);
         const cls = { ...fields, name, baseName: asked, atom: 0, unicode,
+            menuKey: menuKeyOf(fields.menuName, unicode),
             ...behind ? { wndProc: behind.address, unicode: behind.unicode } : {} };
         const refused = classes.add(cls);
         if (refused !== 0)
@@ -3538,9 +3611,9 @@ export function createWindowFunctions(host){
         const at = index | 0;
         // A dialog's procedure, as its window procedure is: a handle to a
         // reader of the other encoding (dialog.c test_aw_conversion_dlgproc).
-        if (at === DWLP_DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
-            return procAs(record.extra.getUint32(at, true), record.dlgProcUnicode, unicode);
+            return procAs(pointers.get(record.extra, at), record.dlgProcUnicode, unicode);
         }
         // Anything outside the extra bytes the class asked for is not this
         // window's storage, and reading it would be reading somebody else's.
@@ -3564,12 +3637,13 @@ export function createWindowFunctions(host){
      */
     const windowLongPtr = (record, index, unicode = false)=>{
         const at = index | 0;
-        if (at >= 0)
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at >= 0 && !dialogProcedure)
         {
             return at + 8 <= record.extra.byteLength ? record.extra.getBigUint64(at, true) : 0n;
         }
         const value = windowLong(record, index, unicode);
-        if (at === GWL_WNDPROC || at === GWL_HINSTANCE)
+        if (at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure)
         {
             // Whole: an image a 64-bit program keeps at its own base past 4 GiB.
             return BigInt(wholeAddress(value));
@@ -3584,11 +3658,12 @@ export function createWindowFunctions(host){
      * SetWindowLongPtr: its value whole in the extra bytes, its low half in a
      * field GWLP_ names; answers the long it replaced.
      *
-     * @param {number} hwnd @param {number} index @param {number} low @param {number} high
+     * @param {number} hwnd @param {number} index @param {number | bigint} value
      * @param {boolean} unicode
      * @returns {bigint | Promise<bigint>}
      */
-    const changeWindowLongPtr = (hwnd, index, low, high, unicode)=>{
+    const changeWindowLongPtr = (hwnd, index, value, unicode)=>{
+        const [low, high] = halvesOf(value);
         const record = live(hwnd);
         if (!record)
         {
@@ -3596,14 +3671,14 @@ export function createWindowFunctions(host){
         }
         const previous = windowLongPtr(record, index, unicode);
         const at = index | 0;
-        if (at < 0)
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at < 0 || dialogProcedure)
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
-            const high32 = high >>> 0;
-            const value = (at === GWL_WNDPROC || at === GWL_HINSTANCE) && high32 !== 0
-                && high32 < 2 ** 21 ? high32 * 2 ** 32 + (low >>> 0) : low;
-            return andThen(changeWindowLong(record, index, value, unicode), done=>{
+            const address = at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure;
+            const field = address && high !== 0 && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
+            return andThen(changeWindowLong(record, index, field, unicode), done=>{
                 if (done === false)
                 {
                     return 0n;
@@ -3640,19 +3715,28 @@ export function createWindowFunctions(host){
         {
             return storeWindowLong(record, index, value, unicode);
         }
+        return andThen(changeStyle(at, record, index, value, unicode), ignoreStyleAnswer);
+    };
+
+    // Neither notification can refuse the change. The window can edit the
+    // new style during the first one, and reads both styles during the second.
+    const ignoreStyleAnswer = ()=>undefined;
+    /**
+     * @param {number} at @param {any} record @param {number} index
+     * @param {number} value @param {boolean} unicode
+     */
+    const changeStyle = (at, record, index, value, unicode)=>withGuestBlock(host, at, ()=>{
         const thread = host.callerThread?.();
         const old = windowLong(record, index) >>> 0;
-        guest.set32s(at, [old, value >>> 0]);
+        guest.set32(at, old);
+        guest.set32(at + 4, value);
         return andThen(send(record.hwnd, WM_STYLECHANGING, index, at, thread), ()=>{
-            const given = guest.u32(at + 4);
-            storeWindowLong(record, index, given, unicode);
-            guest.set32s(at, [old, windowLong(record, index) >>> 0]);
-            return andThen(send(record.hwnd, WM_STYLECHANGED, index, at, thread), ()=>{
-                host.release?.(at);
-                return undefined;
-            });
+            storeWindowLong(record, index, guest.u32(at + 4), unicode);
+            guest.set32(at, old);
+            guest.set32(at + 4, windowLong(record, index));
+            return send(record.hwnd, WM_STYLECHANGED, index, at, thread);
         });
-    };
+    });
 
     /**
      * @param {any} record @param {number} index @param {number} value
@@ -3744,12 +3828,12 @@ export function createWindowFunctions(host){
                 break;
         }
         const at = index | 0;
-        if (at === DWLP_DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
             // Set through one encoding, the dialog procedure is of it; a
             // handle sets the procedure behind it, of the encoding it stands for.
             const behind = procBehind(value);
-            record.extra.setUint32(at, (behind ? behind.address : value) >>> 0, true);
+            pointers.set(record.extra, at, wholeAddress(behind ? behind.address : value));
             record.dlgProcUnicode = behind ? behind.unicode : unicode;
             return;
         }
@@ -3842,17 +3926,8 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * Hooks, in the order they were installed: the newest is called first and
-     * reaches the older ones through CallNextHookEx. Only a CBT hook is ever
-     * called, and only for a window being created, which is what a framework
-     * installs one for -- to attach its own object to the window before the
-     * window's procedure runs.
-     *
-     * A hook set for one thread hears what happens on that thread alone; one
-     * set for none -- a global hook -- hears every thread of the process. A
-     * chain on a thread is its own hooks, newest first, and after them the
-     * global ones, newest first: the last of a thread's own passes on to the
-     * newest global hook.
+     * Hooks in installation order. A thread hears its own hooks newest
+     * first, then the global ones newest first (`nextHook`).
      *
      * @type {{ handle: number, type: number, proc: number, thread: number,
      *     owner?: number | null }[]}
@@ -3920,25 +3995,35 @@ export function createWindowFunctions(host){
     const hookDepth = new Map();
 
     /**
-     * Whether a hook hears what a thread does. A caller the bridge names
-     * without an identifier is a build with no scheduler, and its one
-     * thread is every thread.
+     * The first hook, or the one following `after` in this thread's chain.
+     * A caller without a thread id hears every thread's hooks.
      *
-     * @param {{ thread: number }} hook @param {unknown} thread
+     * @param {number} type @param {unknown} thread @param {number | null} [after]
      */
-    const hears = (hook, thread)=>{
+    const nextHook = (type, thread, after = null)=>{
         const id = threadIdOf(thread);
-        return hook.thread === 0 || id === null || hook.thread === id;
-    };
-
-    /**
-     * A thread's chain of hooks of a type, in the order they are called.
-     *
-     * @param {number} type @param {unknown} thread
-     */
-    const chainOf = (type, thread)=>{
-        const heard = hooks.filter(hook=>hook.type === type && hears(hook, thread)).reverse();
-        return [...heard.filter(hook=>hook.thread !== 0), ...heard.filter(hook=>hook.thread === 0)];
+        for (let group = 0; group < 2; group++)
+        {
+            const global = group === 1;
+            for (let at = hooks.length - 1; at >= 0; at--)
+            {
+                const hook = hooks[at];
+                if (hook.type !== type || (hook.thread === 0) !== global
+                    || (!global && id !== null && hook.thread !== id))
+                {
+                    continue;
+                }
+                if (after === null)
+                {
+                    return hook;
+                }
+                if (hook.handle === after)
+                {
+                    after = null;
+                }
+            }
+        }
+        return null;
     };
 
     /**
@@ -3957,6 +4042,19 @@ export function createWindowFunctions(host){
                 own=>(own !== 0 ? 1 : 0))));
 
     /**
+     * A message a loop of this side's is about to process, shown to the filter hooks as a MSG.
+     *
+     * @param {any} message @param {number} code @param {unknown} thread
+     */
+    const filtered = (message, code, thread)=>{
+        const at = host.allocate?.(L.MSG.SIZE) ?? 0;
+        return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+            writeMessage(guest, at, message, L);
+            return msgFilter(at, code, thread);
+        });
+    };
+
+    /**
      * Calls the first hook of a thread's chain of a type, or the one after `after`.
      *
      * @param {number} type @param {number | null} after  A hook handle, or null for the first.
@@ -3964,10 +4062,7 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>} what the hook answered; 0 with none to call.
      */
     const callHook = (type, after, args, thread)=>{
-        const chain = chainOf(type, thread);
-        // A hook not in this thread's chain has nothing after it here.
-        const next = after === null ? chain[0] : chain.findIndex(hook=>hook.handle === after) < 0
-            ? undefined : chain[chain.findIndex(hook=>hook.handle === after) + 1];
+        const next = nextHook(type, thread, after);
         if (!next || !host.call)
         {
             return 0;
@@ -4026,7 +4121,7 @@ export function createWindowFunctions(host){
      */
     const lowLevelHook = (type, wParam, structure, thread, device = false)=>{
         const on = device ? null : thread ?? host.callerThread?.();
-        const hook = chainOf(type, on)[0];
+        const hook = nextHook(type, on);
         if (!hook || !host.call || !host.allocate)
         {
             return 0;
@@ -4037,10 +4132,9 @@ export function createWindowFunctions(host){
         /** @param {unknown} who */
         const run = who=>{
             const at = allocate(bytes.length);
-            guest.setBytes(at, bytes);
-            return andThen(call(hook.proc, [HC_ACTION, wParam >>> 0, at], who), answer=>{
-                host.release?.(at);
-                return answer;
+            return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+                guest.setBytes(at, bytes);
+                return call(hook.proc, [HC_ACTION, wParam >>> 0, at], who);
             });
         };
         const caller = threadIdOf(on);
@@ -4082,7 +4176,7 @@ export function createWindowFunctions(host){
         /** @param {'mouse' | 'keyboard'} kind */
         const typeOf = kind=>(kind === 'mouse' ? WH_MOUSE_LL : WH_KEYBOARD_LL);
         host.queue.lowLevel = {
-            hooked: kind=>hooks.some(hook=>hook.type === typeOf(kind)),
+            hooked: kind=>nextHook(typeOf(kind), null) !== null,
             show: (kind, message)=>lowLevelHook(typeOf(kind),
                 lowLevelMessage(kind, message.message), ()=>lowLevelStructure(kind, message),
                 null, true),
@@ -4098,7 +4192,7 @@ export function createWindowFunctions(host){
      * @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const askCbt = (code, wParam, lParam, thread)=>(chainOf(WH_CBT, thread).length === 0 ? 0
+    const askCbt = (code, wParam, lParam, thread)=>(!nextHook(WH_CBT, thread) ? 0
         : callHook(WH_CBT, null, [code, wParam >>> 0, lParam >>> 0], thread));
 
     /**
@@ -4422,6 +4516,7 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
             return 0;
         }
+        const bar = isChildStyle ? 0 : menu >>> 0 || classMenu(cls, wholeAddress(instance));
         const record = makeWindow({
             className: cls.baseName ?? cls.name,
             // The class it was made of, which its class longs read and
@@ -4449,7 +4544,7 @@ export function createWindowFunctions(host){
             // popup -- it is a menu handle, which the menu bookkeeping hangs
             // on to, the frame makes room for and DestroyWindow destroys.
             id: (style & (WS_CHILD | WS_POPUP)) === WS_CHILD ? menu >>> 0 : 0,
-            menu: (style & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : menu >>> 0,
+            menu: bar,
             wndProc: cls.wndProc,
             // x as CW_USEDEFAULT has the system choose the place and ignore
             // y, and nWidth the size, ignoring nHeight: the skeleton every
@@ -4516,7 +4611,7 @@ export function createWindowFunctions(host){
         const thread = caller ?? host.callerThread?.();
         // Kept for a procedure on this side that reads it (the MDI client's
         // CLIENTCREATESTRUCT), which is handed no CREATESTRUCT.
-        record.createParams = wholeAddress(params ?? 0);
+        record.createParams = wholeAddress(Number(params ?? 0));
         // The CBT hook sees the styles asked for, the window edge already
         // following the frame; the procedure, from WM_NCCREATE on, sees the
         // window as the window manager has settled it.
@@ -4615,7 +4710,7 @@ export function createWindowFunctions(host){
         const systemProcedure = ()=>record.wndProc === 0 || procedures.has(record.wndProc);
         // A CBT hook hears of every window, a system class's too: a framework
         // subclasses a dialog there, and the messages that follow go to it.
-        const hooked = hooks.some(hook=>hook.type === WH_CBT && hears(hook, thread));
+        const hooked = nextHook(WH_CBT, thread) !== null;
         if (!hooked)
         {
             settle();
@@ -4647,7 +4742,7 @@ export function createWindowFunctions(host){
             writeFields(guest, create, CREATESTRUCTA, {
                 lpCreateParams: params ?? 0,
                 hInstance: instance,
-                hMenu: menu,
+                hMenu: record.menu || menu,
                 hwndParent: parent,
                 cy: record.height,
                 cx: record.width,
@@ -5545,6 +5640,28 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * A window's menu bar changed by `change` and drawn: where it takes other room than before
+     * the client area moves, and the window hears its new size as from any frame change.
+     *
+     * @param {any} record @param {() => void} [change]
+     * @returns {number | Promise<number>}
+     */
+    const barChanged = (record, change = ()=>{})=>{
+        const before = geometry.clientSize(record);
+        change();
+        const after = geometry.clientSize(record);
+        const same = after.width === before.width && after.height === before.height;
+        if (shown(record))
+        {
+            // The whole window where its parts have moved, else the frame alone.
+            (same ? paintFrame : appear)(record);
+        }
+        return same ? 1 : andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
+            ((after.height & 0xffff) << 16 | after.width & 0xffff) >>> 0,
+            host.callerThread?.()), ()=>1);
+    };
+
+    /**
      * Paints a window's frame: the border, the caption with the title and
      * the close box, and the scroll bars its styles give it. What
      * DefWindowProc does with WM_NCPAINT.
@@ -5628,10 +5745,8 @@ export function createWindowFunctions(host){
         }
         if (frame.menu > 0)
         {
-            // The bar's room, in the menu colour: nothing lays its items out.
-            draw.fill(hdc, { left: frame.edge, top: frame.edge + frame.caption,
-                right: width - frame.edge, bottom: frame.edge + frame.caption + frame.menu },
-            sysColor(COLOR_MENU));
+            menus?.drawBar(record, hdc, { left: frame.edge, top: frame.edge + frame.caption },
+                controls.toolkit);
         }
         if (frame.right > frame.edge)
         {
@@ -5983,19 +6098,20 @@ export function createWindowFunctions(host){
      */
     const trackMouseEvent = request=>{
         const at = wholeAddress(request);
-        if (at === 0 || guest.u32(at) !== TRACKMOUSEEVENT_SIZE)
+        if (at === 0 || TRACK.get(at, 'cbSize') !== TRACK.SIZE)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const flags = guest.u32(at + 4);
+        const flags = TRACK.get(at, 'dwFlags');
         if ((flags & TME_QUERY) !== 0)
         {
             const track = tracking && live(tracking.hwnd) ? tracking : null;
-            guest.set32s(at + 4, track ? [track.flags, track.hwnd, track.hoverTime] : [0, 0, 0]);
+            TRACK.put(at, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
+                dwHoverTime: track?.hoverTime ?? 0 });
             return 1;
         }
-        const record = live(guest.u32(at + 8));
+        const record = live(TRACK.get(at, 'hwndTrack'));
         if (!record || record === desktop)
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
@@ -6046,7 +6162,7 @@ export function createWindowFunctions(host){
         tracking.flags |= asked;
         if ((flags & TME_HOVER) !== 0)
         {
-            const time = guest.u32(at + 12);
+            const time = TRACK.get(at, 'dwHoverTime');
             tracking.hoverTime = time === 0 || time === HOVER_DEFAULT ? HOVER_TIME : time;
             armHover(pointer.x, pointer.y);
         }
@@ -6196,10 +6312,6 @@ export function createWindowFunctions(host){
      * @returns {any} the entry, placed
      */
     const rehit = (entry, thread)=>{
-        if (!askable(entry))
-        {
-            return entry;
-        }
         const kind = entry.message >>> 0;
         const client = kind >= WM_MOUSEMOVE && kind <= WM_MOUSELAST;
         const x = entry.x | 0;
@@ -6247,50 +6359,99 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * Places the mouse messages a retrieval could take before its filter
-     * looks at them, oldest first, up to the first the filter takes: the
-     * range and the window a program asks for are those of the message as
-     * its procedures place it, not as it arrived. Only a message the range
-     * could take in either form is asked about.
+     * A key of the keyboard's goes to the window with the focus as it is taken, not as it was
+     * pressed: one pressed while the focus was on its way is the new window's. A window of
+     * another thread's has a queue of its own, and the key stays in this one's.
      *
-     * @param {import('./messages.js').MessageFilter} filter @param {unknown} thread
-     * @returns {null | Promise<null>}
+     * @param {any} entry
      */
-    const placeWaiting = (filter, thread)=>(host.queue.hasQueued(filter.thread
-        ?? threadIdOf(thread)) ? placeQueued(filter, thread) : null);
+    const toFocus = entry=>{
+        const target = focusWindow() || activeWindow();
+        if (target !== 0 && target !== entry.hwnd && (entry.hwnd === 0 || !live(entry.hwnd)
+            || threadIdOf(live(target)?.thread) === threadIdOf(live(entry.hwnd)?.thread)))
+        {
+            entry.hwnd = target;
+        }
+    };
 
     /**
-     * `placeWaiting` over a queue that holds something. Mostly the queue is
-     * empty, and finding that out makes nothing.
+     * Settle where the waiting messages go before filtering by window
+     * or message number. A hit test can change the queue, so look again
+     * afterwards, skipping the messages already asked about.
      *
      * @param {import('./messages.js').MessageFilter} filter @param {unknown} thread
+     * @param {Set<object> | null} [asked]
      * @returns {null | Promise<null>}
      */
-    const placeQueued = (filter, thread)=>{
-        const asked = new Set();
-        /** @param {number} kind */
-        const inRange = kind=>(filter.first === 0 && filter.last === 0)
-            || (kind >= filter.first && kind <= filter.last);
-        /** @returns {any} */
-        const walk = ()=>{
-            for (const entry of host.queue.queued(filter.thread ?? threadIdOf(thread)))
-            {
-                const kind = entry.message >>> 0;
-                const client = kind >= WM_MOUSEMOVE ? kind : kind - WM_NCMOUSEMOVE + WM_MOUSEMOVE;
-                if (!asked.has(entry) && askable(entry)
-                    && (inRange(client) || inRange(client + WM_NCMOUSEMOVE - WM_MOUSEMOVE)))
-                {
-                    asked.add(entry);
-                    return andThen(rehit(entry, thread), walk);
-                }
-                if (host.queue.accepts(entry, filter))
-                {
-                    return null;
-                }
-            }
-            return null;
-        };
-        return walk();
+    const placeWaiting = (filter, thread, asked = null)=>{
+        const entry = host.queue.toPlace(filter.thread ?? threadIdOf(thread), filter,
+            needsHit, asked);
+        return entry ? placeMouse(entry, filter, thread, asked ?? new Set()) : null;
+    };
+
+    /**
+     * @param {any} entry @param {import('./messages.js').MessageFilter} filter
+     * @param {unknown} thread @param {Set<object>} asked
+     */
+    const placeMouse = (entry, filter, thread, asked)=>{
+        asked.add(entry);
+        return andThen(rehit(entry, thread), ()=>placeWaiting(filter, thread, asked));
+    };
+
+    /** @param {import('./messages.js').MessageFilter} filter @param {number} kind */
+    const inRange = (filter, kind)=>(filter.first === 0 && filter.last === 0)
+        || (kind >= filter.first && kind <= filter.last);
+
+    /**
+     * @param {any} entry @param {import('./messages.js').MessageFilter} filter
+     * @param {Set<object> | null} asked
+     */
+    const needsHit = (entry, filter, asked)=>{
+        const kind = entry.message >>> 0;
+        if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST && host.queue.fromInput(entry))
+        {
+            toFocus(entry);
+        }
+        if (asked?.has(entry) || !askable(entry))
+        {
+            return false;
+        }
+        const client = kind >= WM_MOUSEMOVE ? kind : kind - WM_NCMOUSEMOVE + WM_MOUSEMOVE;
+        return inRange(filter, client) || inRange(filter, client + WM_NCMOUSEMOVE - WM_MOUSEMOVE);
+    };
+
+    /** The last press of the mouse taken, which the next may be the second click of. */
+    let lastPress = /** @type {any} */ (null);
+    /** @param {any} entry @param {'x' | 'y'} axis @param {number} metric */
+    const nearPress = (entry, axis, metric)=>Math.abs(entry[axis] - lastPress[axis])
+        <= (/** @type {any} */ (table)).GetSystemMetrics.handler([metric]) / 2;
+    /**
+     * A press being retrieved as the program gets it: the second of two of one button, soon
+     * enough and near enough in one window, is its double click - in the frame always, in the
+     * client area for a class with CS_DBLCLKS. The press after a double click begins anew.
+     *
+     * @param {any} entry @param {boolean} remove  Taken, not only looked at.
+     */
+    const asClick = (entry, remove)=>{
+        const press = entry.message >>> 0;
+        if (!PRESSES.has(press) || !host.queue.fromInput(entry))
+        {
+            return entry;
+        }
+        const second = lastPress !== null && lastPress.message === press
+            && lastPress.hwnd === entry.hwnd && lastPress.wParam >>> 16 === entry.wParam >>> 16
+            && (entry.time - lastPress.time >>> 0)
+                <= (/** @type {any} */ (table)).GetDoubleClickTime.handler([])
+            && nearPress(entry, 'x', SM_CXDOUBLECLK) && nearPress(entry, 'y', SM_CYDOUBLECLK);
+        const doubled = second && (press < WM_MOUSEMOVE
+            || ((live(entry.hwnd)?.cls ?? classNamed(live(entry.hwnd)?.className ?? ''))?.style
+                & CS_DBLCLKS) !== 0);
+        if (remove)
+        {
+            lastPress = doubled ? null : { ...entry };
+        }
+        return doubled ? Object.assign(remove ? entry : { ...entry },
+            { message: press + DOUBLE_CLICK }) : entry;
     };
 
     /**
@@ -6323,71 +6484,45 @@ export function createWindowFunctions(host){
         }
         return andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
             ? andThen(askCursor(entry, thread), ()=>andThen(
-                askInputHooks(entry, HC_ACTION, thread),
+                askInputHooks(asClick(entry, true), HC_ACTION, thread),
                 (/** @type {number} */ refused)=>((refused | 0) !== 0
                     ? takeThrough(filter, thread) : entry)))
             : takeThrough(filter, thread)));
     };
 
     /**
-     * A key message being retrieved, shown to the thread's WH_KEYBOARD hooks
-     * first, as Windows shows it: the virtual key and the message's lParam,
-     * HC_ACTION when it is taken and HC_NOREMOVE when it is only looked at.
-     * A hook that answers nonzero on HC_ACTION discards the message. A
-     * program that keeps its key state in such a hook hears no key at all
-     * without it.
-     *
-     * @param {any} entry @param {number} code @param {unknown} thread
-     * @returns {number | Promise<number>}
+     * The point and the hit live as long as the hook call. Only a hook
+     * that will run needs a block and the callback that borrows it.
+     * @param {any} entry @param {number} code @param {unknown} thread @param {number} hit
      */
-    const askKeyboardHooks = (entry, code, thread)=>(!KEY_MESSAGES.has(entry.message >>> 0)
-        || chainOf(WH_KEYBOARD, thread).length === 0 ? 0
-        : callHook(WH_KEYBOARD, null, [code, entry.wParam >>> 0, entry.lParam | 0], thread));
-
-    /**
-     * A mouse message being retrieved, shown to the thread's WH_MOUSE hooks
-     * first, as Windows shows it: the message and a MOUSEHOOKSTRUCT -- the
-     * point on the screen, the window, the hit -- with HC_ACTION or
-     * HC_NOREMOVE as for the keyboard; nonzero on HC_ACTION discards it. A
-     * program that reads its buttons in such a hook saw the pointer move,
-     * through GetCursorPos, and no click land.
-     *
-     * @param {any} entry @param {number} code @param {unknown} thread
-     * @returns {number | Promise<number>}
-     */
-    const askMouseHooks = (entry, code, thread)=>{
-        const kind = entry.message >>> 0;
-        const client = kind >= WM_MOUSEMOVE && kind <= WM_MOUSELAST;
-        const frame = kind >= WM_NCMOUSEMOVE && kind <= WM_NCMOUSELAST;
-        if (!(client || frame) || chainOf(WH_MOUSE, thread).length === 0)
-        {
-            return 0;
-        }
-        const at = (host.allocate?.(L.MOUSEHOOKSTRUCT.SIZE) ?? 0) >>> 0;
-        if (at === 0)
-        {
-            return 0;
-        }
-        const bytes = new Uint8Array(L.MOUSEHOOKSTRUCT.SIZE);
-        putFields(new DataView(bytes.buffer), 0, L.MOUSEHOOKSTRUCT, {
-            ptX: entry.x | 0, ptY: entry.y | 0, hwnd: entry.hwnd >>> 0,
-            wHitTestCode: client ? HTCLIENT : entry.wParam & 0xffff, dwExtraInfo: 0,
-        });
-        guest.setBytes(at, bytes);
-        return andThen(callHook(WH_MOUSE, null, [code, kind, at], thread), answer=>{
-            host.release?.(at);
-            return answer;
+    const askMouseHooks = (entry, code, thread, hit)=>{
+        const at = host.allocate?.(L.MOUSEHOOKSTRUCT.SIZE) ?? 0;
+        return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+            writeMouseHook(guest, at, L, entry, hit);
+            return callHook(WH_MOUSE, null, [code, entry.message >>> 0, at], thread);
         });
     };
 
     /**
-     * An input message being retrieved, shown to the hooks of its kind.
-     *
+     * A hook sees HC_NOREMOVE on a look and HC_ACTION on a take.
+     * Only a nonzero answer on the take discards the message.
      * @param {any} entry @param {number} code @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const askInputHooks = (entry, code, thread)=>(KEY_MESSAGES.has(entry.message >>> 0)
-        ? askKeyboardHooks(entry, code, thread) : askMouseHooks(entry, code, thread));
+    const askInputHooks = (entry, code, thread)=>{
+        const kind = entry.message >>> 0;
+        if (KEY_MESSAGES.has(kind))
+        {
+            return nextHook(WH_KEYBOARD, thread)
+                ? callHook(WH_KEYBOARD, null, [code, entry.wParam >>> 0, entry.lParam | 0], thread)
+                : 0;
+        }
+        const client = kind >= WM_MOUSEMOVE && kind <= WM_MOUSELAST;
+        const frame = kind >= WM_NCMOUSEMOVE && kind <= WM_NCMOUSELAST;
+        return (client || frame) && nextHook(WH_MOUSE, thread)
+            ? askMouseHooks(entry, code, thread, client ? HTCLIENT : entry.wParam & 0xffff)
+            : 0;
+    };
 
     /**
      * A message GetMessage or PeekMessage has written for its caller, shown to
@@ -6401,9 +6536,37 @@ export function createWindowFunctions(host){
      * @param {boolean} remove @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const showGotMessage = (out, remove, thread)=>(chainOf(WH_GETMESSAGE, thread).length === 0
+    const showGotMessage = (out, remove, thread)=>(!nextHook(WH_GETMESSAGE, thread)
         ? 0 : callHook(WH_GETMESSAGE, null, [HC_ACTION, remove ? PM_REMOVE : 0, out >>> 0],
             thread));
+
+    /**
+     * WM_PRINT: the window drawn into the context in wParam, the background and the client area
+     * each by the message that draws it, as its flags ask.
+     *
+     * @param {any} record @param {import('./controls.js').ControlMessage} message
+     * @param {unknown} [thread]
+     */
+    const printWindow = (record, message, thread)=>{
+        const flags = message.lParam;
+        const unprinted = flags & (PRF_NONCLIENT | PRF_CHILDREN | PRF_OWNED);
+        if (message.wParam === 0 || ((flags & PRF_CHECKVISIBLE) !== 0 && !shown(record)))
+        {
+            return 0;
+        }
+        if (unprinted !== 0 && !printSaid)
+        {
+            printSaid = true;
+            host.divergence?.('WM_PRINT', 'the frame, the children and the owned windows asked for'
+                + ` are not printed (PRF_* 0x${unprinted.toString(16)})`);
+        }
+        return andThen((flags & PRF_ERASEBKGND) !== 0
+            ? send(record.hwnd, WM_ERASEBKGND, message.wParam, 0, thread) : 0,
+        ()=>((flags & PRF_CLIENT) !== 0
+            ? andThen(send(record.hwnd, WM_PRINTCLIENT, message.wParam, flags, thread), ()=>0)
+            : 0));
+    };
+    let printSaid = false;
 
     /**
      * The default window procedure, as every window procedure falls back on
@@ -6428,7 +6591,7 @@ export function createWindowFunctions(host){
                 return procReads(record) ? NFR_UNICODE : NFR_ANSI;
             case WM_NCCALCSIZE: {
                 // The client area inside the frame the style describes.
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 if (at !== 0)
                 {
                     const edges = geometry.styleFrame(record);
@@ -6442,8 +6605,8 @@ export function createWindowFunctions(host){
                 // lays itself out by: the client area's corner -- on the
                 // screen, or in the parent's client area for a child -- if it
                 // moved, and its size if that or the window's state changed.
-                const flags = (message.lParam >>> 0) === 0 ? 0
-                    : guest.i32(wholeAddress(message.lParam) + L.WINDOWPOS.flags);
+                const position = messageAddress(message);
+                const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
                 const client = geometry.clientRect(record);
                 const parent = isChild(record) ? live(record.parent) : null;
                 const base = parent ? geometry.clientRect(parent) : { left: 0, top: 0 };
@@ -6461,6 +6624,8 @@ export function createWindowFunctions(host){
             case WM_NCPAINT:
                 paintFrame(record);
                 return 0;
+            case WM_PRINT:
+                return printWindow(record, message, thread);
             case WM_ERASEBKGND: {
                 // The class background: a brush the program made, or a
                 // system colour plus one. No brush means no erasing, which
@@ -6498,11 +6663,24 @@ export function createWindowFunctions(host){
                 const point = pointOf(message.lParam);
                 return hitTest(record, point.x, point.y) >>> 0;
             }
+            case WM_NCLBUTTONDOWN + DOUBLE_CLICK:
             case WM_NCLBUTTONDOWN: {
                 const hit = message.wParam | 0;
+                // A double click on the caption makes the window as large as the screen or back.
+                if (message.message !== WM_NCLBUTTONDOWN && hit === HTCAPTION)
+                {
+                    return (record.style & WS_MAXIMIZEBOX) === 0 ? 0
+                        : send(record.hwnd, WM_SYSCOMMAND, ((record.style & WS_MAXIMIZE) !== 0
+                            ? SC_RESTORE : SC_MAXIMIZE) | HTCAPTION, message.lParam, thread);
+                }
                 if (hit === HTCLOSE)
                 {
                     return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
+                }
+                if (hit === HTMENU)
+                {
+                    return send(record.hwnd, WM_SYSCOMMAND, SC_MOUSEMENU | HTMENU,
+                        message.lParam, thread);
                 }
                 if (hit === HTVSCROLL || hit === HTHSCROLL)
                 {
@@ -6511,6 +6689,10 @@ export function createWindowFunctions(host){
                 }
                 return 0;
             }
+            // What was going on in the window by the mouse is given up: a menu, a drag.
+            case WM_CANCELMODE:
+                menuTracking.cancel(record.hwnd);
+                return captured === record.hwnd ? andThen(releaseCapture(thread), ()=>0) : 0;
             case WM_SYSCOMMAND:
                 // A CBT hook hears the command before it is carried out.
                 return andThen(askCbt(HCBT_SYSCOMMAND, message.wParam, message.lParam,
@@ -6523,6 +6705,27 @@ export function createWindowFunctions(host){
                     if (command === SC_CLOSE)
                     {
                         return send(record.hwnd, WM_CLOSE, 0, 0, thread);
+                    }
+                    if (command === SC_MOUSEMENU && (record.menu ?? 0) !== 0)
+                    {
+                        return menuTracking.press(record, pointOf(message.lParam), thread);
+                    }
+                    if (command === SC_KEYMENU)
+                    {
+                        if (message.lParam === 0x20)
+                        {
+                            host.divergence?.('DefWindowProc',
+                                'SC_KEYMENU with a space: the window\'s own menu is not opened');
+                            return 0;
+                        }
+                        // The bar is the top-level window's, whichever control has the keys.
+                        let top = record;
+                        while (isChild(top) && live(top.parent))
+                        {
+                            top = live(top.parent);
+                        }
+                        return menuTracking.keys(top, message.lParam === 0 ? ''
+                            : String.fromCharCode(message.lParam & 0xffff), thread);
                     }
                     // The window menu's size commands, as ShowWindow carries
                     // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
@@ -6570,7 +6773,7 @@ export function createWindowFunctions(host){
                     ? send(record.parent, WM_CONTEXTMENU, message.wParam, message.lParam, thread)
                     : 0;
             case WM_SETTEXT: {
-                const address = message.lParam >>> 0;
+                const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
@@ -6583,7 +6786,7 @@ export function createWindowFunctions(host){
             }
             case WM_GETTEXT: {
                 const room = message.wParam >>> 0;
-                const out = message.lParam >>> 0;
+                const out = messageAddress(message);
                 if (room === 0 || out === 0)
                 {
                     return 0;
@@ -6687,7 +6890,7 @@ export function createWindowFunctions(host){
         const scroll = vertical ? WM_VSCROLL : WM_HSCROLL;
         const held = scrollOf(record, vertical ? SB_VERT : SB_HORZ);
         let value = held.pos;
-        setCapture(record.hwnd);
+        await setCapture(record.hwnd, thread);
         try
         {
             while (live(record.hwnd) && captured === record.hwnd)
@@ -6738,7 +6941,7 @@ export function createWindowFunctions(host){
         {
             if (captured === record.hwnd)
             {
-                releaseCapture();
+                await releaseCapture(thread);
             }
         }
         if (live(record.hwnd))
@@ -6981,9 +7184,7 @@ export function createWindowFunctions(host){
             .handler([hwnd, address]),
         setFocus,
         focus: focusWindow,
-        setCapture: hwnd=>{
-            setCapture(hwnd);
-        },
+        setCapture,
         capture: ()=>captured,
         releaseCapture,
         sysColor,
@@ -6998,6 +7199,26 @@ export function createWindowFunctions(host){
     };
     const controls = createControlProcedures(controlHost);
     Object.assign(controlProcedures, controls.procedures);
+    const menuTracking = createMenuTracking({ host, controls: controlHost,
+        toolkit: controls.toolkit, live, deliver, translate, threadId: threadIdOf,
+        menuOf: handle=>menus.menuOf(handle),
+        submenuOf: item=>menus.submenuOf(item),
+        lineHeight: ()=>/** @type {any} */ (table).GetDialogBaseUnits.handler([]) >>> 16,
+        take: thread=>andThen(receiveSent(thread),
+            ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
+        // Each message is shown to the filter hooks as a MSG.
+        filter: (message, code, thread)=>(!nextHook(WH_MSGFILTER, thread)
+            && !nextHook(WH_SYSMSGFILTER, thread) ? 0
+            : filtered(message, code, thread)),
+        repaintBar: record=>barChanged(record),
+        bar: record=>{
+            const menu = menus.menuOf(record.menu);
+            const frame = geometry.frame(record);
+            const window = geometry.windowRect(record);
+            return menu && frame.menu > 0 ? { x: window.left + frame.edge,
+                y: window.top + frame.edge + frame.caption, layout: menus.layOut(record, menu) }
+                : null;
+        } });
 
     /**
      * Files a common-control class beside the user32 ones: a name a program
@@ -7067,7 +7288,8 @@ export function createWindowFunctions(host){
     };
     // Named by their atoms, so `#32769` and the atom 0x8001 are one spelling.
     ATOM_CLASSES.forEach(definition=>{
-        registerSystemClass({ ...definition, procedure: inertProcedure(definition.name) });
+        registerSystemClass({ ...definition, procedure: definition.name === POPUP_CLASS
+            ? menuTracking.procedure : inertProcedure(definition.name) });
         atoms.set(definition.atom, definition.name);
     });
     for (const name of INERT_CLASSES)
@@ -7088,15 +7310,16 @@ export function createWindowFunctions(host){
      * @param {boolean} wide @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const defaultFor = ([hwnd, message, wParam, lParam], wide, thread)=>{
+    const defaultFor = (args, wide, thread)=>{
+        const [hwnd, message] = args;
         const record = windows.get(hwnd >>> 0);
         if (!record)
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
         return translated(host, {
-            hwnd: hwnd >>> 0, message: message >>> 0, wParam: wParam >>> 0,
-            lParam: lParam >>> 0, ...wide ? { unicode: true } : {},
+            hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
+            ...wide ? { unicode: true } : {},
         }, false, ansi=>defWindowProc(record, ansi, thread));
     };
 
@@ -7629,7 +7852,8 @@ export function createWindowFunctions(host){
                 bottom: host.screen?.height ?? DEFAULT_HEIGHT };
         const style = record.style;
         const edges = frameOf((style & WS_CAPTION) === WS_CAPTION ? style & ~WS_BORDER : style,
-            record.exStyle, (style & WS_POPUP) !== 0 && (record.menu ?? 0) !== 0);
+            record.exStyle, (style & WS_POPUP) !== 0 && (record.menu ?? 0) !== 0
+                ? menus.barHeight(record) : 0);
         const proposed = { x: -edges.left, y: -edges.top,
             width: area.right - area.left + edges.left + edges.edge,
             height: area.bottom - area.top + edges.top + edges.edge };
@@ -7959,7 +8183,7 @@ export function createWindowFunctions(host){
      */
     const broadcastEx = (args, unicode)=>{
         const BSF_RETURNHDESK = 0x0200;
-        const info = args[5] >>> 0;
+        const info = wholeAddress(args[5]);
         if ((args[0] & BSF_RETURNHDESK) === 0 || info === 0)
         {
             return broadcastSystem(args, unicode);
@@ -7967,7 +8191,7 @@ export function createWindowFunctions(host){
         return broadcastSystem(args, unicode, hwnd=>{
             const thread = (/** @type {any} */ (table)).GetWindowThreadProcessId.handler([hwnd, 0]);
             const desk = (/** @type {any} */ (table)).GetThreadDesktop.handler([thread]);
-            guest.set32s(info + 4, [desk >>> 0, hwnd >>> 0]);
+            REFUSED.put(info, { hdesk: desk, hwnd });
         });
     };
 
@@ -7978,9 +8202,8 @@ export function createWindowFunctions(host){
      * @param {boolean} unicode
      */
     const postTo = (args, unicode)=>{
-        const [hwnd, message, wParam, lParam] = args;
-        // What a 64-bit poster passed that the dwords do not say (`wideOf`).
-        const wide = wideOf(args, 2, 3);
+        const [hwnd, message] = args;
+        const { wParam, lParam, wide } = messageOf(args, 2, 3);
         const target = wholeAddress(hwnd);
         if (target === HWND_BROADCAST)
         {
@@ -7989,11 +8212,11 @@ export function createWindowFunctions(host){
                 if (live(each))
                 {
                     host.queue.post({ hwnd: each, message, wParam, lParam,
-                        ...unicode ? { unicode } : {} });
+                        ...unicode ? { unicode } : {}, ...wide ? { wide } : {} });
                 }
                 else
                 {
-                    directory.post(processId, each, message, wParam, lParam);
+                    directory.post(processId, each, message, wParam, lParam, wide);
                 }
             }
             return 1;
@@ -8005,7 +8228,7 @@ export function createWindowFunctions(host){
         {
             // Or it is another process's, which takes it into the queue of
             // the thread that made it.
-            return directory.post(processId, target, message, wParam, lParam) ? 1 : 0;
+            return directory.post(processId, target, message, wParam, lParam, wide) ? 1 : 0;
         }
         // No window is a message for the poster's own thread, as
         // PostThreadMessage to itself would post it.
@@ -8097,12 +8320,12 @@ export function createWindowFunctions(host){
                 parent: record.parent ?? 0, owner: record.owner ?? 0,
                 style: record.style >>> 0 } : null;
         },
-        post: (hwnd, message, wParam, lParam)=>{
+        post: (hwnd, message, wParam, lParam, wide)=>{
             if (!live(hwnd))
             {
                 return false;
             }
-            host.queue.post({ hwnd, message, wParam, lParam });
+            host.queue.post({ hwnd, message, wParam, lParam, ...wide ? { wide } : {} });
             return true;
         },
         send: receiveElsewhere,
@@ -8150,12 +8373,12 @@ export function createWindowFunctions(host){
         if (owner !== null && self !== null && owner !== self)
         {
             return sendAcross(hwnd, message, wParam, lParam, thread, unicode,
-                { kind: ISMEX_CALLBACK, callback: callback >>> 0, data: data >>> 0,
+                { kind: ISMEX_CALLBACK, callback, data: data >>> 0,
                     ...wide ? { wide } : {} });
         }
         return andThen(send(hwnd, message, wParam, lParam, thread, unicode, wide), result=>
             andThen((callback >>> 0) !== 0 && host.call
-                ? host.call(callback >>> 0, [record.hwnd, message >>> 0, data >>> 0, result],
+                ? host.call(callback, [record.hwnd, message >>> 0, data >>> 0, result],
                     thread)
                 : 0, ()=>1));
     };
@@ -8188,18 +8411,12 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * Each thread's filter for the looks that answer at once, filled in place:
-     * a game waiting for a frame looks hundreds of thousands of times a
-     * second, and a filter made at each was most of what the engine's thread
-     * made as garbage. A look that goes on past its call -- a sent message,
-     * a hook -- keeps its filter until it settles, and a look meanwhile is
-     * given a new one.
-     *
-     * @type {WeakMap<object, import('./messages.js').MessageFilter>}
+     * A thread can look at an empty queue hundreds of thousands of times
+     * per second. Its filter belongs to the current call until that call
+     * settles, even if a hit test or a hook calls PeekMessage again.
+     * @type {WeakMap<object, import('./messages.js').MessageFilter & { held: boolean }>}
      */
     const lookFilters = new WeakMap();
-    /** @type {WeakSet<object>} */
-    const filtersHeld = new WeakSet();
 
     /**
      * PeekMessage, in either encoding.
@@ -8207,38 +8424,43 @@ export function createWindowFunctions(host){
      * @param {number[]} args  lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg.
      * @param {boolean} unicode
      */
-    const peekMessage = ([out, hwnd, filterMin, filterMax, removeFlag], unicode)=>{
-        const remove = (removeFlag & PM_REMOVE) !== 0;
+    const peekMessage = (args, unicode)=>{
+        const out = args[0];
         const thread = host.callerThread?.();
         hasQueue(thread);
         const owner = typeof thread === 'object' && thread !== null ? thread : null;
         let filter = owner === null ? undefined : lookFilters.get(owner);
-        if (filter === undefined || filtersHeld.has(filter))
+        if (!filter || filter.held)
         {
-            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0 };
+            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0, program: true,
+                held: false };
             if (owner !== null)
             {
                 lookFilters.set(owner, filter);
             }
         }
-        filter.hwnd = windowFilter(hwnd);
-        filter.first = filterMin >>> 0;
-        filter.last = filterMax >>> 0;
-        filter.remove = remove;
+        filter.hwnd = windowFilter(args[1]);
+        filter.first = args[2] >>> 0;
+        filter.last = args[3] >>> 0;
+        filter.remove = (args[4] & PM_REMOVE) !== 0;
         filter.thread = threadIdOf(thread);
-        // What other threads sent is handled before anything posted is looked
-        // for. A game waiting for its next frame looks at an empty queue
-        // hundreds of thousands of times a second, so the way through makes
-        // no closure while every step answers at once: the garbage of those
-        // looks outran the collector on a phone, and the tab was killed.
+        // Dispatch sent messages before looking for posted ones. Either
+        // step can reenter before it even returns a promise.
+        filter.held = true;
         const sent = receiveSent(thread);
         const answer = promised(sent) ? peekAfter(sent, out, filter, thread, unicode)
             : peekQueued(out, filter, thread, unicode);
         if (promised(answer))
         {
-            const held = filter;
-            filtersHeld.add(held);
-            answer.then(()=>filtersHeld.delete(held), ()=>filtersHeld.delete(held));
+            const pending = filter;
+            const release = ()=>{
+                pending.held = false;
+            };
+            answer.then(release, release);
+        }
+        else
+        {
+            filter.held = false;
         }
         return answer;
     };
@@ -8291,11 +8513,17 @@ export function createWindowFunctions(host){
     /** @param {import('./messages.js').MessageFilter} filter @param {unknown} thread */
     const lookNext = (filter, thread)=>{
         const seen = host.queue.peek(filter);
-        return seen ? showLook(seen, thread) : seen;
+        return seen ? showLook(asClick(seen, false), thread) : seen;
     };
 
     /** A message looked at, shown to the input hooks. @param {any} seen @param {unknown} thread */
-    const showLook = (seen, thread)=>andThen(askInputHooks(seen, HC_NOREMOVE, thread), ()=>seen);
+    const showLook = (seen, thread)=>{
+        const answer = askInputHooks(seen, HC_NOREMOVE, thread);
+        return promised(answer) ? afterHooks(answer, seen) : seen;
+    };
+
+    /** @param {any} answer @param {any} result */
+    const afterHooks = (answer, result)=>answer.then(()=>result);
 
     /**
      * `step(filter, thread)` once `placed` settles.
@@ -8323,7 +8551,8 @@ export function createWindowFunctions(host){
             return 0;
         }
         writeMessage(guest, out, retrieved(taken, unicode), L);
-        return andThen(showGotMessage(out, remove, thread), ()=>1);
+        const answer = showGotMessage(out, remove, thread);
+        return promised(answer) ? afterHooks(answer, 1) : 1;
     };
 
     /**
@@ -8347,7 +8576,7 @@ export function createWindowFunctions(host){
         const thread = host.callerThread?.();
         hasQueue(thread);
         const wanted = { hwnd: filter, first: filterMin >>> 0, last: filterMax >>> 0,
-            remove: true, thread: threadIdOf(thread) };
+            remove: true, thread: threadIdOf(thread), program: true };
         const next = ()=>andThen(receiveSent(thread), ()=>takeThrough(wanted, thread));
         /** @param {any} entry */
         const answer = entry=>{
@@ -8389,6 +8618,7 @@ export function createWindowFunctions(host){
                 focus: focusWindow, setFocus, active: activeWindow, activate,
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
+                menuTracked: menuTracking.holder,
                 heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads,
                 send, sendAcross, callProcedure, geometry, windowFromPoint, askedFromPoint,
                 isChild, repaint, comboInfo: controls.helpers.comboInfo,
@@ -8453,7 +8683,7 @@ export function createWindowFunctions(host){
                 (/** @type {any} */ (table)).SetWindowPos.handler([hwnd, HWND_BOTTOM, 0, 0, 0, 0,
                     0x0001 | 0x0002 | 0x0010]);
             } }),
-        ...createObjectFunctions({ host, live, send,
+        ...createObjectFunctions({ host, live, send, pictureOf: handle=>pictureOf(handle),
             // The bar sits just above the client area, the frame's menu height
             // tall, and as wide as the window inside its edges.
             menuBar: record=>{
@@ -8466,26 +8696,21 @@ export function createWindowFunctions(host){
             clipboardService: service=>{
                 clipboardAccess = service;
             },
-            // A menu bar that comes or goes moves the client area, and the
-            // window hears its new size as it would from the frame change.
+            menus: made=>{
+                menus = made;
+            },
             menuChanged: (record, previous)=>{
                 const now = record.menu;
                 record.menu = previous;
-                const before = geometry.clientSize(record);
-                record.menu = now;
-                const after = geometry.clientSize(record);
-                if (shown(record))
-                {
-                    appear(record);
-                }
-                if (after.width === before.width && after.height === before.height)
-                {
-                    return 1;
-                }
-                return andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
-                    ((after.height & 0xffff) << 16 | after.width & 0xffff) >>> 0,
-                    host.callerThread?.()), ()=>1);
+                return barChanged(record, ()=>{
+                    record.menu = now;
+                });
             },
+            barChanged: (record, change)=>barChanged(record, change),
+            trackPopup: (handle, flags, x, y, hwnd)=>menuTracking.popup(handle, flags, x, y, hwnd,
+                host.callerThread?.()),
+            endMenu: menuTracking.end,
+            openPopup: menuTracking.popupOf,
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {
@@ -8513,12 +8738,7 @@ export function createWindowFunctions(host){
                     /** @type {number} */ type)=>table.LoadImageW.handler([instance, name, type,
                     0, 0, 0]),
                 translate,
-                releaseCapture: ()=>{
-                    if (captured !== 0)
-                    {
-                        releaseCapture();
-                    }
-                },
+                releaseCapture,
                 msgFilter: (/** @type {number} */ msg, /** @type {number} */ code,
                     /** @type {unknown} */ thread)=>msgFilter(msg, code, thread),
                 // GetMessage, as the dialog manager's loop is: what other
@@ -8531,6 +8751,7 @@ export function createWindowFunctions(host){
                         thread)),
             }),
             live, windows, makeWindow, destroyWindow, deliver, announce,
+            loadMenu: (instance, key)=>menus.load(instance, key), classMenu,
             // A class the program registered, by the name a template spells it.
             classNamed: name=>(classes.find(name, 0, 'create') ? classNamed(name) : null),
             classKnown: name=>classNamed(/^#\d+$/.test(name)
@@ -8888,13 +9109,13 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([info])=>{
                 const at = wholeAddress(info);
-                if (at === 0 || guest.u32(at) !== 20)
+                if (at === 0 || FLASH.get(at, 'cbSize') !== FLASH.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const caption = (guest.u32(at + 8) & FLASHW_CAPTION) !== 0;
-                return table.FlashWindow.handler([guest.u32(at + 4), caption ? 1 : 0]);
+                const caption = (FLASH.get(at, 'dwFlags') & FLASHW_CAPTION) !== 0;
+                return table.FlashWindow.handler([FLASH.get(at, 'hwnd'), caption ? 1 : 0]);
             },
         },
 
@@ -9167,19 +9388,13 @@ export function createWindowFunctions(host){
             },
             SetWindowLongPtrA: {
                 sig: 'LONG_PTR SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
-                    false),
+                handler: ([hwnd, index, value])=>changeWindowLongPtr(hwnd, index, value, false),
             },
             SetWindowLongPtrW: {
                 sig: 'LONG_PTR SetWindowLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
-                    true),
+                handler: ([hwnd, index, value])=>changeWindowLongPtr(hwnd, index, value, true),
             },
         } : {},
 
@@ -9962,7 +10177,7 @@ export function createWindowFunctions(host){
                     }
                     return askHandles(wait);
                 }
-                const deadline = wait === INFINITE ? null : (host.now?.() ?? 0) + wait;
+                const deadline = wait === INFINITE ? null : fromNow(wait);
                 return (async()=>{
                     for (;;)
                     {
@@ -10060,7 +10275,7 @@ export function createWindowFunctions(host){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             break;
                         }
@@ -10100,7 +10315,7 @@ export function createWindowFunctions(host){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             return 0;
                         }
@@ -10260,7 +10475,7 @@ export function createWindowFunctions(host){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             return 0;
                         }
@@ -10332,15 +10547,15 @@ export function createWindowFunctions(host){
         DefWindowProcA: {
             sig: 'LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>{
+            handler: args=>{
+                const [hwnd, message] = args;
                 const record = windows.get(hwnd >>> 0);
                 if (!record)
                 {
                     return (message >>> 0) === WM_NCCREATE ? 1 : 0;
                 }
                 return defWindowProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0,
-                    wParam: wParam >>> 0, lParam: lParam >>> 0,
+                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
                 }, host.callerThread?.());
             },
         },
@@ -10353,11 +10568,7 @@ export function createWindowFunctions(host){
         DefWindowProcW: {
             sig: 'LRESULT DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>translated(host, {
-                hwnd: hwnd >>> 0, message: message >>> 0, wParam: wParam >>> 0,
-                lParam: lParam >>> 0, unicode: true,
-            }, false, ansi=>table.DefWindowProcA.handler(
-                [ansi.hwnd, ansi.message, ansi.wParam, ansi.lParam])),
+            handler: args=>defaultFor(args, true, host.callerThread?.()),
         },
 
         /**
@@ -10370,7 +10581,8 @@ export function createWindowFunctions(host){
                 + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>mdi.defFrame(args, host.callerThread?.())
-                ?? table.DefWindowProcA.handler([args[0], args[2], args[3], args[4]]),
+                ?? table.DefWindowProcA.handler(
+                    passedOn([0, 0, 0, 0], args, { 0: 0, 1: 2, 2: 3, 3: 4 })),
         },
 
         DefFrameProcW: {
@@ -10378,7 +10590,8 @@ export function createWindowFunctions(host){
                 + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>mdi.defFrame(args, host.callerThread?.())
-                ?? table.DefWindowProcW.handler([args[0], args[2], args[3], args[4]]),
+                ?? table.DefWindowProcW.handler(
+                    passedOn([0, 0, 0, 0], args, { 0: 0, 1: 2, 2: 3, 3: 4 })),
         },
 
         /**

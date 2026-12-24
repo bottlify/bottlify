@@ -25,6 +25,8 @@
  *   node tools/bundles/make-btl.mjs zip list <archive.zip> [--depth=N]
  *   node tools/bundles/make-btl.mjs zip extract <archive.zip> <out-directory> [--prefix=<folder>]
  *
+ * `--block` is the size of the pieces the bundle is packed in, a multiple of 64 KiB.
+ *
  * `--entry` names the program to start (otherwise guessed, below); `--root` is
  * where an installer put the tree, `C:\Program Files\Vendor\Game` -- what
  * `install-watch.mjs --collect` reports -- and the bottle is mounted there
@@ -67,6 +69,12 @@ import { attachTranslations, openBundle, verifyBundle, writeBundle, ensureDirect
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
 
+/**
+ * What the engine backs memory by. A file starts a block of its own, so with blocks of
+ * whole frames each 64 KiB of a file lies whole in one, on a 64 KiB boundary.
+ */
+const FRAME = 0x10000;
+
 /** @param {number} bytes */
 const mib = bytes=>`${(bytes / 2 ** 20).toFixed(1)} MiB`;
 
@@ -107,11 +115,15 @@ function guessEntry(files){
  * @param {Record<string, any>} flags
  */
 async function pack(root, id, flags){
+    const blockSize = flags.block === undefined ? DEFAULT_BLOCK_SIZE : Number(flags.block);
+    if (!(blockSize > 0 && blockSize % FRAME === 0))
+    {
+        throw new Error(`--block=${flags.block}: a block is a multiple of ${FRAME} bytes`);
+    }
     const directory = join(BUNDLES_DIR, id);
     await ensureDirectory(directory);
     const output = join(directory, 'bundle.btl');
 
-    const blockSize = flags.block ? Number(flags.block) : DEFAULT_BLOCK_SIZE;
     const started = Date.now();
     let lastReport = 0;
 

@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const RUNNER = fileURLToPath(new URL('./loaded-code.fixture.js', import.meta.url));
@@ -25,15 +26,28 @@ async function run(exe){
     return JSON.parse(stdout);
 }
 
+/** The modules a library's code names (`library-code.js`), by their URL's end. */
+const LIBRARY_MODULES = [...readFileSync(new URL('./layers/win32/library-code.js', import.meta.url),
+    'utf8').matchAll(/import\('\.(\/[^']+)'\)(?!\.)/g)].map(([, path])=>`/layers/win32${path}`)
+    // The COM registry is every process's, and the sockets' numbers and names too.
+    .filter(path=>!/ole32\/objects|wsock32\/constants/.test(path));
+
 for (const [exe, own, other] of [['hello.exe', '.x86.js', '.x64.js'],
     ['hello64.exe', '.x64.js', '.x86.js']])
 {
-    test(`${exe} loads the guest code of its own width alone`, { timeout: 120000 }, async()=>{
+    test(`${exe} loads its own width of guest code, one build of the interpreter, and no `
+        + 'library it does not use',
+    { timeout: 120000 }, async()=>{
         const { code, output, loaded } = await run(exe);
         assert.equal(code, 0);
         assert.match(output, /hello/i);
         assert.ok(loaded.some(url=>url.endsWith(`/inguest${own}`)), 'its own width is loaded');
         assert.deepEqual(loaded.filter(url=>url.endsWith(other)
-            && !url.endsWith('/system/x86.js')), []);
+                && !url.endsWith('/system/x86.js')), []);
+        const builds = loaded.filter(url=>/\/interp-wasm[^/]*\.bytes\.js$/.test(url));
+        assert.equal(builds.length, 1, `the interpreter's builds loaded: ${builds}`);
+        assert.ok(LIBRARY_MODULES.length > 70, `${LIBRARY_MODULES.length} modules named`);
+        assert.deepEqual(loaded.filter(url=>LIBRARY_MODULES.some(path=>url.endsWith(path))),
+            []);
     });
 }

@@ -32,7 +32,8 @@ import { sharedModulesOf } from '@bottlify/cork';
 import { machine, piece, translateUntil } from '../../../../../cork/src/testing/seeded-pieces.js';
 import { placeTestWorkspace } from '../../../../../cork/src/testing/workspace.fixture.js';
 import { testAccount } from '../testing.fixture.js';
-import { runSharedCharge } from './cork-host.js';
+import { runSharedCharge } from './shared-charge.js';
+import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
 
 /** @param {any} value */
 const across = value=>decodeValue(encodeValue(value));
@@ -50,7 +51,8 @@ function random(seed){
 
 /** A store opened on a directory of its own. */
 async function opened(){
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'gate');
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'gate',
+        recordFrames);
     await store.prepare();
     return store;
 }
@@ -95,7 +97,7 @@ test('a link transfers decoded records but only lends shared writes to immediate
         const run = await openRunCache({ budget: 16 << 20 });
         const room = run.reader.hold('source', 2048);
         assert.ok(room);
-        const cache = createCacheTranslationStore(run, 'test');
+        const cache = createCacheTranslationStore(run, 'test', recordFrames);
         const received = /** @type {Uint8Array[]} */ ([]);
         /** @param {string} key @param {Uint8Array} bytes */
         const keep = async(key, bytes)=>{
@@ -278,7 +280,7 @@ for (const seed of [7, 8, 9])
         const run = await openRunCache({});
         try
         {
-            const kept = createCacheTranslationStore(run, 'gate');
+            const kept = createCacheTranslationStore(run, 'gate', recordFrames);
             const { store: handlers } = storeHandlers(kept);
             /** @type {string[]} */
             const crossed = [];
@@ -301,7 +303,7 @@ for (const seed of [7, 8, 9])
                     calls.push(Promise.resolve(/** @type {any} */ (handlers)[method](
                         ...across(args))));
                 },
-            }, undefined, recordsIn(run.reader, kept.records));
+            }, undefined, recordsIn(run.reader, kept.records, recordFrames));
             const keys = Array.from({ length: 12 }, (_, i)=>`region-${seed}-${i}`);
             for (let step = 0; step < 200; step++)
             {
@@ -348,10 +350,10 @@ test('a record the process reads in place is lent from the run\'s cache, not cop
     const run = await openRunCache({});
     try
     {
-        const kept = createCacheTranslationStore(run, 'gate');
+        const kept = createCacheTranslationStore(run, 'gate', recordFrames);
         await kept.put('module', Uint8Array.of(1, 2, 3));
         await kept.flush();
-        const records = recordsIn(run.reader, kept.records);
+        const records = recordsIn(run.reader, kept.records, recordFrames);
         const remote = remoteStore({ ask: ()=>assert.fail('asked'), call: async()=>assert.fail(
             'called'), tell: ()=>assert.fail('told') }, undefined, records);
         const lent = remote.withRecord?.('module', record=>({ bytes: shown(record),
@@ -524,16 +526,16 @@ test('the run\'s kept modules hold the tab\'s account, never the guest\'s room; 
         const kept = withHeldModules(store, 64 << 20, { holderOf: sharedModulesOf, charge });
         const module = ()=>new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0,
             0, 0]));
-        // Each 1 MiB of wasm weighs 14 MiB of the tab: four fill most of it.
+        // Each 3 MiB of wasm weighs 15 MiB of the tab: four fill most of it.
         for (const key of ['a', 'b', 'c', 'd'])
         {
-            kept.hold?.(key, module(), 1 << 20);
+            kept.hold?.(key, module(), 3 << 20);
         }
         const tab = ()=>openAccount(account.tab).figures();
         assert.ok(tab().kinds.translation.bytes >= 56 << 20, 'the tab held by them');
         const guest = openAccount(account.machine, { room: run.room });
         assert.equal(guest.take(48 << 20, 'guest'), true, 'the guest given the machine whole');
-        kept.hold?.('e', module(), 1 << 20);
+        kept.hold?.('e', module(), 3 << 20);
         const holder = sharedModulesOf(kept, 64 << 20, charge);
         assert.equal(holder?.get('a'), undefined, 'the oldest let go for the newest');
         assert.ok(holder?.get('e'), 'the newest kept');
@@ -621,7 +623,7 @@ for (const side of ['process', 'executor'])
         const link = { ask: ()=>assert.fail(), call: async()=>assert.fail(), rooms: sender,
             tell: (/** @type {string} */ method, /** @type {any[]} */ args)=>
                 sender.tell('store', method, args) };
-        const client = storeClient(link);
+        const client = storeClient(link, recordFrames);
         const store = side === 'executor' ? client.store
             : remoteStore(link, undefined, null, detail=>losses.push(detail));
         await store.put('large', new Uint8Array(13 << 20));
@@ -638,7 +640,7 @@ for (const side of ['process', 'executor'])
 test('a process publishes a shared module in the run cache and sends only its key and status',
     async t=>{
         const run = await openRunCache({ budget: 64 << 20 });
-        const kept = createCacheTranslationStore(run, 'published');
+        const kept = createCacheTranslationStore(run, 'published', recordFrames);
         const size = 13 << 20;
         const source = run.reader.hold('source', size);
         assert.ok(source);
@@ -653,7 +655,8 @@ test('a process publishes a shared module in the run cache and sends only its ke
             tell: (method, args)=>{
                 sent.push([method, ...args]);
                 handler.recorded(args[0], args[1]);
-            } }, undefined, recordsIn(run.reader, kept.records), detail=>assert.fail(detail));
+            } }, undefined, recordsIn(run.reader, kept.records,
+            recordFrames), detail=>assert.fail(detail));
         source.fill(7);
         const writing = remote.put('module', source);
         source.fill(9);
@@ -668,7 +671,7 @@ test('a process publishes a shared module in the run cache and sends only its ke
 test('a room a process across the link gives its executor tells the store\'s thread whether '
     + 'the record was kept', async t=>{
     const run = await openRunCache({ budget: 64 << 20 });
-    const kept = createCacheTranslationStore(run, 'rooms');
+    const kept = createCacheTranslationStore(run, 'rooms', recordFrames);
     t.after(async()=>{
         await kept.close();
         run.close();
@@ -679,7 +682,8 @@ test('a room a process across the link gives its executor tells the store\'s thr
         tell: (method, args)=>{
             sent.push([method, ...args]);
             handler.recorded(args[0], args[1]);
-        } }, undefined, recordsIn(run.reader, kept.records), detail=>assert.fail(detail));
+        } }, undefined, recordsIn(run.reader, kept.records,
+        recordFrames), detail=>assert.fail(detail));
     const room = remote.roomFor?.('module', 4);
     assert.ok(room);
     // One writer a key: a second room for it is under way, said by neither.

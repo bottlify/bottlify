@@ -20,11 +20,13 @@ import { batchWords, readAnswer, readRequest, transferOf, writeAnswer, writeRequ
     from '../../modules/cork/src/runtime/batch-record.js';
 import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
 import { relinkJob, relinkPages } from '../../modules/cork/src/runtime/emit-built.js';
-import { keptEmitCache, readingSpace } from '../../modules/cork/src/runtime/kept.js';
+import { frame as framed } from '../../modules/cork/src/runtime/record-frame.js';
+import { storedFunctions } from '../../modules/cork/src/runtime/stored-functions.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { isMain, median } from '../lib/common.mjs';
 import { corpus, HOST, IMAGE_BASE, images, OPTIONS } from '../lib/emit-corpus.mjs';
-import { clocks, markFormation, probes, timeLookup, trace } from './emit-probes.mjs';
+import { externalOf } from './external-bytes.mjs';
+import { clocks, markFormation, probes, trace } from './emit-probes.mjs';
 
 const budget = new URL('./emit-stages.json', import.meta.url);
 const missing = 'not measured';
@@ -50,6 +52,21 @@ function mark(stage){
         marks.push(stage);
         kept.mark = new Array(markerLength);
     }
+}
+
+/**
+ * A batch as the store keeps it, framed: its module, and a record a region naming it.
+ * @param {Map<string, Uint8Array>} bodies @param {string} key
+ * @param {import('../../modules/cork/src/runtime/emit-built.js').BuiltBatch} batch
+ * @param {import('../../modules/cork/src/runtime/emit-built.js').RelinkJob[]} list
+ */
+function keepBatch(bodies, key, { module, results, options }, list){
+    bodies.set(key, framed(packRegion({ module, labels: [], cut: [], entryTop: 0,
+        instructions: 0 })));
+    results.forEach((result, i)=>result.ok && bodies.set(`${key}/${i}`, framed(packRegion({
+        ...result.region, module: new Uint8Array(0), moduleKey: key, options,
+        shape: { hash: list[i].hash, ...list[i].copies ? { copies: true } : {},
+            ...list[i].checked ? { checked: true } : {} } }))));
 }
 
 /** @type {Counts} */
@@ -316,21 +333,17 @@ function workload(bits, hooks){
                 job.copies = copies;
             }
         }
+        // The fresh arm's modules and records, framed as the store keeps them: the replay's.
         /** @type {Map<string, Uint8Array>} */
-        const map = new Map();
-        const space = readingSpace((key, read)=>{
-            const bytes = map.get(key);
-            return bytes && read(bytes);
+        const bodies = new Map();
+        const stored = storedFunctions((name, read)=>{
+            const body = bodies.get(name);
+            return body && read(body);
         });
-        const cache = keptEmitCache(space);
-        if (!marks)
-        {
-            timeLookup(cache);
-        }
         return ['fresh', 'replay'].map(kind=>{
             const arm = copies ? `${kind}+copies` : kind;
             const before = { ...clocks };
-            const initial = cache.hits;
+            let hits = 0;
             let ms = 0;
             let compileMs = 0, instantiateMs = 0, encodeMs = 0;
             // The whole batch can hide a regression in the worker's decoder.
@@ -338,12 +351,15 @@ function workload(bits, hooks){
             {
                 markFormation(mark);
             }
-            for (const batch of batches)
+            for (const [at, batch] of batches.entries())
             {
+                const from = batch.jobs.map((_, i)=>({ record: `${at}/${i}`, key: `${at}`,
+                    module: `${at}` }));
                 mark(arm);
                 const start = performance.now();
-                const built = hooks.relink(batch, layout, HOST,
-                    { hash: true, callReturn: true, looseStacks: true, timings: true }, cache);
+                const built = hooks.relink(kind === 'fresh' ? batch : { ...batch, from }, layout,
+                    HOST, { hash: true, callReturn: true, looseStacks: true, timings: true },
+                    stored);
                 ms += performance.now() - start;
                 mark('');
                 if (built.results.length !== batch.jobs.length || built.results.some(one=>!one.ok))
@@ -358,20 +374,19 @@ function workload(bits, hooks){
                 new WebAssembly.Instance(module, imports);
                 instantiateMs += performance.now() - compiled;
                 compileMs += compiled - encoded;
-                for (const { name, bytes } of space.taken())
+                hits += built.how?.filter(how=>how === 'taken').length ?? 0;
+                if (kind === 'fresh')
                 {
-                    map.set(name, bytes);
+                    keepBatch(bodies, `${at}`, built, batch.jobs);
                 }
             }
             markFormation();
-            const hits = cache.hits - initial;
-            if (kind === 'replay' && !hits)
+            if (kind === 'replay' && hits !== jobs)
             {
-                throw new Error('replay not measured - no kept hits');
+                throw new Error(`replay not measured - ${hits} of ${jobs} taken from the store`);
             }
             return { arm, ms, hits, compileMs, instantiateMs, encodeMs: encodeMs || null,
                 formMs: clocks.form - before.form || null,
-                lookupMs: clocks.lookup - before.lookup || null,
                 prepareMs: clocks.prepare - before.prepare || null,
                 emitMs: clocks.emit - before.emit || null };
         });
@@ -394,8 +409,6 @@ function workload(bits, hooks){
             {
                 throw new Error('delivery not measured - no shared memory');
             }
-            const space = readingSpace(()=>undefined);
-            const cache = keptEmitCache(space);
             const options = { hash: true, callReturn: true, looseStacks: true, timings: true };
             const guest = new Uint8Array(new SharedArrayBuffer(ramSize + PAGE));
             const messages = batches.map(({ jobs: list, pages }, id)=>{
@@ -405,7 +418,7 @@ function workload(bits, hooks){
                 }
                 const ram = relinkPages(guest.buffer, layout, pages.map(([page])=>page));
                 const batch = hooks.relink({ jobs: list, pages, form }, layout, HOST,
-                    options, cache);
+                    options);
                 if (batch.results.some(result=>!result.ok))
                 {
                     throw new Error('delivery not measured - failed job');
@@ -416,13 +429,10 @@ function workload(bits, hooks){
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, CACHE_VERSION, true);
 
-                return { id, pages, request: { jobs: list, ram, form }, compiled, batch,
-                    kept: space.taken() };
+                return { id, pages, request: { jobs: list, ram, form }, compiled, batch };
             });
             // A worker snapshots first reads only when forming over shared pages.
             const shared = ()=>{
-                const store = readingSpace(()=>undefined);
-                const fresh = keptEmitCache(store);
                 let ms = 0;
                 for (const { request, pages, batch } of messages)
                 {
@@ -434,14 +444,13 @@ function workload(bits, hooks){
                     }
                     mark('shared');
                     const start = performance.now();
-                    const built = hooks.relink(request, layout, HOST, options, fresh);
+                    const built = hooks.relink(request, layout, HOST, options);
                     ms += performance.now() - start;
                     mark('');
                     if (moduleDigest(built.module) !== batch.digest || built.results.some(r=>!r.ok))
                     {
                         throw new Error('shared relink differs from copied pages');
                     }
-                    store.taken();
                 }
                 return ms;
             };
@@ -453,7 +462,7 @@ function workload(bits, hooks){
                 let worker = 0, executor = 0, answerMs = 0;
                 for (const item of messages)
                 {
-                    const { id, request, batch, compiled, kept: handed } = item;
+                    const { id, request, batch, compiled } = item;
                     const record = writeRequest(words, request);
                     port1.postMessage({ id, record, storeVersion: CACHE_VERSION,
                         options: { checkReads: false, flat: true, looseStacks: true } });
@@ -468,12 +477,11 @@ function workload(bits, hooks){
                     }
                     mark('answer');
                     const writing = performance.now();
-                    const replyRecord = writeAnswer(words, batch, handed);
+                    const replyRecord = writeAnswer(words, batch);
                     answerMs += performance.now() - writing;
                     mark('');
                     port1.postMessage({ id, record: replyRecord, compiled,
-                        busyMs: 1, compileMs: 1, packMs: 1, keptHits: 0 },
-                    transferOf(batch, handed));
+                        busyMs: 1, compileMs: 1, packMs: 1 }, transferOf(batch));
                     mark('executor');
                     const sent = performance.now();
                     const reply = receive();
@@ -481,12 +489,11 @@ function workload(bits, hooks){
                     executor += performance.now() - sent;
                     mark('');
                     if (!(reply.compiled instanceof WebAssembly.Module)
-                        || answer.batch.results.length !== asked.jobs.length)
+                        || answer.results.length !== asked.jobs.length)
                     {
                         throw new Error('delivery lost a result');
                     }
-                    item.batch = answer.batch;
-                    item.kept = answer.kept;
+                    item.batch = answer;
                 }
                 return { worker, executor, answerMs };
             };
@@ -505,6 +512,16 @@ function workload(bits, hooks){
             run.give(at);
         }
     }
+    /** The buffers behind the arrays, made and copied from emitting to stored. */
+    const external = ()=>{
+        for (const job of batches.flatMap(batch=>batch.jobs))
+        {
+            job.copies = false;
+        }
+        return externalOf(batches, (batch, room)=>hooks.relink(batch, layout, HOST,
+            { hash: true, callReturn: true, looseStacks: true, room }),
+        batch=>batch.jobs.length);
+    };
     function sweep(){
         const start = performance.now();
         replay();
@@ -555,7 +572,7 @@ function workload(bits, hooks){
         hash.update(wasm);
     }
     return { regions, jobs, batches: batches.length, digest: hash.digest('hex'),
-        sweep, allocations, delivery };
+        sweep, allocations, delivery, external };
 }
 
 /** @param {Counts} keptBytes @param {Counts} measured @param {number} tolerance */
@@ -575,7 +592,7 @@ export function compare(keptBytes, measured, tolerance){
         }
         else if (actual > base * (1 + tolerance))
         {
-            failures.push(`${key} ${actual.toFixed(1)} B/region exceeds ${base}`
+            failures.push(`${key} ${actual.toFixed(3)} exceeds ${base}`
                 + ` + ${100 * tolerance}%`);
         }
     }
@@ -591,26 +608,61 @@ export function stageTime(times, count){
         ? show(median(times.map(Number)) * 1000 / count, 2) : missing;
 }
 
+/** @param {Bits} bits @param {Awaited<ReturnType<typeof externalOf>>} buffers
+ * @param {Counts} measured */
+function bufferRows(bits, buffers, measured){
+    console.log('bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B');
+    for (const [caller, { wasm, modules, made, copied }] of Object.entries(buffers))
+    {
+        measured[`${bits}.${caller}Made`] = made / wasm;
+        measured[`${bits}.${caller}Copied`] = copied / wasm;
+        console.log(`${bits}   ${caller.padEnd(8)} ${String(modules).padStart(8)}`
+            + ` ${String(wasm).padStart(11)} ${show(made / wasm, 3).padStart(14)}`
+            + ` ${show(copied / wasm, 3).padStart(16)}`);
+    }
+}
+
 async function main(){
     const { values } = parseArgs({ options: { runs: { type: 'string', default: '3' },
-        json: { type: 'string' }, check: { type: 'boolean' }, write: { type: 'boolean' } } });
+        json: { type: 'string' }, check: { type: 'boolean' }, write: { type: 'boolean' },
+        buffers: { type: 'boolean' } } });
     const runs = Number(values.runs);
-    if (!Number.isSafeInteger(runs) || runs < 1 || (values.write && values.check))
+    if (!Number.isSafeInteger(runs) || runs < 1
+        || Number(!!values.write) + Number(!!values.check) + Number(!!values.buffers) > 1)
     {
-        throw new Error('use --runs N (positive integer) and at most one of --check or --write');
+        throw new Error('use --runs N (positive integer) and at most one of --check, --write'
+            + ' and --buffers');
     }
     await placeTestWorkspace();
     const hooks = await probes();
-    const session = new Session();
-    session.connect();
     /** @type {Counts} */
     const measured = {};
+    if (values.buffers)
+    {
+        for (const bits of /** @type {const} */ ([32, 64]))
+        {
+            const buffers = await workload(bits, hooks).external();
+            bufferRows(bits, buffers, measured);
+            for (const [caller, { wasm, sites: made }] of Object.entries(buffers))
+            {
+                console.log(caller);
+                for (const [site, bytes] of Object.entries(made)
+                    .sort((a, b)=>b[1] - a[1]).slice(0, 8))
+                {
+                    console.log(`  ${show(bytes / wasm, 3).padStart(6)} ${site}`);
+                }
+            }
+        }
+        return;
+    }
+    const session = new Session();
+    session.connect();
     const raw = [];
     console.log(`Median of ${runs} sweeps after warmup, JS heap budget +${100 * margin}%`);
     console.log('bits stage         regions   us/region    B/region   hits   form share');
     for (const bits of /** @type {const} */ ([32, 64]))
     {
-        const { regions, jobs, batches, digest, sweep, allocations, delivery }
+        const { regions, jobs, batches, digest, sweep, allocations, delivery, external }
             = workload(bits, hooks);
         sweep();
         const sweeps = Array.from({ length: runs }, sweep);
@@ -619,8 +671,9 @@ async function main(){
         const { times: received, repeats, sharedTimes, shared, answer, worker, executor }
             = await delivery(session);
         add(bytes, { shared, answer, worker, executor });
+        const buffers = await external();
         raw.push({ bits, regions, jobs, batches, digest, sweeps, bytes, delivery: received,
-            repeats, sites, sharedTimes });
+            repeats, sites, sharedTimes, buffers });
         /** @param {string} stage @param {number} count @param {number[]} times @param {string} [detail] */
         function row(stage, count, times, detail = ''){
             const value = bytes[stage] / count;
@@ -647,7 +700,8 @@ async function main(){
         row('answer', jobs, received.map(one=>one.answerMs));
         row('worker', jobs, received.map(one=>one.worker));
         row('executor', jobs, received.map(one=>one.executor));
-        const stages = /** @type {const} */ (['formMs', 'lookupMs', 'prepareMs', 'emitMs',
+        bufferRows(bits, buffers, measured);
+        const stages = /** @type {const} */ (['formMs', 'prepareMs', 'emitMs',
             'encodeMs', 'compileMs', 'instantiateMs']);
         console.log('us/job'.padEnd(15) + stages.map(key=>key.slice(0, -2).padStart(14)).join(''));
         for (const [i, { arm }] of sweeps[0].relink.entries())

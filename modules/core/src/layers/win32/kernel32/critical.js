@@ -5,7 +5,7 @@
  */
 
 import { guestException } from '../common/raise.js';
-import { imm32 } from '../../../system/x86.js';
+import { COUNTERS, LOCK, CRITICAL_SECTION } from './lock-code.js';
 
 /**
  * Critical sections that stay in the guest.
@@ -19,390 +19,36 @@ import { imm32 } from '../../../system/x86.js';
  * loading, more than all of the drawing together.
  *
  * So the fast path is a few guest instructions, written once into memory the
- * processor executes, and every export the program binds to points at them.
- * The algorithm is the one Windows itself used before Vista, on the same
- * fields of the same structure:
+ * processor executes (`lock-code.js`), and every export the program binds to
+ * points at them.
+ * The word they take is LockCount as Windows has kept it since Server 2003 SP1
+ * (`LOCK`): a bit that says free, a bit that says no waiter is on its way, and
+ * the threads waiting counted down above them, -1 where it is free and nobody
+ * waits. RecursionCount is how often the owner has entered, OwningThread the
+ * owner's id, which is what FS:[0x24] holds.
  *
- *   LockCount       -1 free; otherwise one less than the threads that want it
- *   RecursionCount  how many times the owner has entered
- *   OwningThread    the owner's id, which is what FS:[0x24] holds
+ * Leaving frees the section and hands it to nobody: one waiter is woken, which
+ * tries for it when it runs, against whoever runs by then (`roadmap/decisions.md`
+ * A304). Handed over, a program whose thread leaves and enters again at once lost
+ * the section in between, which on Windows takes the waiter waking up within
+ * nanoseconds.
  *
- * Entering increments LockCount atomically; a result of zero means it was
- * free and the thread owns it. Anything else means an owner exists: if that
- * is us the recursion count grows, otherwise the thread waits -- through a
- * trap, since waiting is the scheduler's. Leaving decrements RecursionCount,
- * clears the owner at zero, then decrements LockCount; a result at or above
- * zero says somebody incremented it to wait, and the wake is a trap too.
- *
- * The increment and decrement are `lock`ed single instructions and the
- * scheduler only ever preempts between instructions, which is the whole of
- * what makes the fast path safe. The owner is written *after* the increment
- * that took the lock, exactly as Windows does it, so a thread that loses the
- * race sees either no owner or a stranger and waits in both cases; the
- * hand-off writes the owner for it before it is woken.
- *
- * What the host keeps per section is only what a wait needs: who is queued,
- * and how many wakes arrived before their waiter did. That second number is
- * the semaphore Windows uses for the same purpose -- a thread can increment
- * LockCount, be preempted before it traps, and be woken by a release that
- * happens in between; the wake must not be lost.
+ * A waiter is counted in the word by the host in one step with seeing it held,
+ * so a release from then on comes to the host and finds it queued. The owner is
+ * written after the bit is taken, as Windows does it: a thread that loses the
+ * race sees no owner or a stranger, and waits in both cases.
  */
-
-/**
- * Field offsets of RTL_CRITICAL_SECTION for a pointer of `size` bytes:
- * DebugInfo, LockCount, RecursionCount, OwningThread, LockSemaphore and
- * SpinCount -- 24 bytes in a 32-bit process, 40 in a 64-bit one, where
- * DebugInfo and the three handle-sized fields after the counts widen.
- *
- * @param {number} [size]  4 or 8
- */
-export const criticalLayout = (size = 4)=>Object.freeze({
-    LOCK_COUNT: size,
-    RECURSION_COUNT: size + 4,
-    OWNING_THREAD: size + 8,
-    LOCK_SEMAPHORE: 2 * size + 8,
-    SPIN_COUNT: 3 * size + 8,
-    SIZE: 4 * size + 8,
-});
-
-/** The 32-bit layout, which the guest code below is assembled against. */
-export const CS = criticalLayout(4);
 
 /** What a wait on a section whose LockSemaphore is no handle raises, not continuable. */
 const STATUS_INVALID_HANDLE = 0xc0000008;
 const EXCEPTION_NONCONTINUABLE = 1;
 
-/** Where a thread's id lives in its environment block. */
-const TEB_THREAD_ID = 0x24;
-
 /**
- * Two counters the fast path keeps in guest memory, because nothing on the
- * host side sees a call that never crosses. Read for diagnostics.
+ * How long a waiter may be passed over by threads that enter before it runs:
+ * past this a release hands it the section, or a thread that leaves and enters
+ * in a loop could keep it waiting for ever.
  */
-export const COUNTERS = {
-    ENTERED: 0,
-    LEFT: 4,
-    SIZE: 8,
-};
-
-
-/**
- * `jmp rel32` to an absolute target, from the instruction's own position.
- *
- * @param {number} from  Where the jump instruction starts.
- * @param {number} to
- * @returns {number[]}
- */
-const jump = (from, to)=>[0xe9, ...imm32((to - (from + 5)) | 0)];
-
-/**
- * VOID EnterCriticalSection(LPCRITICAL_SECTION), as guest code.
- *
- *     mov ecx, [esp+4]
- *     mov eax, fs:[0x24]
- *     lock inc dword [counters.entered]
- *     lock inc dword [ecx+LockCount]
- *     jnz taken
- *     mov [ecx+OwningThread], eax
- *     mov dword [ecx+RecursionCount], 1
- *     ret 4
- *   taken:
- *     cmp [ecx+OwningThread], eax
- *     jne wait
- *     inc dword [ecx+RecursionCount]
- *     ret 4
- *   wait:
- *     jmp <cs-wait>          ; the trap answers the caller with the same stack
- *
- * @param {number} at        Where these bytes will live.
- * @param {number} waitTrap  The host's wait, a stdcall of one argument.
- * @param {number} counters  The counters block.
- * @returns {Uint8Array}
- */
-export function enterCode(at, waitTrap, counters){
-    const body = [
-        0x8b, 0x4c, 0x24, 0x04,                                      // mov ecx, [esp+4]
-        0x64, 0xa1, ...imm32(TEB_THREAD_ID),                         // mov eax, fs:[0x24]
-        0xf0, 0xff, 0x05, ...imm32(counters + COUNTERS.ENTERED),     // lock inc [entered]
-        0xf0, 0xff, 0x41, CS.LOCK_COUNT,                             // lock inc [ecx+4]
-        0x75, 0x0d,                                                  // jnz taken (+13)
-        0x89, 0x41, CS.OWNING_THREAD,                                // mov [ecx+12], eax
-        0xc7, 0x41, CS.RECURSION_COUNT, ...imm32(1),                 // mov [ecx+8], 1
-        0xc2, 0x04, 0x00,                                            // ret 4
-        // taken:
-        0x39, 0x41, CS.OWNING_THREAD,                                // cmp [ecx+12], eax
-        0x75, 0x06,                                                  // jne wait (+6)
-        0xff, 0x41, CS.RECURSION_COUNT,                              // inc [ecx+8]
-        0xc2, 0x04, 0x00,                                            // ret 4
-    ];
-    // wait:
-    return new Uint8Array([...body, ...jump(at + body.length, waitTrap)]);
-}
-
-/**
- * VOID LeaveCriticalSection(LPCRITICAL_SECTION), as guest code.
- *
- *     mov ecx, [esp+4]
- *     lock inc dword [counters.left]
- *     dec dword [ecx+RecursionCount]
- *     jnz nested
- *     mov dword [ecx+OwningThread], 0
- *     lock dec dword [ecx+LockCount]
- *     jge wake               ; somebody incremented it to wait
- *     ret 4
- *   nested:
- *     lock dec dword [ecx+LockCount]
- *     ret 4
- *   wake:
- *     jmp <cs-wake>
- *
- * @param {number} at
- * @param {number} wakeTrap
- * @param {number} counters
- * @returns {Uint8Array}
- */
-export function leaveCode(at, wakeTrap, counters){
-    const body = [
-        0x8b, 0x4c, 0x24, 0x04,                                      // mov ecx, [esp+4]
-        0xf0, 0xff, 0x05, ...imm32(counters + COUNTERS.LEFT),        // lock inc [left]
-        0xff, 0x49, CS.RECURSION_COUNT,                              // dec [ecx+8]
-        0x75, 0x10,                                                  // jnz nested (+16)
-        0xc7, 0x41, CS.OWNING_THREAD, ...imm32(0),                   // mov [ecx+12], 0
-        0xf0, 0xff, 0x49, CS.LOCK_COUNT,                             // lock dec [ecx+4]
-        0x7d, 0x0a,                                                  // jge wake (+10)
-        0xc2, 0x04, 0x00,                                            // ret 4
-        // nested:
-        0xf0, 0xff, 0x49, CS.LOCK_COUNT,                             // lock dec [ecx+4]
-        0xc2, 0x04, 0x00,                                            // ret 4
-    ];
-    // wake:
-    return new Uint8Array([...body, ...jump(at + body.length, wakeTrap)]);
-}
-
-/**
- * BOOL TryEnterCriticalSection(LPCRITICAL_SECTION), as guest code. Never
- * traps: a try that would wait answers FALSE instead. A try that takes the
- * section counts as an entry, so that entries and leaves still pair up for
- * a program that takes its sections this way and leaves them as any other.
- * Each way of taking it counts for itself rather than jumping back to a
- * shared tail: under the translator a jump backwards in a routine this small
- * cost the call more than all the rest of it.
- *
- *     mov ecx, [esp+4]
- *     mov edx, fs:[0x24]
- *     push ebx                           ; callee-saved, and the only register left
- *     xor ebx, ebx
- *     mov eax, -1
- *     lock cmpxchg [ecx+LockCount], ebx  ; free -> owned, in one instruction
- *     pop ebx
- *     jnz held
- *     mov [ecx+OwningThread], edx
- *     mov dword [ecx+RecursionCount], 1
- *     lock inc dword [counters.entered]
- *     mov eax, 1
- *     ret 4
- *   held:
- *     cmp [ecx+OwningThread], edx
- *     jne no
- *     lock inc dword [ecx+LockCount]
- *     inc dword [ecx+RecursionCount]
- *     lock inc dword [counters.entered]
- *     mov eax, 1
- *     ret 4
- *   no:
- *     xor eax, eax
- *     ret 4
- *
- * @param {number} counters  The counters block.
- * @returns {Uint8Array}
- */
-export function tryEnterCode(counters){
-    return new Uint8Array([
-        0x8b, 0x4c, 0x24, 0x04,                                      // mov ecx, [esp+4]
-        0x64, 0x8b, 0x15, ...imm32(TEB_THREAD_ID),                   // mov edx, fs:[0x24]
-        0x53,                                                        // push ebx
-        0x31, 0xdb,                                                  // xor ebx, ebx
-        0xb8, ...imm32(-1),                                          // mov eax, -1
-        0xf0, 0x0f, 0xb1, 0x59, CS.LOCK_COUNT,                       // lock cmpxchg [ecx+4], ebx
-        0x5b,                                                        // pop ebx (flags kept)
-        0x75, 0x19,                                                  // jnz held (+25)
-        0x89, 0x51, CS.OWNING_THREAD,                                // mov [ecx+12], edx
-        0xc7, 0x41, CS.RECURSION_COUNT, ...imm32(1),                 // mov [ecx+8], 1
-        0xf0, 0xff, 0x05, ...imm32(counters + COUNTERS.ENTERED),     // lock inc [entered]
-        0xb8, ...imm32(1),                                           // mov eax, 1
-        0xc2, 0x04, 0x00,                                            // ret 4
-        // held:
-        0x39, 0x51, CS.OWNING_THREAD,                                // cmp [ecx+12], edx
-        0x75, 0x16,                                                  // jne no (+22)
-        0xf0, 0xff, 0x41, CS.LOCK_COUNT,                             // lock inc [ecx+4]
-        0xff, 0x41, CS.RECURSION_COUNT,                              // inc [ecx+8]
-        0xf0, 0xff, 0x05, ...imm32(counters + COUNTERS.ENTERED),     // lock inc [entered]
-        0xb8, ...imm32(1),                                           // mov eax, 1
-        0xc2, 0x04, 0x00,                                            // ret 4
-        // no:
-        0x31, 0xc0,                                                  // xor eax, eax
-        0xc2, 0x04, 0x00,                                            // ret 4
-    ]);
-}
-
-/** The 64-bit layout, which the x86-64 below is assembled against. */
-const CS64 = criticalLayout(8);
-
-/** Where a thread's id lives in its 64-bit environment block, read through GS. */
-const TEB64_THREAD_ID = 0x48;
-
-/**
- * The ModRM and SIB of an absolute `[disp32]` at 64 bits, for the operation
- * `reg` names, and the address: a counter the engine placed under 2 GiB,
- * where a disp32 sign-extends to itself.
- *
- * @param {number} reg  The ModRM reg field, or an opcode's extension.
- * @param {number} address
- * @returns {number[]}
- */
-const absolute64 = (reg, address)=>{
-    if (address >>> 0 >= 0x80000000)
-    {
-        throw new Error(`critical sections: counters at 0x${(address >>> 0).toString(16)}, `
-            + 'past what a disp32 reaches at 64 bits');
-    }
-    return [reg << 3 | 0x04, 0x25, ...imm32(address)];
-};
-
-/**
- * EnterCriticalSection in a 64-bit process: the routine `enterCode` is, the
- * section in RCX and the 40-byte layout's fields, the owner written whole
- * (eight bytes, the id zero-extended, as a HANDLE is). The wait is the same
- * trap, reached by the `jmp rel32` at `jump`.
- *
- *     mov eax, gs:[0x48]
- *     lock inc dword [counters.entered]
- *     lock inc dword [rcx+LockCount]
- *     jnz taken
- *     mov [rcx+OwningThread], rax
- *     mov dword [rcx+RecursionCount], 1
- *     ret
- *   taken:
- *     cmp [rcx+OwningThread], rax
- *     jne wait
- *     inc dword [rcx+RecursionCount]
- *     ret
- *   wait:
- *     jmp <wait trap>
- *
- * @param {number} counters
- * @returns {{ code: Uint8Array, jump: number }}
- */
-export function enterLongCode(counters){
-    const body = [
-        0x65, 0x8b, ...absolute64(0, TEB64_THREAD_ID),               // mov eax, gs:[0x48]
-        0xf0, 0xff, ...absolute64(0, counters + COUNTERS.ENTERED),   // lock inc [entered]
-        0xf0, 0xff, 0x41, CS64.LOCK_COUNT,                           // lock inc [rcx+8]
-        0x75, 0x0c,                                                  // jnz taken (+12)
-        0x48, 0x89, 0x41, CS64.OWNING_THREAD,                        // mov [rcx+16], rax
-        0xc7, 0x41, CS64.RECURSION_COUNT, ...imm32(1),               // mov [rcx+12], 1
-        0xc3,                                                        // ret
-        // taken:
-        0x48, 0x39, 0x41, CS64.OWNING_THREAD,                        // cmp [rcx+16], rax
-        0x75, 0x04,                                                  // jne wait (+4)
-        0xff, 0x41, CS64.RECURSION_COUNT,                            // inc [rcx+12]
-        0xc3,                                                        // ret
-    ];
-    // wait:
-    return { code: new Uint8Array([...body, 0xe9, ...imm32(0)]), jump: body.length + 1 };
-}
-
-/**
- * LeaveCriticalSection in a 64-bit process, as `leaveCode` is at 32 bits.
- *
- *     lock inc dword [counters.left]
- *     dec dword [rcx+RecursionCount]
- *     jnz nested
- *     mov qword [rcx+OwningThread], 0
- *     lock dec dword [rcx+LockCount]
- *     jge wake
- *     ret
- *   nested:
- *     lock dec dword [rcx+LockCount]
- *     ret
- *   wake:
- *     jmp <wake trap>
- *
- * @param {number} counters
- * @returns {{ code: Uint8Array, jump: number }}
- */
-export function leaveLongCode(counters){
-    const body = [
-        0xf0, 0xff, ...absolute64(0, counters + COUNTERS.LEFT),      // lock inc [left]
-        0xff, 0x49, CS64.RECURSION_COUNT,                            // dec [rcx+12]
-        0x75, 0x0f,                                                  // jnz nested (+15)
-        0x48, 0xc7, 0x41, CS64.OWNING_THREAD, ...imm32(0),           // mov qword [rcx+16], 0
-        0xf0, 0xff, 0x49, CS64.LOCK_COUNT,                           // lock dec [rcx+8]
-        0x7d, 0x06,                                                  // jge wake (+6)
-        0xc3,                                                        // ret
-        // nested:
-        0xf0, 0xff, 0x49, CS64.LOCK_COUNT,                           // lock dec [rcx+8]
-        0xc3,                                                        // ret
-    ];
-    // wake:
-    return { code: new Uint8Array([...body, 0xe9, ...imm32(0)]), jump: body.length + 1 };
-}
-
-/**
- * TryEnterCriticalSection in a 64-bit process, as `tryEnterCode` is at 32
- * bits; R8, which the caller does not keep, holds the zero RBX held.
- *
- *     mov edx, gs:[0x48]
- *     xor r8d, r8d
- *     mov eax, -1
- *     lock cmpxchg [rcx+LockCount], r8d
- *     jnz held
- *     mov [rcx+OwningThread], rdx
- *     mov dword [rcx+RecursionCount], 1
- *     lock inc dword [counters.entered]
- *     mov eax, 1
- *     ret
- *   held:
- *     cmp [rcx+OwningThread], rdx
- *     jne no
- *     lock inc dword [rcx+LockCount]
- *     inc dword [rcx+RecursionCount]
- *     lock inc dword [counters.entered]
- *     mov eax, 1
- *     ret
- *   no:
- *     xor eax, eax
- *     ret
- *
- * @param {number} counters
- * @returns {Uint8Array}
- */
-export function tryEnterLongCode(counters){
-    const entered = absolute64(0, counters + COUNTERS.ENTERED);
-    return new Uint8Array([
-        0x65, 0x8b, ...absolute64(2, TEB64_THREAD_ID),               // mov edx, gs:[0x48]
-        0x45, 0x31, 0xc0,                                            // xor r8d, r8d
-        0xb8, ...imm32(-1),                                          // mov eax, -1
-        0xf0, 0x44, 0x0f, 0xb1, 0x41, CS64.LOCK_COUNT,               // lock cmpxchg [rcx+8], r8d
-        0x75, 0x19,                                                  // jnz held (+25)
-        0x48, 0x89, 0x51, CS64.OWNING_THREAD,                        // mov [rcx+16], rdx
-        0xc7, 0x41, CS64.RECURSION_COUNT, ...imm32(1),               // mov [rcx+12], 1
-        0xf0, 0xff, ...entered,                                      // lock inc [entered]
-        0xb8, ...imm32(1),                                           // mov eax, 1
-        0xc3,                                                        // ret
-        // held:
-        0x48, 0x39, 0x51, CS64.OWNING_THREAD,                        // cmp [rcx+16], rdx
-        0x75, 0x15,                                                  // jne no (+21)
-        0xf0, 0xff, 0x41, CS64.LOCK_COUNT,                           // lock inc [rcx+8]
-        0xff, 0x41, CS64.RECURSION_COUNT,                            // inc [rcx+12]
-        0xf0, 0xff, ...entered,                                      // lock inc [entered]
-        0xb8, ...imm32(1),                                           // mov eax, 1
-        0xc3,                                                        // ret
-        // no:
-        0x31, 0xc0,                                                  // xor eax, eax
-        0xc3,                                                        // ret
-    ]);
-}
+export const PASSED_OVER_MS = 100;
 
 /**
  * @typedef {Object} CriticalHost
@@ -410,7 +56,10 @@ export function tryEnterLongCode(counters){
  * @property {() => any} currentThread
  * @property {(thread: any, reason: string) => void} block
  * @property {(thread: any, result?: number) => boolean} wake
+ * @property {() => number} now  The guest's clock, for how long a waiter has been passed over.
  * @property {(thread?: any) => any} park
+ * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
+ *           Indivisible against the guest's threads on the process's other executors.
  * @property {(bytes: number) => number} allocate
  *           Guest memory for the two counters the fast paths keep.
  * @property {number} [pointerSize]  8 in a 64-bit process; absent, 4.
@@ -419,25 +68,22 @@ export function tryEnterLongCode(counters){
  */
 
 /**
- * The host's half: the queue behind a contended section, and the wake that
- * hands it over.
+ * The host's half: the queue behind a contended section, the wake a release
+ * owes it, and the three calls as the host makes them itself.
  *
  * @param {CriticalHost} host
  */
 export function createCriticalSections(host){
     const { guest } = host;
-    const cs = criticalLayout(host.pointerSize);
-    /**
-     * @typedef {Object} Queue
-     * @property {any[]} waiters
-     * @property {number} owed
-     *           Wakes that arrived before their waiter did. A thread that has
-     *           incremented LockCount and not yet trapped is owed exactly one.
-     */
-    /** @type {Map<number, Queue>} */
+    const cs = CRITICAL_SECTION.at(host.pointerSize ?? 4);
+    /** @typedef {{ thread: any, since: number }} Waiter */
+    /** Who waits for each section, in order. @type {Map<number, Waiter[]>} */
     const queues = new Map();
+    /** A thread as it was woken to try for a section, for when it loses. @type {WeakMap<any, Waiter>} */
+    const woken = new WeakMap();
     let waits = 0;
     let wakes = 0;
+    let lost = 0;
     let handoffs = 0;
     /**
      * The counters block, zeroed once made: the fast paths only ever
@@ -453,112 +99,210 @@ export function createCriticalSections(host){
         }
         return counters;
     };
+    /** One more in the fast paths' counter at `offset`. @param {number} offset */
+    const tally = offset=>{
+        const at = countersBlock() + offset;
+        guest.set32(at, guest.i32(at) + 1);
+    };
 
     /** @param {number} address */
     const queueAt = address=>{
-        let queue = queues.get(address);
-        if (!queue)
-        {
-            queue = { waiters: [], owed: 0 };
-            queues.set(address, queue);
-        }
-        return queue;
+        const waiters = queues.get(address) ?? [];
+        queues.set(address, waiters);
+        return waiters;
     };
 
     /**
-     * Makes `thread` the owner in the structure, the way the fast path would
-     * have for itself. Written by whoever hands over, because the thread
-     * receiving it is not running.
+     * LockCount changed in one step against the guest's own instructions on
+     * other executors, to what `next` makes of it; null leaves it. Answers what
+     * it was.
      *
-     * @param {number} address @param {any} thread
+     * @param {number} address @param {(was: number) => number | null} next
      */
-    const handOver = (address, thread)=>{
-        guest.set32(address + cs.OWNING_THREAD, thread.id);
-        guest.set32(address + cs.RECURSION_COUNT, 1);
-        handoffs++;
+    const change = (address, next)=>{
+        const at = address + cs.LockCount;
+        for (;;)
+        {
+            const was = guest.i32(at);
+            const now = next(was);
+            if (now === null)
+            {
+                return was;
+            }
+            if (host.compareExchangeU32 === undefined)
+            {
+                guest.set32(at, now);
+                return was;
+            }
+            if ((host.compareExchangeU32(at, was >>> 0, now >>> 0) | 0) === was)
+            {
+                return was;
+            }
+        }
     };
 
-    return {
+    /** @param {number} address @param {any} thread */
+    const own = (address, thread)=>{
+        guest.set32(address + cs.OwningThread, thread.id);
+        guest.set32(address + cs.RecursionCount, 1);
+    };
+
+    /** Taken by the running thread as the fast path takes it, free or its own. @param {number} address */
+    const take = address=>{
+        const thread = host.currentThread();
+        if ((change(address, was=>(was & LOCK.FREE ? was & ~LOCK.FREE : null)) & LOCK.FREE) !== 0)
+        {
+            own(address, thread);
+            return true;
+        }
+        if (guest.u32(address + cs.OwningThread) !== thread.id)
+        {
+            return false;
+        }
+        const at = address + cs.RecursionCount;
+        guest.set32(at, guest.i32(at) + 1);
+        return true;
+    };
+
+    /** Whether a word is of a free section with a waiter to wake and none on its way. @param {number} word */
+    const owesWake = word=>(word & (LOCK.FREE | LOCK.QUIET)) === (LOCK.FREE | LOCK.QUIET)
+        && word !== -1;
+
+    const sections = {
         /** Where the fast paths count themselves; theirs to increment, ours to read. */
         counters: countersBlock,
 
         /**
-         * The fast path found an owner that was not the caller. LockCount
-         * already counts the caller; nothing here touches it.
+         * EnterCriticalSection from the host, for a sleep that takes its section
+         * back; answers as `wait`, and is called again as it is.
          *
-         * @param {number} address
+         * @param {number} address @param {boolean} [again]
          */
-        wait(address){
-            waits++;
+        enter(address, again = false){
+            if (!again)
+            {
+                tally(COUNTERS.ENTERED);
+            }
+            return !again && take(address) ? 1 : sections.wait(address, again);
+        },
+
+        /** LeaveCriticalSection, from the host. @param {number} address */
+        leave(address){
+            tally(COUNTERS.LEFT);
+            const recursion = guest.i32(address + cs.RecursionCount) - 1;
+            guest.set32(address + cs.RecursionCount, recursion);
+            if (recursion === 0)
+            {
+                guest.set32(address + cs.OwningThread, 0);
+                if (owesWake(change(address, was=>was | LOCK.FREE) | LOCK.FREE))
+                {
+                    sections.wake(address);
+                }
+            }
+            return 0;
+        },
+
+        /** TryEnterCriticalSection, from the host. @param {number} address */
+        tryEnter(address){
+            if (!take(address))
+            {
+                return 0;
+            }
+            tally(COUNTERS.ENTERED);
+            return 1;
+        },
+
+        /**
+         * The fast path found an owner that was not the caller: counted as a
+         * waiter and queued, or the section taken where it is free by now. One
+         * that was woken and lost (`again`) waits on as the first, since when it
+         * first waited.
+         *
+         * @param {number} address @param {boolean} [again]
+         * @returns {any} 1 with the section the caller's; parked, what `wake` answers
+         */
+        wait(address, again = false){
             // The semaphore a contended entry waits on is made when first
             // needed, and one there that names nothing fails the wait, which
             // Windows raises (Wine's kernel32 sync.c test_crit_section).
-            const semaphore = guest.u32(address + cs.LOCK_SEMAPHORE);
+            const semaphore = guest.u32(address + cs.LockSemaphore);
             if (semaphore !== 0 && host.isHandle && !host.isHandle(semaphore))
             {
                 throw guestException(STATUS_INVALID_HANDLE, EXCEPTION_NONCONTINUABLE);
             }
             const thread = host.currentThread();
-            const queue = queueAt(address);
-            if (queue.owed > 0)
+            // One that was on its way is so no more.
+            const was = change(address, word=>(word & LOCK.FREE ? word & ~LOCK.FREE
+                : word + LOCK.WAITER) | (again ? LOCK.QUIET : 0));
+            if ((was & LOCK.FREE) !== 0)
             {
-                // The owner left between the caller's increment and this
-                // trap, and its wake found nobody: it is ours.
-                queue.owed--;
-                handOver(address, thread);
-                return 0;
+                own(address, thread);
+                return 1;
             }
-            queue.waiters.push(thread);
+            waits++;
+            const before = again ? woken.get(thread) : undefined;
+            if (before)
+            {
+                lost++;
+                queueAt(address).unshift(before);
+            }
+            else
+            {
+                queueAt(address).push({ thread, since: host.now() });
+            }
             // The structure as the waiter saw it, for the report's blocked-thread
             // line: a wait with no owner names a lost release, not contention.
             host.block(thread, `critical section 0x${address.toString(16)}`
-                + ` (lock ${guest.u32(address + cs.LOCK_COUNT) | 0},`
-                + ` owner ${guest.u32(address + cs.OWNING_THREAD)},`
-                + ` recursion ${guest.u32(address + cs.RECURSION_COUNT) | 0}, me ${thread.id})`);
+                + ` (lock ${guest.i32(address + cs.LockCount)},`
+                + ` owner ${guest.u32(address + cs.OwningThread)},`
+                + ` recursion ${guest.u32(address + cs.RecursionCount) | 0}, me ${thread.id})`);
             return host.park(thread);
         },
 
         /**
-         * The fast path's decrement found LockCount at or above zero: at least
-         * one thread has incremented it to wait, whether or not it has reached
-         * `wait` yet.
+         * A release let the section go with somebody waiting and nobody on the
+         * way: the first that can run is woken to try for it, or, passed over for
+         * `PASSED_OVER_MS`, is handed it. One taken again meanwhile is left to the
+         * release that comes, and so is one whose waiters are all suspended.
          *
          * @param {number} address
          */
         wake(address){
-            wakes++;
-            const queue = queueAt(address);
-            // A suspended waiter is not waiting while it is suspended, so the
-            // section goes to the first that can run. With none, the release
-            // is owed, as a wake that came before its waiter is.
-            const at = queue.waiters.findIndex(thread=>!(thread.suspendCount > 0));
-            if (at >= 0)
+            const waiters = queueAt(address);
+            const next = waiters.find(({ thread })=>!(thread.suspendCount > 0));
+            const handed = next !== undefined && host.now() - next.since >= PASSED_OVER_MS;
+            if (!next || !owesWake(change(address, word=>(!owesWake(word) ? null
+                : (word & ~(handed ? LOCK.FREE : LOCK.QUIET)) - LOCK.WAITER))))
             {
-                const [next] = queue.waiters.splice(at, 1);
-                handOver(address, next);
-                host.wake(next, 0);
                 return 0;
             }
-            queue.owed++;
+            waiters.splice(waiters.indexOf(next), 1);
+            if (handed)
+            {
+                handoffs++;
+                own(address, next.thread);
+            }
+            else
+            {
+                wakes++;
+                woken.set(next.thread, next);
+            }
+            host.wake(next.thread, handed ? 1 : 0);
             return 0;
         },
 
         /**
-         * A thread has been resumed: if it is queued behind a section whose
-         * release was owed while nobody could take it, the section is its own.
+         * A thread has been resumed: a section let go of while every waiter was
+         * suspended has woken nobody.
          *
          * @param {any} thread
          */
         resumed(thread){
-            for (const [address, queue] of queues)
+            for (const [address, waiters] of queues)
             {
-                const at = queue.waiters.indexOf(thread);
-                if (at >= 0 && queue.owed > 0)
+                if (waiters.some(waiter=>waiter.thread === thread))
                 {
-                    queue.owed--;
-                    queue.waiters.splice(at, 1);
-                    handOver(address, thread);
-                    host.wake(thread, 0);
+                    sections.wake(address);
                     return;
                 }
             }
@@ -574,8 +318,8 @@ export function createCriticalSections(host){
         },
 
         /** @returns {string[]} one line per thread queued behind a section */
-        waiting: ()=>[...queues].flatMap(([address, queue])=>
-            queue.waiters.map(thread=>
+        waiting: ()=>[...queues].flatMap(([address, waiters])=>
+            waiters.map(({ thread })=>
                 `${thread.name}: critical section 0x${address.toString(16)}`)),
 
         diagnostics: ()=>({
@@ -584,9 +328,11 @@ export function createCriticalSections(host){
             left: counters === 0 ? 0 : guest.u32(counters + COUNTERS.LEFT),
             waits,
             wakes,
+            // Woken, and somebody else had it first.
+            lost,
             handoffs,
-            queued: [...queues.values()].reduce((total, queue)=>total + queue.waiters.length, 0),
-            owed: [...queues.values()].reduce((total, queue)=>total + queue.owed, 0),
+            queued: [...queues.values()].reduce((total, waiters)=>total + waiters.length, 0),
         }),
     };
+    return sections;
 }

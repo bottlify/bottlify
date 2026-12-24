@@ -18,7 +18,9 @@
  * shape the emitter turns into one wasm function.
  */
 
-import { openTables, closeTables, f64Table, i32Table } from './emit/workspace.js';
+import { openTables, closeTables, f64Room, i32Room, i32Table, lastingI32Table,
+    workspaceTranslation }
+    from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
 import { decode, decodeScratch, isX87Opcode } from './decode/decoder.js';
@@ -474,9 +476,21 @@ export function inlineReturns(region, index){
             return /** @type {Map<number, number[]>} */ (RETURNS_KEPT[k + 2]);
         }
     }
-    const out = returnsOf(region, index ?? blockIndex(blocks));
-    RETURNS_KEPT.splice(0, 3);
-    RETURNS_KEPT.push(blocks, blocks.slice(), out);
+    /** @type {Map<number, number[]>} */
+    let out;
+    openTables();
+    try
+    {
+        out = returnsOf(region, index ?? blockIndex(blocks));
+    }
+    finally
+    {
+        closeTables();
+    }
+    RETURNS_KEPT.copyWithin(0, 3);
+    RETURNS_KEPT[3] = blocks;
+    RETURNS_KEPT[4] = blocks.slice();
+    RETURNS_KEPT[5] = out;
     return out;
 }
 
@@ -506,120 +520,164 @@ function sameBlocks(blocks, held){
 
 /**
  * By block start, its index: made once for an array of blocks, the last two kept
- * (`inlineReturns`), as the region's analyses each looked blocks up by start. Read only.
+ * (`inlineReturns`), as the region's analyses each looked blocks up by start. Read only,
+ * and good for the translation it is made in, which a scope of tables is open for.
  *
  * @param {readonly Block[]} blocks
- * @returns {Map<number, number>}
+ * @returns {BlockIndex}
  */
 export function blockIndex(blocks){
-    for (let k = 0; k < INDEXES_KEPT.length; k += 2)
+    for (let k = 0; k < INDEXES_KEPT.length; k++)
     {
-        const index = /** @type {Map<number, number>} */ (INDEXES_KEPT[k + 1]);
-        if (INDEXES_KEPT[k] === blocks && indexes(index, blocks))
+        const kept = INDEXES_KEPT[k];
+        if (kept?.fits(blocks))
         {
-            return index;
+            return kept;
         }
     }
-    /** @type {Map<number, number>} */
-    const index = new Map();
-    for (let i = 0; i < blocks.length; i++)
-    {
-        index.set(blocks[i].start, i);
-    }
-    INDEXES_KEPT.splice(0, 2);
-    INDEXES_KEPT.push(blocks, index);
+    INDEXES_KEPT[0] = INDEXES_KEPT[1];
+    const index = new BlockIndex(blocks);
+    INDEXES_KEPT[1] = index;
     return index;
 }
 
-/** `blockIndex`'s last two, each its array and its answer. @type {unknown[]} */
-const INDEXES_KEPT = [null, null, null, null];
+/** `blockIndex`'s last two. @type {(BlockIndex | null)[]} */
+const INDEXES_KEPT = [null, null];
 
-/**
- * Whether an index is still the array's: an array written since it was made is indexed
- * anew. @param {Map<number, number>} index @param {readonly Block[]} blocks
- */
-function indexes(index, blocks){
-    if (index.size !== blocks.length)
-    {
-        return false;
+/** What `blockIndex` answers: a block's place by its start, the last of equal starts. */
+export class BlockIndex {
+    /** @param {readonly Block[]} blocks */
+    constructor(blocks){
+        this.blocks = blocks;
+        this.translation = workspaceTranslation();
+        const count = blocks.length;
+        /** @type {number} */
+        this.mask = 2 ** Math.ceil(Math.log2(2 * count + 1)) - 1;
+        /** The first block of each bucket + 1, then by block the next of its bucket + 1. */
+        this.rows = lastingI32Table(this.mask + 1 + count).fill(0);
+        for (let i = 0; i < count; i++)
+        {
+            const bucket = this.bucket(blocks[i].start);
+            this.rows[this.mask + 1 + i] = this.rows[bucket];
+            this.rows[bucket] = i + 1;
+        }
     }
-    for (let i = 0; i < blocks.length; i++)
-    {
-        if (index.get(blocks[i].start) !== i)
+
+    /** A copy of a block (`sited`) differs from it past the low half alone.
+     * @param {number} start @returns {number} */
+    bucket(start){
+        return Math.imul(start ^ Math.floor(start / SITE), 0x9e3779b1) >>> 12 & this.mask;
+    }
+
+    /** @param {number} start @returns {number | undefined} */
+    get(start){
+        const { blocks, rows, mask } = this;
+        for (let at = rows[this.bucket(start)]; at > 0; at = rows[mask + at])
+        {
+            if (blocks[at - 1].start === start)
+            {
+                return at - 1;
+            }
+        }
+        return undefined;
+    }
+
+    /** @param {number} start */
+    has(start){
+        return this.get(start) !== undefined;
+    }
+
+    /**
+     * Whether it is still the array's: one written since it was made is indexed anew.
+     * @param {readonly Block[]} blocks
+     */
+    fits(blocks){
+        if (this.blocks !== blocks || this.translation !== workspaceTranslation()
+            || this.rows.length - this.mask - 1 !== blocks.length)
         {
             return false;
         }
+        for (let i = 0; i < blocks.length; i++)
+        {
+            if (this.get(blocks[i].start) !== i)
+            {
+                return false;
+            }
+        }
+        return true;
     }
-    return true;
 }
 
 /**
  * @param {Region} region @param {Pick<Map<number, number>, 'get' | 'has'>} index
  * @returns {Map<number, number[]>}
  */
-function returnsOf(region, index){
-    const { blocks } = region;
-    /** @type {Map<number, number[]>} */
-    const out = new Map();
+function returnsOf({ blocks }, index){
+    /** @type {Map<number, number[]> | null} */
+    let out = null;
     /** By block, the caller (its index + 1) whose callees' walk reached it last. */
-    const seen = new Int32Array(blocks.length);
-    /** @type {number[]} */
-    const work = [];
+    const seen = i32Table(blocks.length);
+    const work = i32Table(blocks.length);
     for (let caller = 0; caller < blocks.length; caller++)
     {
-        const { exit } = blocks[caller];
-        const { next } = exit;
-        const callees = calleesOf(exit);
-        if (!index.has(next))
+        const { next } = blocks[caller].exit;
+        let left = index.has(next)
+            ? queueBlocks(calleesOf(blocks[caller].exit), index, seen, caller + 1, work, 0) : 0;
+        while (left > 0)
         {
-            continue;
-        }
-        for (let k = 0; k < callees.length; k++)
-        {
-            if (index.has(callees[k]))
+            const { start, exit } = blocks[work[--left]];
+            const { kind } = exit;
+            if (kind === 'ret')
             {
-                work.push(callees[k]);
-            }
-        }
-        while (work.length > 0)
-        {
-            const at = /** @type {number} */ (work.pop());
-            const to = index.get(at);
-            if (to === undefined || seen[to] === caller + 1)
-            {
-                continue;
-            }
-            seen[to] = caller + 1;
-            const way = blocks[to].exit;
-            if (way.kind === 'ret')
-            {
-                const list = out.get(at) ?? [];
-                if (!list.includes(next))
+                out ??= new Map();
+                const list = out.get(start);
+                if (list === undefined)
+                {
+                    out.set(start, [next]);
+                }
+                else if (!list.includes(next))
                 {
                     list.push(next);
                 }
-                out.set(at, list);
+                continue;
             }
-            else if (way.kind === 'fallthrough' || way.kind === 'jump' || way.kind === 'jcc'
-                || way.kind === 'loop')
+            const goes = kind === 'fallthrough' || kind === 'jump' || kind === 'jcc'
+                || kind === 'loop';
+            if (goes)
             {
-                for (let k = 0; k < way.targets.length; k++)
-                {
-                    work.push(way.targets[k]);
-                }
-                if (way.kind !== 'jump')
-                {
-                    work.push(way.next);
-                }
+                left = queueBlocks(exit.targets, index, seen, caller + 1, work, left);
             }
-            else if (calleesOf(way).length > 0)
+            if (goes ? kind !== 'jump' : calleesOf(exit).length > 0)
             {
-                // A callee of the callee comes back after its call.
-                work.push(way.next);
+                // Past the branch, or where a callee of the callee comes back.
+                WAY[0] = exit.next;
+                left = queueBlocks(WAY, index, seen, caller + 1, work, left);
             }
         }
     }
-    return out;
+    return out ?? NO_RETURNS;
+}
+
+/** @type {Map<number, number[]>} */
+const NO_RETURNS = new Map();
+
+/**
+ * Puts the blocks at `starts` that `mark` has not been at on the walk's list.
+ * @param {number[]} starts @param {Pick<Map<number, number>, 'get'>} index
+ * @param {Int32Array} seen @param {number} mark @param {Int32Array} work @param {number} left
+ * @returns {number}  how many are on it
+ */
+function queueBlocks(starts, index, seen, mark, work, left){
+    for (let k = 0; k < starts.length; k++)
+    {
+        const at = index.get(starts[k]) ?? -1;
+        if (at >= 0 && seen[at] !== mark)
+        {
+            seen[at] = mark;
+            work[left++] = at;
+        }
+    }
+    return left;
 }
 
 /**
@@ -650,7 +708,7 @@ export const guestOf = key=>(key < SITE ? key : key % SITE);
  * inside a loop and one elsewhere made the loop one with a way into its
  * middle through the callee, and no loop of the function's to emit as one.
  * A call in a loop (`inLoops`) of a callee other calls go to takes a copy of
- * it: the callee's blocks as its own branches reach them (`calleeBlocks`),
+ * it: the callee's blocks as its own branches reach them (`Siting.bodyOf`),
  * keyed past `SITE`, and with them a copy of each callee they call in turn,
  * all of it or none -- a callee left shared between a copy and its original
  * joins the loop to the original's caller as before. The calls in the
@@ -673,283 +731,497 @@ export const guestOf = key=>(key < SITE ? key : key % SITE);
  * @returns {Region}  the same region where nothing was copied
  */
 export function sited(region, room = SITE_BLOCKS){
-    const index = blockIndex(region.blocks);
-    /** @type {Map<number, number>} calls still sharing each callee */
-    const sharing = new Map();
-    let shared = false;
-    for (let s = 0; s < region.blocks.length; s++)
+    openTables();
+    try
     {
-        const { exit } = region.blocks[s];
-        const callees = calleesOf(exit);
-        for (let k = 0; k < callees.length && index.has(exit.next); k++)
+        return SITING.shares(region) ? SITING.copied(region, room) : region;
+    }
+    finally
+    {
+        SITING.release();
+        closeTables();
+    }
+}
+
+/** What `sited` works with, in tables: a block is its index in the region. */
+class Siting {
+    /** @type {Block[]} */
+    blocks = [];
+    /** By start, a block's index. @type {BlockIndex | null} */
+    index = null;
+    /** By block, the calls still sharing the callee it starts. */
+    sharing = NO_ROWS;
+    /** By block, how many blocks the innermost loop that holds it has; 0 outside one. */
+    looped = NO_ROWS;
+    /** By callee, its body as a set of blocks, `words` each; made when first asked for. */
+    bodies = NO_ROWS;
+    /** By block, its row in `bodies` + 1, negative until it is made. */
+    row = NO_ROWS;
+    words = 0;
+    work = NO_ROWS;
+    /** The callees a copy is looked at under (`parts`). */
+    above = NO_ROWS;
+    /** The blocks of the copy `parts` counted last. */
+    size = 0;
+    copies = 0;
+
+    release(){
+        this.blocks = [];
+        this.index = null;
+        this.sharing = this.looped = this.bodies = this.row = this.work = this.above = NO_ROWS;
+    }
+
+    /** A callee of a call that returns to a block of the region: its block, or -1.
+     * @param {Block} block @param {number} k */
+    calleeOf({ exit }, k){
+        const { index } = this;
+        return index?.has(exit.next) ? index.get(calleesOf(exit)[k]) ?? -1 : -1;
+    }
+
+    /** Counts the calls of each callee, and answers whether one has several.
+     * @param {Region} region */
+    shares(region){
+        const { blocks } = region;
+        this.blocks = blocks;
+        this.index = blockIndex(blocks);
+        this.sharing = i32Table(blocks.length);
+        let shared = false;
+        for (let s = 0; s < blocks.length; s++)
         {
-            const callee = callees[k];
-            if (index.has(callee))
+            for (let k = 0; k < calleesOf(blocks[s].exit).length; k++)
             {
-                const count = (sharing.get(callee) ?? 0) + 1;
-                sharing.set(callee, count);
-                shared ||= count > 1;
+                const callee = this.calleeOf(blocks[s], k);
+                if (callee >= 0)
+                {
+                    shared = ++this.sharing[callee] > 1 || shared;
+                }
             }
         }
+        return shared;
     }
-    if (!shared)
-    {
-        return region;
-    }
-    /** @type {Map<number, Block>} */
-    const byKey = new Map();
-    for (const block of region.blocks)
-    {
-        byKey.set(block.start, block);
-    }
-    /** @param {Block} block  the callees its call returns from to a block of the region */
-    const formedIn = block=>(byKey.has(block.exit.next)
-        ? calleesOf(block.exit).filter(callee=>byKey.has(callee)) : []);
-    /** @type {Map<number, number[]>} */
-    const bodies = new Map();
-    /** @param {number} callee */
-    const bodyOf = callee=>{
-        const body = bodies.get(callee) ?? calleeBlocks(byKey, callee);
-        bodies.set(callee, body);
-        return body;
-    };
-    const looped = innermostLoops(region.blocks, byKey);
-    // A callee only a call in a loop goes to runs in that loop, its own calls with it.
-    for (const work = [...looped.keys()]; work.length > 0;)
-    {
-        const at = /** @type {number} */ (work.pop());
-        const size = /** @type {number} */ (looped.get(at));
-        for (const callee of formedIn(/** @type {Block} */ (byKey.get(at))))
+
+    /** Where a callee's body lies in `bodies`. @param {number} callee */
+    bodyOf(callee){
+        const { row, bodies, words, work, blocks, index } = this;
+        if (row[callee] > 0)
         {
-            for (const start of sharing.get(callee) === 1 ? bodyOf(callee) : [])
+            return (row[callee] - 1) * words;
+        }
+        row[callee] = -row[callee];
+        const at = (row[callee] - 1) * words;
+        let left = 0;
+        /** Each block is queued once, as it joins the body. */
+        bodies[at + (callee >> 5)] |= 1 << callee;
+        work[left++] = callee;
+        while (left > 0)
+        {
+            const ways = waysOn(blocks[work[--left]], WAY);
+            for (let k = 0; k < ways.length; k++)
             {
-                if ((looped.get(start) ?? Infinity) > size)
+                const to = index?.get(ways[k]) ?? -1;
+                if (to >= 0 && !(bodies[at + (to >> 5)] & 1 << to))
                 {
-                    looped.set(start, size);
-                    work.push(start);
+                    bodies[at + (to >> 5)] |= 1 << to;
+                    work[left++] = to;
+                }
+            }
+        }
+        return at;
+    }
+
+    /** @param {number} body @param {number} block */
+    holds(body, block){
+        return (this.bodies[body + (block >> 5)] & 1 << block) !== 0;
+    }
+
+    /** @param {Region} region @param {number} room */
+    copied(region, room){
+        const count = region.blocks.length;
+        this.looped = innermostLoops(region.blocks, blockIndex(region.blocks));
+        this.row = i32Table(count);
+        let callees = 0;
+        for (let i = 0; i < count; i++)
+        {
+            this.row[i] = this.sharing[i] > 0 ? -(++callees) : 0;
+        }
+        this.words = count + 31 >> 5;
+        this.bodies = i32Table(callees * this.words);
+        this.work = i32Table(count);
+        this.above = i32Table(callees + 1);
+        this.reach();
+        const { looped, sharing } = this;
+        // The tightest loops' calls first, equally tight ones in block order.
+        const sites = i32Table(count);
+        let chosen = 0;
+        for (let i = 0; i < count; i++)
+        {
+            if (looped[i] > 0 && calleesOf(region.blocks[i].exit).length > 0)
+            {
+                let at = chosen++;
+                for (; at > 0 && looped[sites[at - 1]] > looped[i]; at--)
+                {
+                    sites[at] = sites[at - 1];
+                }
+                sites[at] = i;
+            }
+        }
+        /** @type {Block[] | null} */
+        let blocks = null;
+        this.copies = 0;
+        for (let s = 0; s < chosen; s++)
+        {
+            const site = region.blocks[sites[s]];
+            /** @type {number[] | null} */
+            let targets = null;
+            for (let k = 0; k < calleesOf(site.exit).length; k++)
+            {
+                const callee = this.calleeOf(site, k);
+                // The only call of it, or the last without a copy: the callee's own blocks.
+                if (callee < 0 || sharing[callee] === 1
+                    || this.holds(this.bodyOf(callee), sites[s]))
+                {
+                    continue;
+                }
+                this.size = 0;
+                const parts = this.parts(region.entry, callee, 0);
+                if (parts < 0 || this.size > room || this.copies + parts > SITES)
+                {
+                    continue;
+                }
+                room -= this.size;
+                sharing[callee]--;
+                targets ??= site.exit.targets.slice();
+                blocks ??= region.blocks.slice();
+                targets[targets.indexOf(region.blocks[callee].start)] = this.copy(callee, blocks);
+            }
+            if (targets !== null && blocks !== null)
+            {
+                blocks[sites[s]] = { ...site, exit: { ...site.exit, targets } };
+            }
+        }
+        return blocks === null ? region : withBlocks(region, blocks);
+    }
+
+    /** A callee only a call in a loop goes to runs in that loop, its own calls with it. */
+    reach(){
+        const { blocks, looped, sharing } = this;
+        for (let changed = true; changed;)
+        {
+            changed = false;
+            for (let at = 0; at < blocks.length; at++)
+            {
+                const size = looped[at];
+                const calls = size > 0 ? calleesOf(blocks[at].exit).length : 0;
+                for (let k = 0; k < calls; k++)
+                {
+                    const callee = this.calleeOf(blocks[at], k);
+                    if (callee < 0 || sharing[callee] !== 1)
+                    {
+                        continue;
+                    }
+                    const body = this.bodyOf(callee);
+                    for (let b = 0; b < blocks.length; b++)
+                    {
+                        if (this.holds(body, b) && (looped[b] === 0 || looped[b] > size))
+                        {
+                            looped[b] = size;
+                            changed = true;
+                        }
+                    }
                 }
             }
         }
     }
+
     /**
-     * The callees a copy of `callee` is made of, itself first: null where it may have none.
+     * How many callees a copy of `callee` is made of, itself among them, their blocks added
+     * to `size`: -1 where it may have none.
      *
-     * @param {number} callee @param {number[]} above  the callees it is copied under
-     * @returns {number[] | null}
+     * @param {number} entry @param {number} callee
+     * @param {number} deep  how many callees it is copied under (`above`)
+     * @returns {number}
      */
-    const whole = (callee, above)=>{
-        const body = bodyOf(callee);
-        const out = [callee];
-        for (const start of body)
+    parts(entry, callee, deep){
+        const { blocks, above } = this;
+        const body = this.bodyOf(callee);
+        let out = 1;
+        above[deep] = callee;
+        for (let b = 0; b < blocks.length; b++)
         {
-            const block = /** @type {Block} */ (byKey.get(start));
-            if (start === region.entry || block.exit.table !== undefined)
+            if (!this.holds(body, b))
             {
-                return null;
+                continue;
             }
-            for (const inner of formedIn(block))
+            const block = blocks[b];
+            if (block.start === entry || block.exit.table !== undefined)
             {
-                const more = body.includes(inner) || above.includes(inner) ? null
-                    : whole(inner, [...above, callee]);
-                if (more === null)
+                return -1;
+            }
+            this.size++;
+            for (let k = 0; k < calleesOf(block.exit).length; k++)
+            {
+                const inner = this.calleeOf(block, k);
+                if (inner < 0)
                 {
-                    return null;
+                    continue;
                 }
-                out.push(...more);
+                // A callee it is under, itself at last, would hold a copy of itself.
+                let under = this.holds(body, inner);
+                for (let a = 0; a < deep && !under; a++)
+                {
+                    under = above[a] === inner;
+                }
+                const more = under ? -1 : this.parts(entry, inner, deep + 1);
+                if (more < 0)
+                {
+                    return -1;
+                }
+                out += more;
             }
         }
         return out;
-    };
-    /** @type {Block[]} */
-    const blocks = [...region.blocks];
-    let copies = 0;
-    let left = room;
+    }
+
     /**
-     * A copy of `callee`, with its callees' in turn (`whole` found them), onto `blocks`.
+     * A copy of `callee`, with its callees' in turn (`parts` allowed them), onto `into`.
      *
-     * @param {number} callee
+     * @param {number} callee @param {Block[]} into
      * @returns {number} the key of its first block
      */
-    const copyOf = callee=>{
-        const shift = ++copies * SITE;
-        const inside = new Set(bodyOf(callee));
-        /** @param {number} address */
-        const keyed = address=>(inside.has(address) ? address + shift : address);
-        for (const start of [...inside].sort((a, b)=>a - b))
+    copy(callee, into){
+        const { blocks } = this;
+        const shift = ++this.copies * SITE;
+        const body = this.bodyOf(callee);
+        for (let b = 0; b < blocks.length; b++)
         {
-            const block = /** @type {Block} */ (byKey.get(start));
-            const inner = formedIn(block);
-            blocks.push({ ...block, start: start + shift, end: block.end + shift,
-                exit: { ...block.exit, next: keyed(block.exit.next),
-                    targets: block.exit.targets.map(target=>(
-                        inner.includes(target) ? copyOf(target) : keyed(target))) } });
-        }
-        return callee + shift;
-    };
-    // Stable sort leaves equally tight loops in block order.
-    const sites = [];
-    for (let i = 0; i < region.blocks.length; i++)
-    {
-        if (looped.has(region.blocks[i].start))
-        {
-            sites.push(i);
-        }
-    }
-    const sizeOf = (/** @type {number} */ i)=>Number(looped.get(region.blocks[i].start));
-    sites.sort((a, b)=>sizeOf(a) - sizeOf(b));
-    for (const at of sites)
-    {
-        const site = region.blocks[at];
-        /** @type {number[] | null} */
-        let targets = null;
-        for (const callee of formedIn(site))
-        {
-            if (sharing.get(callee) === 1)
-            {
-                // The only call of it, or the last without a copy: the callee's own blocks.
-                continue;
-            }
-            const parts = bodyOf(callee).includes(site.start) ? null : whole(callee, []);
-            const size = parts?.reduce((sum, part)=>sum + bodyOf(part).length, 0) ?? 0;
-            if (parts === null || size > left || copies + parts.length > SITES)
+            if (!this.holds(body, b))
             {
                 continue;
             }
-            left -= size;
-            sharing.set(callee, /** @type {number} */ (sharing.get(callee)) - 1);
-            targets ??= [...site.exit.targets];
-            targets[targets.indexOf(callee)] = copyOf(callee);
+            const block = blocks[b];
+            const targets = block.exit.targets.slice();
+            for (let k = 0; k < targets.length; k++)
+            {
+                const inner = k < calleesOf(block.exit).length ? this.calleeOf(block, k) : -1;
+                targets[k] = inner >= 0 ? this.copy(inner, into)
+                    : this.keyed(targets[k], body, shift);
+            }
+            into.push({ ...block, start: block.start + shift, end: block.end + shift,
+                exit: { ...block.exit, next: this.keyed(block.exit.next, body, shift), targets } });
         }
-        if (targets !== null)
-        {
-            blocks[at] = { ...site, exit: { ...site.exit, targets } };
-        }
+        return blocks[callee].start + shift;
     }
-    return copies === 0 ? region : { ...region, blocks };
+
+    /** An address as the copy of the body at `body` names it.
+     * @param {number} address @param {number} body @param {number} shift */
+    keyed(address, body, shift){
+        const at = this.index?.get(address) ?? -1;
+        return at >= 0 && this.holds(body, at) ? address + shift : address;
+    }
 }
 
 /**
- * The blocks of a region that are in a loop of their function's own, each
- * with the size in blocks of the innermost loop that holds it. A loop is a
- * set of blocks that come back to one another by the branches and, past a
- * call or a trap, where it comes back -- never through a callee formed in,
- * whose `ret` is no way on; the loops inside one are those of its blocks
- * without its head, the block entered from outside it.
+ * By block, how many blocks the innermost loop of its function's own holds, 0 outside
+ * one. A loop is blocks that come back to one another by the branches and past a call or a
+ * trap, never through a callee formed in; the loops inside it are those of its blocks less
+ * its head, the lowest one entered from outside it, else its lowest.
  *
- * @param {Block[]} blocks @param {Map<number, Block>} byKey
- * @returns {Map<number, number>}  by start
+ * @param {Block[]} blocks @param {Pick<Map<number, number>, 'get'>} index
+ * @returns {Int32Array}
  */
-function innermostLoops(blocks, byKey){
-    /** @type {Map<number, number>} */
-    const out = new Map();
-    /** @type {Map<number, number[]>} */
-    const ways = new Map(blocks.map(block=>[block.start,
-        waysOn(block).filter(to=>byKey.has(to))]));
-    /** @param {Set<number>} among  the loops of these blocks, by the ways among them */
-    const within = among=>{
-        const loops = components(among, ways);
-        for (let n = 0; n < loops.length; n++)
+function innermostLoops(blocks, index){
+    const count = blocks.length;
+    const out = i32Table(count);
+    const first = i32Table(count + 1);
+    for (let i = 0; i < count; i++)
+    {
+        first[i + 1] = first[i] + waysOn(blocks[i], WAY).length;
+    }
+    const to = i32Table(first[count]);
+    for (let i = 0; i < count; i++)
+    {
+        const ways = waysOn(blocks[i], WAY);
+        for (let k = 0; k < ways.length; k++)
         {
-            const loop = loops[n];
-            for (let k = 0; k < loop.length; k++)
+            to[first[i] + k] = index.get(ways[k]) ?? -1;
+        }
+    }
+    // Sets of blocks still to look into are ranges of `member`: a loop's lies where the
+    // set it was found in lay, less its head. `among` names the range a block is in.
+    const member = i32Table(count);
+    const among = i32Table(count);
+    const found = i32Table(count);
+    const ranges = i32Table(2 * (count + 1));
+    const graph = { first, to, among, order: i32Table(count), low: i32Table(count),
+        cursor: i32Table(count), parent: i32Table(count), stack: i32Table(count) };
+    for (let i = 0; i < count; i++)
+    {
+        member[i] = i;
+    }
+    ranges[1] = count;
+    for (let left = 1, id = 1; left > 0; id++)
+    {
+        left--;
+        const start = ranges[2 * left];
+        const end = ranges[2 * left + 1];
+        for (let k = start; k < end; k++)
+        {
+            among[member[k]] = id;
+            graph.order[member[k]] = 0;
+        }
+        const old = left;
+        left = components(graph, id, member, start, end, found, ranges, left);
+        for (let k = start; k < end; k++)
+        {
+            member[k] = found[k];
+        }
+        for (let l = old; l < left; l++)
+        {
+            ranges[2 * l + 1] = withoutHead(blocks, graph, member, ranges[2 * l],
+                ranges[2 * l + 1], out);
+        }
+    }
+    return out;
+}
+
+/** @typedef {{ first: Int32Array, to: Int32Array, among: Int32Array, order: Int32Array,
+ *     low: Int32Array, cursor: Int32Array, parent: Int32Array, stack: Int32Array }} Ways */
+
+/**
+ * Notes a loop's size for each of its blocks and puts its head last among them.
+ *
+ * @param {Block[]} blocks @param {Ways} graph @param {Int32Array} member
+ * @param {number} start @param {number} end  the loop's blocks in `member`
+ * @param {Int32Array} out
+ * @returns {number}  where its blocks end without the head
+ */
+function withoutHead(blocks, { first, to, order }, member, start, end, out){
+    // `order` tells the loop's blocks apart until the next components are looked for.
+    for (let k = start; k < end; k++)
+    {
+        out[member[k]] = end - start;
+        order[member[k]] = -1;
+    }
+    for (let from = 0; from < blocks.length; from++)
+    {
+        for (let w = first[from]; order[from] >= 0 && w < first[from + 1]; w++)
+        {
+            if (to[w] >= 0 && order[to[w]] < 0)
             {
-                out.set(loop[k], loop.length);
+                order[to[w]] = -2;
             }
-            // The head: a block of the loop something outside it goes to, the lowest
-            // such, or its lowest block.
-            const inside = new Set(loop);
-            const entered = new Set();
-            ways.forEach((to, from)=>{
-                if (!inside.has(from))
+        }
+    }
+    let head = start;
+    for (let k = start + 1; k < end; k++)
+    {
+        const at = member[k], best = member[head];
+        if (order[at] < order[best]
+            || order[at] === order[best] && blocks[at].start < blocks[best].start)
+        {
+            head = k;
+        }
+    }
+    for (let k = start; k < end; k++)
+    {
+        order[member[k]] = 0;
+    }
+    const last = member[end - 1];
+    member[end - 1] = member[head];
+    member[head] = last;
+    return end - 1;
+}
+
+/**
+ * The strongly connected components of a set of blocks that are loops: of
+ * more than one block, or one block that goes to itself (Tarjan's, its
+ * recursion in `parent` and `cursor`).
+ *
+ * @param {Ways} graph @param {number} id  the set in `among`, its blocks' `order` 0
+ * @param {Int32Array} member @param {number} start @param {number} end  the set in `member`
+ * @param {Int32Array} found  the loops' blocks, from `start`
+ * @param {Int32Array} ranges @param {number} loops  each loop's range of `found`, from here
+ * @returns {number}  the ranges there are now
+ */
+function components({ first, to, among, order, low, cursor, parent, stack }, id, member, start,
+    end, found, ranges, loops)
+{
+    let count = 0;
+    let open = 0;
+    let put = start;
+    for (let k = start; k < end; k++)
+    {
+        let at = order[member[k]] === 0 ? member[k] : -1;
+        if (at >= 0)
+        {
+            parent[at] = -1;
+        }
+        while (at >= 0)
+        {
+            if (order[at] === 0)
+            {
+                order[at] = low[at] = ++count;
+                cursor[at] = first[at];
+                stack[open++] = at;
+            }
+            if (cursor[at] < first[at + 1])
+            {
+                const next = to[cursor[at]++];
+                if (next >= 0 && among[next] === id)
                 {
-                    for (let k = 0; k < to.length; k++)
+                    if (order[next] === 0)
                     {
-                        entered.add(to[k]);
+                        parent[next] = at;
+                        at = next;
+                    }
+                    else
+                    {
+                        low[at] = Math.min(low[at], order[next]);
                     }
                 }
-            });
-            let head = Infinity;
-            let lowest = Infinity;
-            for (let k = 0; k < loop.length; k++)
-            {
-                lowest = Math.min(lowest, loop[k]);
-                head = entered.has(loop[k]) ? Math.min(head, loop[k]) : head;
-            }
-            inside.delete(head < Infinity ? head : lowest);
-            within(inside);
-        }
-    };
-    within(new Set(ways.keys()));
-    return out;
-}
-
-/**
- * The strongly connected components of `among` by `ways` that are loops: of
- * more than one block, or one block that goes to itself.
- *
- * @param {Set<number>} among @param {Map<number, number[]>} ways
- * @returns {number[][]}
- */
-function components(among, ways){
-    /** @type {Map<number, number>} */
-    const order = new Map();
-    /** @type {Map<number, number>} */
-    const low = new Map();
-    /** @type {number[]} */
-    const stack = [];
-    const open = new Set();
-    /** @type {number[][]} */
-    const out = [];
-    /** @param {number} at */
-    const visit = at=>{
-        order.set(at, order.size);
-        low.set(at, order.size - 1);
-        stack.push(at);
-        open.add(at);
-        let onItself = false;
-        const next = /** @type {number[]} */ (ways.get(at));
-        for (let k = 0; k < next.length; k++)
-        {
-            const to = next[k];
-            onItself ||= to === at;
-            if (!among.has(to))
-            {
                 continue;
             }
-            if (!order.has(to))
+            const back = parent[at];
+            if (low[at] === order[at])
             {
-                visit(to);
-                low.set(at, Math.min(/** @type {number} */ (low.get(at)),
-                    /** @type {number} */ (low.get(to))));
+                const from = put;
+                for (let one = -1; one !== at;)
+                {
+                    one = stack[--open];
+                    found[put++] = one;
+                    // In a component of its own, no way into it leads back.
+                    among[one] = 0;
+                }
+                if (put - from > 1 || goesTo(first, to, at, at))
+                {
+                    ranges[2 * loops] = from;
+                    ranges[2 * loops++ + 1] = put;
+                }
             }
-            else if (open.has(to))
+            if (back >= 0)
             {
-                low.set(at, Math.min(/** @type {number} */ (low.get(at)),
-                    /** @type {number} */ (order.get(to))));
+                low[back] = Math.min(low[back], low[at]);
             }
-        }
-        if (low.get(at) === order.get(at))
-        {
-            const component = stack.splice(stack.lastIndexOf(at));
-            for (let k = 0; k < component.length; k++)
-            {
-                open.delete(component[k]);
-            }
-            if (component.length > 1 || onItself)
-            {
-                out.push(component);
-            }
-        }
-    };
-    for (const at of among)
-    {
-        if (!order.has(at))
-        {
-            visit(at);
+            at = back;
         }
     }
-    return out;
+    return loops;
 }
+
+/** @param {Int32Array} first @param {Int32Array} to @param {number} from @param {number} at */
+function goesTo(first, to, from, at){
+    for (let w = first[from]; w < first[from + 1]; w++)
+    {
+        if (to[w] === at)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Room for the way `waysOn` answers past a call. @type {number[]} */
+const WAY = [0];
 
 /**
  * Where a block goes on in its own function: its branches' targets, a
@@ -974,30 +1246,6 @@ export function waysOn(block, scratch){
         return way;
     }
     return NO_TARGETS;
-}
-
-/**
- * The blocks of a callee formed into a region, as its own branches reach them
- * from its start: past its calls and traps where they come back, never into
- * a call's callee.
- *
- * @param {Map<number, Block>} byKey @param {number} callee
- * @returns {number[]}  their keys
- */
-export function calleeBlocks(byKey, callee){
-    const seen = new Set();
-    const work = [callee];
-    while (work.length > 0)
-    {
-        const at = /** @type {number} */ (work.pop());
-        const reached = byKey.get(at);
-        if (reached !== undefined && !seen.has(at))
-        {
-            seen.add(at);
-            work.push(...waysOn(reached));
-        }
-    }
-    return [...seen];
 }
 
 /** The most entries a switch's table is read for. */
@@ -1173,6 +1421,8 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
 
 /** @type {Set<number>} */
 const NO_PAGES = new Set();
+/** @type {{ callTargets?: Map<number, number[]>, stops?: number[],
+ *     baseOf?: (reg: number) => number | null }} */
 const NO_FORMATION = Object.freeze({});
 
 /** A start gets a row only when a block or a whole callee has room for it. */
@@ -1188,7 +1438,7 @@ class Starts {
 
     reset(){
         this.rows = i32Table((BLOCK_LIMIT + 1) * STRIDE);
-        this.addresses = f64Table(BLOCK_LIMIT + 1);
+        this.addresses = f64Room(BLOCK_LIMIT + 1);
         this.end = STRIDE;
     }
 
@@ -1231,6 +1481,7 @@ class Starts {
 const EMPTY = new Float64Array(0);
 /** @type {Int32Array} */
 const NO_ROWS = new Int32Array(0);
+const SITING = new Siting();
 
 /** One leaf probe at a time, including calls inside it. */
 class List {
@@ -1251,7 +1502,7 @@ class List {
     push(value){
         if (!this.data.length)
         {
-            this.data = f64Table(this.capacity);
+            this.data = f64Room(this.capacity);
         }
         this.data[this.length++] = value;
     }
@@ -1289,14 +1540,13 @@ class FormScratch {
     starts = EMPTY;
     marks = NO_MARKS;
     spans = EMPTY;
-    order = EMPTY;
     sorted = NO_ROWS;
 
     reset(){
         this.work.reset();
         this.seen.reset();
         this.far.reset();
-        this.starts = this.spans = this.order = EMPTY;
+        this.starts = this.spans = EMPTY;
         this.sorted = NO_ROWS;
         this.marks = NO_MARKS;
     }
@@ -1310,11 +1560,15 @@ const WORKER_BLOCKS = new WeakMap();
 
 /** A `read` and a `translatable` no forming was given. */
 const NOWHERE = ()=>0;
+/** What a region a worker borrows keeps past its code: nothing. */
+const NOTHING_KEPT = { entries: NO_TARGETS, pages: NO_PAGES };
+/** @type {Map<string, number>} */
+const NO_REFUSED = new Map();
 const ALWAYS = ()=>true;
 
 /** @param {number} length */
 function markTable(length){
-    const words = i32Table(Math.ceil(length / 2));
+    const words = i32Room(Math.ceil(length / 2));
     return new Uint16Array(words.buffer, words.byteOffset, length);
 }
 
@@ -1363,6 +1617,10 @@ export function formationOf(region, targets){
  *     baseOf?: (reg: number) => number | null }}
  */
 export function formedWith({ targets, stops, bases }){
+    if (targets === undefined && stops === undefined && bases === undefined)
+    {
+        return NO_FORMATION;
+    }
     const known = bases === undefined ? null : new Map(bases);
     return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
         ...stops === undefined ? {} : { stops },
@@ -1702,6 +1960,19 @@ export const recordsOf = (region, block)=>(unrecorded(block)
     ? decodeBlock(block, readOf(region.sources ?? []), region.mode) : block.instructions);
 
 /**
+ * A region with other blocks. Its fields by name: one standing on its record answers them by
+ * getters, which a spread leaves out. The type refuses a field of `Region` not named here.
+ * @param {Region} region @param {Block[]} blocks
+ * @returns {Region & Record<keyof Region, unknown>}
+ */
+export function withBlocks(region, blocks){
+    return { blocks, entry: region.entry, entries: region.entries, bytes: region.bytes,
+        pages: region.pages, reads: region.reads, formable: region.formable,
+        tables: region.tables, hash: region.hash, sources: region.sources,
+        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode };
+}
+
+/**
  * A region whose blocks answer their records, decoded again a block at a time from the bytes
  * it read, where it was formed without them: what reads each block's once, without the
  * region's records all held at once.
@@ -1709,8 +1980,8 @@ export const recordsOf = (region, block)=>(unrecorded(block)
  */
 export function recorded(region){
     return region.blocks.some(unrecorded)
-        ? { ...region, blocks: recordedBlocks(region.blocks, readOf(region.sources ?? []),
-            region.mode) }
+        ? withBlocks(region, recordedBlocks(region.blocks, readOf(region.sources ?? []),
+            region.mode))
         : region;
 }
 
@@ -1794,7 +2065,9 @@ export function withRecords(region, form, targets){
  *     stops: addresses of the entry's own function not taken in, and callees not formed
  *     in (`apart` 'translated'): each a way out, to the region that holds it (`stopsOf` in
  *     runtime/translated-once.js);
- *     workspace: the worker borrows blocks and instruction records until its next job.
+ *     workspace: the worker borrows blocks and instruction records until its next job,
+ *     for an emitter: the region has none of its `entries`, `pages`, `reads` and
+ *     `formable`, all empty.
  *     records: false for a region nothing emits - an executor's, which a translator forms
  *     again: each instruction decoded into one record rewritten by the next, its blocks
  *     keeping where their instructions start and what they are (`notes`), the
@@ -1820,6 +2093,16 @@ export function formRegion(read, entry, options = {}){
 
 /** The formings no region holds. @type {ReturnType<typeof newForming>[]} */
 const IDLE = [];
+
+/** Each page of `[start, end)`, once each: no set operation a byte.
+ * @param {Set<number>} pages @param {number} start @param {number} end */
+function addPages(pages, start, end){
+    const last = end > start ? (end - 1) >>> 12 : -1;
+    for (let page = start >>> 12; page <= last; page++)
+    {
+        pages.add(page);
+    }
+}
 
 /** Keep the callbacks between walks, releasing their tables even if a reader throws. */
 function newForming(){
@@ -1882,7 +2165,7 @@ function newForming(){
     const translatable = address=>{
         noting?.asked.push(address);
         const yes = (!wide || address >= 0 && address < 2 ** 32) && asked(address);
-        if (yes)
+        if (yes && workspace === undefined)
         {
             granted.add(address >>> 12);
         }
@@ -1891,8 +2174,6 @@ function newForming(){
     /** The bytes read, as `[start, end)` spans in the order met, two numbers each, the
      * first `spanCount` of the scratch's. */
     let spanCount = 0;
-    /** @type {number[] | undefined} */
-    let ranges;
     /** @param {number} address @param {number} length */
     const noteRead = (address, length)=>{
         const at = spanCount - 2;
@@ -1904,11 +2185,13 @@ function newForming(){
         {
             if (spanCount === scratch.spans.length)
             {
-                /** @type {number[]} */
-                const merged = [];
-                mergeSpans(scratch, spanCount, ranges, (from, to)=>merged.push(from, to));
-                ranges = merged;
-                spanCount = 0;
+                spanCount = mergeSpans(scratch.spans, spanCount);
+                if (spanCount > scratch.spans.length / 2)
+                {
+                    const more = f64Room(2 * scratch.spans.length);
+                    more.set(scratch.spans);
+                    scratch.spans = more;
+                }
             }
             scratch.spans[spanCount++] = address;
             scratch.spans[spanCount++] = address + length;
@@ -1921,7 +2204,7 @@ function newForming(){
     /** @param {number} address */
     const read = address=>{
         const page = address >>> 12;
-        if (page !== lastTouched)
+        if (page !== lastTouched && workspace === undefined)
         {
             lastTouched = page;
             touched.add(page);
@@ -2045,9 +2328,9 @@ function newForming(){
                 const start = reads[k];
                 const end = reads[k + 1];
                 noteRead(start, end - start);
-                for (let page = start >>> 12; page <= (end - 1) >>> 12; page++)
+                if (workspace === undefined)
                 {
-                    touched.add(page);
+                    addPages(touched, start, end);
                 }
             }
             for (let k = 0; k < questions.length; k++)
@@ -2342,6 +2625,67 @@ function newForming(){
         return true;
     };
 
+    /** The bytes read. @param {((start: number, end: number) => Uint8Array) | undefined} bytesOf */
+    const sourcesOf = bytesOf=>{
+        spanCount = mergeSpans(scratch.spans, spanCount);
+        /** @type {{ start: number, bytes: Uint8Array }[]} */
+        const sources = new Array(spanCount / 2);
+        for (let k = 0; k < sources.length; k++)
+        {
+            const start = scratch.spans[2 * k];
+            const end = scratch.spans[2 * k + 1];
+            let copy = bytesOf?.(start, end);
+            if (copy === undefined)
+            {
+                copy = new Uint8Array(end - start);
+                for (let i = 0; i < copy.length; i++)
+                {
+                    copy[i] = source(start + i);
+                }
+            }
+            sources[k] = { start, bytes: copy };
+        }
+        return sources;
+    };
+
+    /**
+     * What a region's owner keeps of it past its code: its blocks' starts and the pages
+     * its code is made of, noted as read too.
+     * @param {Block[]} ordered @param {ReturnType<typeof helpersOf>} usedHelpers
+     * @param {SwitchTable[]} tables
+     */
+    const keptOf = (ordered, usedHelpers, tables)=>{
+        /** @type {Set<number>} */
+        const pages = new Set();
+        /** @type {number[]} */
+        const entries = new Array(ordered.length);
+        for (let i = 0; i < ordered.length; i++)
+        {
+            entries[i] = ordered[i].start;
+            addPages(pages, ordered[i].start, ordered[i].end);
+        }
+        // A runtime helper a call was formed as decides the code as its bytes do:
+        // they are the region's, so a write to them drops it.
+        for (let i = 0; i < usedHelpers.length; i++)
+        {
+            const { address, length } = usedHelpers[i];
+            addPages(pages, address, address + length);
+        }
+        // A table's entries decide the region's blocks: they are hashed with the
+        // code, and their pages are the region's, so a region is formed again --
+        // on a worker, from copies of its pages -- from the same entries.
+        for (let i = 0; i < tables.length; i++)
+        {
+            const { address, entries: cases, entrySize = 4 } = tables[i];
+            addPages(pages, address, address + cases.length * entrySize);
+        }
+        for (const page of pages)
+        {
+            touched.add(page);
+        }
+        return { entries, pages };
+    };
+
     /**
      * @param {(address: number) => number} given  `read`
      * @param {number} entry @param {Parameters<typeof formRegion>[2]} options
@@ -2351,7 +2695,7 @@ function newForming(){
         translatable: answers = ALWAYS, leafCalls = true, callTargets: hotTargets, shared,
         helpers = true, leafBlocks = LEAF_BLOCKS, leafBytes = LEAF_BYTES,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
-        ownRoom = { blocks: maxBlocks, bytes: maxBytes },
+        ownRoom,
         switchEntries: entriesFollowed = SWITCH_ENTRIES, bytesOf, mode: decoding,
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
         stops, records: recording = true, workspace: borrowed } = {})=>
@@ -2383,18 +2727,17 @@ function newForming(){
         based = undefined;
         starts.reset();
         pending = i32Table(3 * (2 * BLOCK_LIMIT + 1));
-        scratch.sorted = i32Table(BLOCK_LIMIT);
-        scratch.spans = f64Table(2 * BLOCK_LIMIT);
-        scratch.order = f64Table(BLOCK_LIMIT);
+        scratch.sorted = i32Room(BLOCK_LIMIT);
+        scratch.spans = f64Room(2 * BLOCK_LIMIT);
         if (!records)
         {
-            scratch.starts = f64Table(INSTRUCTION_LIMIT);
+            scratch.starts = f64Room(INSTRUCTION_LIMIT);
             scratch.marks = markTable(INSTRUCTION_LIMIT);
         }
         stopped = stops?.length ? [...new Set(stops)].sort(ascending) : undefined;
-        touched = new Set();
+        touched = borrowed ? NO_PAGES : new Set();
         lastTouched = -1;
-        granted = new Set();
+        granted = borrowed ? NO_PAGES : new Set();
         noting = null;
         spanCount = 0;
         notes = records ? null : new Notes(scratch.starts, scratch.marks);
@@ -2407,8 +2750,8 @@ function newForming(){
         sortedCount = 0;
         overlapping = false;
         const importThunks = !wide;
-        /** @type {Map<string, number>} */
-        const refused = new Map();
+        /** By opcode text, the instructions refused. @type {Map<string, number> | null} */
+        let refused = null;
         /** The switch tables the region's jumps go through, read as data. @type {SwitchTable[]} */
         const tables = [];
 
@@ -2441,11 +2784,13 @@ function newForming(){
                 overlapping = true;
             }
             // The caller goes first so its callees cannot cut its loops.
-            const room = inPredicted ? predictedRoom : depth === 0 ? ownRoom : NO_ROOM;
+            const room = inPredicted ? predictedRoom : depth > 0 ? NO_ROOM : ownRoom;
+            const blocksMost = maxBlocks + (room ? room.blocks : maxBlocks);
+            const bytesMost = maxBytes + (room ? room.bytes : maxBytes);
             // What counts against the caps and the room: a predicted callee's blocks all
             // of the region, the others' those that are not a predicted callee's.
             const blocksNow = inPredicted ? blocks.length : blocks.length - predictedBlocks;
-            if (blocksNow >= maxBlocks + room.blocks || !translatable(start)
+            if (blocksNow >= blocksMost || !translatable(start)
                 || depth === 0 && start !== entry && stopped?.includes(start))
             {
                 // Not followed: whoever jumps here exits to the runtime.
@@ -2473,7 +2818,7 @@ function newForming(){
                         more++;
                     }
                 }
-                if (blocksNow + owed + more > maxBlocks + room.blocks
+                if (blocksNow + owed + more > blocksMost
                     || starts.end + more * STRIDE > rows.length)
                 {
                     continue;
@@ -2512,7 +2857,7 @@ function newForming(){
                     break;
                 }
                 if (instructions >= INSTRUCTION_LIMIT
-                    || (inPredicted ? bytes : bytes - predictedBytes) >= maxBytes + room.bytes)
+                    || (inPredicted ? bytes : bytes - predictedBytes) >= bytesMost)
                 {
                     block.exit = exitRecord(probe, 'cut', eip);
                     break;
@@ -2526,6 +2871,7 @@ function newForming(){
                 }
                 if ('refused' in decoded)
                 {
+                    refused ??= new Map();
                     refused.set(decoded.opcode, (refused.get(decoded.opcode) ?? 0) + 1);
                     block.exit = exitRecord(probe, 'refused', eip);
                     block.exit.refusal = decoded;
@@ -2580,6 +2926,7 @@ function newForming(){
                         instructions--;
                         block.end = previous;
                         bytes -= length;
+                        refused ??= new Map();
                         refused.set('00 00', (refused.get('00 00') ?? 0) + 1);
                         block.exit = exitRecord(probe, 'refused', previous);
                         block.exit.refusal = { refused: true, eip: previous, opcode: '00 00',
@@ -2704,11 +3051,9 @@ function newForming(){
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */
         const ordered = new Array(sortedCount);
-        const entries = new Array(sortedCount);
         for (let i = 0; i < sortedCount; i++)
         {
             ordered[i] = blocks[scratch.sorted[i]];
-            entries[i] = ordered[i].start;
         }
         if (notes !== null)
         {
@@ -2716,7 +3061,6 @@ function newForming(){
             notes.starts = scratch.starts.slice(0, notes.count);
             notes.marks = scratch.marks.slice(0, notes.count);
         }
-        const pages = new Set();
         for (let i = 0; i < ordered.length; i++)
         {
             const block = ordered[i];
@@ -2740,72 +3084,23 @@ function newForming(){
                 exit.predicted = false;
                 exit.targets.length = 0;
             }
-            // Each page the block spans, in address order, once: the set of every
-            // byte's page, without a set operation a byte.
-            if (block.end > block.start)
-            {
-                for (let page = block.start >>> 12; page <= (block.end - 1) >>> 12; page++)
-                {
-                    pages.add(page);
-                }
-            }
         }
-        // A runtime helper a call was formed as decides the code as its bytes do:
-        // they are the region's, so a write to them drops it.
         const usedHelpers = helpersOf(ordered);
-        for (let i = 0; i < usedHelpers.length; i++)
-        {
-            const { address, length } = usedHelpers[i];
-            for (let page = address >>> 12; page <= (address + length - 1) >>> 12; page++)
-            {
-                pages.add(page);
-            }
-        }
-        // A table's entries decide the region's blocks: they are hashed with the
-        // code, and their pages are the region's, so a region is formed again --
-        // on a worker, from copies of its pages -- from the same entries.
-        for (let i = 0; i < tables.length; i++)
-        {
-            const table = tables[i];
-            const end = table.address + table.entries.length * (table.entrySize ?? 4);
-            for (let page = table.address >>> 12; end > table.address && page <= (end - 1) >>> 12;
-                page++)
-            {
-                pages.add(page);
-            }
-        }
-        for (const page of pages)
-        {
-            touched.add(page);
-        }
         // The hash reads the code again, through `read`: its spans are the region's too.
         const hash = hashBlocks(read, ordered, tables, usedHelpers);
-        /** @type {{ start: number, bytes: Uint8Array }[]} */
-        const sources = [];
-        mergeSpans(scratch, spanCount, ranges, (from, to)=>{
-            let copy = bytesOf?.(from, to);
-            if (copy === undefined)
-            {
-                copy = new Uint8Array(to - from);
-                for (let i = 0; i < copy.length; i++)
-                {
-                    copy[i] = source(from + i);
-                }
-            }
-            sources.push({ start: from, bytes: copy });
-        });
+        const kept = borrowed ? NOTHING_KEPT : keptOf(ordered, usedHelpers, tables);
         return {
             entry,
             blocks: ordered,
-            entries,
+            entries: kept.entries,
             bytes,
-            pages,
+            pages: kept.pages,
             reads: touched,
             formable: granted,
             tables,
             hash,
-            sources,
-            refused,
+            sources: sourcesOf(bytesOf),
+            refused: refused ?? NO_REFUSED,
             ...stopped ? { stops: stopped } : {},
             ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
             ...records || mode === undefined ? {} : { mode },
@@ -2819,7 +3114,6 @@ function newForming(){
         told = leaves = callTargets = translates = based = mode = undefined;
         touched = granted = NO_PAGES;
         notes = noting = null;
-        ranges = undefined;
         blocks.length = 0;
         starts.rows = NO_ROWS;
         starts.addresses = EMPTY;
@@ -2839,50 +3133,43 @@ const ascending = (a, b)=>a - b;
 
 /**
  * Reads of code, tables and probes can repeat without adding a single byte
- * to the snapshot. Fold each full batch into the union of ranges already kept.
- * @param {FormScratch} scratch @param {number} length @param {number[] | undefined} ranges
- * @param {(start: number, end: number) => void} keep
+ * to the snapshot: the spans in place as their union, in address order.
+ * @param {Float64Array} spans  two numbers each @param {number} length  the numbers
+ * @returns {number}  how many numbers the union takes
  */
-function mergeSpans(scratch, length, ranges = NO_TARGETS, keep){
-    const { spans } = scratch;
-    const count = length / 2;
-    const order = scratch.order.subarray(0, count);
-    for (let k = 0; k < count; k++)
+function mergeSpans(spans, length){
+    // A Shell sort by the start: in place, where a typed array's own sort copies one
+    // that lies in shared memory.
+    for (let gap = length >> 2 << 1; gap > 0; gap = gap >> 2 << 1)
     {
-        order[k] = spans[2 * k] * BLOCK_LIMIT + k;
-    }
-    order.sort();
-    let prior = 0;
-    let start = 0;
-    let end = -1;
-    for (let k = 0; k < count || prior < ranges.length;)
-    {
-        const at = k < count ? order[k] % BLOCK_LIMIT * 2 : -1;
-        const earlier = at < 0 || prior < ranges.length && ranges[prior] <= spans[at];
-        const from = earlier ? ranges[prior] : spans[at];
-        const to = earlier ? ranges[prior + 1] : spans[at + 1];
-        if (earlier)
+        for (let k = gap; k < length; k += 2)
         {
-            prior += 2;
+            const start = spans[k];
+            const end = spans[k + 1];
+            let at = k;
+            for (; at >= gap && spans[at - gap] > start; at -= gap)
+            {
+                spans[at] = spans[at - gap];
+                spans[at + 1] = spans[at - gap + 1];
+            }
+            spans[at] = start;
+            spans[at + 1] = end;
+        }
+    }
+    let count = 0;
+    for (let k = 0; k < length; k += 2)
+    {
+        if (count > 0 && spans[k] <= spans[count - 1])
+        {
+            spans[count - 1] = Math.max(spans[count - 1], spans[k + 1]);
         }
         else
         {
-            k++;
+            spans[count++] = spans[k];
+            spans[count++] = spans[k + 1];
         }
-        if (end < 0 || end < from)
-        {
-            if (end >= 0)
-            {
-                keep(start, end);
-            }
-            start = from;
-        }
-        end = Math.max(end, to);
     }
-    if (end >= 0)
-    {
-        keep(start, end);
-    }
+    return count;
 }
 
 /**
@@ -2906,7 +3193,7 @@ export function codeSpans({ blocks }){
  * @param {Block[]} blocks
  * @returns {readonly { address: number, length: number }[]}
  */
-function helpersOf(blocks){
+export function helpersOf(blocks){
     // Made only where there are some: most regions have none, asked of each twice.
     /** @type {Map<number, { address: number, length: number }> | null} */
     let found = null;
@@ -2939,7 +3226,7 @@ const NO_HELPERS = Object.freeze([]);
  * @param {Block[]} blocks
  * @returns {readonly [number, number][]}
  */
-function slotsOf(blocks){
+export function slotsOf(blocks){
     /** @type {Map<number, number> | null} */
     let found = null;
     for (let i = 0; i < blocks.length; i++)
@@ -3021,7 +3308,7 @@ function hashBlocks(read, blocks, tables, helpers){
 }
 
 /** @param {(address: number) => number} read @param {number} start @param {number} end */
-function mixBytes(read, start, end){
+export function mixBytes(read, start, end){
     for (let address = start; address < end; address++)
     {
         mixLanes(read(address));
@@ -3029,7 +3316,7 @@ function mixBytes(read, start, end){
 }
 
 /** @param {number} word */
-function mixWord(word){
+export function mixWord(word){
     for (let shift = 0; shift < 32; shift += 8)
     {
         mixLanes(word >>> shift & 0xff);
@@ -3116,7 +3403,7 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
  */
 const LANES = new Int32Array(5);
 
-function startLanes(){
+export function startLanes(){
     LANES[0] = FNV_OFFSET >>> 16;
     LANES[1] = FNV_OFFSET & 0xffff;
     LANES[2] = POSITION_OFFSET >>> 16;
@@ -3138,7 +3425,7 @@ function stepLane(at, unit){
 }
 
 /** @param {number} byte */
-function mixLanes(byte){
+export function mixLanes(byte){
     stepLane(0, byte);
     // `positionStep`: the byte with its place's low byte.
     stepLane(2, byte ^ LANES[4] & 0xff);
@@ -3146,7 +3433,7 @@ function mixLanes(byte){
 }
 
 /** @param {number} at @returns {string} */
-function laneText(at){
+export function laneText(at){
     return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
 }
 

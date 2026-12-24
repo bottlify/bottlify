@@ -11,17 +11,31 @@ import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
 import {
-    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_ROWS,
-    ThreadState, createScheduler,
+    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SCHEDULER_COUNTING, SLOW_SLICE_COLUMNS,
+    THREAD_COLUMNS, THREAD_ROWS, ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
-import { createClock } from './internal/time.js';
+import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
+import { noteRing } from '../../system/note-ring.js';
 
-/** Host ms a turn among ready threads lasts at least (`createScheduler`'s `turnMs`). */
+/** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
+
+/**
+ * Host ms of the processor a thread is owed before its equals, whatever number of turns that
+ * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
+ * long, a renderer beside a thread that computes misses frames.
+ */
+const QUANTUM_MS = 5;
+
+/**
+ * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
+ * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
+ */
+const BOOST_MS = 62.5;
 
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
@@ -123,7 +137,7 @@ function published(cpu, log){
     return {
         pages: metrics.table('kernel', 'pages', { rows: pageRows, columns: ['instructions'],
             counting: ['instructions'] }),
-        counters: metrics.counters('kernel', SCHEDULER_COUNTERS),
+        counters: metrics.counters('kernel', SCHEDULER_COUNTERS, SCHEDULER_COUNTING),
         threadTable: metrics.table('kernel', 'threads',
             { rows: THREAD_ROWS, columns: THREAD_COLUMNS }),
         slowSliceTable: metrics.table('kernel', 'slowSlices',
@@ -168,12 +182,12 @@ function describeEvents(instance){
     return text;
 }
 
-/** The kernel layer's module for one graph; see `defaultModules`. */
+/** The kernel layer's module for one graph; see `bringLayers`. */
 export function createKernelModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so
@@ -224,7 +238,8 @@ export function createKernelModule(){
              * own threads, sync objects and handles.
              *
              * @type {{ scheduler: any, sync: any, handles: any, clock: any, switcher: any,
-             *          processes: any, stacks: any, disposed: boolean, resumeLog: string[],
+             *          processes: any, stacks: any, disposed: boolean,
+             *          resumeLog: ReturnType<typeof noteRing>,
              *          mixedParks: string[],
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
@@ -253,9 +268,9 @@ export function createKernelModule(){
                 words: null,
                 mirror: null,
                 readWord: null,
-                // The last parks, holds and scheduled resumes, newest last: what a
-                // thread that sits in the park loop is read by.
-                resumeLog: [],
+                // The last parks, holds and scheduled resumes: what a thread that sits
+                // in the park loop is read by.
+                resumeLog: noteRing(16),
                 // Parks made with another thread's registers (`checkRegistersOwner`).
                 mixedParks: [],
             };
@@ -301,14 +316,6 @@ export function createKernelModule(){
                     log.error('kernel', detail);
                 }
             };
-            /** @param {string} entry */
-            const noteResume = entry=>{
-                state.resumeLog.push(entry);
-                if (state.resumeLog.length > 16)
-                {
-                    state.resumeLog.shift();
-                }
-            };
             // A stub's return address, a quadword in a 64-bit process: whole,
             // where the caller is an image past 4 GiB, and the park loop's put
             // over it whole, not over its low dword alone.
@@ -337,12 +344,15 @@ export function createKernelModule(){
             };
 
             state.switcher = createSwitcher({ cpu, memory });
-            state.clock = createClock(config?.clock);
+            const hostClock = createHostClock(()=>cpu.virtualNow());
+            // A clock a test moves has no date to be held to but its own.
+            state.clock = createClock({ now: hostClock.now,
+                date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
-            cpu.useGuestClock(()=>state.clock.virtualTime(),
-                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener));
+            cpu.useGuestClock(state.clock.virtualTime, state.clock.whenMoved,
+                ()=>state.refreshClock?.());
             state.scheduler = createScheduler({
                 run: config?.run,
                 cpu,
@@ -350,6 +360,7 @@ export function createKernelModule(){
                 // The guest's clock, which is what a timed wait is timed against
                 // and what the scheduler moves when every thread is waiting on one.
                 now: ()=>state.clock.virtualTime(),
+                ...hostClock.virtual ? { wall: hostClock.now } : {},
                 // Moved *to* the deadline rather than *by* an interval, because
                 // the clock is the one that knows the host's, and a wait nobody has
                 // to sit through must never carry the guest past real time.
@@ -369,10 +380,17 @@ export function createKernelModule(){
                 /** @param {any} thread @param {string | null} reason @param {number} value */
                 onResume: (thread, reason, value)=>log.debug('kernel',
                     '{0} resumed from {1} with {2:x}', thread.name, reason ?? 'a park', value),
+                // Each slice too long for a frame, for `tools/read/long-frames.mjs`: its end is
+                // the record's time.
+                heldLong: (/** @type {any} */ thread, ms, instructions, from)=>log.debug(
+                    'kernel.slice', '{0} held {1} us, {2} instructions from {3:x}',
+                    thread.name ?? '?', Math.round(ms * 1000), instructions, from),
                 // A turn's length in instructions where the run names none.
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
+                quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
@@ -477,6 +495,9 @@ export function createKernelModule(){
                  * @param {number} [options.stackLimit]
                  *   The low end of that stack. Only meaningful beside `stackTop`;
                  *   a stack from the pool knows its own.
+                 * @param {number} [options.stackBase]
+                 *   Its high end, where the thread begins below it; `stackTop` by
+                 *   default.
                  * @param {number} [options.stackSize]
                  *   The commit a caller asked for, which moves the reserve only
                  *   when it is as large as the default reserve.
@@ -508,8 +529,8 @@ export function createKernelModule(){
                  *     rather than a machine that has to stop.
                  */
                 createThread({
-                    entry, parameter = 0, stackTop, stackLimit, stackSize, stackReserve,
-                    tebAddress, name, returnTo, id, start, first,
+                    entry, parameter = 0, stackTop, stackBase, stackLimit, stackSize,
+                    stackReserve, tebAddress, name, returnTo, id, start, first,
                 })
                 {
                     if (!live())
@@ -553,10 +574,11 @@ export function createKernelModule(){
                     // lies on a stack; a caller that names no low end has the
                     // reserve a thread gets by default.
                     const base = low ?? Math.max(0, top - 0x100000);
-                    cpu.noteStack(base, top - base);
                     // The stack's own top, which the thread block names as its
-                    // base: the frame below starts a little under it.
-                    const region = top;
+                    // base: the frame below starts a little under it, or where
+                    // the caller has it begin.
+                    const region = stackBase ?? top;
+                    cpu.noteStack(base, region - base);
                     // Sixteen rather than the eight the frame needs: a thread that
                     // returns pops its return address and then the stub it returns
                     // into pops again, and a stack pointer that lands exactly on
@@ -587,6 +609,7 @@ export function createKernelModule(){
                     const thread = state.scheduler.create({
                         entry,
                         stackTop: top,
+                        stackBase: region,
                         stackLimit: low,
                         tebAddress: tebAddress ?? 0,
                         name,
@@ -619,7 +642,6 @@ export function createKernelModule(){
                         thread.context.reg32[0] = (first?.entry ?? start ?? entry) | 0;
                         thread.context.reg32[3] = (first?.block ?? parameter) | 0;
                     }
-                    thread.stackBase = region;
                     thread.handle = state.handles.open('thread', thread);
                     if (start !== undefined)
                     {
@@ -685,8 +707,8 @@ export function createKernelModule(){
                     const esp = cpu.readReg32('esp');
                     const returnAddress = readReturn(esp);
                     writeReturn(esp, cpu.parkAddress());
-                    noteResume(`hold ${state.scheduler.current()?.name}`
-                        + `@0x${(returnAddress >>> 0).toString(16)}`);
+                    state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
+                        returnAddress);
                     endTurnAtCall();
                     return returnAddress;
                 },
@@ -706,8 +728,7 @@ export function createKernelModule(){
                     checkRegistersOwner(thread);
                     const esp = cpu.readReg32('esp');
                     thread.parkedReturn = readReturn(esp);
-                    noteResume(`park ${thread.name}@0x${(thread.parkedReturn >= 2 ** 32
-                        ? thread.parkedReturn : thread.parkedReturn >>> 0).toString(16)}`);
+                    state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;
                     thread.parkedInStub = true;
                     writeReturn(esp, cpu.parkAddress());
@@ -731,7 +752,7 @@ export function createKernelModule(){
                  *        before it sets them. EAX here wins over `returnValue`.
                  */
                 scheduleResume(thread, { eip, esp, returnValue = 0, registers }){
-                    noteResume(`schedule ${thread.name}@0x${(eip >>> 0).toString(16)}`);
+                    state.resumeLog.note('schedule', thread.name, eip);
                     thread.parkedReturn = eip;
                     thread.parkedInStub = false;
                     thread.resumeStack = esp ?? null;
@@ -781,6 +802,20 @@ export function createKernelModule(){
                  */
                 refreshClockWith(refresh){
                     state.refreshClock = refresh;
+                },
+                /**
+                 * Milliseconds of guest time as a program asks for it by a call: the clock
+                 * brought up to the host's first, which moves it alone and wakes nobody. Not
+                 * for whoever the clock tells of its moves.
+                 */
+                timeNow(){
+                    state.refreshClock?.();
+                    return state.clock.virtualTime();
+                },
+                /** The guest's wall clock the same way, in milliseconds since 1970. */
+                wallNow(){
+                    state.refreshClock?.();
+                    return state.clock.wallClock();
                 },
                 /**
                  * Whether another process of the run is running beside this
@@ -853,7 +888,8 @@ export function createKernelModule(){
                 },
                 runOnce: ()=>live()
                     ? state.scheduler.runOnce()
-                    : { ran: null, instructions: 0, switched: false },
+                    : { ran: null, instructions: 0, switched: false, elsewhere: false,
+                        rung: undefined },
 
                 /** The scheduler's own view, for a caller driving the machine. */
                 diagnosticsSnapshot: ()=>live() ? state.scheduler.diagnostics() : {},
@@ -1144,11 +1180,13 @@ export function createKernelModule(){
                  * the kernel can drop a thread that has stopped waiting.
                  *
                  * @param {(thread: any) => void} handler
+                 * @param {{ readonly size: number }} [among]  where the handler looks for
+                 *     the thread: not told while it is empty
                  */
-                onTimeout: handler=>{
+                onTimeout: (handler, among)=>{
                     if (live())
                     {
-                        state.scheduler.onTimeout(handler);
+                        state.scheduler.onTimeout(handler, among);
                     }
                 },
 
@@ -1260,6 +1298,9 @@ export function createKernelModule(){
                     {
                         return;
                     }
+                    // From now: from the clock as last credited, a sleep ended early by
+                    // what ran since, on the clock the program reads.
+                    state.refreshClock?.();
                     state.scheduler.block(thread, `${milliseconds} ms`, {
                         deadline: state.clock.virtualTime() + milliseconds,
                         result: 0,
@@ -1282,7 +1323,12 @@ export function createKernelModule(){
                 pollAny: (objects, thread)=>(live()
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
-                setEvent: (/** @type {any} */ object)=>live() ? state.sync.setEvent(object) : [],
+                setEvent: (/** @type {any} */ object)=>{
+                    if (live())
+                    {
+                        state.sync.setEvent(object);
+                    }
+                },
                 resetEvent: (/** @type {any} */ object)=>{
                     if (live())
                     {
@@ -1363,11 +1409,14 @@ export function createKernelModule(){
                     return mirror.attached();
                 },
 
+                /** How many ready threads a Sleep(0) could give its turn to. */
+                readyNow: ()=>(live() ? state.scheduler.readyNow() : 0),
+
                 /**
                  * Keeps the word at `address` in guest memory saying how many
-                 * threads are ready to run with no executor running them
-                 * (the scheduler's `readyCount`): the guest's Sleep(0) returns
-                 * at once while it is zero.
+                 * ready threads a Sleep(0) could give its turn to (the
+                 * scheduler's `readyCount`): the guest's returns at once while
+                 * it is zero.
                  *
                  * @param {number} address
                  */
@@ -1534,6 +1583,7 @@ export function createKernelModule(){
                 },
 
                 clock: state.clock,
+                hostClock,
             };
         },
 
@@ -1554,7 +1604,9 @@ export function createKernelModule(){
                     ...instance.stacks.diagnostics(),
                     // The threads' stacks are the guest's memory (`memory-zones.js`).
                     bytesHeld: { guest: { stacks: instance.stacks.diagnostics().stackBytesHeld } },
-                    recentScheduled: instance.resumeLog.slice(),
+                    recentScheduled: instance.resumeLog.read((/** @type {string} */ what,
+                        /** @type {string} */ name, /** @type {number} */ at)=>
+                        `${what} ${name}@0x${(at >= 0 ? at : at >>> 0).toString(16)}`),
                     mixedParks: instance.mixedParks.slice(),
                     handles: instance.handles.diagnostics(),
                     sync: instance.sync.summary(),

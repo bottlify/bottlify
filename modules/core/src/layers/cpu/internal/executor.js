@@ -19,9 +19,9 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor, signalStopped }
-    from './executor-channel.js';
-import { openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+    signalStopped } from './executor-channel.js';
+import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -97,14 +97,11 @@ const settledOnce = ()=>{
 
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
-// An executor can wait for room while it holds a guest lock. Serve its commit
-// too, so another reservation never waits behind it.
-const FUNCTIONS = ['keepRoom', 'kept'];
 /** An executor may be stopped on a memory access inside a guest critical section. */
-const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'], store: FUNCTIONS } });
+const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'] } });
 /** What an executor asks of the process's account alone, no thread of its put on the process. */
 const ACCOUNT_ONLY = Object.freeze({ only: { executor: ['room', 'refused', 'evict', 'restore',
-    'drop', 'warm', 'lost'], store: FUNCTIONS } });
+    'drop', 'warm', 'lost'], frames: ['evict', 'restore', 'drop'] } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -225,12 +222,11 @@ export function createBell(run){
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
- *         space: import('../../cache/module.js').CacheSpace,
- *         kept: import('../../cache/module.js').CacheSpace } | null,
+ *         space: import('../../cache/module.js').CacheSpace } | null,
  *     account: { room: ((bytes: number) => boolean) | null,
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
- *         warm?: (space: string, key: string) => boolean,
+ *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
  *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
@@ -275,11 +271,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     const joined = cache?.join() ?? null;
     /**
      * What the executor's translator asks of the run's store across the link
-     * (`store-relay.js`), including room for functions it emits into the run's cache.
+     * (`store-relay.js`).
      */
     const storeAsks = answerStoreAsks({ store,
         space: joined === null ? undefined : cache?.space,
-        kept: cache?.kept, failed: storeFailed });
+        failed: storeFailed });
     /** Whether it joined the run (`attach`): a worker lost before is its attach's failure. */
     let ready = false;
     /**
@@ -463,6 +459,35 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     };
     /** A frame's bytes where they lie in the memory. @param {number} at @param {number} length */
     const frameView = (at, length)=>new Uint8Array(reaching(memory, at + length), at, length);
+    /**
+     * Its frames' page file asked by numbers (`FRAME_CALLS`), handed on so where the process's
+     * takes them, else by the name and the view its keeper needs.
+     *
+     * @type {Record<string, (space: number, frame: number, generation: number, at: number,
+     *     length: number) => number | void>}
+     */
+    const frameHandlers = {
+        evict(space, frame, generation, at, length){
+            const file = account.pageFile;
+            const prefix = framesPrefix(space);
+            return (file?.byFrame ? file.byFrame.evict(prefix, frame, generation, at, length)
+                : file?.evict(frameName(prefix, frame, generation), frameView(at, length)))
+                ? 1 : 0;
+        },
+        restore(space, frame, generation, at, length){
+            const file = account.pageFile;
+            const prefix = framesPrefix(space);
+            return (file?.byFrame ? file.byFrame.restore(prefix, frame, generation, at, length)
+                : file?.restore(frameName(prefix, frame, generation), frameView(at, length)))
+                ? 1 : 0;
+        },
+        drop(space, frame, generation){
+            const file = account.pageFile;
+            const prefix = framesPrefix(space);
+            file?.byFrame ? file.byFrame.drop(prefix, frame, generation)
+                : file?.drop(frameName(prefix, frame, generation));
+        },
+    };
     // Two words a call each way: a slice's budget, answered with what it retired
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
@@ -488,8 +513,15 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 account.pageFile?.drop(name);
             },
             // A cold body an image of the process is read from, brought back here.
-            warm: (/** @type {string} */ space, /** @type {string} */ key)=>
-                account.warm?.(space, key) === true,
+            warm(/** @type {string} */ space, /** @type {string} */ key){
+                const warmed = account.warm?.(space, key) ?? false;
+                // Fetched again: answered once it is here or refused, which is looked at then.
+                return typeof warmed === 'object'
+                    ? warmed.then(()=>{
+                        const now = account.warm?.(space, key) ?? false;
+                        return typeof now === 'object' ? false : now;
+                    }) : warmed;
+            },
             lost: (/** @type {string} */ detail)=>{
                 account.lost(detail);
             },
@@ -505,7 +537,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 lose(message, false);
             },
             built: ()=>built.settle(),
-        }, store: storeAsks.handlers } });
+        }, frames: frameHandlers, store: storeAsks.handlers } });
     try
     {
         // A cold parent sends nothing. A warm one can pass the actual wasm
@@ -552,7 +584,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             await link.idleAsync(50, ()=>built.done() || link.closed());
             if (link.closed())
             {
-                built.fail(new Error(failed ?? 'it closed its link'));
+                // What it told ahead of its close is read first: that it was built, and why it
+                // failed since, which is then the loss of an executor there was.
+                link.pump();
+                built.done() || built.fail(new Error(failed ?? 'it closed its link'));
             }
         }
         await built.promise;

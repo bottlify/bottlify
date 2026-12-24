@@ -11,7 +11,7 @@ import {
     BCM_GETTEXTMARGIN, BCM_SETIMAGELIST, BCM_SETNOTE, BCM_SETSPLITINFO, BCM_SETTEXTMARGIN,
     BS_COMMANDLINK, BS_SPLITBUTTON, createButtonV6,
 } from './button-v6.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 
 const IN = 0x100;
 const OUT = 0x200;
@@ -189,4 +189,43 @@ test('a command link keeps a note; another button refuses one', ()=>{
     assert.equal(link.send(BCM_GETNOTE, OUT, OUT + 8), 0);
     assert.equal(m.view.getUint32(OUT, true), 1, 'no room: the terminator\'s');
     assert.deepEqual(m.errors.slice(-1), [122]);
+});
+
+test('a 64-bit program\'s structures past 4 GiB are read and filled where they lie', ()=>{
+    const { guest } = recordingGuest({ pointerSize: 8 });
+    const AT = 0x1_2000_0000;
+    const v6 = createButtonV6({ guest, imageListSize: ()=>null, imageSize: ()=>null,
+        textExtent: ()=>({ width: 32, height: 16 }),
+        clientSize: ()=>({ width: 400, height: 200 }) });
+    const record = { style: BS_COMMANDLINK, title: 'WWWW', controlsVersion: 6 };
+    const state = {};
+    /** The dword, and the whole beside it. @param {number} message @param {number} [wParam] */
+    const send = (message, wParam = 0)=>v6.answer(record, state, { message,
+        wParam: wParam % 2 ** 32, lParam: AT % 2 ** 32,
+        wide: { l: BigInt(AT), ...wParam >= 2 ** 32 ? { w: BigInt(wParam) } : {} } });
+    // BUTTON_IMAGELIST: himl, the margin at 8, uAlign at 24.
+    guest.setPtr(AT, 0x1_0000_0700);
+    guest.set32s(AT + 8, [1, 2, 3, 4, 2]);
+    assert.equal(send(BCM_SETIMAGELIST), 1);
+    assert.equal(send(BCM_SETTEXTMARGIN), 1);
+    guest.fill(AT, 0, 32);
+    assert.equal(send(BCM_GETIMAGELIST), 1);
+    assert.deepEqual([guest.ptr(AT), ...[8, 12, 16, 20, 24].map(at=>guest.i32(AT + at))],
+        [0x1_0000_0700, 1, 2, 3, 4, 2]);
+    // BUTTON_SPLITINFO: mask, himlGlyph at 8, uSplitStyle at 16, size at 20.
+    guest.set32s(AT, [0xf, 0, 0x77, 0, 4, 30, 9]);
+    assert.equal(send(BCM_SETSPLITINFO), 1);
+    guest.set32s(AT, [0xe, 0, 0, 0, 0, 0, 0]);
+    assert.equal(send(BCM_GETSPLITINFO), 1);
+    assert.deepEqual([16, 20, 24].map(at=>guest.i32(AT + at)), [4, 30, 9]);
+    guest.set16(AT, 0x57);
+    guest.set16(AT + 2, 0);
+    assert.equal(send(BCM_SETNOTE), 1);
+    guest.set32(AT + 0x100, 8);
+    guest.set16(AT, 0);
+    assert.equal(send(BCM_GETNOTE, AT + 0x100), 1);
+    assert.equal(guest.wstr(AT, 16), 'W');
+    guest.set32s(AT, [0, 0]);
+    assert.equal(send(BCM_GETIDEALSIZE), 1);
+    assert.notEqual(guest.i32(AT + 4), 0);
 });

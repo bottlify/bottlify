@@ -27,11 +27,13 @@ import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
-    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
-    isTextureComplete, keepRgba, levelKey, ownRgba, markDirty as markLevelDirty, rgbaCache,
-    replaceBytes,
+    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject,
+    dropRgba, forgetRgba, isTextureComplete, keepRgba, levelKey, ownRgba,
+    markDirty as markLevelDirty, replaceBytes, rgbaCache,
 } from './objects.js';
-import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
+import { collectDeleted } from './deleted-objects.js';
+import { transform } from './matrix.js';
+import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
     decodeS3tc, imageBytes, imageRows, unpackImage,
@@ -200,7 +202,8 @@ const TARGETS = [GL.TEXTURE_1D, GL.TEXTURE_2D, GL.TEXTURE_3D, GL.TEXTURE_RECTANG
 const TARGETS_HIGHEST_FIRST = [...TARGETS].reverse();
 /**
  * Every target a unit binds a texture to: the enabled ones, and those only a
- * program samples -- the arrays of OpenGL 3.0 and later.
+ * program samples - the arrays of OpenGL 3.0 and later.
+ * @type {readonly number[]}
  */
 const BIND_TARGETS = [...TARGETS, TEX.TEXTURE_1D_ARRAY, TEX.TEXTURE_2D_ARRAY,
     TEX.TEXTURE_CUBE_MAP_ARRAY, GL.TEXTURE_BUFFER, GL.TEXTURE_2D_MULTISAMPLE,
@@ -301,19 +304,6 @@ const environmentBase = sized=>(sized.base === GL.RED || sized.base === TEX.RG
     ? GL.RGB : sized.base);
 
 /**
- * Whether a deleted texture is still referred to in its share group: attached to
- * a framebuffer, which keeps it (3.0 section 4.4.2), or a view's root (4.3 section
- * 8.18).
- *
- * @param {import('./objects.js').ShareGroup} group
- * @param {import('./objects.js').TextureObject} texture
- */
-const referredTo = (group, texture)=>[...group.framebuffers.values()].some(fbo=>fbo
-    && [...fbo.attachments.values()].some(attachment=>attachment.kind === 'texture'
-        && attachment.texture === texture))
-    || [...group.textures.objects.values()].some(other=>other?.view?.root === texture);
-
-/**
  * Pixels a list holds already in the level's own layout: replayed, they are
  * stored as they are rather than read again through the unpack state.
  *
@@ -327,11 +317,15 @@ const referredTo = (group, texture)=>[...group.framebuffers.values()].some(fbo=>
  * @typedef {Uint8Array | { packed: Uint8Array } | null} GetTexImageAnswer
  */
 
+/** @type {ReadonlySet<number>} */
+const GEN_MODES = new Set([GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP, GL.REFLECTION_MAP,
+    GL.NORMAL_MAP]);
 const GEN_COORDS = Object.freeze({
     [GL.TEXTURE_GEN_S]: 0, [GL.TEXTURE_GEN_T]: 1, [GL.TEXTURE_GEN_R]: 2, [GL.TEXTURE_GEN_Q]: 3,
 });
 const GEN_COORD_OF = Object.freeze({ [GL.S]: 0, [GL.T]: 1, [GL.R]: 2, [GL.Q]: 3 });
 
+/** @type {readonly number[]} */
 const CUBE_FACES = [
     GL.TEXTURE_CUBE_MAP_POSITIVE_X, GL.TEXTURE_CUBE_MAP_NEGATIVE_X,
     GL.TEXTURE_CUBE_MAP_POSITIVE_Y, GL.TEXTURE_CUBE_MAP_NEGATIVE_Y,
@@ -354,6 +348,53 @@ const SWIZZLE_PARAMETERS = [GL.TEXTURE_SWIZZLE_R, GL.TEXTURE_SWIZZLE_G, GL.TEXTU
     GL.TEXTURE_SWIZZLE_A];
 /** @type {ReadonlySet<number>} */
 const SWIZZLE_SOURCES = new Set([GL.RED, GL.GREEN, GL.BLUE, GL.ALPHA, GL.ZERO, GL.ONE]);
+
+/**
+ * A texture and a sampler name the same WebGPU state. Repeating a
+ * setting keeps that state valid, including colours equal after clamping.
+ * @param {import('./objects.js').SamplerObject} target
+ * @param {number} parameter @param {readonly number[]} values @param {boolean} [clamp]
+ */
+export function setSampling(target, parameter, values, clamp = false){
+    let changed = false;
+    if (parameter === GL.TEXTURE_BORDER_COLOR)
+    {
+        changed = setColour(target.borderColour, values, clamp);
+    }
+    else
+    {
+        const swizzle = parameter === GL.TEXTURE_SWIZZLE_RGBA;
+        const count = swizzle ? SWIZZLE_PARAMETERS.length : 1;
+        for (let k = 0; k < count; k++)
+        {
+            const key = swizzle ? SWIZZLE_PARAMETERS[k] : parameter;
+            if (!Object.is(target.parameters.get(key), values[k]))
+            {
+                target.parameters.set(key, values[k]);
+                changed = true;
+            }
+        }
+    }
+    if (changed)
+    {
+        target.parametersVersion++;
+    }
+}
+
+/** @param {number[]} into @param {readonly number[]} values @param {boolean} clamp */
+function setColour(into, values, clamp){
+    let changed = false;
+    for (let k = 0; k < 4; k++)
+    {
+        const value = clamp ? Math.min(1, Math.max(0, values[k])) : values[k];
+        if (!Object.is(into[k], value))
+        {
+            into[k] = value;
+            changed = true;
+        }
+    }
+    return changed;
+}
 
 /**
  * Whether a value is one a sampling parameter takes: the filters, the wraps
@@ -606,7 +647,7 @@ function createUnit(defaults){
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installTextureCalls(context, kernel){
-    const { enter, enterList, setError, record, setValue, diverge, lose } = kernel;
+    const { enter, enterList, setError, record, scalar, setValue, diverge, lose } = kernel;
 
     /**
      * A level's bytes given or changed: marked for the device copy, and the
@@ -635,8 +676,10 @@ export function installTextureCalls(context, kernel){
         texture: /** @type {any} */ (null), unit: units[0] }));
     const activeLists = Array.from({ length: CONVENTIONAL_UNITS + 1 },
         (_, count)=>Object.freeze(activeEntries.slice(0, count)));
-    /** @type {number[][]} the current texture coordinates, per unit */
-    const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>[0, 0, 0, 1]);
+    /** The coordinates a call gives one by one, for `setTexCoord` to read. */
+    const GIVEN = new Float64Array(4);
+    /** The current texture coordinates, per unit. */
+    const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>Float64Array.of(0, 0, 0, 1));
     /**
      * The texture a call of direct state access names, standing in for the
      * one bound to its target on the active unit while the bound form's code
@@ -699,6 +742,26 @@ export function installTextureCalls(context, kernel){
     Object.assign(kernel.side, {
         units,
         texCoords,
+        /** Raised where one of them changes. */
+        texCoordsVersion: 0,
+        /**
+         * A unit's current coordinates, written in place: a reader that keeps them copies.
+         * @param {number} unit @param {ArrayLike<number>} v
+         */
+        setTexCoord(unit, v){
+            const coords = texCoords[unit];
+            let changed = false;
+            for (let k = 0; k < 4; k++)
+            {
+                // A zero of the other sign is another value.
+                if (coords[k] !== v[k] || (v[k] === 0 && 1 / coords[k] !== 1 / v[k]))
+                {
+                    coords[k] = v[k];
+                    changed = true;
+                }
+            }
+            kernel.side.texCoordsVersion += changed ? 1 : 0;
+        },
         activeUnit: ()=>active,
 
         /**
@@ -728,7 +791,8 @@ export function installTextureCalls(context, kernel){
             }
             if (query === GL.CURRENT_TEXTURE_COORDS)
             {
-                return [...texCoords[active]];
+                const [s, t, r, q] = texCoords[active];
+                return [s, t, r, q];
             }
             if (query === GL.ACTIVE_TEXTURE)
             {
@@ -772,8 +836,10 @@ export function installTextureCalls(context, kernel){
             for (let index = 0; index < units.length && index < CONVENTIONAL_UNITS; index++)
             {
                 const unit = units[index];
-                for (const target of TARGETS_HIGHEST_FIRST)
+                // By index: an iterator a unit was half of the graphics worker's garbage.
+                for (let k = 0; k < TARGETS_HIGHEST_FIRST.length; k++)
                 {
+                    const target = TARGETS_HIGHEST_FIRST[k];
                     if (unit.enabled.get(target) !== 1)
                     {
                         continue;
@@ -1146,7 +1212,7 @@ export function installTextureCalls(context, kernel){
      *     cube: boolean } | null}
      */
     function imageOf(target){
-        const face = CUBE_FACES.findIndex(candidate=>candidate === target);
+        const face = CUBE_FACES.indexOf(target);
         if (face >= 0)
         {
             const texture = textureBound(active, GL.TEXTURE_CUBE_MAP);
@@ -1240,7 +1306,8 @@ export function installTextureCalls(context, kernel){
         if (unpack !== 0)
         {
             const buffer = kernel.shareGroup().buffers.objects.get(unpack);
-            return buffer ? buffer.data.subarray(data, data + length) : null;
+            return buffer
+                ? buffer.data.subarray(data, Math.min(data + length, buffer.size)) : null;
         }
         const memory = kernel.memory();
         return data && memory ? new GuestSpan(memory.guest, data, length) : null;
@@ -2320,7 +2387,7 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        const texture = BIND_TARGETS.some(t=>t === target) ? textureBound(active, target) : null;
+        const texture = BIND_TARGETS.includes(target) ? textureBound(active, target) : null;
         if (!texture)
         {
             setError(GL.INVALID_ENUM);
@@ -2341,20 +2408,21 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            texture.borderColour = [0, 1, 2, 3].map(k=>Math.min(1, Math.max(0, values[k])));
+            setSampling(texture, parameter, values, true);
             return;
         }
         if (parameter === GL.TEXTURE_SWIZZLE_RGBA)
         {
             // Four at once: a scalar form gives one, and is refused.
-            if (values.length < 4
-                || values.slice(0, 4).some(v=>!SWIZZLE_SOURCES.has(v)))
+            for (let k = 0; k < SWIZZLE_PARAMETERS.length; k++)
             {
-                setError(GL.INVALID_ENUM);
-                return;
+                if (!SWIZZLE_SOURCES.has(values[k]))
+                {
+                    setError(GL.INVALID_ENUM);
+                    return;
+                }
             }
-            SWIZZLE_PARAMETERS.forEach((query, k)=>texture.parameters.set(query, values[k]));
-            texture.parametersVersion++;
+            setSampling(texture, parameter, values);
             return;
         }
         if (!texture.parameters.has(parameter))
@@ -2411,8 +2479,7 @@ export function installTextureCalls(context, kernel){
         {
             diverge(clamped);
         }
-        texture.parameters.set(parameter, value);
-        texture.parametersVersion++;
+        setSampling(texture, parameter, values);
     }
 
     /**
@@ -2426,7 +2493,7 @@ export function installTextureCalls(context, kernel){
         {
             return null;
         }
-        const texture = BIND_TARGETS.some(t=>t === target) ? textureBound(active, target) : null;
+        const texture = BIND_TARGETS.includes(target) ? textureBound(active, target) : null;
         if (!texture)
         {
             setError(GL.INVALID_ENUM);
@@ -2476,9 +2543,6 @@ export function installTextureCalls(context, kernel){
         const value = /** @type {number} */ (texture.parameters.get(parameter));
         return [value];
     }
-
-    /** @param {number} value @returns {number} */
-    const unitInterval = value=>Math.min(1, Math.max(0, value));
 
     /**
      * @param {string} name
@@ -2544,19 +2608,8 @@ export function installTextureCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                {
-                    // Replaced whole where it changed, as readers keep the list they were handed.
-                    const r = unitInterval(values[0]);
-                    const g = unitInterval(values[1]);
-                    const b = unitInterval(values[2]);
-                    const a = unitInterval(values[3]);
-                    const was = env.colour;
-                    if (was[0] !== r || was[1] !== g || was[2] !== b || was[3] !== a)
-                    {
-                        env.colour = [r, g, b, a];
-                    }
-                    return;
-                }
+                setColour(env.colour, values, true);
+                return;
             case GL.COMBINE_RGB:
             case GL.COMBINE_ALPHA:
                 if (!(parameter === GL.COMBINE_RGB ? COMBINE_RGB : COMBINE_ALPHA).has(value))
@@ -2675,9 +2728,7 @@ export function installTextureCalls(context, kernel){
         const unit = units[active];
         if (parameter === GL.TEXTURE_GEN_MODE)
         {
-            const modes = [GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP, GL.REFLECTION_MAP,
-                GL.NORMAL_MAP];
-            if (!modes.some(mode=>mode === values[0])
+            if (!GEN_MODES.has(values[0])
                 || values[0] === GL.SPHERE_MAP && k > 1
                 || (values[0] === GL.REFLECTION_MAP || values[0] === GL.NORMAL_MAP) && k > 2)
             {
@@ -2694,17 +2745,18 @@ export function installTextureCalls(context, kernel){
         }
         if (parameter === GL.OBJECT_PLANE)
         {
-            unit.objectPlanes[k] = [values[0], values[1], values[2], values[3]];
+            const plane = unit.objectPlanes[k];
+            for (let at = 0; at < 4; at++)
+            {
+                plane[at] = values[at];
+            }
             return;
         }
         if (parameter === GL.EYE_PLANE)
         {
             // Fixed in eye space by the modelview current now, like a light.
-            const inverse = inverseTransposeOf(kernel.matrices.modelview.current);
-            const plane = [values[0], values[1], values[2], values[3]];
-            unit.eyePlanes[k] = [0, 1, 2, 3].map(row=>plane[0] * inverse[row]
-                + plane[1] * inverse[4 + row] + plane[2] * inverse[8 + row]
-                + plane[3] * inverse[12 + row]);
+            transform(inverseTransposeOf(kernel.matrices.modelview.current), values,
+                unit.eyePlanes[k]);
             return;
         }
         setError(GL.INVALID_ENUM);
@@ -3949,7 +4001,6 @@ export function installTextureCalls(context, kernel){
      * @param {number} height
      */
     function copyTexSubImage2D(name, target, level, xoffset, yoffset, x, y, width, height){
-        const args = [target, level, xoffset, yoffset, x, y, width, height];
         const image = imageTarget(target);
         if (!image)
         {
@@ -3964,8 +4015,8 @@ export function installTextureCalls(context, kernel){
         }
         if (existing.sized)
         {
-            copySubImage(name, args, image, level, existing, { x: xoffset,
-                y: yoffset, z: 0, width, height, depth: 1 }, x, y);
+            copySubImage(name, [target, level, xoffset, yoffset, x, y, width, height], image,
+                level, existing, { x: xoffset, y: yoffset, z: 0, width, height, depth: 1 }, x, y);
             return;
         }
         if (width < 0 || height < 0 || xoffset < 0 || yoffset < 0
@@ -3979,7 +4030,7 @@ export function installTextureCalls(context, kernel){
             // The copy lands on the device, into the level as it already
             // stands there. Not marked dirty, or the next draw would upload
             // the processor's texels over what the copy wrote.
-            if (!enterList(name, [...args, null]))
+            if (!enter(name, target, level, xoffset, yoffset, x, y, width, height, null))
             {
                 return;
             }
@@ -3989,7 +4040,7 @@ export function installTextureCalls(context, kernel){
             return;
         }
         const texels = framebufferTexels(x, y, width, height);
-        if (!enterList(name, [...args, texels]))
+        if (!enter(name, target, level, xoffset, yoffset, x, y, width, height, texels))
         {
             return;
         }
@@ -4171,15 +4222,14 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        const texture = BIND_TARGETS.some(t=>t === target) ? textureBound(active, target)
+        const texture = BIND_TARGETS.includes(target) ? textureBound(active, target)
             : null;
         if (!texture || values.length < 4)
         {
             setError(GL.INVALID_ENUM);
             return;
         }
-        texture.borderColour = values.slice(0, 4);
-        texture.parametersVersion++;
+        setSampling(texture, parameter, values);
     }
 
     Object.assign(kernel.side, {
@@ -4599,14 +4649,7 @@ export function installTextureCalls(context, kernel){
                 }
                 // And detaches it from the framebuffers bound.
                 kernel.side.textureDeleted?.(texture);
-                // Referred to by nothing now - no other context may bind it - its copy on
-                // the device and its levels' bytes go, rather than when the collector
-                // finds them.
-                if (group.contexts <= 1 && !referredTo(group, texture))
-                {
-                    kernel.textureGone?.(texture);
-                    texture.levels.clear();
-                }
+                collectDeleted(kernel, texture);
             }
         },
 
@@ -4654,12 +4697,12 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexParameteri(target, parameter, value){
-            texParameter('glTexParameteri', target, parameter, [value]);
+            texParameter('glTexParameterfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexParameterf(target, parameter, value){
-            texParameter('glTexParameterf', target, parameter, [value]);
+            texParameter('glTexParameterfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number[]} values */
@@ -5023,12 +5066,12 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexEnvi(target, parameter, value){
-            texEnv('glTexEnvi', target, parameter, [value]);
+            texEnv('glTexEnvfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexEnvf(target, parameter, value){
-            texEnv('glTexEnvf', target, parameter, [value]);
+            texEnv('glTexEnvfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number[]} values */
@@ -5048,7 +5091,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} coord @param {number} parameter @param {number} value */
         glTexGeni(coord, parameter, value){
-            texGen('glTexGeni', coord, parameter, [value]);
+            texGen('glTexGenfv', coord, parameter, scalar(value));
         },
 
         /** @param {number} coord @param {number} parameter @param {number[]} values */
@@ -5101,10 +5144,26 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            if (!holdsValues(texCoords[unit - GL.TEXTURE0], s, t, r, q))
+            GIVEN[0] = s;
+            GIVEN[1] = t;
+            GIVEN[2] = r;
+            GIVEN[3] = q;
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, GIVEN);
+        },
+
+        /** The command ring's form (`glClearColorv`). @param {number} unit
+         * @param {ArrayLike<number>} v */
+        glMultiTexCoord4fvARB(unit, v){
+            if (!kernel.taken() && !enter('glMultiTexCoord4fARB', unit, v[0], v[1], v[2], v[3]))
             {
-                texCoords[unit - GL.TEXTURE0] = [s, t, r, q];
+                return;
             }
+            if (unit < GL.TEXTURE0 || unit >= GL.TEXTURE0 + TEXTURE_UNITS)
+            {
+                setError(GL.INVALID_ENUM);
+                return;
+            }
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, v);
         },
 
         // --- GL_ARB_texture_compression ---
@@ -5290,53 +5349,68 @@ export function installTextureCalls(context, kernel){
         'glCompressedTexSubImage3DARB']))
     {
         const plain = /** @type {(...args: any[]) => any} */ (context[name]);
-        context[name] = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
-            const result = plain(...args);
-            const [target, level] = args;
-            const image = PROXIES.has(target) ? null : imageOf(target);
-            const texture = image?.texture;
-            if (image && texture?.parameters.get(GL.GENERATE_MIPMAP)
+        // Its arguments one by one, up to glTexSubImage3D's eleven: a list of them a call
+        // was made for every copy a frame.
+        context[name] = /** @type {any} */ (/** @type {(...args: any[]) => any} */ (
+            (target, level, c, d, e, f, g, h, i, j, k)=>{
+                const result = plain(target, level, c, d, e, f, g, h, i, j, k);
+                const image = PROXIES.has(target) ? null : imageOf(target);
+                const texture = image?.texture;
+                if (image && texture?.parameters.get(GL.GENERATE_MIPMAP)
                 && level === (texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0)
                 && texture.levels.has(levelKey(level, image.face)))
-            {
-                kernel.side.generateLevels(texture, image.cube ? image.face : undefined);
-            }
-            return result;
-        });
+                {
+                    kernel.side.generateLevels(texture, image.cube ? image.face : undefined);
+                }
+                return result;
+            }));
     }
 }
 
+/** What `inverseTransposeOf` works in: four rows of the matrix and the identity beside it. */
+const INVERTING = new Float64Array(32);
+const INVERTED = new Float64Array(16);
 /**
  * The inverse transpose of a 4x4 matrix, for carrying a plane into eye
  * space. Gauss-Jordan on a small matrix; singular ones give the identity.
  *
  * @param {ArrayLike<number>} m  column major
- * @returns {number[]} column major
+ * @returns {ArrayLike<number>} column major, in the one matrix the next call fills again
  */
 export function inverseTransposeOf(m){
-    const a = Array.from({ length: 4 }, (unused, row)=>[
-        m[row], m[4 + row], m[8 + row], m[12 + row],
-        row === 0 ? 1 : 0, row === 1 ? 1 : 0, row === 2 ? 1 : 0, row === 3 ? 1 : 0,
-    ]);
+    const a = INVERTING;
+    for (let row = 0; row < 4; row++)
+    {
+        for (let k = 0; k < 4; k++)
+        {
+            a[row * 8 + k] = m[k * 4 + row];
+            a[row * 8 + 4 + k] = row === k ? 1 : 0;
+        }
+    }
     for (let column = 0; column < 4; column++)
     {
         let pivot = column;
         for (let row = column + 1; row < 4; row++)
         {
-            if (Math.abs(a[row][column]) > Math.abs(a[pivot][column]))
+            if (Math.abs(a[row * 8 + column]) > Math.abs(a[pivot * 8 + column]))
             {
                 pivot = row;
             }
         }
-        if (a[pivot][column] === 0)
+        const scale = a[pivot * 8 + column];
+        if (scale === 0)
         {
-            return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+            for (let k = 0; k < 16; k++)
+            {
+                INVERTED[k] = k % 5 === 0 ? 1 : 0;
+            }
+            return INVERTED;
         }
-        [a[column], a[pivot]] = [a[pivot], a[column]];
-        const scale = a[column][column];
         for (let k = 0; k < 8; k++)
         {
-            a[column][k] /= scale;
+            const at = a[pivot * 8 + k];
+            a[pivot * 8 + k] = a[column * 8 + k];
+            a[column * 8 + k] = at / scale;
         }
         for (let row = 0; row < 4; row++)
         {
@@ -5344,22 +5418,21 @@ export function inverseTransposeOf(m){
             {
                 continue;
             }
-            const factor = a[row][column];
+            const factor = a[row * 8 + column];
             for (let k = 0; k < 8; k++)
             {
-                a[row][k] -= factor * a[column][k];
+                a[row * 8 + k] -= factor * a[column * 8 + k];
             }
         }
     }
     // The inverse's row r, column c is a[r][4 + c]; its transpose in column
     // major order puts that at index r * 4 + c.
-    const out = [];
     for (let r = 0; r < 4; r++)
     {
         for (let c = 0; c < 4; c++)
         {
-            out.push(a[r][4 + c]);
+            INVERTED[r * 4 + c] = a[r * 8 + 4 + c];
         }
     }
-    return out;
+    return INVERTED;
 }

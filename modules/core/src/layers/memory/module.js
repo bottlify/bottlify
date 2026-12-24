@@ -68,18 +68,19 @@ const pointerWide = bytes=>{
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
-const within = (view, address, bytes)=>wholeAddress(address) + bytes <= view.byteLength;
+const within = (view, address, bytes)=>
+    (wholeAddress(address) + bytes) / view.BYTES_PER_ELEMENT <= view.length;
 
 /** Where a quadword pointer is put together before it is written in one store. */
 const pointerBytes = new Uint8Array(8);
 const pointerScratch = new DataView(pointerBytes.buffer);
 
-/** The memory layer's module for one graph; see `defaultModules`. */
+/** The memory layer's module for one graph; see `bringLayers`. */
 export function createMemoryModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so
@@ -138,11 +139,7 @@ export function createMemoryModule(){
             intern: log.intern });
             state.writers = account;
             const counters = log.metrics.counters('memory', MEMORY_COUNTERS);
-            log.metrics.onFrame(()=>{
-                const busiest = account.publish();
-                counters.set(0, 0, busiest.writer);
-                counters.set(0, 1, busiest.bytes);
-            });
+            log.metrics.onFrame(()=>account.publish(counters));
             state.reader = new DwordReader(state.regions,
                 /** @type {import('./internal/reader.js').ReaderMachine} */ (cpu));
             // Pages another thread reads where they lie, held from the program's
@@ -214,19 +211,22 @@ export function createMemoryModule(){
              * does nothing -- rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
-            /** The RAM as dwords, where it is shared with other threads; null where not. */
+            /**
+             * The RAM as dwords by place (`placedWord`), where it is shared with other
+             * threads; null where not.
+             */
             /** @type {Int32Array | null | undefined} */
             let ramWords;
             /** @param {number} end  exclusive physical end */
             const sharedWords = end=>{
-                if (ramWords === undefined || (ramWords && end > ramWords.byteLength))
+                if (ramWords === undefined || (ramWords && end / 4 > ramWords.length))
                 {
                     ramQuads = undefined;
                     /** @type {Uint8Array | null} */
                     let ram;
                     try
                     {
-                        ram = /** @type {any} */ (cpu).ramView(end);
+                        ram = /** @type {any} */ (cpu).ramView(end, true);
                     }
                     catch {
                         // No machine yet: asked again next time.
@@ -256,7 +256,7 @@ export function createMemoryModule(){
              */
             const placedRun = (address, length)=>{
                 const start = placedWord(address);
-                const next = (Math.floor(address / FRAME) + 1) * FRAME;
+                const next = address - address % FRAME + FRAME;
                 for (let at = next; at < address + length; at += FRAME)
                 {
                     if (placedWord(at) !== start + (at - address))
@@ -276,14 +276,14 @@ export function createMemoryModule(){
                 const whole = wholeAddress(address);
                 holds.writing(whole, length);
                 state.regions.assert(whole, length, 'write');
-                machine.own?.(whole, whole + length);
+                machine.own?.(whole, whole + length, true);
                 return placedWord(whole);
             };
             /** The same RAM by quadword, for the 64-bit swap. @type {BigInt64Array | null | undefined} */
             let ramQuads;
             /** @param {number} end */
             const sharedQuads = end=>{
-                if (ramQuads === undefined || (ramQuads && end > ramQuads.byteLength))
+                if (ramQuads === undefined || (ramQuads && end / 8 > ramQuads.length))
                 {
                     const words = sharedWords(end);
                     if (words === null)
@@ -297,11 +297,56 @@ export function createMemoryModule(){
                 }
                 return ramQuads;
             };
-            // A memory that grows as the guest is given more: these views end where
-            // it ended, and are taken again.
+            /**
+             * A swap no one access makes is a read and a write, which only a process with
+             * one executor may do: beside another, its store between the two would be undone.
+             *
+             * @param {number} address
+             */
+            const alone = address=>{
+                if (/** @type {any} */ (cpu).executorBell() !== null)
+                {
+                    throw new Error('memory: the word at 0x'
+                        + `${wholeAddress(address).toString(16)} cannot be swapped in one step`
+                        + ' beside another executor');
+                }
+            };
+            /**
+             * An unaligned dword swapped with the aligned quadword it lies in.
+             *
+             * @param {number} address @param {number} inside  its bytes into the quadword
+             * @param {number} expected @param {number} value
+             */
+            const swapInside = (address, inside, expected, value)=>{
+                const at = atomicDestination(address - inside, 8);
+                const quads = /** @type {BigInt64Array} */ (sharedQuads(at + 8));
+                const shift = BigInt(inside * 8);
+                const mask = 0xffffffffn << shift;
+                for (;;)
+                {
+                    const quad = Atomics.load(quads, at / 8);
+                    const was = Number(quad >> shift & 0xffffffffn);
+                    if (was !== expected)
+                    {
+                        return was;
+                    }
+                    if (Atomics.compareExchange(quads, at / 8, quad,
+                        quad & ~mask | BigInt(value) << shift) === quad)
+                    {
+                        state.accessors.adopt(address, 4);
+                        return was;
+                    }
+                }
+            };
+            // A memory that grows as the guest is given more, or is seen from elsewhere:
+            // these views are over it as it was, and are taken again.
             /** @type {any} */ (cpu).onGrow(()=>{
                 ramWords = undefined;
                 ramQuads = undefined;
+                if (state.reader !== null)
+                {
+                    state.reader.data = null;
+                }
             });
 
             current = state;
@@ -352,7 +397,8 @@ export function createMemoryModule(){
                     const sourced = framed && region.image !== undefined
                         && region.base % FRAME === 0
                         && !state.regions.occupied(end, Math.ceil(end / FRAME) * FRAME - end)
-                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image) === true;
+                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image,
+                            true) === true;
                     if (framed && !sourced
                         && /** @type {any} */ (cpu).back(region.base, end, region.kind) === false)
                     {
@@ -424,6 +470,13 @@ export function createMemoryModule(){
                     holds.finishWrite();
                     return machine.pageAccess(address, length, open) === true;
                 },
+                /** The program closed pages of its own to a read (the cpu layer's). */
+                readsDenied: ()=>{
+                    if (live())
+                    {
+                        machine.readsDenied();
+                    }
+                },
                 /**
                  * Holds whole pages from the program's writes, its stores on any
                  * executor and the host's, while `reader` reads them where they lie:
@@ -433,10 +486,12 @@ export function createMemoryModule(){
                  *
                  * @param {number} address @param {number} length  page-aligned
                  * @param {import('./internal/page-holds.js').PageReader} reader
-                 * @returns {{ lend: number } | null}  the hold, told the lend it is for
+                 * @param {boolean} [anyway]  a range written soon again too (`rewritten`)
+                 * @returns {{ lend: number, rewritten?: boolean } | null}  the hold, told
+                 *     the lend it is for
                  */
-                holdPages: (address, length, reader)=>(live() ? holds.hold(address, length,
-                    reader) : null),
+                holdPages: (address, length, reader, anyway)=>(live() ? holds.hold(address,
+                    length, reader, anyway) : null),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator
@@ -448,18 +503,26 @@ export function createMemoryModule(){
                  */
                 back: (from, to, caller)=>live() && machine.back(from, to, caller) === true,
                 /**
-                 * Makes the pages of a region backed by a source touching [from, to) the
-                 * program's own (the cpu layer's `own`): an image's page made writable,
-                 * kept from then on as the program's private copy.
+                 * Backs [from, to), whole frames none backed yet, by a file where it lies
+                 * in the run's cache (the cpu layer's `mapFile`): false where it cannot,
+                 * and nothing is backed.
                  *
                  * @param {number} from @param {number} to
+                 * @param {import('../../system/laid-image.js').MappedFile} image
+                 * @returns {boolean}
                  */
-                own: (from, to)=>{
-                    if (live())
-                    {
-                        /** @type {any} */ (cpu).own(from, to);
-                    }
-                },
+                mapFile: (from, to, image)=>live()
+                    && /** @type {any} */ (cpu).mapFile(from, to, image) === true,
+                /**
+                 * Makes the pages of a region backed by a source touching [from, to) the
+                 * program's own (the cpu layer's `own`): an image's page made writable,
+                 * kept from then on as the program's private copy. False where there is no
+                 * commit for them.
+                 *
+                 * @param {number} from @param {number} to
+                 * @returns {boolean}
+                 */
+                own: (from, to)=>!live() || /** @type {any} */ (cpu).own(from, to) !== false,
                 /**
                  * Gives back the RAM under the whole frames of [from, to), which the
                  * guest holds no longer (the cpu layer's `unback`): a block freed, a
@@ -571,6 +634,13 @@ export function createMemoryModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldBytes: (address, length, take, seed)=>
                     live() ? state.accessors.foldBytes(address, length, take, seed) : seed,
+                /** @type {import('../../system/port.js').WriteFrom} */
+                writeFrom: (address, bytes, from, length)=>{
+                    if (live())
+                    {
+                        state.accessors.writeFrom(address, bytes, from, length);
+                    }
+                },
                 /** @type {import('../../system/port.js').WriteInto} */
                 writeInto: (address, length, make, preserve)=>{
                     if (live())
@@ -615,10 +685,12 @@ export function createMemoryModule(){
                  * cannot say, and every byte is to be looked at.
                  *
                  * @param {number} address @param {number} length
-                 * @returns {{ take: (address: number, length: number) => number[] } | null}
+                 * @param {boolean} [whole]  Ask for one write tick for the entire range.
                  */
-                watchWrites: (/** @type {number} */ address, /** @type {number} */ length)=>
-                    (live() ? /** @type {any} */ (cpu).watchWrites(address, length) : null),
+                watchWrites(address, length, whole = false){
+                    return live() ? /** @type {any} */ (cpu).watchWrites(address, length, whole)
+                        : null;
+                },
                 /**
                  * The RAM as a view over a SharedArrayBuffer, byte 0 at address
                  * 0, for a worker to read and write in place; null where the
@@ -730,8 +802,7 @@ export function createMemoryModule(){
                     {
                         return null;
                     }
-                    state.regions.assert(address, length, 'write');
-                    if (state.regions.executable(address, length))
+                    if (state.regions.assertWrite(address, length))
                     {
                         return null;
                     }
@@ -748,7 +819,7 @@ export function createMemoryModule(){
                     }
                     try
                     {
-                        machine.own(address, address + length);
+                        machine.own(address, address + length, true);
                         const at = placedRun(address, length);
                         const ram = at < 0 ? null : api.shared(at + length);
                         if (!ram || at + length > ram.length)
@@ -769,6 +840,22 @@ export function createMemoryModule(){
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>live() && !holds.borrowed(at, length)
                     ? /** @type {any} */ (cpu).shareFrames(at, length, other) ?? null : null,
+                /**
+                 * `work` done where frames it has put out are free at once (the cpu
+                 * layer's `outsideFrames`): the caller borrows no guest memory.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                outsideFrames: work=>(live()
+                    ? /** @type {any} */ (cpu).outsideFrames(work) : work()),
+                /**
+                 * Runs of pages made of the program's frames for `count` holds of `length`
+                 * bytes (the cpu layer's `makeRuns`), the caller borrowing no guest memory.
+                 *
+                 * @param {number} length @param {number} count @returns {boolean}
+                 */
+                makeRuns: (length, count)=>live()
+                    && /** @type {any} */ (cpu).makeRuns(length, count),
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
@@ -792,6 +879,10 @@ export function createMemoryModule(){
                  * there is none.
                  */
                 framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
+                /** How many frames that table has. */
+                frameCount: ()=>/** @type {any} */ (cpu).frameCount(),
+                /** How far past where the table counts from the shared RAM begins. */
+                ramStart: ()=>/** @type {any} */ (cpu).ramStart(),
                 /**
                  * Whether the RAM lies in the run's memory, as a process in a space has
                  * it, rather than in a memory of the process's own.
@@ -833,6 +924,8 @@ export function createMemoryModule(){
                     {
                         return null;
                     }
+                    // Stores the machine does not see: told where, for a run that is recorded.
+                    /** @type {any} */ (cpu).wordsLent(whole, length);
                     // By division, not `>>> 2`, which names a dword below 4 GiB only.
                     return shared.subarray(at / 4, at / 4 + Math.ceil(length / 4));
                 },
@@ -860,6 +953,25 @@ export function createMemoryModule(){
                     return state.accessors.readU32(address);
                 },
                 /**
+                 * Where `count` dwords from `address` lie together in the shared RAM, for
+                 * reads like `loadU32`'s by their place there; false where they do not.
+                 *
+                 * @param {number} address @param {number} count
+                 * @param {{ words: Int32Array, at: number }} into
+                 */
+                placedWords: (address, count, into)=>{
+                    const from = wholeAddress(address);
+                    const at = live() && from % 4 === 0 ? placedRun(from, count * 4) : -1;
+                    const shared = at >= 0 ? sharedWords(at + count * 4) : null;
+                    if (shared === null || !within(shared, at, count * 4))
+                    {
+                        return false;
+                    }
+                    into.words = shared;
+                    into.at = at / 4;
+                    return true;
+                },
+                /**
                  * The dword at `address` replaced by `value` if it is `expected`, as
                  * one indivisible step against the threads running on other
                  * executors where the RAM is shared; answers what it was. How the
@@ -876,7 +988,8 @@ export function createMemoryModule(){
                     }
                     // Only a native CAS needs a writable physical mapping up front.
                     // The fallback goes through the guest port and can miss on a read alone.
-                    const at = (address & 3) === 0 && sharedWords(0) !== null
+                    const within8 = address % 8;
+                    const at = (within8 & 3) === 0 && sharedWords(0) !== null
                         ? atomicDestination(address, 4) : null;
                     const shared = at === null ? null : sharedWords(at + 4);
                     if (at !== null && shared !== null && within(shared, at, 4))
@@ -889,6 +1002,11 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
+                    if (within8 < 4 && within8 > 0 && sharedQuads(0) !== null)
+                    {
+                        return swapInside(address, within8, expected >>> 0, value >>> 0);
+                    }
+                    alone(address);
                     const was = state.accessors.readU32(address);
                     if (was === expected >>> 0)
                     {
@@ -925,6 +1043,7 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
+                    alone(address);
                     const was = BigInt(state.accessors.readU32(address))
                         | BigInt(state.accessors.readU32(address + 4)) << 32n;
                     if (was === BigInt.asUintN(64, expected))

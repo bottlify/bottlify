@@ -1048,8 +1048,11 @@ export function createOverlay({
             written(node);
         },
 
-        /** @param {string[]} components @param {number} offset @param {Uint8Array} bytes */
-        write(components, offset, bytes){
+        /**
+         * @param {string[]} components @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [urgent]  as the page file's `write`
+         */
+        write(components, offset, bytes, urgent = false){
             mustBeWritable(components);
             const node = mustFind(components);
             if (node.directory)
@@ -1057,7 +1060,7 @@ export function createOverlay({
                 throw fsError(ErrorCode.IS_A_DIRECTORY, `"${node.path}" is a directory`);
             }
             copyUp(node);
-            writable.write(storePath(node), offset, bytes);
+            writable.write(storePath(node), offset, bytes, urgent);
             stamp(node, now());
             written(node);
         },
@@ -1308,6 +1311,11 @@ export function createOverlay({
             }
             return node.reparse ?? { tag: IO_REPARSE_TAG_MOUNT_POINT, data: null };
         },
+
+        /** Room for a write refused as a full disk, where the writable layer can make any. */
+        makeRoom: ()=>writable.makeRoom?.() === true,
+        /** Such a write refused for good. */
+        sayFull: ()=>writable.sayFull?.(),
 
         /**
          * The number of the file or directory at `components` on this volume:

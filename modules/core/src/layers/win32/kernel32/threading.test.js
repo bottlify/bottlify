@@ -8,6 +8,7 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createThreadingFunctions, listProcesses } from './threading.js';
+import { loadedModules, serveCall } from './cross-process.js';
 import { COMPILED as SEMAPHORE_I386 } from './semaphore-guest.x86.js';
 import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
 import { createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
@@ -253,7 +254,9 @@ function fakeKernel(handles = createHandleTable()){
             state.polls.push({ object, thread });
             return signalled(object) ? acquire(object, thread) : null;
         },
-        clock: { virtualTime: ()=>state.now, wallClock: ()=>state.now },
+        timeNow: ()=>state.now,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>state.now - 3, wallClock: ()=>state.now },
         /** @param {any} object @param {any} thread */
         releaseMutex(object, thread){
             state.released.push({ object, thread });
@@ -307,7 +310,8 @@ function setup(names, extra = {}, handles = createHandleTable()){
     const parked = [];
     // What a handler wrote, by address, so a test can read an out-parameter;
     // every name the test hands reads as its text, any other as the empty one.
-    const { guest, written, use } = recordingGuest({ names: names ?? {} });
+    const { guest, written, use } = recordingGuest({ names: names ?? {},
+        pointerSize: /** @type {any} */ (extra).pointerSize ?? 4 });
     /** @type {number[]} */
     const errors = [];
     /** @type {import('./threading.js').ThreadingHost} */
@@ -998,6 +1002,44 @@ test('a snapshot names the image in the ANSI page', ()=>{
         [0x80, 0x99, 0x97, 0xe9, 0x2e, 0x65, 0x78, 0x65, 0]);
 });
 
+test('a snapshot of a child\'s modules is the child\'s own list, under its id', async()=>{
+    // Wine's toolhelp.c test_module, of the process it started.
+    const { kernel, use, fns, host, errors } = setup();
+    host.processId = 0x2a4;
+    host.modules = ()=>[{ name: 'Game.exe', base: 0x500000, size: 0x1000 }];
+    host.setLastErrorFor = (_, code)=>errors.push(code);
+    host.askChild = (_, call)=>Promise.resolve(serveCall(call, {
+        table: {}, allocate: ()=>0, free: ()=>{}, guest: host.guest,
+        modules: ()=>loadedModules([
+            { name: 'child.exe', base: 0x400000, size: 0x2000, path: 'C:\\App\\child.exe' },
+            { name: 'KERNEL32.dll', base: 0x7c800000, size: 0x10000 }]) }));
+    const record = { id: 0x2b0, threadId: 0x2c, imagePath: 'C:\\App\\child.exe', completed: false };
+    Object.assign(kernel, { processes: { ...kernelLayerAnswers.processes, all: ()=>[record] } });
+    const bytes = new Uint8Array(0x1000);
+    const view = new DataView(bytes.buffer);
+    use(bytes);
+    const names = (/** @type {number} */ snapshot)=>{
+        view.setUint32(0x100, 548, true);
+        const found = [];
+        for (let more = fns.Module32First.handler([snapshot, 0x100]); more !== 0;
+            more = fns.Module32Next.handler([snapshot, 0x100]))
+        {
+            found.push([view.getUint32(0x108, true), view.getUint32(0x114, true),
+                new TextDecoder().decode(bytes.subarray(0x120, bytes.indexOf(0, 0x120)))]);
+        }
+        return found;
+    };
+    assert.deepEqual(names(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x2b0])),
+        [[0x2b0, 0x400000, 'child.exe'], [0x2b0, 0x7c800000, 'KERNEL32.dll']]);
+    assert.deepEqual(names(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x2a4])),
+        [[0x2a4, 0x500000, 'Game.exe']], 'its own, by its id as by zero');
+    assert.equal(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x999]), 0xffffffff);
+    assert.equal(errors.at(-1), 87, 'no such process: ERROR_INVALID_PARAMETER');
+    host.askChild = ()=>null;
+    assert.equal(await fns.CreateToolhelp32Snapshot.handler([0x8, 0x2b0]), 0xffffffff);
+    assert.equal(errors.at(-1), 5, 'one that cannot be asked: ERROR_ACCESS_DENIED');
+});
+
 test('a snapshot taken with its modules lists them in either width, the image first', ()=>{
     // What a crash reporter and a debugging library walk to name the
     // modules of the process: MODULEENTRY32 is 548 bytes, the wide one
@@ -1377,12 +1419,13 @@ test('SwitchToThread stands aside for a ready thread and answers nonzero when it
         assert.equal(fns.SwitchToThread.handler(), PARKED);
         assert.deepEqual(parked, [current]);
         assert.deepEqual(kernel.state.blocked, [{ thread: current, reason: 'SwitchToThread',
-            timed: { deadline: 500, result: 1 } }], 'behind one of its own priority, no longer');
+            timed: { deadline: 500, result: 1, yields: true } }],
+        'behind one of its own priority, no longer');
 
         /** @type {any} */ (kernel).threads = ()=>[current, { state: 'ready', priority: -2 }];
         current.priority = 2;
         fns.SwitchToThread.handler();
-        assert.deepEqual(kernel.state.blocked[1].timed, { deadline: 501, result: 1 },
+        assert.deepEqual(kernel.state.blocked[1].timed, { deadline: 501, result: 1, yields: true },
             'a lower priority gets a moment of guest time, as the scheduler would pick the '
             + 'caller again at once');
     });

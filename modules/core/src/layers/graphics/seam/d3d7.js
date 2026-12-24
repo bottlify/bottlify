@@ -36,8 +36,10 @@ import {
     D3DVIEWPORT7, RECT, createFields, floatsAt, transformInto,
 } from './structs.js';
 import { readGuid } from '../../../system/guid.js';
+import { struct } from '../../../system/layout.js';
 import { TEXTURE_FORMATS } from './texture-formats.js';
-import { writePixelFormat } from '../ddraw/structs.js';
+import { DDPIXELFORMAT, writePixelFormat } from '../ddraw/structs.js';
+import { createEnumerations } from '../../../system/enumerations.js';
 import { depthFormatForDepth } from '../ddraw/objects.js';
 import {
     D3DVBCAPS_DONOTCLIP, DDERR_INVALIDPARAMS, D3D_OK,
@@ -49,7 +51,8 @@ import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createShadow, settledAfter } from './shadow.js';
 import { BUFFER, COMMAND, VERTEX_BUFFER7 } from './block.js';
 import {
-    DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR_7, VIEWPORT_GUARD_8, VIEWPORT_MIRROR,
+    DRAWABLE_MIRRORS, LIGHT_GUARD_7,
+    RENDER_STATE_MIRROR, TRANSFORM_MIRROR_7, VIEWPORT_GUARD_8, VIEWPORT_MIRROR,
     commandCode, stageStateMirror,
 } from './routines/command.js';
 import {
@@ -74,6 +77,7 @@ export const COMMAND_MIRRORS = {
     SetTextureStageState: stageStateMirror(STAGE_STATE_TYPES_7),
     SetTransform: [...TRANSFORM_MIRROR_7],
     SetViewport: [...VIEWPORT_GUARD_8, ...VIEWPORT_MIRROR],
+    SetLight: [...LIGHT_GUARD_7],
     BeginScene: [...DRAWABLE_MIRRORS.BeginScene],
     EndScene: [...DRAWABLE_MIRRORS.EndScene],
 };
@@ -155,16 +159,17 @@ import { loadTexture } from '../d3d7/load.js';
 import { D3DVOP, processVertices } from '../d3d7/process.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { guidBytes } from '../../../system/guid.js';
-import { wholeAddress } from '../../../system/address.js';
 
 /** What an enumeration callback answers to stop. */
-const DDENUMRET_CANCEL = 0;
 
 /** Succeeded, and answered nothing -- which is what GetInfo does outside a debug runtime. */
 const S_FALSE = 1;
 
 /** The most vertices one draw may name (d3dtypes.h). */
 const D3DMAXNUMVERTICES = 0xffff;
+
+/** D3DDP_PTRSTRIDE, a stream of a D3DDRAWPRIMITIVESTRIDEDDATA. */
+const STRIDED_ENTRY = struct([['lpvData', 'ptr'], ['dwStride', 'u32']]);
 
 /**
  * Which entry of a D3DDRAWPRIMITIVESTRIDEDDATA holds an attribute, and where
@@ -208,6 +213,8 @@ export function createDirect3D7Seam(
 {
     const kept = createTrapFilter(traps);
     const fields = createFields(memory);
+    const STRIDED = STRIDED_ENTRY.at(memory.guest.pointerSize);
+    const { guest } = memory;
 
     /**
      * Each device's block, its command ring and the routines over them
@@ -463,8 +470,8 @@ export function createDirect3D7Seam(
      *     taken: (name: string, args: number[]) => void } | null} [legacy]
      */
     const shade = (device, legacy = null)=>{
-        /** The objects each run names, a list the device's runs share. */
-        const runObjects = /** @type {any[]} */ ([]);
+        /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+        const runObjects = /** @type {any[][]} */ ([]);
         const shadow = createShadow({
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),
@@ -553,18 +560,30 @@ export function createDirect3D7Seam(
         return made;
     };
 
-    /** Guest memory for what a callback is shown, taken once. */
-    let block = 0;
-    const scratchBlock = ()=>{
-        if (block === 0 && scratch)
+    const enumerations = createEnumerations({ currentThread,
+        callGuest: callGuest && ((entry, args, thread)=>callGuest({ entry, args, thread })),
+        allocate: scratch && (bytes=>scratch.allocate(bytes)) });
+    /**
+     * A device's description and name, which a program may keep: written once each and handed
+     * out by every enumeration, whatever the program wrote over them (Wine's d3d
+     * D3D7EnumLifetimeTest).
+     *
+     * @type {Map<string, { description: number, name: number }>}
+     */
+    const deviceTexts = new Map();
+    /** @param {{ id: string, text: string, name: string }} device */
+    const textsOf = device=>{
+        let texts = deviceTexts.get(device.id);
+        if (!texts)
         {
-            // Two strings, a description and a pixel format share the block;
-            // nothing outlives the callback it was written for.
-            block = scratch.allocate(0x200);
+            const description = scratch?.allocate(0xa0) ?? 0;
+            texts = { description, name: description + 0x80 };
+            nameField(description, device.text);
+            nameField(texts.name, device.name);
+            deviceTexts.set(device.id, texts);
         }
-        return block;
+        return texts;
     };
-    const canEnumerate = ()=>callGuest !== undefined && scratchBlock() !== 0;
 
     /** @param {number} pointer @returns {import('../d3d7/device.js').Material} */
     const readMaterial = pointer=>{
@@ -586,12 +605,11 @@ export function createDirect3D7Seam(
             material.Diffuse, material.Ambient, material.Specular, material.Emissive,
         ].flatMap(colour=>[colour.r, colour.g, colour.b, colour.a]);
         values.push(material.Power);
-        values.forEach((value, index)=>fields.writeF32(wholeAddress(pointer) + index * 4, value));
+        values.forEach((value, index)=>fields.writeF32(pointer + index * 4, value));
     };
 
-    /** @param {number} pointer @returns {import('../d3d7/device.js').Light} */
-    const readLight = pointer=>{
-        const at = pointer >>> 0;
+    /** @param {number} at @returns {import('../d3d7/device.js').Light} */
+    const readLight = at=>{
         const colour = (/** @type {number} */ offset)=>{
             const f = floatsAt(memory.guest, at + offset, 4);
             return { r: f[0], g: f[1], b: f[2], a: f[3] };
@@ -617,9 +635,8 @@ export function createDirect3D7Seam(
         };
     };
 
-    /** @param {number} pointer @param {import('../d3d7/device.js').Light} light */
-    const writeLight = (pointer, light)=>{
-        const at = pointer >>> 0;
+    /** @param {number} at @param {import('../d3d7/device.js').Light} light */
+    const writeLight = (at, light)=>{
         fields.writeU32(at + D3DLIGHT7.dltType, light.Type);
         const colour = (/** @type {number} */ offset, /** @type {any} */ c)=>{
             [c.r, c.g, c.b, c.a].forEach((value, index)=>fields.writeF32(at + offset + index * 4,
@@ -663,8 +680,8 @@ export function createDirect3D7Seam(
         {
             return null;
         }
-        const at = (data >>> 0) + entry * 8;
-        return { base: (fields.readU32(at) + offset) >>> 0, stride: fields.readU32(at + 4) };
+        const { lpvData, dwStride } = fields.readStruct(data + entry * STRIDED.SIZE, STRIDED);
+        return { base: lpvData + offset, stride: dwStride };
     };
 
     /**
@@ -678,7 +695,7 @@ export function createDirect3D7Seam(
      * @returns {Uint8Array | null}
      */
     const gatherStrided = (data, fvf, count)=>{
-        if ((data >>> 0) === 0 || count > D3DMAXNUMVERTICES)
+        if (data === 0 || count > D3DMAXNUMVERTICES)
         {
             return null;
         }
@@ -722,11 +739,10 @@ export function createDirect3D7Seam(
     };
 
     /**
-     * @param {number} pointer
+     * @param {number} at
      * @param {import('../d3d7/caps.js').DeviceCaps} caps
      */
-    const writeDeviceDescription = (pointer, caps)=>{
-        const at = pointer >>> 0;
+    const writeDeviceDescription = (at, caps)=>{
         memory.writeMemory(at, new Uint8Array(D3DDEVICEDESC7.SIZE));
         const primitive = (/** @type {number} */ offset, /** @type {any} */ p)=>{
             fields.writeStruct(at + offset, D3DPRIMCAPS, {
@@ -787,7 +803,7 @@ export function createDirect3D7Seam(
         {
             bytes[index] = text.charCodeAt(index) & 0x7f;
         }
-        memory.guest.setBytes(wholeAddress(pointer), bytes);
+        memory.guest.setBytes(pointer, bytes);
     };
 
     // --- vertex buffer ---
@@ -935,19 +951,19 @@ export function createDirect3D7Seam(
     const bufferMethods = bufferSynced({
         /** @param {any} buffer @param {number[]} args */
         Lock: (buffer, [flags, out, sizeOut])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
             /** @type {{ data?: number, size?: number }} */
             const locked = {};
-            const hr = lockOnHost(buffer, flags >>> 0, locked);
+            const hr = lockOnHost(buffer, flags, locked);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), locked.data ?? 0);
-                if ((sizeOut >>> 0) !== 0)
+                fields.writeU32(out, locked.data ?? 0);
+                if (sizeOut !== 0)
                 {
-                    fields.writeU32(wholeAddress(sizeOut), locked.size ?? 0);
+                    fields.writeU32(sizeOut, locked.size ?? 0);
                 }
             }
             return hr;
@@ -956,7 +972,7 @@ export function createDirect3D7Seam(
         Unlock: (/** @type {any} */ buffer)=>unlock(buffer),
         /** @param {any} buffer @param {number[]} args */
         GetVertexBufferDesc: (buffer, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -965,9 +981,9 @@ export function createDirect3D7Seam(
             buffer.GetVertexBufferDesc(held);
             // dwSize is the program's, read nor written (ddraw7 test_vb_desc
             // reads back the zero it left there).
-            fields.writeU32(wholeAddress(out) + D3DVERTEXBUFFERDESC.dwCaps, held.desc.caps);
-            fields.writeU32(wholeAddress(out) + D3DVERTEXBUFFERDESC.dwFVF, held.desc.fvf);
-            fields.writeU32(wholeAddress(out) + D3DVERTEXBUFFERDESC.dwNumVertices,
+            fields.writeU32(out + D3DVERTEXBUFFERDESC.dwCaps, held.desc.caps);
+            fields.writeU32(out + D3DVERTEXBUFFERDESC.dwFVF, held.desc.fvf);
+            fields.writeU32(out + D3DVERTEXBUFFERDESC.dwNumVertices,
                 held.desc.numVertices);
             return D3D_OK;
         },
@@ -998,7 +1014,7 @@ export function createDirect3D7Seam(
          * @param {any} buffer @param {number[]} args
          */
         ProcessVerticesStrided: (buffer, [op, destIndex, count, data, fvf, device, flags])=>{
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1046,7 +1062,7 @@ export function createDirect3D7Seam(
     const deviceMethods = {
         /** @param {any} device @param {number[]} args */
         GetCaps: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1065,32 +1081,14 @@ export function createDirect3D7Seam(
          * @param {any} device @param {number[]} args
          */
         EnumTextureFormats: (device, [callback, context])=>{
-            if ((callback >>> 0) === 0)
+            if (callback === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return D3D_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
-            return (async()=>{
-                for (const format of TEXTURE_FORMATS)
-                {
-                    const at = scratchBlock();
-                    writePixelFormat(memory.guest, at, format);
-                    const answer = await call({ entry: callback >>> 0,
-                        args: [at, context >>> 0], thread: asked });
-                    if ((answer >>> 0) === DDENUMRET_CANCEL)
-                    {
-                        break;
-                    }
-                }
-                return D3D_OK;
-            })();
+            return enumerations.run(callback, DDPIXELFORMAT.SIZE, TEXTURE_FORMATS, (format, at)=>{
+                writePixelFormat(memory.guest, at, format);
+                return [at, context];
+            });
         },
 
         /** @param {any} device */
@@ -1100,7 +1098,7 @@ export function createDirect3D7Seam(
 
         /** @param {any} device @param {number[]} args */
         GetDirect3D: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1108,7 +1106,7 @@ export function createDirect3D7Seam(
             // published on is the one CreateDevice was called through.
             const root = madeThrough.get(device);
             root.addRef(IID_IDirect3D7);
-            fields.writeU32(wholeAddress(out), publisher.publish(root, [], IID_IDirect3D7));
+            guest.setPtr(out, publisher.publish(root, [], IID_IDirect3D7));
             return D3D_OK;
         },
 
@@ -1117,7 +1115,7 @@ export function createDirect3D7Seam(
 
         /** @param {any} device @param {number[]} args */
         GetRenderTarget: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1126,7 +1124,7 @@ export function createDirect3D7Seam(
             device.GetRenderTarget(held);
             // The model's reference is the IDirectDrawSurface7's to release.
             held.surface.handedAs?.(IID_IDirectDrawSurface7);
-            fields.writeU32(wholeAddress(out),
+            guest.setPtr(out,
                 publisher.publish(held.surface, [], IID_IDirectDrawSurface7));
             return D3D_OK;
         },
@@ -1136,38 +1134,38 @@ export function createDirect3D7Seam(
         /** @param {any} device @param {number[]} args */
         Clear: (device, [count, rects, flags, colour, z, stencil])=>device.Clear(
             count >>> 0,
-            (rects >>> 0) === 0
+            rects === 0
                 ? null
                 : Array.from({ length: count >>> 0 }, (_, index)=>
-                    fields.readStruct((rects >>> 0) + index * D3DRECT.SIZE, D3DRECT)),
+                    fields.readStruct(rects + index * D3DRECT.SIZE, D3DRECT)),
             flags >>> 0, colour >>> 0, fields.asFloat(z), stencil >>> 0),
 
         /** @param {any} device @param {number[]} args */
-        SetTransform: (device, [type, matrix])=>((matrix >>> 0) === 0
+        SetTransform: (device, [type, matrix])=>(matrix === 0
             ? DDERR_INVALIDPARAMS
             : device.SetTransform(type >>> 0, floatsAt(memory.guest, matrix, 16))),
 
         /** @param {any} device @param {number[]} args */
         GetTransform: (device, [type, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            return transformInto(memory.guest, wholeAddress(out), device, type >>> 0);
+            return transformInto(memory.guest, out, device, type >>> 0);
         },
 
         /** @param {any} device @param {number[]} args */
-        MultiplyTransform: (device, [type, matrix])=>((matrix >>> 0) === 0
+        MultiplyTransform: (device, [type, matrix])=>(matrix === 0
             ? DDERR_INVALIDPARAMS
             : device.MultiplyTransform(type >>> 0, floatsAt(memory.guest, matrix, 16))),
 
         /** @param {any} device @param {number[]} args */
         SetViewport: (device, [pointer])=>{
-            if ((pointer >>> 0) === 0)
+            if (pointer === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const raw = fields.readStruct(pointer >>> 0, D3DVIEWPORT7, ['dvMinZ', 'dvMaxZ']);
+            const raw = fields.readStruct(pointer, D3DVIEWPORT7, ['dvMinZ', 'dvMaxZ']);
             return device.SetViewport({
                 X: raw.dwX, Y: raw.dwY, Width: raw.dwWidth, Height: raw.dwHeight,
                 MinZ: raw.dvMinZ, MaxZ: raw.dvMaxZ,
@@ -1176,7 +1174,7 @@ export function createDirect3D7Seam(
 
         /** @param {any} device @param {number[]} args */
         GetViewport: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1184,7 +1182,7 @@ export function createDirect3D7Seam(
             const held = {};
             device.GetViewport(held);
             const v = held.viewport;
-            fields.writeStruct(out >>> 0, D3DVIEWPORT7, {
+            fields.writeStruct(out, D3DVIEWPORT7, {
                 dwX: v.X, dwY: v.Y, dwWidth: v.Width, dwHeight: v.Height,
                 dvMinZ: v.MinZ, dvMaxZ: v.MaxZ,
             }, ['dvMinZ', 'dvMaxZ']);
@@ -1192,13 +1190,13 @@ export function createDirect3D7Seam(
         },
 
         /** @param {any} device @param {number[]} args */
-        SetMaterial: (device, [pointer])=>((pointer >>> 0) === 0
+        SetMaterial: (device, [pointer])=>(pointer === 0
             ? DDERR_INVALIDPARAMS
             : device.SetMaterial(readMaterial(pointer))),
 
         /** @param {any} device @param {number[]} args */
         GetMaterial: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1210,13 +1208,13 @@ export function createDirect3D7Seam(
         },
 
         /** @param {any} device @param {number[]} args */
-        SetLight: (device, [index, pointer])=>((pointer >>> 0) === 0
+        SetLight: (device, [index, pointer])=>(pointer === 0
             ? DDERR_INVALIDPARAMS
             : device.SetLight(index >>> 0, readLight(pointer))),
 
         /** @param {any} device @param {number[]} args */
         GetLight: (device, [index, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1238,9 +1236,9 @@ export function createDirect3D7Seam(
             /** @type {{ value?: number }} */
             const held = {};
             const hr = device.GetRenderState(state >>> 0, held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.value ?? 0);
+                fields.writeU32(out, held.value ?? 0);
             }
             return hr;
         },
@@ -1253,9 +1251,9 @@ export function createDirect3D7Seam(
             /** @type {{ handle?: number }} */
             const held = {};
             const hr = device.EndStateBlock(held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -1280,11 +1278,11 @@ export function createDirect3D7Seam(
 
         /** @param {any} device @param {number[]} args */
         SetClipStatus: (device, [pointer])=>{
-            if ((pointer >>> 0) === 0)
+            if (pointer === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const raw = fields.readStruct(pointer >>> 0, D3DCLIPSTATUS,
+            const raw = fields.readStruct(pointer, D3DCLIPSTATUS,
                 ['minx', 'maxx', 'miny', 'maxy', 'minz', 'maxz']);
             return device.SetClipStatus({
                 flags: raw.dwFlags,
@@ -1295,7 +1293,7 @@ export function createDirect3D7Seam(
 
         /** @param {any} device @param {number[]} args */
         GetClipStatus: (device, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1303,7 +1301,7 @@ export function createDirect3D7Seam(
             const held = {};
             device.GetClipStatus(held);
             const s = held.status;
-            fields.writeStruct(out >>> 0, D3DCLIPSTATUS, {
+            fields.writeStruct(out, D3DCLIPSTATUS, {
                 dwFlags: s.flags, dwStatus: s.status,
                 minx: s.extents[0], maxx: s.extents[1], miny: s.extents[2], maxy: s.extents[3],
                 minz: s.extents[4], maxz: s.extents[5],
@@ -1333,13 +1331,13 @@ export function createDirect3D7Seam(
             const [type, buffer, start, count, indices, indexCount, flags] = args;
             const vertices = publisher.objectAt(buffer);
             return device.DrawIndexedPrimitiveVB(type >>> 0, vertices, start >>> 0,
-                count >>> 0, indices >>> 0, indexCount >>> 0,
+                count >>> 0, indices, indexCount >>> 0,
                 clippedDraw(vertices, flags, shadowOf(device)));
         },
 
         /** @param {any} device @param {number[]} args */
         GetTexture: (device, [stage, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1349,7 +1347,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK)
             {
                 held.surface?.handedAs?.(IID_IDirectDrawSurface7);
-                fields.writeU32(wholeAddress(out), held.surface
+                guest.setPtr(out, held.surface
                     ? publisher.publish(held.surface, [], IID_IDirectDrawSurface7)
                     : 0);
             }
@@ -1365,9 +1363,9 @@ export function createDirect3D7Seam(
             /** @type {{ value?: number }} */
             const held = {};
             const hr = device.GetTextureStageState(stage >>> 0, type >>> 0, held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.value ?? 0);
+                fields.writeU32(out, held.value ?? 0);
             }
             return hr;
         },
@@ -1381,9 +1379,9 @@ export function createDirect3D7Seam(
             /** @type {{ passes?: number }} */
             const held = {};
             const hr = device.ValidateDevice(held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.passes ?? 1);
+                fields.writeU32(out, held.passes ?? 1);
             }
             return hr;
         },
@@ -1397,7 +1395,7 @@ export function createDirect3D7Seam(
 
         /** @param {any} device @param {number[]} args */
         CreateStateBlock: (device, [type, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1406,7 +1404,7 @@ export function createDirect3D7Seam(
             const hr = device.CreateStateBlock(type >>> 0, held);
             if (hr === D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), held.handle ?? 0);
+                fields.writeU32(out, held.handle ?? 0);
             }
             return hr;
         },
@@ -1419,9 +1417,9 @@ export function createDirect3D7Seam(
             /** @type {{ enabled?: boolean }} */
             const held = {};
             const hr = device.GetLightEnable(index >>> 0, held);
-            if (hr === D3D_OK && (out >>> 0) !== 0)
+            if (hr === D3D_OK && out !== 0)
             {
-                fields.writeU32(wholeAddress(out), held.enabled ? 1 : 0);
+                fields.writeU32(out, held.enabled ? 1 : 0);
             }
             return hr;
         },
@@ -1434,24 +1432,24 @@ export function createDirect3D7Seam(
         Load: (device, [dest, point, src, rect])=>loadTexture({
             guest: memory.guest,
             dest: publisher.objectAt(dest),
-            destPoint: (point >>> 0) === 0
+            destPoint: point === 0
                 ? null
-                : { x: fields.readU32(wholeAddress(point)) | 0,
-                    y: fields.readU32(wholeAddress(point) + 4) | 0 },
+                : { x: fields.readU32(point) | 0,
+                    y: fields.readU32(point + 4) | 0 },
             src: publisher.objectAt(src),
-            srcRect: (rect >>> 0) === 0
+            srcRect: rect === 0
                 ? null
                 : {
-                    left: fields.readU32(wholeAddress(rect) + RECT.left) | 0,
-                    top: fields.readU32(wholeAddress(rect) + RECT.top) | 0,
-                    right: fields.readU32(wholeAddress(rect) + RECT.right) | 0,
-                    bottom: fields.readU32(wholeAddress(rect) + RECT.bottom) | 0,
+                    left: fields.readU32(rect + RECT.left) | 0,
+                    top: fields.readU32(rect + RECT.top) | 0,
+                    right: fields.readU32(rect + RECT.right) | 0,
+                    bottom: fields.readU32(rect + RECT.bottom) | 0,
                 },
         }),
 
         /** @param {any} device @param {number[]} args */
         ComputeSphereVisibility: (device, [centers, radii, count, , results])=>{
-            if ((centers >>> 0) === 0 || (radii >>> 0) === 0 || (results >>> 0) === 0)
+            if (centers === 0 || radii === 0 || results === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1464,7 +1462,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK)
             {
                 (held.results ?? []).forEach((status, k)=>
-                    fields.writeU32(wholeAddress(results) + k * 4, status));
+                    fields.writeU32(results + k * 4, status));
             }
             return hr;
         },
@@ -1475,13 +1473,13 @@ export function createDirect3D7Seam(
         GetInfo: ()=>S_FALSE,
 
         /** @param {any} device @param {number[]} args */
-        SetClipPlane: (device, [index, pointer])=>((pointer >>> 0) === 0
+        SetClipPlane: (device, [index, pointer])=>(pointer === 0
             ? DDERR_INVALIDPARAMS
             : device.SetClipPlane(index >>> 0, [...floatsAt(memory.guest, pointer, 4)])),
 
         /** @param {any} device @param {number[]} args */
         GetClipPlane: (device, [index, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1491,7 +1489,7 @@ export function createDirect3D7Seam(
             if (hr === D3D_OK && held.plane)
             {
                 held.plane.forEach((value, index2)=>
-                    fields.writeF32(wholeAddress(out) + index2 * 4, value));
+                    fields.writeF32(out + index2 * 4, value));
             }
             return hr;
         },
@@ -1509,49 +1507,28 @@ export function createDirect3D7Seam(
 
     const d3dMethods = {
         /**
-         * Each device is named to the callback with its description and
-         * name written into the scratch block and its capabilities beside
-         * them; the callback gets pointers to all three.
+         * Each device is named to the callback with its description, its
+         * name and its capabilities, a pointer to each.
          *
          * @param {any} root @param {number[]} args
          */
         EnumDevices: (root, [callback, context])=>{
-            if ((callback >>> 0) === 0)
+            if (callback === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return D3D_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
-            const d3d = d3dFor(root);
-            return (async()=>{
-                for (const device of d3d.enumDevices())
-                {
-                    const at = scratchBlock();
-                    const description = at + D3DDEVICEDESC7.SIZE;
-                    const name = description + 0x80;
+            // Any answer but DDENUMRET_OK ends this one (Wine's d3d D3D7EnumTest).
+            return enumerations.run(callback, D3DDEVICEDESC7.SIZE, d3dFor(root).enumDevices(),
+                (/** @type {any} */ device, at)=>{
                     writeDeviceDescription(at, device.caps);
-                    nameField(description, device.text);
-                    nameField(name, device.name);
-                    const answer = await call({ entry: callback >>> 0,
-                        args: [description, name, at, context >>> 0], thread: asked });
-                    if ((answer >>> 0) === DDENUMRET_CANCEL)
-                    {
-                        break;
-                    }
-                }
-                return D3D_OK;
-            })();
+                    const { description, name } = textsOf(device);
+                    return [description, name, at, context];
+                }, { onlyOk: true });
         },
 
         /** @param {any} root @param {number[]} args */
         CreateDevice: (root, [riid, surface, out])=>{
-            if ((riid >>> 0) === 0 || (out >>> 0) === 0)
+            if (riid === 0 || out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
@@ -1559,7 +1536,7 @@ export function createDirect3D7Seam(
                 publisher.objectAt(surface));
             if (made.hr !== D3D_OK)
             {
-                fields.writeU32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return made.hr;
             }
             madeThrough.set(made.device, root);
@@ -1571,18 +1548,18 @@ export function createDirect3D7Seam(
                 // which is when that word is written.
                 shade(made.device);
             }
-            fields.writeU32(wholeAddress(out),
+            guest.setPtr(out,
                 publisher.publish(made.device, deviceInterfaces, IID_IDirect3DDevice7));
             return D3D_OK;
         },
 
         /** @param {any} root @param {number[]} args */
         CreateVertexBuffer: (root, [desc, out])=>{
-            if ((desc >>> 0) === 0 || (out >>> 0) === 0)
+            if (desc === 0 || out === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const raw = fields.readStruct(desc >>> 0, D3DVERTEXBUFFERDESC);
+            const raw = fields.readStruct(desc, D3DVERTEXBUFFERDESC);
             if (raw.dwSize !== D3DVERTEXBUFFERDESC.SIZE)
             {
                 return DDERR_INVALIDPARAMS;
@@ -1610,7 +1587,7 @@ export function createDirect3D7Seam(
                 // A draw in a ring holds the buffer from when the ring is made.
                 made.buffer.settleGuestRefs = ()=>aroundDevices(()=>undefined);
             }
-            fields.writeU32(wholeAddress(out),
+            guest.setPtr(out,
                 publisher.publish(made.buffer, bufferInterfaces, IID_IDirect3DVertexBuffer7));
             return D3D_OK;
         },
@@ -1622,32 +1599,14 @@ export function createDirect3D7Seam(
          * @param {any} root @param {number[]} args
          */
         EnumZBufferFormats: (root, [, callback, context])=>{
-            if ((callback >>> 0) === 0)
+            if (callback === 0)
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return D3D_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
-            return (async()=>{
-                for (const depth of [16, 32])
-                {
-                    const at = scratchBlock();
-                    writePixelFormat(memory.guest, at, depthFormatForDepth(depth));
-                    const answer = await call({ entry: callback >>> 0,
-                        args: [at, context >>> 0], thread: asked });
-                    if ((answer >>> 0) === DDENUMRET_CANCEL)
-                    {
-                        break;
-                    }
-                }
-                return D3D_OK;
-            })();
+            return enumerations.run(callback, DDPIXELFORMAT.SIZE, [16, 32], (depth, at)=>{
+                writePixelFormat(memory.guest, at, depthFormatForDepth(depth));
+                return [at, context];
+            });
         },
 
         EvictManagedTextures: ()=>D3D_OK,

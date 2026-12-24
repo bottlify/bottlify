@@ -3,7 +3,7 @@
  "files": {
   "core/src/app.js": {
    "JSON.stringify": {
-    "count": 5,
+    "count": 2,
     "repeating": 0,
     "reason": "error message, startup fingerprint, call-trace argument text, startup options"
    }
@@ -102,6 +102,18 @@
     "count": 2,
     "repeating": 0,
     "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
+   }
+  },
+  "core/src/layers/cpu/internal/stretch.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the header of a recorded stretch, written once, in a run asked for one"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "that header read back, once a play, by a tool"
    }
   },
   "core/src/layers/filesystem/internal/bundle/format.js": {
@@ -295,9 +307,9 @@
   },
   "core/src/layers/win32/d3dx9/compile-cache.js": {
    "JSON.stringify": {
-    "count": 1,
+    "count": 2,
     "repeating": 0,
-    "reason": "cache entry header once per shader compile"
+    "reason": "cache entry header once per shader compile; the compile's key, once per compile asked for"
    },
    "JSON.parse": {
     "count": 1,
@@ -322,13 +334,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "effect container loaded once per effect creation"
-   }
-  },
-  "core/src/layers/win32/d3dx9/functions.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "compile cache key once per D3DXCompileShader"
    }
   },
   "core/src/layers/win32/d3dx9/hlsl-check.js": {
@@ -357,13 +362,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "error message for an unknown Windows version at startup"
-   }
-  },
-  "core/src/layers/win32/module.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "error message for an unknown DirectX choice at startup"
    }
   },
   "core/src/layers/win32/msi/sql.js": {
@@ -404,6 +402,18 @@
     "count": 1,
     "repeating": 0,
     "reason": "registry file decoded once at the bundle's mount"
+   }
+  },
+  "core/src/process/figures.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
+   },
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
    }
   },
   "core/src/process/image-resources.js": {
@@ -484,49 +494,11 @@
     "reason": "brand string leaves built for the CPUID table"
    }
   },
-  "cork/src/runtime/cache.js": {
-   "JSON.stringify": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "region header and its summary, once per region stored to the cache"
-   },
-   "JSON.parse": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "region header once per cache load, its summary once per record taken"
-   },
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "once per region packed for the cache"
-   }
-  },
-  "cork/src/runtime/code-writes.js": {
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "a lapped code-write journal (a few times a run): each held region's hash plan read from its record's summary, to keep code whose bytes did not change"
-   }
-  },
   "cork/src/runtime/emit-built.js": {
    "JSON.stringify": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "cache key once per compile job"
-   }
-  },
-  "cork/src/runtime/values.js": {
-   "new TextEncoder": {
     "count": 1,
     "repeating": 0,
-    "reason": "module top level, made once"
-   }
-  },
-  "cork/src/runtime/publish.js": {
-   "JSON.stringify": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "a region's labels once per compile published, its labels compared on relink"
+    "reason": "cache key once per compile job"
    }
   },
   "cork/src/runtime/runtime.js": {
@@ -534,13 +506,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "the bounded transfer report on a fatal wasm trap with checkTransfers enabled"
-   }
-  },
-  "cork/src/runtime/text.js": {
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "the one decoder of the translator, made at load"
    }
   },
   "cork/src/runtime/translator.js": {

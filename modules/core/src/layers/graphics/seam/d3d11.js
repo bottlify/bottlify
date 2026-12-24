@@ -30,76 +30,158 @@ import {
 } from '../d3d10/constants.js';
 import { VIEW_UNION, readViewDesc, writeViewDesc } from '../d3d10/structs.js';
 import { readGuid } from '../../../system/guid.js';
-import { wholeAddress } from '../../../system/address.js';
+import { slotsOf } from '../../../system/signature.js';
 
 // --- the interfaces, after IUnknown's three, in their headers' order ---
 
-export const ID3D11DEVICECHILD_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetDevice', 1], ['GetPrivateData', 3], ['SetPrivateData', 3],
-    ['SetPrivateDataInterface', 2],
+export const ID3D11DEVICECHILD_SLOTS = slotsOf([
+    'void GetDevice(ID3D11Device **device)',
+    'HRESULT GetPrivateData(REFGUID guid, UINT *size, void *data)',
+    'HRESULT SetPrivateData(REFGUID guid, UINT size, const void *data)',
+    'HRESULT SetPrivateDataInterface(REFGUID guid, const IUnknown *object)',
 ]);
 
-const ID3D11RESOURCE_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11DEVICECHILD_SLOTS, ['GetType', 1], ['SetEvictionPriority', 1],
-    ['GetEvictionPriority', 0],
-]);
+const ID3D11RESOURCE_SLOTS = [
+    ...ID3D11DEVICECHILD_SLOTS,
+    ...slotsOf([
+        'void GetType(D3D11_RESOURCE_DIMENSION *dimension)',
+        'void SetEvictionPriority(UINT priority)',
+        'UINT GetEvictionPriority(void)',
+    ]),
+];
 
 /** A buffer's and every texture's: a resource and its description. */
-export const ID3D11RESOURCEDESC_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11RESOURCE_SLOTS, ['GetDesc', 1],
-]);
+export const ID3D11RESOURCEDESC_SLOTS = [
+    ...ID3D11RESOURCE_SLOTS,
+    ...slotsOf([
+        'void GetDesc(void *desc)',
+    ]),
+];
 
-const ID3D11VIEW_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11DEVICECHILD_SLOTS, ['GetResource', 1],
-]);
+const ID3D11VIEW_SLOTS = [
+    ...ID3D11DEVICECHILD_SLOTS,
+    ...slotsOf([
+        'void GetResource(ID3D11Resource **resource)',
+    ]),
+];
 
 /** Every view's: a view and its description. */
-export const ID3D11VIEWDESC_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11VIEW_SLOTS, ['GetDesc', 1],
-]);
+export const ID3D11VIEWDESC_SLOTS = [
+    ...ID3D11VIEW_SLOTS,
+    ...slotsOf([
+        'void GetDesc(void *desc)',
+    ]),
+];
 
 /** Every state's, and a counter's: a child and its description. */
-const ID3D11CHILDDESC_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11DEVICECHILD_SLOTS, ['GetDesc', 1],
-]);
+const ID3D11CHILDDESC_SLOTS = [
+    ...ID3D11DEVICECHILD_SLOTS,
+    ...slotsOf([
+        'void GetDesc(void *desc)',
+    ]),
+];
 
 /** Direct3D 11.1's blend and rasterizer states: the description in its newer form too. */
-const ID3D11STATE1_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11CHILDDESC_SLOTS, ['GetDesc1', 1],
-]);
+export const ID3D11STATE1_SLOTS = [
+    ...ID3D11CHILDDESC_SLOTS,
+    ...slotsOf([
+        'void GetDesc1(void *desc)',
+    ]),
+];
 
-const ID3D11ASYNCHRONOUS_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11DEVICECHILD_SLOTS, ['GetDataSize', 0],
-]);
+const ID3D11ASYNCHRONOUS_SLOTS = [
+    ...ID3D11DEVICECHILD_SLOTS,
+    ...slotsOf([
+        'UINT GetDataSize(void)',
+    ]),
+];
 
 /** A query's and a predicate's. */
-const ID3D11QUERY_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11ASYNCHRONOUS_SLOTS, ['GetDesc', 1],
-]);
+export const ID3D11QUERY_SLOTS = [
+    ...ID3D11ASYNCHRONOUS_SLOTS,
+    ...slotsOf([
+        'void GetDesc(D3D11_QUERY_DESC *desc)',
+    ]),
+];
 
-const ID3D11CLASSLINKAGE_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11DEVICECHILD_SLOTS, ['GetClassInstance', 3], ['CreateClassInstance', 6],
-]);
+export const ID3D11CLASSLINKAGE_SLOTS = [
+    ...ID3D11DEVICECHILD_SLOTS,
+    ...slotsOf([
+        'HRESULT GetClassInstance(LPCSTR name, UINT index, ID3D11ClassInstance **instance)',
+        'HRESULT CreateClassInstance(LPCSTR name, UINT buffer, UINT vector, UINT texture, UINT'
+            + ' sampler, ID3D11ClassInstance **instance)',
+    ]),
+];
 
-const ID3D11COMMANDLIST_SLOTS = /** @type {[string, number][]} */ ([
-    ...ID3D11DEVICECHILD_SLOTS, ['GetContextFlags', 0],
-]);
+export const ID3D11COMMANDLIST_SLOTS = [
+    ...ID3D11DEVICECHILD_SLOTS,
+    ...slotsOf([
+        'UINT GetContextFlags(void)',
+    ]),
+];
 
-export const ID3D11DEVICE_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateBuffer', 3], ['CreateTexture1D', 3], ['CreateTexture2D', 3], ['CreateTexture3D', 3],
-    ['CreateShaderResourceView', 3], ['CreateUnorderedAccessView', 3],
-    ['CreateRenderTargetView', 3], ['CreateDepthStencilView', 3], ['CreateInputLayout', 5],
-    ['CreateVertexShader', 4], ['CreateGeometryShader', 4],
-    ['CreateGeometryShaderWithStreamOutput', 9], ['CreatePixelShader', 4],
-    ['CreateHullShader', 4], ['CreateDomainShader', 4], ['CreateComputeShader', 4],
-    ['CreateClassLinkage', 1], ['CreateBlendState', 2], ['CreateDepthStencilState', 2],
-    ['CreateRasterizerState', 2], ['CreateSamplerState', 2], ['CreateQuery', 2],
-    ['CreatePredicate', 2], ['CreateCounter', 2], ['CreateDeferredContext', 2],
-    ['OpenSharedResource', 3], ['CheckFormatSupport', 2], ['CheckMultisampleQualityLevels', 3],
-    ['CheckCounterInfo', 1], ['CheckCounter', 9], ['CheckFeatureSupport', 3],
-    ['GetPrivateData', 3], ['SetPrivateData', 3], ['SetPrivateDataInterface', 2],
-    ['GetFeatureLevel', 0], ['GetCreationFlags', 0], ['GetDeviceRemovedReason', 0],
-    ['GetImmediateContext', 1], ['SetExceptionMode', 1], ['GetExceptionMode', 0],
+export const ID3D11DEVICE_SLOTS = slotsOf([
+    'HRESULT CreateBuffer(const D3D11_BUFFER_DESC *desc, const D3D11_SUBRESOURCE_DATA *data,'
+        + ' ID3D11Buffer **buffer)',
+    'HRESULT CreateTexture1D(const D3D11_TEXTURE1D_DESC *desc, const D3D11_SUBRESOURCE_DATA'
+        + ' *data, ID3D11Texture1D **texture)',
+    'HRESULT CreateTexture2D(const D3D11_TEXTURE2D_DESC *desc, const D3D11_SUBRESOURCE_DATA'
+        + ' *data, ID3D11Texture2D **texture)',
+    'HRESULT CreateTexture3D(const D3D11_TEXTURE3D_DESC *desc, const D3D11_SUBRESOURCE_DATA'
+        + ' *data, ID3D11Texture3D **texture)',
+    'HRESULT CreateShaderResourceView(ID3D11Resource *resource, const'
+        + ' D3D11_SHADER_RESOURCE_VIEW_DESC *desc, ID3D11ShaderResourceView **view)',
+    'HRESULT CreateUnorderedAccessView(ID3D11Resource *resource, const'
+        + ' D3D11_UNORDERED_ACCESS_VIEW_DESC *desc, ID3D11UnorderedAccessView **view)',
+    'HRESULT CreateRenderTargetView(ID3D11Resource *resource, const'
+        + ' D3D11_RENDER_TARGET_VIEW_DESC *desc, ID3D11RenderTargetView **view)',
+    'HRESULT CreateDepthStencilView(ID3D11Resource *resource, const'
+        + ' D3D11_DEPTH_STENCIL_VIEW_DESC *desc, ID3D11DepthStencilView **view)',
+    'HRESULT CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC *elements, UINT count, const void'
+        + ' *code, SIZE_T length, ID3D11InputLayout **layout)',
+    'HRESULT CreateVertexShader(const void *code, SIZE_T length, ID3D11ClassLinkage *linkage,'
+        + ' ID3D11VertexShader **shader)',
+    'HRESULT CreateGeometryShader(const void *code, SIZE_T length, ID3D11ClassLinkage *linkage,'
+        + ' ID3D11GeometryShader **shader)',
+    'HRESULT CreateGeometryShaderWithStreamOutput(const void *code, SIZE_T length, const'
+        + ' D3D11_SO_DECLARATION_ENTRY *entries, UINT count, const UINT *strides, UINT'
+        + ' strideCount, UINT stream, ID3D11ClassLinkage *linkage, ID3D11GeometryShader **shader)',
+    'HRESULT CreatePixelShader(const void *code, SIZE_T length, ID3D11ClassLinkage *linkage,'
+        + ' ID3D11PixelShader **shader)',
+    'HRESULT CreateHullShader(const void *code, SIZE_T length, ID3D11ClassLinkage *linkage,'
+        + ' ID3D11HullShader **shader)',
+    'HRESULT CreateDomainShader(const void *code, SIZE_T length, ID3D11ClassLinkage *linkage,'
+        + ' ID3D11DomainShader **shader)',
+    'HRESULT CreateComputeShader(const void *code, SIZE_T length, ID3D11ClassLinkage *linkage,'
+        + ' ID3D11ComputeShader **shader)',
+    'HRESULT CreateClassLinkage(ID3D11ClassLinkage **linkage)',
+    'HRESULT CreateBlendState(const D3D11_BLEND_DESC *desc, ID3D11BlendState **state)',
+    'HRESULT CreateDepthStencilState(const D3D11_DEPTH_STENCIL_DESC *desc,'
+        + ' ID3D11DepthStencilState **state)',
+    'HRESULT CreateRasterizerState(const D3D11_RASTERIZER_DESC *desc, ID3D11RasterizerState'
+        + ' **state)',
+    'HRESULT CreateSamplerState(const D3D11_SAMPLER_DESC *desc, ID3D11SamplerState **state)',
+    'HRESULT CreateQuery(const D3D11_QUERY_DESC *desc, ID3D11Query **query)',
+    'HRESULT CreatePredicate(const D3D11_QUERY_DESC *desc, ID3D11Predicate **predicate)',
+    'HRESULT CreateCounter(const D3D11_COUNTER_DESC *desc, ID3D11Counter **counter)',
+    'HRESULT CreateDeferredContext(UINT flags, ID3D11DeviceContext **context)',
+    'HRESULT OpenSharedResource(HANDLE handle, REFIID riid, void **resource)',
+    'HRESULT CheckFormatSupport(DXGI_FORMAT format, UINT *support)',
+    'HRESULT CheckMultisampleQualityLevels(DXGI_FORMAT format, UINT samples, UINT *levels)',
+    'void CheckCounterInfo(D3D11_COUNTER_INFO *information)',
+    'HRESULT CheckCounter(const D3D11_COUNTER_DESC *desc, D3D11_COUNTER_TYPE *type, UINT'
+        + ' *active, LPSTR name, UINT *nameLength, LPSTR units, UINT *unitsLength, LPSTR'
+        + ' description, UINT *descriptionLength)',
+    'HRESULT CheckFeatureSupport(D3D11_FEATURE feature, void *support, UINT size)',
+    'HRESULT GetPrivateData(REFGUID guid, UINT *size, void *data)',
+    'HRESULT SetPrivateData(REFGUID guid, UINT size, const void *data)',
+    'HRESULT SetPrivateDataInterface(REFGUID guid, const IUnknown *object)',
+    'D3D_FEATURE_LEVEL GetFeatureLevel(void)',
+    'UINT GetCreationFlags(void)',
+    'HRESULT GetDeviceRemovedReason(void)',
+    'void GetImmediateContext(ID3D11DeviceContext **context)',
+    'HRESULT SetExceptionMode(UINT flags)',
+    'UINT GetExceptionMode(void)',
 ]);
 
 /**
@@ -107,72 +189,220 @@ export const ID3D11DEVICE_SLOTS = /** @type {[string, number][]} */ ([
  * draws are Direct3D 10's device's, in another order and with the stages
  * Direct3D 11 added between them.
  */
-export const ID3D11DEVICECONTEXT_SLOTS = /** @type {[string, number][]} */ ([
+export const ID3D11DEVICECONTEXT_SLOTS = [
     ...ID3D11DEVICECHILD_SLOTS,
-    ['VSSetConstantBuffers', 3], ['PSSetShaderResources', 3], ['PSSetShader', 3],
-    ['PSSetSamplers', 3], ['VSSetShader', 3], ['DrawIndexed', 3], ['Draw', 2], ['Map', 5],
-    ['Unmap', 2], ['PSSetConstantBuffers', 3], ['IASetInputLayout', 1],
-    ['IASetVertexBuffers', 5], ['IASetIndexBuffer', 3], ['DrawIndexedInstanced', 5],
-    ['DrawInstanced', 4], ['GSSetConstantBuffers', 3], ['GSSetShader', 3],
-    ['IASetPrimitiveTopology', 1], ['VSSetShaderResources', 3], ['VSSetSamplers', 3],
-    ['Begin', 1], ['End', 1], ['GetData', 4], ['SetPredication', 2],
-    ['GSSetShaderResources', 3], ['GSSetSamplers', 3], ['OMSetRenderTargets', 3],
-    ['OMSetRenderTargetsAndUnorderedAccessViews', 7], ['OMSetBlendState', 3],
-    ['OMSetDepthStencilState', 2], ['SOSetTargets', 3], ['DrawAuto', 0],
-    ['DrawIndexedInstancedIndirect', 2], ['DrawInstancedIndirect', 2], ['Dispatch', 3],
-    ['DispatchIndirect', 2], ['RSSetState', 1], ['RSSetViewports', 2], ['RSSetScissorRects', 2],
-    ['CopySubresourceRegion', 8], ['CopyResource', 2], ['UpdateSubresource', 6],
-    ['CopyStructureCount', 3], ['ClearRenderTargetView', 2],
-    ['ClearUnorderedAccessViewUint', 2], ['ClearUnorderedAccessViewFloat', 2],
-    ['ClearDepthStencilView', 4], ['GenerateMips', 1], ['SetResourceMinLOD', 2],
-    ['GetResourceMinLOD', 1], ['ResolveSubresource', 5], ['ExecuteCommandList', 2],
-    ['HSSetShaderResources', 3], ['HSSetShader', 3], ['HSSetSamplers', 3],
-    ['HSSetConstantBuffers', 3], ['DSSetShaderResources', 3], ['DSSetShader', 3],
-    ['DSSetSamplers', 3], ['DSSetConstantBuffers', 3], ['CSSetShaderResources', 3],
-    ['CSSetUnorderedAccessViews', 4], ['CSSetShader', 3], ['CSSetSamplers', 3],
-    ['CSSetConstantBuffers', 3], ['VSGetConstantBuffers', 3], ['PSGetShaderResources', 3],
-    ['PSGetShader', 3], ['PSGetSamplers', 3], ['VSGetShader', 3], ['PSGetConstantBuffers', 3],
-    ['IAGetInputLayout', 1], ['IAGetVertexBuffers', 5], ['IAGetIndexBuffer', 3],
-    ['GSGetConstantBuffers', 3], ['GSGetShader', 3], ['IAGetPrimitiveTopology', 1],
-    ['VSGetShaderResources', 3], ['VSGetSamplers', 3], ['GetPredication', 2],
-    ['GSGetShaderResources', 3], ['GSGetSamplers', 3], ['OMGetRenderTargets', 3],
-    ['OMGetRenderTargetsAndUnorderedAccessViews', 6], ['OMGetBlendState', 3],
-    ['OMGetDepthStencilState', 2], ['SOGetTargets', 2], ['RSGetState', 1],
-    ['RSGetViewports', 2], ['RSGetScissorRects', 2], ['HSGetShaderResources', 3],
-    ['HSGetShader', 3], ['HSGetSamplers', 3], ['HSGetConstantBuffers', 3],
-    ['DSGetShaderResources', 3], ['DSGetShader', 3], ['DSGetSamplers', 3],
-    ['DSGetConstantBuffers', 3], ['CSGetShaderResources', 3], ['CSGetUnorderedAccessViews', 3],
-    ['CSGetShader', 3], ['CSGetSamplers', 3], ['CSGetConstantBuffers', 3], ['ClearState', 0],
-    ['Flush', 0], ['GetType', 0], ['GetContextFlags', 0], ['FinishCommandList', 2],
-]);
+    ...slotsOf([
+        'void VSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers)',
+        'void PSSetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView *const *views)',
+        'void PSSetShader(ID3D11PixelShader *shader, ID3D11ClassInstance *const *instances,'
+            + ' UINT count)',
+        'void PSSetSamplers(UINT start, UINT count, ID3D11SamplerState *const *samplers)',
+        'void VSSetShader(ID3D11VertexShader *shader, ID3D11ClassInstance *const *instances,'
+            + ' UINT count)',
+        'void DrawIndexed(UINT count, UINT start, INT base)',
+        'void Draw(UINT count, UINT start)',
+        'HRESULT Map(ID3D11Resource *resource, UINT index, D3D11_MAP type, UINT flags,'
+            + ' D3D11_MAPPED_SUBRESOURCE *mapped)',
+        'void Unmap(ID3D11Resource *resource, UINT index)',
+        'void PSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers)',
+        'void IASetInputLayout(ID3D11InputLayout *layout)',
+        'void IASetVertexBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *strides, const UINT *offsets)',
+        'void IASetIndexBuffer(ID3D11Buffer *buffer, DXGI_FORMAT format, UINT offset)',
+        'void DrawIndexedInstanced(UINT count, UINT instances, UINT start, INT base, UINT'
+            + ' startInstance)',
+        'void DrawInstanced(UINT count, UINT instances, UINT start, UINT startInstance)',
+        'void GSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers)',
+        'void GSSetShader(ID3D11GeometryShader *shader, ID3D11ClassInstance *const *instances,'
+            + ' UINT count)',
+        'void IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY topology)',
+        'void VSSetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView *const *views)',
+        'void VSSetSamplers(UINT start, UINT count, ID3D11SamplerState *const *samplers)',
+        'void Begin(ID3D11Asynchronous *query)',
+        'void End(ID3D11Asynchronous *query)',
+        'HRESULT GetData(ID3D11Asynchronous *query, void *data, UINT size, UINT flags)',
+        'void SetPredication(ID3D11Predicate *predicate, BOOL value)',
+        'void GSSetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView *const *views)',
+        'void GSSetSamplers(UINT start, UINT count, ID3D11SamplerState *const *samplers)',
+        'void OMSetRenderTargets(UINT count, ID3D11RenderTargetView *const *targets,'
+            + ' ID3D11DepthStencilView *depth)',
+        'void OMSetRenderTargetsAndUnorderedAccessViews(UINT count, ID3D11RenderTargetView'
+            + ' *const *targets, ID3D11DepthStencilView *depth, UINT start, UINT viewCount,'
+            + ' ID3D11UnorderedAccessView *const *views, const UINT *counts)',
+        'void OMSetBlendState(ID3D11BlendState *state, const FLOAT *factor, UINT mask)',
+        'void OMSetDepthStencilState(ID3D11DepthStencilState *state, UINT reference)',
+        'void SOSetTargets(UINT count, ID3D11Buffer *const *targets, const UINT *offsets)',
+        'void DrawAuto(void)',
+        'void DrawIndexedInstancedIndirect(ID3D11Buffer *arguments, UINT offset)',
+        'void DrawInstancedIndirect(ID3D11Buffer *arguments, UINT offset)',
+        'void Dispatch(UINT x, UINT y, UINT z)',
+        'void DispatchIndirect(ID3D11Buffer *arguments, UINT offset)',
+        'void RSSetState(ID3D11RasterizerState *state)',
+        'void RSSetViewports(UINT count, const D3D11_VIEWPORT *viewports)',
+        'void RSSetScissorRects(UINT count, const D3D11_RECT *rects)',
+        'void CopySubresourceRegion(ID3D11Resource *target, UINT targetIndex, UINT x, UINT y,'
+            + ' UINT z, ID3D11Resource *source, UINT sourceIndex, const D3D11_BOX *box)',
+        'void CopyResource(ID3D11Resource *target, ID3D11Resource *source)',
+        'void UpdateSubresource(ID3D11Resource *target, UINT index, const D3D11_BOX *box, const'
+            + ' void *data, UINT rowPitch, UINT depthPitch)',
+        'void CopyStructureCount(ID3D11Buffer *target, UINT offset, ID3D11UnorderedAccessView'
+            + ' *view)',
+        'void ClearRenderTargetView(ID3D11RenderTargetView *view, const FLOAT *colour)',
+        'void ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *view, const UINT *values)',
+        'void ClearUnorderedAccessViewFloat(ID3D11UnorderedAccessView *view, const FLOAT *values)',
+        'void ClearDepthStencilView(ID3D11DepthStencilView *view, UINT flags, FLOAT depth,'
+            + ' UINT8 stencil)',
+        'void GenerateMips(ID3D11ShaderResourceView *view)',
+        'void SetResourceMinLOD(ID3D11Resource *resource, FLOAT level)',
+        'FLOAT GetResourceMinLOD(ID3D11Resource *resource)',
+        'void ResolveSubresource(ID3D11Resource *target, UINT targetIndex, ID3D11Resource'
+            + ' *source, UINT sourceIndex, DXGI_FORMAT format)',
+        'void ExecuteCommandList(ID3D11CommandList *list, BOOL restore)',
+        'void HSSetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView *const *views)',
+        'void HSSetShader(ID3D11HullShader *shader, ID3D11ClassInstance *const *instances, UINT'
+            + ' count)',
+        'void HSSetSamplers(UINT start, UINT count, ID3D11SamplerState *const *samplers)',
+        'void HSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers)',
+        'void DSSetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView *const *views)',
+        'void DSSetShader(ID3D11DomainShader *shader, ID3D11ClassInstance *const *instances,'
+            + ' UINT count)',
+        'void DSSetSamplers(UINT start, UINT count, ID3D11SamplerState *const *samplers)',
+        'void DSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers)',
+        'void CSSetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView *const *views)',
+        'void CSSetUnorderedAccessViews(UINT start, UINT count, ID3D11UnorderedAccessView'
+            + ' *const *views, const UINT *counts)',
+        'void CSSetShader(ID3D11ComputeShader *shader, ID3D11ClassInstance *const *instances,'
+            + ' UINT count)',
+        'void CSSetSamplers(UINT start, UINT count, ID3D11SamplerState *const *samplers)',
+        'void CSSetConstantBuffers(UINT start, UINT count, ID3D11Buffer *const *buffers)',
+        'void VSGetConstantBuffers(UINT start, UINT count, ID3D11Buffer **buffers)',
+        'void PSGetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **views)',
+        'void PSGetShader(ID3D11PixelShader **shader, ID3D11ClassInstance **instances, UINT'
+            + ' *count)',
+        'void PSGetSamplers(UINT start, UINT count, ID3D11SamplerState **samplers)',
+        'void VSGetShader(ID3D11VertexShader **shader, ID3D11ClassInstance **instances, UINT'
+            + ' *count)',
+        'void PSGetConstantBuffers(UINT start, UINT count, ID3D11Buffer **buffers)',
+        'void IAGetInputLayout(ID3D11InputLayout **layout)',
+        'void IAGetVertexBuffers(UINT start, UINT count, ID3D11Buffer **buffers, UINT *strides,'
+            + ' UINT *offsets)',
+        'void IAGetIndexBuffer(ID3D11Buffer **buffer, DXGI_FORMAT *format, UINT *offset)',
+        'void GSGetConstantBuffers(UINT start, UINT count, ID3D11Buffer **buffers)',
+        'void GSGetShader(ID3D11GeometryShader **shader, ID3D11ClassInstance **instances, UINT'
+            + ' *count)',
+        'void IAGetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY *topology)',
+        'void VSGetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **views)',
+        'void VSGetSamplers(UINT start, UINT count, ID3D11SamplerState **samplers)',
+        'void GetPredication(ID3D11Predicate **predicate, BOOL *value)',
+        'void GSGetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **views)',
+        'void GSGetSamplers(UINT start, UINT count, ID3D11SamplerState **samplers)',
+        'void OMGetRenderTargets(UINT count, ID3D11RenderTargetView **targets,'
+            + ' ID3D11DepthStencilView **depth)',
+        'void OMGetRenderTargetsAndUnorderedAccessViews(UINT count, ID3D11RenderTargetView'
+            + ' **targets, ID3D11DepthStencilView **depth, UINT start, UINT viewCount,'
+            + ' ID3D11UnorderedAccessView **views)',
+        'void OMGetBlendState(ID3D11BlendState **state, FLOAT *factor, UINT *mask)',
+        'void OMGetDepthStencilState(ID3D11DepthStencilState **state, UINT *reference)',
+        'void SOGetTargets(UINT count, ID3D11Buffer **targets)',
+        'void RSGetState(ID3D11RasterizerState **state)',
+        'void RSGetViewports(UINT *count, D3D11_VIEWPORT *viewports)',
+        'void RSGetScissorRects(UINT *count, D3D11_RECT *rects)',
+        'void HSGetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **views)',
+        'void HSGetShader(ID3D11HullShader **shader, ID3D11ClassInstance **instances, UINT *count)',
+        'void HSGetSamplers(UINT start, UINT count, ID3D11SamplerState **samplers)',
+        'void HSGetConstantBuffers(UINT start, UINT count, ID3D11Buffer **buffers)',
+        'void DSGetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **views)',
+        'void DSGetShader(ID3D11DomainShader **shader, ID3D11ClassInstance **instances, UINT'
+            + ' *count)',
+        'void DSGetSamplers(UINT start, UINT count, ID3D11SamplerState **samplers)',
+        'void DSGetConstantBuffers(UINT start, UINT count, ID3D11Buffer **buffers)',
+        'void CSGetShaderResources(UINT start, UINT count, ID3D11ShaderResourceView **views)',
+        'void CSGetUnorderedAccessViews(UINT start, UINT count, ID3D11UnorderedAccessView **views)',
+        'void CSGetShader(ID3D11ComputeShader **shader, ID3D11ClassInstance **instances, UINT'
+            + ' *count)',
+        'void CSGetSamplers(UINT start, UINT count, ID3D11SamplerState **samplers)',
+        'void CSGetConstantBuffers(UINT start, UINT count, ID3D11Buffer **buffers)',
+        'void ClearState(void)',
+        'void Flush(void)',
+        'D3D11_DEVICE_CONTEXT_TYPE GetType(void)',
+        'UINT GetContextFlags(void)',
+        'HRESULT FinishCommandList(BOOL restore, ID3D11CommandList **list)',
+    ]),
+];
 
 /** ID3D11DeviceContext1, Direct3D 11.1's: copies with flags, discards, offset constants. */
-const ID3D11DEVICECONTEXT1_SLOTS = /** @type {[string, number][]} */ ([
+export const ID3D11DEVICECONTEXT1_SLOTS = [
     ...ID3D11DEVICECONTEXT_SLOTS,
-    ['CopySubresourceRegion1', 9], ['UpdateSubresource1', 7], ['DiscardResource', 1],
-    ['DiscardView', 1], ['VSSetConstantBuffers1', 5], ['HSSetConstantBuffers1', 5],
-    ['DSSetConstantBuffers1', 5], ['GSSetConstantBuffers1', 5], ['PSSetConstantBuffers1', 5],
-    ['CSSetConstantBuffers1', 5], ['VSGetConstantBuffers1', 5], ['HSGetConstantBuffers1', 5],
-    ['DSGetConstantBuffers1', 5], ['GSGetConstantBuffers1', 5], ['PSGetConstantBuffers1', 5],
-    ['CSGetConstantBuffers1', 5], ['SwapDeviceContextState', 2], ['ClearView', 4],
-    ['DiscardView1', 3],
-]);
+    ...slotsOf([
+        'void CopySubresourceRegion1(ID3D11Resource *target, UINT targetIndex, UINT x, UINT y,'
+            + ' UINT z, ID3D11Resource *source, UINT sourceIndex, const D3D11_BOX *box, UINT'
+            + ' flags)',
+        'void UpdateSubresource1(ID3D11Resource *target, UINT index, const D3D11_BOX *box,'
+            + ' const void *data, UINT rowPitch, UINT depthPitch, UINT flags)',
+        'void DiscardResource(ID3D11Resource *resource)',
+        'void DiscardView(ID3D11View *view)',
+        'void VSSetConstantBuffers1(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *first, const UINT *constants)',
+        'void HSSetConstantBuffers1(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *first, const UINT *constants)',
+        'void DSSetConstantBuffers1(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *first, const UINT *constants)',
+        'void GSSetConstantBuffers1(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *first, const UINT *constants)',
+        'void PSSetConstantBuffers1(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *first, const UINT *constants)',
+        'void CSSetConstantBuffers1(UINT start, UINT count, ID3D11Buffer *const *buffers, const'
+            + ' UINT *first, const UINT *constants)',
+        'void VSGetConstantBuffers1(UINT start, UINT count, ID3D11Buffer **buffers, UINT'
+            + ' *first, UINT *constants)',
+        'void HSGetConstantBuffers1(UINT start, UINT count, ID3D11Buffer **buffers, UINT'
+            + ' *first, UINT *constants)',
+        'void DSGetConstantBuffers1(UINT start, UINT count, ID3D11Buffer **buffers, UINT'
+            + ' *first, UINT *constants)',
+        'void GSGetConstantBuffers1(UINT start, UINT count, ID3D11Buffer **buffers, UINT'
+            + ' *first, UINT *constants)',
+        'void PSGetConstantBuffers1(UINT start, UINT count, ID3D11Buffer **buffers, UINT'
+            + ' *first, UINT *constants)',
+        'void CSGetConstantBuffers1(UINT start, UINT count, ID3D11Buffer **buffers, UINT'
+            + ' *first, UINT *constants)',
+        'void SwapDeviceContextState(ID3DDeviceContextState *state, ID3DDeviceContextState'
+            + ' **previous)',
+        'void ClearView(ID3D11View *view, const FLOAT *colour, const D3D11_RECT *rects, UINT'
+            + ' count)',
+        'void DiscardView1(ID3D11View *view, const D3D11_RECT *rects, UINT count)',
+    ]),
+];
 
 /** ID3D11Device1, Direct3D 11.1's device. */
-export const ID3D11DEVICE1_SLOTS = /** @type {[string, number][]} */ ([
+export const ID3D11DEVICE1_SLOTS = [
     ...ID3D11DEVICE_SLOTS,
-    ['GetImmediateContext1', 1], ['CreateDeferredContext1', 2], ['CreateBlendState1', 2],
-    ['CreateRasterizerState1', 2], ['CreateDeviceContextState', 7], ['OpenSharedResource1', 3],
-]);
+    ...slotsOf([
+        'void GetImmediateContext1(ID3D11DeviceContext1 **context)',
+        'HRESULT CreateDeferredContext1(UINT flags, ID3D11DeviceContext1 **context)',
+        'HRESULT CreateBlendState1(const D3D11_BLEND_DESC1 *desc, ID3D11BlendState1 **state)',
+        'HRESULT CreateRasterizerState1(const D3D11_RASTERIZER_DESC1 *desc,'
+            + ' ID3D11RasterizerState1 **state)',
+        'HRESULT CreateDeviceContextState(UINT flags, const D3D_FEATURE_LEVEL *levels, UINT'
+            + ' count, UINT version, REFIID emulated, D3D_FEATURE_LEVEL *chosen,'
+            + ' ID3DDeviceContextState **state)',
+        'HRESULT OpenSharedResource1(HANDLE handle, REFIID riid, void **resource)',
+    ]),
+];
 
 /** ID3DUserDefinedAnnotation, which a context answers to. */
-const ID3DUSERDEFINEDANNOTATION_SLOTS = /** @type {[string, number][]} */ ([
-    ['BeginEvent', 1], ['EndEvent', 0], ['SetMarker', 1], ['GetStatus', 0],
+export const ID3DUSERDEFINEDANNOTATION_SLOTS = slotsOf([
+    'INT BeginEvent(LPCWSTR name)',
+    'INT EndEvent(void)',
+    'void SetMarker(LPCWSTR name)',
+    'BOOL GetStatus(void)',
 ]);
 
 /** ID3D11Multithread, whose identifier is ID3D10Multithread's. */
-const ID3D11MULTITHREAD_SLOTS = /** @type {[string, number][]} */ ([
-    ['Enter', 0], ['Leave', 0], ['SetMultithreadProtected', 1], ['GetMultithreadProtected', 0],
+const ID3D11MULTITHREAD_SLOTS = slotsOf([
+    'void Enter(void)',
+    'void Leave(void)',
+    'BOOL SetMultithreadProtected(BOOL protect)',
+    'BOOL GetMultithreadProtected(void)',
 ]);
 
 // --- structures, by offset ---
@@ -319,7 +549,8 @@ const STAGE_SHADERS = Object.freeze({
  */
 
 /**
- * @param {(id: string, slots: [string, number][], implemented: Record<string, any>,
+ * @param {(id: string, slots: readonly [string, number, string][],
+ *     implemented: Record<string, any>,
  *     guests?: Record<string, (builder: { trap: number }) => number>,
  *     released?: (target: any, pointers: Iterable<number>) => void) => any} describe
  *     the Direct3D 10 seam's: each method made after the device rings are played
@@ -330,7 +561,7 @@ const STAGE_SHADERS = Object.freeze({
 export function createDirect3D11Seam(describe, kit, guests){
     const k = kit;
     /** @param {number} address */
-    const isNull = address=>(address >>> 0) === 0;
+    const isNull = address=>address === 0;
     /** @param {number} address */
     const guidAt = address=>readGuid(k().memory.guest, address);
 
@@ -449,12 +680,12 @@ export function createDirect3D11Seam(describe, kit, guests){
         ...childMethods,
         /** @param {any} linkage @param {number[]} args */
         GetClassInstance: (linkage, [, , out])=>{
-            k().fields.writeU32(out, 0);
+            k().memory.guest.setPtr(out, 0);
             return E_INVALIDARG;
         },
         /** @param {any} linkage @param {number[]} args */
         CreateClassInstance: (linkage, [, , , , , out])=>{
-            k().fields.writeU32(out, 0);
+            k().memory.guest.setPtr(out, 0);
             k().diverge('a class instance is not made: shaders here link no classes');
             return E_NOTIMPL;
         },
@@ -471,7 +702,7 @@ export function createDirect3D11Seam(describe, kit, guests){
 
     /** @param {number} at @returns {Uint8Array | null} */
     const bytecodeAt = (at, length = 0)=>(isNull(at) ? null
-        : k().memory.readMemory(wholeAddress(at), length >>> 0));
+        : k().memory.readMemory(at, length >>> 0));
 
     /**
      * A create's failure: the out pointer cleared, the answer given.
@@ -481,7 +712,7 @@ export function createDirect3D11Seam(describe, kit, guests){
     const failed = (out, hr)=>{
         if (!isNull(out))
         {
-            k().fields.writeU32(out, 0);
+            k().memory.guest.setPtr(out, 0);
         }
         return hr;
     };
@@ -762,11 +993,11 @@ export function createDirect3D11Seam(describe, kit, guests){
                 return E_INVALIDARG;
             }
             const answer = device.CheckFeatureSupport(feature >>> 0,
-                k().memory.readMemory(wholeAddress(data), size >>> 0));
+                k().memory.readMemory(data, size >>> 0));
             // A failure that names its answer (a format with no support) writes it too.
             if (answer.data)
             {
-                k().memory.writeMemory(wholeAddress(data), answer.data);
+                k().memory.writeMemory(data, answer.data);
             }
             return answer.hr;
         },
@@ -1055,7 +1286,7 @@ export function createDirect3D11Seam(describe, kit, guests){
         }
         if (deferred(target))
         {
-            return mapDeferred(target, resource, type >>> 0, out >>> 0);
+            return mapDeferred(target, resource, type >>> 0, out);
         }
         return k().whenMappable(resource, flags & MAP_DO_NOT_WAIT, ()=>{
             if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
@@ -1272,7 +1503,7 @@ export function createDirect3D11Seam(describe, kit, guests){
             const hr = object.GetData(!isNull(data), size >>> 0, flags >>> 0, held);
             if (hr === S_OK && held.data && !isNull(data))
             {
-                k().memory.writeMemory(wholeAddress(data), held.data);
+                k().memory.writeMemory(data, held.data);
             }
             return hr;
         },
@@ -1467,7 +1698,7 @@ export function createDirect3D11Seam(describe, kit, guests){
         /** @param {any} target @param {number[]} args */
         UpdateSubresource: (target, [dst, subresource, boxAt, data, rowPitch, depthPitch])=>{
             const resource = k().publisher.objectAt(dst);
-            if (!resource || wholeAddress(data) === 0)
+            if (!resource || data === 0)
             {
                 return;
             }
@@ -1481,7 +1712,7 @@ export function createDirect3D11Seam(describe, kit, guests){
             // The program's bytes where they lie: the device, or a deferred
             // context's list, copies them at the call, as Direct3D does.
             target.UpdateSubresource(resource, subresource >>> 0, box,
-                new GuestSpan(k().memory.guest, wholeAddress(data), bytes), rowPitch >>> 0,
+                new GuestSpan(k().memory.guest, data, bytes), rowPitch >>> 0,
                 depthPitch >>> 0);
         },
         /** @param {any} target @param {number[]} args */
@@ -1613,7 +1844,7 @@ export function createDirect3D11Seam(describe, kit, guests){
                 }
                 else
                 {
-                    k().fields.writeU32(out, 0);
+                    k().memory.guest.setPtr(out, 0);
                 }
             }
         },
@@ -1722,7 +1953,7 @@ export function createDirect3D11Seam(describe, kit, guests){
         {
             if (!isNull(out))
             {
-                k().fields.writeU32(out, 0);
+                k().memory.guest.setPtr(out, 0);
             }
         }
         if (!isNull(levelAt))
@@ -1744,7 +1975,7 @@ export function createDirect3D11Seam(describe, kit, guests){
         if (request.swapChain)
         {
             k().pairSwapChain(request.swapChain, made);
-            k().fields.writeU32(chainAt, k().publisher.publish(request.swapChain,
+            k().memory.guest.setPtr(chainAt, k().publisher.publish(request.swapChain,
                 k().lists.swapChain, IID.IDXGISwapChain));
         }
         if (request.context)
@@ -1798,7 +2029,7 @@ export function createDirect3D11Seam(describe, kit, guests){
                             target.DestBlendAlpha, target.BlendOpAlpha, 0,
                             target.RenderTargetWriteMask & 0xff], at);
                     }
-                    k().memory.writeMemory(wholeAddress(out), new Uint8Array(words.buffer));
+                    k().memory.writeMemory(out, new Uint8Array(words.buffer));
                 },
             })],
             depthStencil: state(IID.ID3D11DepthStencilState, (object, out)=>{

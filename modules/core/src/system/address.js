@@ -12,3 +12,12 @@
  * @param {number} address
  */
 export const wholeAddress = address=>(address >= 2 ** 32 ? address : address >>> 0);
+
+/**
+ * The low dword of a pointer-sized integer the bridge hands whole, unsigned: a handle or a
+ * cookie of ours in it, which is a dword whatever the program left above.
+ *
+ * @param {number | bigint} value
+ */
+export const lowDword = value=>(typeof value === 'bigint' ? Number(BigInt.asUintN(32, value))
+    : value >>> 0);

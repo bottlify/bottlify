@@ -66,7 +66,7 @@ export function dynamicOffsetsOf(entries, arrays){
     // second when the entries already come in binding order, as a renderer
     // lays them out.
     let count = 0;
-    let last = -Infinity;
+    let last = -1;
     for (let i = 0; i < entries.length; i++)
     {
         const entry = entries[i];
@@ -514,6 +514,82 @@ export function createUniformPool(options){
         return { buffer: ring, offset: 0, size: block.byteLength, dynamicOffset: at };
     };
 
+    /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
+     * @type {Recorded[]} */
+    const spareRecorded = [];
+    /** The uniforms of one recording, whose pages are held until it is replayed. */
+    class Recorded {
+        /** Whether it is a recording's; given back, it is another's to come. */
+        open = false;
+        /** The bytes reserved in it. */
+        bytes = 0;
+        /** The pages it holds, few: the first `pages` of the list, which is not cut short
+         * as they are given back, or it would be made anew. @type {(UniformPage | null)[]} */
+        held = [];
+        pages = 0;
+
+        /** @param {UniformPage} target */
+        pin(target){
+            for (let k = 0; k < this.pages; k++)
+            {
+                if (this.held[k] === target)
+                {
+                    return;
+                }
+            }
+            this.held[this.pages++] = target;
+            target.holders++;
+        }
+
+        /**
+         * @param {number} count
+         * @param {UniformSlot | null} [into]  filled and answered, a record its
+         *     holder keeps rather than one made for each reservation
+         */
+        reserve(count, into = null){
+            const at = reserve(count * 4);
+            this.bytes += Math.max(count * 4, UNIFORM_ALIGNMENT);
+            this.pin(page);
+            page.floats.fill(0, at >>> 2, (at >>> 2) + count);
+            if (!into)
+            {
+                return new UniformSlot(page, at, count * 4);
+            }
+            into.page = page;
+            into.generation = page.generation;
+            into.buffer = page.buffer;
+            into.dynamicOffset = at;
+            into.size = count * 4;
+            return into;
+        }
+
+        /** @param {UniformSlot} slot */
+        reuse(slot){
+            if (slot.generation !== slot.page.generation)
+            {
+                return false;
+            }
+            this.pin(slot.page);
+            counts.shared++;
+            return true;
+        }
+
+        release(){
+            for (let k = 0; k < this.pages; k++)
+            {
+                /** @type {UniformPage} */ (this.held[k]).holders--;
+                this.held[k] = null;
+            }
+            this.pages = 0;
+            if (this.open)
+            {
+                this.open = false;
+                this.bytes = 0;
+                spareRecorded.push(this);
+            }
+        }
+    }
+
     /** What `address` answers. */
     const addressNow = { gpu: /** @type {any} */ (null), offset: 0 };
 
@@ -541,55 +617,9 @@ export function createUniformPool(options){
         },
 
         recording(){
-            /** @type {Set<UniformPage>} */
-            const held = new Set();
-            /** @param {UniformPage} target */
-            const pin = target=>{
-                if (!held.has(target))
-                {
-                    held.add(target);
-                    target.holders++;
-                }
-            };
-            return {
-                /**
-                 * @param {number} count
-                 * @param {UniformSlot | null} [into]  filled and answered, a record its
-                 *     holder keeps rather than one made for each reservation
-                 */
-                reserve(count, into = null){
-                    const at = reserve(count * 4);
-                    pin(page);
-                    page.floats.fill(0, at >>> 2, (at >>> 2) + count);
-                    if (!into)
-                    {
-                        return new UniformSlot(page, at, count * 4);
-                    }
-                    into.page = page;
-                    into.generation = page.generation;
-                    into.buffer = page.buffer;
-                    into.dynamicOffset = at;
-                    into.size = count * 4;
-                    return into;
-                },
-                /** @param {UniformSlot} slot */
-                reuse(slot){
-                    if (slot.generation !== slot.page.generation)
-                    {
-                        return false;
-                    }
-                    pin(slot.page);
-                    counts.shared++;
-                    return true;
-                },
-                release(){
-                    for (const target of held)
-                    {
-                        target.holders--;
-                    }
-                    held.clear();
-                },
-            };
+            const made = spareRecorded.pop() ?? new Recorded();
+            made.open = true;
+            return made;
         },
 
         /**

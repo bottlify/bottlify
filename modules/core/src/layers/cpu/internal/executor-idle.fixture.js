@@ -21,6 +21,7 @@ import { LINK_BYTES } from './executor-channel.js';
 // The translator by the URL the test hands over: core's own code imports no engine package.
 const ENGINE_URL = /** @type {string} */ (workerData.engineUrl);
 const engine = await import(ENGINE_URL);
+await engine.loadInterpreter();
 const CODE = 0x20000;
 const CONFIG = { memoryBudget: testAccount(), memorySize: 4 << 20, trapPort: 0xb077,
     entryVector: 0x7000, initialStack: 0x300000, closedBelow: 0x10000, executors: 2,

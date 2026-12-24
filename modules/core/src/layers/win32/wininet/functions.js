@@ -35,6 +35,7 @@ import { createCookieJar } from './cookies.js';
 import { parseInternetTime } from './time.js';
 import { createCacheFunctions } from './cache.js';
 import { createFtpFunctions } from './ftp.js';
+import { numberAt } from '../common/pointers.js';
 import { createRefusals } from '../common/refusal.js';
 import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
@@ -648,6 +649,22 @@ export function createWininetFunctions(host){
     };
 
     /**
+     * The same for a DWORD_PTR of the program's own, at the process's width.
+     *
+     * @param {number} buffer @param {number} lengthPointer @param {number | bigint} value
+     */
+    const answerNumber = (buffer, lengthPointer, value)=>{
+        const room = guest.u32(lengthPointer);
+        guest.set32(lengthPointer, guest.pointerSize);
+        if (buffer === 0 || room < guest.pointerSize)
+        {
+            return fail(ERROR_INSUFFICIENT_BUFFER);
+        }
+        guest.setIptr(buffer, value);
+        return TRUE;
+    };
+
+    /**
      * Writes one component of a URL_COMPONENTS.
      *
      * Three cases, chosen by what the caller left in the structure. A buffer
@@ -873,14 +890,14 @@ export function createWininetFunctions(host){
             secure: scheme === 'https',
             user: cracked.user.text,
             password: cracked.password.text,
-            context: context >>> 0,
+            context,
         });
         const handle = allocate('request', connection, {
             verb: 'GET',
             objectName: (cracked.path.text || '/') + cracked.extra.text,
             referrer: '',
             flags: flags >>> 0,
-            context: context >>> 0,
+            context,
             headers: [],
             pending: null,
             response: null,
@@ -957,7 +974,7 @@ export function createWininetFunctions(host){
             secure,
             user: read(user),
             password: read(password),
-            context: context >>> 0,
+            context,
         });
     };
 
@@ -987,7 +1004,7 @@ export function createWininetFunctions(host){
             objectName: read(objectName) || '/',
             referrer: read(referrer),
             flags: flags >>> 0,
-            context: context >>> 0,
+            context,
             headers: [],
             pending: null,
             response: null,
@@ -1547,7 +1564,7 @@ export function createWininetFunctions(host){
                 return target ? answerDword(out, length, HANDLE_TYPES[target.kind])
                     : fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
             case Option.CONTEXT_VALUE:
-                return target ? answerDword(out, length, target.state.context ?? 0)
+                return target ? answerNumber(out, length, target.state.context ?? 0)
                     : fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
             case Option.ERROR_MASK:
                 return target ? answerDword(out, length, target.state.errorMask ?? 0)
@@ -1745,7 +1762,7 @@ export function createWininetFunctions(host){
                 {
                     return fail(ERROR_INTERNET_INCORRECT_HANDLE_TYPE);
                 }
-                target.state.context = value();
+                target.state.context = !buffer ? 0 : numberAt(guest, buffer);
                 return TRUE;
             default:
                 return TRUE;
@@ -1773,7 +1790,7 @@ export function createWininetFunctions(host){
                 return fail(ERROR_INVALID_HANDLE);
             }
             const previous = target.state.callback ?? 0;
-            target.state.callback = callback >>> 0;
+            target.state.callback = callback;
             return previous;
         },
     };

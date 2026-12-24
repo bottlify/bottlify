@@ -38,6 +38,7 @@ import {
     DDERR_NOPALETTEATTACHED,
     DDPF_PALETTEINDEXED_ANY,
     DDSCAPS2_CUBEMAP,
+    DDSCAPS2_CUBEMAP_ALLFACES,
     DDSCAPS2_D3DTEXTUREMANAGE,
     DDSCAPS2_TEXTUREMANAGE,
     DDSCAPS_3DDEVICE,
@@ -154,6 +155,14 @@ export function validateSurfaceCaps(request){
         || (caps & (DDSCAPS_SYSTEMMEMORY | DDSCAPS_VIDEOMEMORY)) !== 0))
     {
         return fail(DDERR_INVALIDCAPS);
+    }
+
+    // A cube map says which of its faces it has, and only a cube map has any (Wine's dsurface
+    // CubeMapTest).
+    const cube = (request.caps2 & DDSCAPS2_CUBEMAP) !== 0;
+    if (cube !== ((request.caps2 & DDSCAPS2_CUBEMAP_ALLFACES) !== 0))
+    {
+        return fail(cube ? DDERR_INVALIDPARAMS : DDERR_INVALIDCAPS);
     }
 
     const flipChain = wantsFlipChain(request);

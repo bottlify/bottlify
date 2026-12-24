@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { IUNKNOWN_METHODS, IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { writeGuid, readGuid, formatGuid } from '../../../system/guid.js';
@@ -24,13 +25,13 @@ import {
     IID_IDirectInputDevice8W,
     IDIRECTINPUT_SLOTS, IDIRECTINPUT7_SLOTS, IDIRECTINPUT8_SLOTS,
     IDIRECTINPUTDEVICE_SLOTS, IDIRECTINPUTDEVICE2_SLOTS, IDIRECTINPUTDEVICE7_SLOTS,
-    IDIRECTINPUTDEVICE8_SLOTS,
+    IDIRECTINPUTDEVICE8_SLOTS, IDIRECTINPUTJOYCONFIG8_SLOTS,
     DIDEVICEOBJECTDATA, DIDEVICEINSTANCE, DIDEVICEOBJECTINSTANCE, DIPROPDWORD_DATA,
     DIPROP_BUFFERSIZE, DIDEVCAPS,
 } from './seam.js';
 import { KEY_DOWN, DIMOUSE_OFS } from './devices.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, partsOf } from '../../../system/signature.js';
 
 const DIERR_INVALIDPARAM = 0x80070057 | 0;
 const DIERR_NOTACQUIRED = 0x8007000c | 0;
@@ -64,18 +65,18 @@ const AT = Object.freeze({
 function guestMemory(){
     const bytes = new Uint8Array(0x100000);
     const view = new DataView(bytes.buffer);
+    /** @param {number} address */
+    const u32 = address=>view.getUint32(address, true);
+    /** @param {number} address @param {number} value */
+    const setU32 = (address, value)=>view.setUint32(address, value, true);
     return {
-        bytes,
+        bytes, u32, setU32, readU32: u32, writeU32: setU32,
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
         writeMemory: (address, data)=>bytes.set(data, address),
         /** @param {number} address */
-        u32: address=>view.getUint32(address, true),
-        /** @param {number} address */
         i32: address=>view.getInt32(address, true),
-        /** @param {number} address @param {number} value */
-        setU32: (address, value)=>view.setUint32(address, value, true),
     };
 }
 
@@ -358,30 +359,34 @@ function setBufferSize(f, device, size){
     assert.equal(f.bridge.call(device, 'Acquire', []), DI_OK);
 }
 
-test('every declared slot counts `this` in its argument size', ()=>{
-    for (const slots of [IDIRECTINPUT8_SLOTS, IDIRECTINPUTDEVICE8_SLOTS])
+test('every slot pops what dinput.h declares, `this` counted', ()=>{
+    // The arguments of each method in vtable order, counted in the header.
+    for (const [slots, counts] of /** @type {[readonly string[], number[]][]} */ ([
+        [IDIRECTINPUT8_SLOTS, [3, 4, 1, 2, 2, 3, 5, 4]],
+        [IDIRECTINPUT7_SLOTS, [3, 4, 1, 2, 2, 3, 4]],
+        [IDIRECTINPUTDEVICE8_SLOTS, [1, 3, 2, 2, 0, 0, 2, 4, 1, 1, 2, 3, 1, 2, 3,
+            4, 3, 2, 1, 1, 3, 1, 0, 4, 4, 4, 3, 3, 1]],
+        [IDIRECTINPUTJOYCONFIG8_SLOTS, [0, 0, 2, 0, 2, 3, 4, 1, 3, 3, 1, 2, 2, 2, 3, 1]],
+    ]))
     {
-        for (const [name, args] of slots)
-        {
-            const declared = describe('{00000000-0000-0000-0000-000000000000}',
-                [[name, args]]).methods[0];
-            assert.equal(argBytesOf(declared, { method: true }), 4 + args * 4, name);
-        }
+        const { methods } = describe('{00000000-0000-0000-0000-000000000000}', slots);
+        assert.deepEqual(methods.map(method=>argBytesOf(method, { method: true })),
+            counts.map(count=>4 + count * 4));
     }
 });
 
 test('IDirectInput8 is not IDirectInput7 with a different name', ()=>{
     // Deriving one from the other puts ConfigureDevices where CreateDeviceEx
     // belongs, and every call after slot 8 lands in the wrong function.
-    assert.equal(IDIRECTINPUT7_SLOTS[6][0], 'CreateDeviceEx');
-    assert.equal(IDIRECTINPUT8_SLOTS[6][0], 'EnumDevicesBySemantics');
+    assert.equal(partsOf(IDIRECTINPUT7_SLOTS[6]).name, 'CreateDeviceEx');
+    assert.equal(partsOf(IDIRECTINPUT8_SLOTS[6]).name, 'EnumDevicesBySemantics');
     assert.deepEqual(IDIRECTINPUT8_SLOTS.slice(0, 5), IDIRECTINPUT_SLOTS.slice(0, 5));
 });
 
 test('each device generation keeps the previous one\'s slots in place', ()=>{
-    const base = IDIRECTINPUTDEVICE_SLOTS.map(([name])=>name);
-    const two = IDIRECTINPUTDEVICE2_SLOTS.map(([name])=>name);
-    const eight = IDIRECTINPUTDEVICE8_SLOTS.map(([name])=>name);
+    const base = IDIRECTINPUTDEVICE_SLOTS.map(sig=>partsOf(sig).name);
+    const two = IDIRECTINPUTDEVICE2_SLOTS.map(sig=>partsOf(sig).name);
+    const eight = IDIRECTINPUTDEVICE8_SLOTS.map(sig=>partsOf(sig).name);
     assert.deepEqual(two.slice(0, base.length), base);
     assert.deepEqual(eight.slice(0, two.length), two);
     assert.equal(two[base.length], 'CreateEffect');
@@ -399,7 +404,7 @@ test('a published vtable begins with IUnknown\'s three, in order', ()=>{
 test('every device slot is present, including the ones nothing implements', ()=>{
     const f = keyboard();
     const names = f.bridge.methodsOf(f.device).slice(3).map((/** @type {any} */ m)=>m.name);
-    assert.deepEqual(names, IDIRECTINPUTDEVICE_SLOTS.map(([name])=>name));
+    assert.deepEqual(names, IDIRECTINPUTDEVICE_SLOTS.map(sig=>partsOf(sig).name));
     const controlPanel = f.bridge.methodsOf(f.device).find(
         (/** @type {any} */ m)=>m.name === 'RunControlPanel');
     assert.ok(controlPanel, 'a missing slot shifts Initialize and everything after it');
@@ -841,6 +846,22 @@ test('GetDeviceData with a null array takes the events out, which is how a buffe
     f.memory.setU32(AT.count, 10);
     f.bridge.call(f.device, 'GetDeviceData', [DIDEVICEOBJECTDATA.SIZE, AT.data, AT.count, 0]);
     assert.equal(f.memory.u32(AT.count), 0, 'nothing is left to read');
+});
+
+test('looking at a buffered key reads the argument words in place', async()=>{
+    const f = keyboard();
+    setBufferSize(f, f.device, 32);
+    f.dinput.post({ kind: 'key', code: DIK_A, down: true });
+    f.memory.setU32(AT.count, 1);
+    const args = [DIDEVICEOBJECTDATA.SIZE, AT.data, AT.count, 1];
+    const { object, methods } = f.bridge.recordAt(f.device);
+    const read = methods.find((/** @type {any} */ m)=>m.name === 'GetDeviceData').invoke;
+    const made = await bytesPerCall(()=>{ read(object, args); });
+    Object.defineProperty(args, Symbol.iterator, { get: ()=>assert.fail('iterated the call') });
+    assert.equal(read(object, args), DI_OK);
+    assert.equal(f.memory.u32(AT.count), 1);
+    assert.equal(f.memory.u32(AT.data + DIDEVICEOBJECTDATA.dwOfs), DIK_A);
+    assert.ok(made < 4, `${made} bytes a buffered read`);
 });
 
 test('DIGDD_PEEK leaves the events where they were', ()=>{
@@ -1358,6 +1379,38 @@ test('GetDeviceInfo describes the device in the interface\'s width and version',
     assert.equal(f.bridge.call(mouse8, 'GetDeviceInfo', [0]), E_POINTER);
 });
 
+/**
+ * What a callback was shown, put where it can be read after: the next one is shown its own
+ * in the same place.
+ *
+ * @param {any} f @param {number} index  the callback's
+ */
+function shown(f, index){
+    const at = 0xa0000 + index * 0x800;
+    f.memory.bytes.set(f.calls[index].seen, at);
+    return at;
+}
+
+test('an enumeration made again shows its items where the last one did', async()=>{
+    const f = fixture();
+    const device = device8(f, GUID_SysMouse, true);
+    /** @param {number} object @param {string} method @param {number[]} args */
+    const shownAt = async(object, method, args)=>{
+        f.calls.length = 0;
+        assert.equal(await f.bridge.callAsync(object, method, args), DI_OK);
+        return new Set(f.calls.map(call=>call.args[0]));
+    };
+    const asked = /** @type {[number, string, number[]][]} */ ([
+        [f.root, 'EnumDevices', [0, 0x20, 0, 0]], [device, 'EnumObjects', [0x20, 0, DIDFT_ALL]],
+    ]);
+    for (const [object, method, args] of asked)
+    {
+        const first = await shownAt(object, method, args);
+        assert.equal(first.size, 1, 'one block for them all');
+        assert.deepEqual(await shownAt(object, method, args), first);
+    }
+});
+
 test('EnumObjects runs the callback once per object of the types asked for', async()=>{
     const f = fixture();
     const device = device8(f, GUID_SysMouse, true);
@@ -1518,7 +1571,7 @@ test('EnumDevices describes the mouse and the keyboard to the callback', async()
 
     // Wine's order: the pointer's class is enumerated first, then the
     // keyboard's, and each is written in the width of the W vtable that ran it.
-    const mouseInstance = f.calls[0].args[0];
+    const mouseInstance = shown(f, 0);
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwSize),
         DIDEVICEINSTANCE.SIZE_W);
     assert.equal(readGuid(viewOf(f.memory),
@@ -1532,7 +1585,7 @@ test('EnumDevices describes the mouse and the keyboard to the callback', async()
     assert.equal(readWide(f.memory,
         mouseInstance + DIDEVICEINSTANCE.tszInstanceName + 260 * 2, 260), 'Mouse');
 
-    const keyboardInstance = f.calls[1].args[0];
+    const keyboardInstance = shown(f, 1);
     assert.equal(readGuid(viewOf(f.memory),
         keyboardInstance + DIDEVICEINSTANCE.guidInstance),
     GUID_SysKeyboard);
@@ -1566,13 +1619,13 @@ test('an interface before 8 uses the older device-type codes', async()=>{
     const f = fixture();
     assert.equal(await f.bridge.callAsync(f.root, 'EnumDevices', [0, 0x20, 0, 0]), DI_OK);
     assert.equal(f.calls.length, 2);
-    const mouseInstance = f.calls[0].args[0];
+    const mouseInstance = shown(f, 0);
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwSize),
         DIDEVICEINSTANCE.SIZE_A);
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwDevType), 0x0102);
     assert.equal(readAnsi(f.memory,
         mouseInstance + DIDEVICEINSTANCE.tszInstanceName, 260), 'Mouse');
-    assert.equal(f.memory.u32(f.calls[1].args[0] + DIDEVICEINSTANCE.dwDevType), 0x0403);
+    assert.equal(f.memory.u32(shown(f, 1) + DIDEVICEINSTANCE.dwDevType), 0x0403);
 });
 
 test('a class filter narrows the enumeration to that class', async()=>{
@@ -1742,9 +1795,9 @@ function guestMachine(){
     };
 }
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly string[]} slots @param {string} name */
 const slotOf = (slots, name)=>{
-    const index = slots.findIndex(([entry])=>entry === name);
+    const index = slots.findIndex(sig=>partsOf(sig).name === name);
     assert.ok(index >= 0, `${name} is a slot`);
     return 3 + index;
 };
@@ -1818,7 +1871,7 @@ test('QueryInterface finds each device generation by the IID the header defines'
         ['{54D41080-DC15-4833-A41B-748F73A38179}', IDIRECTINPUTDEVICE8_SLOTS],
         ['{54D41081-DC15-4833-A41B-748F73A38179}', IDIRECTINPUTDEVICE8_SLOTS],
     ];
-    for (const [iid, slots] of /** @type {[string, [string, number][]][]} */ (header))
+    for (const [iid, slots] of /** @type {[string, readonly string[]][]} */ (header))
     {
         writeGuid(g.memory, AT.iid, iid);
         g.memory.setU32(AT.state, 0);
@@ -2128,8 +2181,8 @@ test('EnumDevicesBySemantics offers the keyboard and the mouse, each a device to
     assert.equal(await f.bridge.callAsync(root8, 'EnumDevicesBySemantics',
         [0, format, 0x7777, 0x9999, 0]), DI_OK);
     assert.equal(f.calls.length, 2);
-    const offered = f.calls.map(call=>readGuid(viewOf(f.memory),
-        call.args[0] + DIDEVICEINSTANCE.guidInstance));
+    const offered = f.calls.map((_, index)=>readGuid(viewOf(f.memory),
+        shown(f, index) + DIDEVICEINSTANCE.guidInstance));
     assert.deepEqual(offered, [GUID_SysKeyboard, GUID_SysMouse]);
     for (const [index, call] of f.calls.entries())
     {

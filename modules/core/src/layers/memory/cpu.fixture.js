@@ -17,12 +17,15 @@ export const cpuForMemory = raw=>({
     chargeGuest: ()=>true,
     giveGuest: ()=>{},
     pageAccess: ()=>false,
+    readsDenied: ()=>{},
     back: ()=>true,
     // The fixture's physical bytes stay at the same address for its lifetime.
     pin: ()=>true,
     hint: ()=>true,
     mapFile: ()=>false,
     shareFrames: ()=>null,
+    outsideFrames: (/** @type {() => any} */ work)=>work(),
+    makeRuns: ()=>false,
     takeFrames: ()=>null,
     own: ()=>{},
     unback: ()=>{},
@@ -30,6 +33,8 @@ export const cpuForMemory = raw=>({
     backsByFrame: ()=>false,
     ramView: ()=>null,
     watchWrites: ()=>null,
+    // One executor: nobody runs beside it.
+    executorBell: ()=>null,
     /** A dword of the guest's bytes, little-endian, as the cpu reads one. @param {number} at */
     readU32: at=>{
         const bytes = raw.readPhysical(at, 4);

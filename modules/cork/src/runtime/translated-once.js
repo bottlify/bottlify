@@ -15,13 +15,14 @@ import { MARK_X87, anyMarked, calleesOf, instructionCount, markAt, startAt, ways
     from '../region.js';
 import { closeTables, i32Table, openTables } from '../emit/workspace.js';
 import { trackedAt } from './summary.js';
-import { spansHold } from './spans.js';
+import { NO_FACTS } from './region-facts.js';
 
 /** @typedef {import('../region.js').Block} Block */
 /** @typedef {import('../region.js').Region} Region */
 
 const CALLEE = 1;
-const INSIDE = 2;
+/** A block of a function formed into its caller (`Walk.flags`). */
+export const INSIDE = 2;
 const FALLEN = 4;
 const MET = 8;
 
@@ -50,8 +51,8 @@ function indexOf(blocks, address){
     return -1;
 }
 
-/** All three questions need the same boundary between the entry and its callees. */
-class Walk {
+/** Every question here needs the same boundary between the entry and its callees. */
+export class Walk {
     /** @param {Block[]} blocks */
     constructor(blocks){
         this.blocks = blocks;
@@ -276,8 +277,9 @@ function looping(walk, at, link){
 const ascending = (a, b)=>a - b;
 
 /** @param {Region} region @param {number} entryTop
- * @param {(address: number, top: number) => import('./spans.js').Spans | null} holderAt */
-export function stopsOf(region, entryTop, holderAt){
+ * @param {(address: number, top: number) => number} holderAt  its facts, or `NO_FACTS`
+ * @param {(facts: number, address: number) => boolean} holds */
+export function stopsOf(region, entryTop, holderAt, holds){
     openTables();
     try
     {
@@ -305,8 +307,8 @@ export function stopsOf(region, entryTop, holderAt){
                     break;
                 }
                 const address = i ? startAt(block, i) : block.start;
-                const spans = address === entry ? null : holderAt(address, top);
-                if (spans === null)
+                const holder = address === entry ? NO_FACTS : holderAt(address, top);
+                if (holder === NO_FACTS)
                 {
                     continue;
                 }
@@ -319,7 +321,7 @@ export function stopsOf(region, entryTop, holderAt){
                     continue;
                 }
                 let other = at;
-                while (spansHold(spans, blocks[other].start))
+                while (holds(holder, blocks[other].start))
                 {
                     other = link[other];
                     if (other === at)

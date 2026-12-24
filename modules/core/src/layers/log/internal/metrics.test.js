@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createMetrics } from './metrics.js';
 import { NoRoom, openTable, tableBytes } from '@bottlify/cellar';
 import { inRun, testRun } from '../testing.fixture.js';
@@ -40,6 +41,34 @@ test('a sampler runs when asked and not otherwise', ()=>{
     remove();
     metrics.sample();
     assert.equal(samples, 2);
+});
+
+test('a sampler can leave without skipping the next layer or removing a second registration', ()=>{
+    const metrics = createMetrics(testRun);
+    let samples = 0;
+    const publish = ()=>{ samples++; };
+    const leave = metrics.onFrame(()=>leave());
+    const remove = metrics.onFrame(publish);
+    metrics.onFrame(publish);
+    metrics.sample();
+    assert.equal(samples, 2);
+    remove();
+    remove();
+    metrics.sample();
+    assert.equal(samples, 3);
+});
+
+test('sampling the layers needs no iterator per frame', async()=>{
+    const metrics = createMetrics(testRun);
+    let samples = 0;
+    for (let i = 0; i < 6; i++)
+    {
+        metrics.onFrame(()=>{ samples++; });
+    }
+    const made = await bytesPerCall(metrics.sample);
+    assert.ok(samples > 0);
+    assert.equal(samples % 6, 0);
+    assert.ok(made < 4, `${made} bytes a frame`);
 });
 
 test('the tables lie in the run\'s memory, one place grown by each, and go back at dispose',

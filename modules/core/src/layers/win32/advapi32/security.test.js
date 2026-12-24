@@ -421,6 +421,45 @@ test('the LSA secrets are the machine\'s: one process stores what another retrie
         0xc0000034);
 });
 
+test('an account holds the rights LsaAddAccountRights gives it, until told to lose them', ()=>{
+    // 7-Zip's file manager gives its user SeLockMemoryPrivilege as it starts.
+    const hive = createRegistryService(createHive());
+    const env = setup({ hive });
+    env.call('LsaOpenPolicy', 0, 0x8000, 0, OUT);
+    const policy = env.u32(OUT);
+    env.memory.set([1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 0x8800);
+    env.putUnicode(0x8300, 'SeLockMemoryPrivilege');
+    env.putUnicode(0x8400, 'seserviceLogonRight');
+    // One array of the two.
+    env.memory.copyWithin(0x8100, 0x8300, 0x8308);
+    env.memory.copyWithin(0x8108, 0x8400, 0x8408);
+    env.putUnicode(0x8200, 'SeNoSuchRight');
+    /** @param {any} from @param {number} handle */
+    const held = (from, handle)=>{
+        const status = from.call('LsaEnumerateAccountRights', handle, 0x8800, OUT, SIZE);
+        return status !== 0 ? status : Array.from({ length: from.u32(SIZE) }, (_, at)=>
+            from.unicode(from.u32(OUT) + at * 8));
+    };
+    assert.equal(held(env, policy), 0xc0000034, 'no entry of its own');
+    assert.equal(env.call('LsaAddAccountRights', policy, 0x8800, 0x8200, 1), 0xc0000060);
+    assert.equal(held(env, policy), 0xc0000034, 'an unknown right gives none');
+    assert.equal(env.call('LsaAddAccountRights', policy, 0x8800, 0x8100, 2), 0);
+    assert.equal(env.call('LsaAddAccountRights', policy, 0x8800, 0x8100, 1), 0, 'held already');
+    const both = ['SeLockMemoryPrivilege', 'SeServiceLogonRight'];
+    assert.deepEqual(held(env, policy), both);
+
+    const other = setup({ hive });
+    other.call('LsaOpenPolicy', 0, 0x8000, 0, OUT);
+    other.memory.set([1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 0x8800);
+    assert.deepEqual(held(other, other.u32(OUT)), both, 'the machine\'s, not the process\'s');
+
+    assert.equal(env.call('LsaRemoveAccountRights', policy, 0x8800, 0, 0x8100, 1), 0);
+    assert.deepEqual(held(env, policy), ['SeServiceLogonRight']);
+    assert.equal(env.call('LsaRemoveAccountRights', policy, 0x8800, 1, 0, 0), 0);
+    assert.equal(held(env, policy), 0xc0000034, 'all of them, and the entry with them');
+    assert.equal(env.call('LsaAddAccountRights', 0x1234, 0x8800, 0x8100, 1), 0xc0000008);
+});
+
 test('LsaNtStatusToWinError maps a status as RtlNtStatusToDosError does', ()=>{
     const env = setup();
     assert.equal(env.call('LsaNtStatusToWinError', 0), 0);

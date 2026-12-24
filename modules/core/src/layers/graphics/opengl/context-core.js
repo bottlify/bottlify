@@ -90,7 +90,17 @@ export function installCoreCalls(context, kernel){
         glBlendColor(r, g, b, a){
             if (enter('glBlendColor', r, g, b, a))
             {
-                setState(GL.BLEND_COLOR, [r, g, b, a].map(clamp01));
+                kernel.setNumbers(GL.BLEND_COLOR, 4, clamp01(r), clamp01(g), clamp01(b),
+                    clamp01(a));
+            }
+        },
+
+        /** The command ring's form (`glClearColorv`). @param {ArrayLike<number>} v */
+        glBlendColorv(v){
+            if (kernel.plain() || enter('glBlendColor', v[0], v[1], v[2], v[3]))
+            {
+                kernel.setNumbers(GL.BLEND_COLOR, 4, clamp01(v[0]), clamp01(v[1]), clamp01(v[2]),
+                    clamp01(v[3]));
             }
         },
 
@@ -124,7 +134,8 @@ export function installCoreCalls(context, kernel){
             {
                 return;
             }
-            if (![srcRgb, dstRgb, srcAlpha, dstAlpha].every(f=>BLEND_FACTORS.has(f))
+            if (!BLEND_FACTORS.has(srcRgb) || !BLEND_FACTORS.has(dstRgb)
+                || !BLEND_FACTORS.has(srcAlpha) || !BLEND_FACTORS.has(dstAlpha)
                 || dstRgb === GL.SRC_ALPHA_SATURATE || dstAlpha === GL.SRC_ALPHA_SATURATE)
             {
                 setError(GL.INVALID_ENUM);
@@ -270,7 +281,7 @@ export function installCoreCalls(context, kernel){
                     return;
                 }
             }
-            kernel.side.setDrawBuffers?.([...buffers]);
+            kernel.side.setDrawBuffers?.(buffers);
         },
 
         // --- points and samples ---

@@ -729,8 +729,8 @@ export function createNamedPipes(host){
      */
     const nativeWaitEnded = (waiter, status)=>{
         const owner = waiter.ctx.host;
-        owner.guest.set32(/** @type {number} */ (waiter.block), status);
-        owner.guest.set32(/** @type {number} */ (waiter.block) + 4, 0);
+        overlappedResult(owner.guest.set32, overlappedLayout(owner.guest.pointerSize),
+            /** @type {number} */ (waiter.block), status, 0);
     };
     /**
      * An OVERLAPPED's event is reset as its operation begins, as the I/O
@@ -835,7 +835,7 @@ export function createNamedPipes(host){
     };
     /** What a security attributes block says of inheritance. @param {number} attributes */
     const inheritsBy = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize)?.inherit ?? false;
+        wholeAddress(attributes))?.inherit ?? false;
 
     /**
      * The pipes this process's threads wait on for an instance, by name: a
@@ -861,7 +861,7 @@ export function createNamedPipes(host){
                 waitedOn.delete(pipe);
             }
         }
-    });
+    }, waitedOn);
 
     /**
      * A new end, one handle onto it.
@@ -2791,8 +2791,7 @@ export function createNamedPipes(host){
         if (!end.canWrite || !peer || peer.closed || peer.inbox.length === 0
             || blocked(end, true) !== null)
         {
-            guest.set32(wholeAddress(block), STATUS.SUCCESS);
-            guest.set32(wholeAddress(block) + 4, 0);
+            overlappedResult(guest.set32, layout, wholeAddress(block), STATUS.SUCCESS, 0);
             return STATUS.SUCCESS;
         }
         /** @type {Op} */
@@ -2965,7 +2964,7 @@ export function createNamedPipes(host){
             pipe.waiters.push({ ctx, thread });
             waitedOn.add(pipe);
             kernel.block(thread, `pipe ${pipe.name}`, wait === NMPWAIT_WAIT_FOREVER
-                ? undefined : { deadline: kernel.clock.virtualTime() + wait, result: 0 });
+                ? undefined : { deadline: kernel.timeNow() + wait, result: 0 });
             return host.park();
         }
         // The time-out is a timer of the guest's clock, which the waiter
@@ -2981,7 +2980,7 @@ export function createNamedPipes(host){
         pipe.waiters.push(waiter);
         if (timer)
         {
-            kernel.armTimer(timer, kernel.clock.virtualTime() + wait, 0, ()=>{
+            kernel.armTimer(timer, kernel.timeNow() + wait, 0, ()=>{
                 const at = pipe.waiters.indexOf(waiter);
                 if (at !== -1)
                 {
@@ -3800,7 +3799,7 @@ export function createNamedPipes(host){
         pipe.waiters.push({ ctx, thread, block: block >>> 0 });
         waitedOn.add(pipe);
         kernel.block(thread, `pipe ${pipe.name}`,
-            { deadline: kernel.clock.virtualTime() + wait, result: STATUS.IO_TIMEOUT });
+            { deadline: kernel.timeNow() + wait, result: STATUS.IO_TIMEOUT });
         return { parked: host.park() };
     };
 
@@ -3836,9 +3835,8 @@ export function createNamedPipes(host){
                 readMode, completion, maxInstances, inbound, outbound, timeout])=>{
                 // The handle's place is written before anything is made: a call
                 // that cannot answer makes no instance.
-                guest.set32(out, 0);
-                const given = readObjectAttributes(guest, attributes,
-                    host.pointerSize === 8 ? 8 : 4);
+                guest.setPtr(out, 0);
+                const given = readObjectAttributes(guest, attributes);
                 if (given === null)
                 {
                     return STATUS.OBJECT_NAME_INVALID;
@@ -3927,11 +3925,11 @@ export function createNamedPipes(host){
                 {
                     return NATIVE_REFUSALS.get(made.error) ?? STATUS.UNSUCCESSFUL;
                 }
-                guest.set32(out, made.handle);
+                guest.setPtr(out, made.handle);
                 if (wholeAddress(status) !== 0)
                 {
-                    guest.set32(status, STATUS.SUCCESS);
-                    guest.set32(wholeAddress(status) + 4, FILE_CREATED);
+                    overlappedResult(guest.set32, layout, wholeAddress(status), STATUS.SUCCESS,
+                        FILE_CREATED);
                 }
                 return STATUS.SUCCESS;
             },
@@ -4133,9 +4131,10 @@ export function createNamedPipes(host){
             }
             if (device)
             {
-                // The mode it was opened in is FileModeInformation's.
+                // The mode it was opened in is FileModeInformation's. One more handle onto it
+                // keeps nothing: the device goes with no handle's close.
                 return { handle: host.handles.open('pipe', { device,
-                    mode: (options >>> 0) & FILE_SYNCHRONOUS_IO },
+                    mode: (options >>> 0) & FILE_SYNCHRONOUS_IO, retain(){} },
                 mappedAccess('pipe', access >>> 0)) };
             }
             if (instance)

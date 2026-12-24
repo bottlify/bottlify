@@ -145,14 +145,16 @@ const PAGE = 0x1000;
  * hands names without laying them out. `use` lays a test's own buffer over
  * the addresses from 0, read and written in place from then on.
  *
- * @param {{ names?: Record<number, string> | Map<number, string>, pointerSize?: 4 | 8 }}
- *     [options]
+ * `touched` hears where each byte, word, dword and block read or written lies, and its size.
+ *
+ * @param {{ names?: Record<number, string> | Map<number, string>, pointerSize?: 4 | 8,
+ *     touched?: (address: number, size: number) => void }} [options]
  * @returns {{ guest: import('./guest.js').Guest, written: Map<number, Uint8Array>,
  *     bytes: (address: number, length: number) => Uint8Array,
  *     plant: (address: number, data: ArrayLike<number>) => void,
  *     use: (flat: Uint8Array) => void }}
  */
-export function recordingGuest({ names, pointerSize = 4 } = {}){
+export function recordingGuest({ names, pointerSize = 4, touched = ()=>{} } = {}){
     /** @type {Map<number, Uint8Array>} */
     const pages = new Map();
     /** @param {number} at */
@@ -200,6 +202,13 @@ export function recordingGuest({ names, pointerSize = 4 } = {}){
     /** @param {number} address @param {number} number @param {number} length */
     const put = (address, number, length)=>write(address,
         Uint8Array.from({ length }, (_, at)=>Math.floor((number >>> 0) / 2 ** (8 * at)) & 0xff));
+    /**
+     * @template T @param {number} address @param {number} size @param {() => T} act @returns {T}
+     */
+    const seen = (address, size, act)=>{
+        touched(address, size);
+        return act();
+    };
     /** @param {number} address @param {number} unit @param {number} limit */
     const terminator = (address, unit, limit)=>{
         let count = 0;
@@ -213,16 +222,17 @@ export function recordingGuest({ names, pointerSize = 4 } = {}){
         return count;
     };
     const guest = createGuest({
-        readU8: address=>value(address, 1),
-        readU16: address=>value(address, 2),
-        readU32: address=>value(address, 4),
-        writeU8: (address, number)=>put(address, number, 1),
-        writeU16: (address, number)=>put(address, number, 2),
-        writeU32: (address, number)=>put(address, number, 4),
-        readBytes: bytes,
+        readU8: address=>seen(address, 1, ()=>value(address, 1)),
+        readU16: address=>seen(address, 2, ()=>value(address, 2)),
+        readU32: address=>seen(address, 4, ()=>value(address, 4)),
+        writeU8: (address, number)=>seen(address, 1, ()=>put(address, number, 1)),
+        writeU16: (address, number)=>seen(address, 2, ()=>put(address, number, 2)),
+        writeU32: (address, number)=>seen(address, 4, ()=>put(address, number, 4)),
+        readBytes: (address, length)=>seen(address, length, ()=>bytes(address, length)),
         window: bytes,
-        writeBytes: write,
-        fillBytes: (address, number, length)=>write(address, new Uint8Array(length).fill(number)),
+        writeBytes: (address, data)=>seen(address, data.length, ()=>write(address, data)),
+        fillBytes: (address, number, length)=>seen(address, length,
+            ()=>write(address, new Uint8Array(length).fill(number))),
         scanCString: (address, limit = 4096)=>({ index: terminator(address, 1, limit) }),
         scanWideString: (address, limit = 8192)=>terminator(address, 2, limit),
     }, pointerSize);

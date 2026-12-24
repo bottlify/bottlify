@@ -6,6 +6,7 @@
 
 import { verifyGuestRange } from '../../../system/port.js';
 import { readGuid } from '../../../system/guid.js';
+import { partsOf } from '../../../system/signature.js';
 
 /**
  * DirectSound's standard effects - gargle, chorus, flanger, echo,
@@ -255,153 +256,186 @@ function createEffect(effect, host, pointerSize, said){
     const stream = index=>(index >>> 0) === 0;
 
     const mediaObject = [
-        { name: 'GetStreamCount', argBytes: 12, invoke: (/** @type {any} */ _, /** @type {number[]} */ [ins, outs])=>{
-            if ((ins >>> 0) === 0 || (outs >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            host.guest.set32(ins >>> 0, 1);
-            host.guest.set32(outs >>> 0, 1);
-            return S_OK;
-        } },
-        ...['GetInputStreamInfo', 'GetOutputStreamInfo'].map(name=>({ name, argBytes: 12,
+        { sig: 'HRESULT GetStreamCount(DWORD *pcInputStreams, DWORD *pcOutputStreams)',
+            name: 'GetStreamCount', invoke: (/** @type {any} */ _, /** @type {number[]} */ [ins, outs])=>{
+                if (ins === 0 || outs === 0)
+                {
+                    return E_POINTER;
+                }
+                host.guest.set32(ins, 1);
+                host.guest.set32(outs, 1);
+                return S_OK;
+            } },
+        ...['Input', 'Output'].map(way=>({
+            sig: `HRESULT Get${way}StreamInfo(DWORD dwStreamIndex, DWORD *pdwFlags)`,
+            name: `Get${way}StreamInfo`,
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, flags])=>{
                 if (!stream(index))
                 {
                     return DMO_E_INVALIDSTREAMINDEX;
                 }
-                if ((flags >>> 0) === 0)
+                if (flags === 0)
                 {
                     return E_POINTER;
                 }
-                host.guest.set32(flags >>> 0, 0);
+                host.guest.set32(flags, 0);
                 return S_OK;
             } })),
         // The types an effect would list: it takes any of a range, so it
         // lists none, and a caller proposes its own.
-        ...['GetInputType', 'GetOutputType'].map(name=>({ name, argBytes: 16,
+        ...['Input', 'Output'].map(way=>({
+            sig: `HRESULT Get${way}Type(DWORD dwStreamIndex, DWORD dwTypeIndex, `
+                + 'DMO_MEDIA_TYPE *pmt)',
+            name: `Get${way}Type`,
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [index])=>
                 (stream(index) ? DMO_E_NO_MORE_ITEMS : DMO_E_INVALIDSTREAMINDEX) })),
-        { name: 'SetInputType', argBytes: 16,
-            invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, type, flags])=>{
-                if (!stream(index))
-                {
-                    return DMO_E_INVALIDSTREAMINDEX;
-                }
-                if (((flags >>> 0) & DMO_SET_TYPEF_CLEAR) !== 0)
-                {
-                    input = null;
-                    return S_OK;
-                }
-                const format = (type >>> 0) === 0 ? null : readAudioType(host, type >>> 0,
-                    pointerSize);
-                if (!format)
-                {
-                    return DMO_E_TYPE_NOT_ACCEPTED;
-                }
-                if (((flags >>> 0) & DMO_SET_TYPEF_TEST_ONLY) === 0)
-                {
-                    input = format;
-                }
+        { sig: 'HRESULT SetInputType(DWORD dwInputStreamIndex, const DMO_MEDIA_TYPE *pmt, DWORD '
+                + 'dwFlags)',
+        name: 'SetInputType',
+        invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, type, flags])=>{
+            if (!stream(index))
+            {
+                return DMO_E_INVALIDSTREAMINDEX;
+            }
+            if (((flags >>> 0) & DMO_SET_TYPEF_CLEAR) !== 0)
+            {
+                input = null;
                 return S_OK;
-            } },
-        { name: 'SetOutputType', argBytes: 16,
-            invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, type, flags])=>{
-                if (!stream(index))
-                {
-                    return DMO_E_INVALIDSTREAMINDEX;
-                }
-                if (((flags >>> 0) & DMO_SET_TYPEF_CLEAR) !== 0)
-                {
-                    output = null;
-                    return S_OK;
-                }
-                const format = (type >>> 0) === 0 ? null : readAudioType(host, type >>> 0,
-                    pointerSize);
+            }
+            const format = type === 0 ? null : readAudioType(host, type,
+                pointerSize);
+            if (!format)
+            {
+                return DMO_E_TYPE_NOT_ACCEPTED;
+            }
+            if (((flags >>> 0) & DMO_SET_TYPEF_TEST_ONLY) === 0)
+            {
+                input = format;
+            }
+            return S_OK;
+        } },
+        { sig: 'HRESULT SetOutputType(DWORD dwOutputStreamIndex, const DMO_MEDIA_TYPE *pmt, '
+                + 'DWORD dwFlags)',
+        name: 'SetOutputType',
+        invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, type, flags])=>{
+            if (!stream(index))
+            {
+                return DMO_E_INVALIDSTREAMINDEX;
+            }
+            if (((flags >>> 0) & DMO_SET_TYPEF_CLEAR) !== 0)
+            {
+                output = null;
+                return S_OK;
+            }
+            const format = type === 0 ? null : readAudioType(host, type,
+                pointerSize);
                 // An effect changes no format: what comes out is what went in.
-                if (!format || !input || JSON.stringify(format) !== JSON.stringify(input))
-                {
-                    return DMO_E_TYPE_NOT_ACCEPTED;
-                }
-                if (((flags >>> 0) & DMO_SET_TYPEF_TEST_ONLY) === 0)
-                {
-                    output = format;
-                }
-                return S_OK;
-            } },
+            if (!format || !input || JSON.stringify(format) !== JSON.stringify(input))
+            {
+                return DMO_E_TYPE_NOT_ACCEPTED;
+            }
+            if (((flags >>> 0) & DMO_SET_TYPEF_TEST_ONLY) === 0)
+            {
+                output = format;
+            }
+            return S_OK;
+        } },
         // The current type's block would be the caller's to free, and no
         // effect here makes one: said, not pretended.
-        ...['GetInputCurrentType', 'GetOutputCurrentType'].map((name, index)=>({ name,
-            argBytes: 12, invoke: (/** @type {any} */ _, /** @type {number[]} */ [stream0])=>{
+        ...['Input', 'Output'].map(way=>({
+            sig: `HRESULT Get${way}CurrentType(DWORD dwStreamIndex, DMO_MEDIA_TYPE *pmt)`,
+            name: `Get${way}CurrentType`, invoke: (/** @type {any} */ _, /** @type {number[]} */ [stream0])=>{
                 if (!stream(stream0))
                 {
                     return DMO_E_INVALIDSTREAMINDEX;
                 }
-                if (!(index === 0 ? input : output))
+                if (!(way === 'Input' ? input : output))
                 {
                     return DMO_E_TYPE_NOT_SET;
                 }
-                host.divergence?.(`IMediaObject::${name}`, 'the type is not copied out');
+                host.divergence?.(`IMediaObject::Get${way}CurrentType`,
+                    'the type is not copied out');
                 return E_NOTIMPL;
             } })),
-        { name: 'GetInputSizeInfo', argBytes: 20,
-            invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, size, lookahead, align])=>{
-                if (!stream(index))
-                {
-                    return DMO_E_INVALIDSTREAMINDEX;
-                }
-                if (!input)
-                {
-                    return DMO_E_TYPE_NOT_SET;
-                }
-                host.guest.set32(size >>> 0, input.block);
-                host.guest.set32(lookahead >>> 0, 0);
-                host.guest.set32(align >>> 0, 1);
-                return S_OK;
-            } },
-        { name: 'GetOutputSizeInfo', argBytes: 16,
-            invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, size, align])=>{
-                if (!stream(index))
-                {
-                    return DMO_E_INVALIDSTREAMINDEX;
-                }
-                if (!output)
-                {
-                    return DMO_E_TYPE_NOT_SET;
-                }
-                host.guest.set32(size >>> 0, output.block);
-                host.guest.set32(align >>> 0, 1);
-                return S_OK;
-            } },
-        { name: 'GetInputMaxLatency', argBytes: 12, invoke: ()=>E_NOTIMPL },
-        { name: 'SetInputMaxLatency', argBytes: 16, invoke: ()=>E_NOTIMPL },
-        { name: 'Flush', argBytes: 4, invoke: ()=>S_OK },
-        { name: 'Discontinuity', argBytes: 8,
+        { sig: 'HRESULT GetInputSizeInfo(DWORD dwInputStreamIndex, DWORD *pcbSize, DWORD '
+                + '*pcbMaxLookahead, DWORD *pcbAlignment)',
+        name: 'GetInputSizeInfo',
+        invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, size, lookahead, align])=>{
+            if (!stream(index))
+            {
+                return DMO_E_INVALIDSTREAMINDEX;
+            }
+            if (!input)
+            {
+                return DMO_E_TYPE_NOT_SET;
+            }
+            host.guest.set32(size, input.block);
+            host.guest.set32(lookahead, 0);
+            host.guest.set32(align, 1);
+            return S_OK;
+        } },
+        { sig: 'HRESULT GetOutputSizeInfo(DWORD dwOutputStreamIndex, DWORD *pcbSize, DWORD '
+                + '*pcbAlignment)',
+        name: 'GetOutputSizeInfo',
+        invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, size, align])=>{
+            if (!stream(index))
+            {
+                return DMO_E_INVALIDSTREAMINDEX;
+            }
+            if (!output)
+            {
+                return DMO_E_TYPE_NOT_SET;
+            }
+            host.guest.set32(size, output.block);
+            host.guest.set32(align, 1);
+            return S_OK;
+        } },
+        { sig: 'HRESULT GetInputMaxLatency(DWORD dwInputStreamIndex, REFERENCE_TIME '
+                + '*prtMaxLatency)',
+        name: 'GetInputMaxLatency', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT SetInputMaxLatency(DWORD dwInputStreamIndex, REFERENCE_TIME '
+                + 'rtMaxLatency)',
+        name: 'SetInputMaxLatency', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT Flush(void)',
+            name: 'Flush', invoke: ()=>S_OK },
+        { sig: 'HRESULT Discontinuity(DWORD dwInputStreamIndex)',
+            name: 'Discontinuity',
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [index])=>
                 (stream(index) ? S_OK : DMO_E_INVALIDSTREAMINDEX) },
-        { name: 'AllocateStreamingResources', argBytes: 4, invoke: ()=>S_OK },
-        { name: 'FreeStreamingResources', argBytes: 4, invoke: ()=>S_OK },
-        { name: 'GetInputStatus', argBytes: 12,
+        { sig: 'HRESULT AllocateStreamingResources(void)',
+            name: 'AllocateStreamingResources', invoke: ()=>S_OK },
+        { sig: 'HRESULT FreeStreamingResources(void)',
+            name: 'FreeStreamingResources', invoke: ()=>S_OK },
+        { sig: 'HRESULT GetInputStatus(DWORD dwInputStreamIndex, DWORD *dwFlags)',
+            name: 'GetInputStatus',
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [index, flags])=>{
                 if (!stream(index))
                 {
                     return DMO_E_INVALIDSTREAMINDEX;
                 }
-                host.guest.set32(flags >>> 0, DMO_INPUT_STATUSF_ACCEPT_DATA);
+                host.guest.set32(flags, DMO_INPUT_STATUSF_ACCEPT_DATA);
                 return S_OK;
             } },
         // DirectSound runs an effect in place; the streaming form is not
         // hosted here.
-        ...['ProcessInput', 'ProcessOutput'].map(name=>({ name,
-            argBytes: name === 'ProcessInput' ? 32 : 20, invoke: ()=>{
-                host.divergence?.(`IMediaObject::${name}`, 'an effect runs only in place');
-                return E_NOTIMPL;
-            } })),
-        { name: 'Lock', argBytes: 8, invoke: ()=>S_OK },
+        ...[
+            'HRESULT ProcessInput(DWORD dwInputStreamIndex, IMediaBuffer *pBuffer, DWORD dwFlags, '
+                + 'REFERENCE_TIME rtTimestamp, REFERENCE_TIME rtTimelength)',
+            'HRESULT ProcessOutput(DWORD dwFlags, DWORD cOutputBufferCount, '
+                + 'DMO_OUTPUT_DATA_BUFFER *pOutputBuffers, DWORD *pdwStatus)',
+        ].map(sig=>({ sig, name: partsOf(sig).name, invoke: ()=>{
+            host.divergence?.(`IMediaObject::${partsOf(sig).name}`,
+                'an effect runs only in place');
+            return E_NOTIMPL;
+        } })),
+        { sig: 'HRESULT Lock(LONG bLock)',
+            name: 'Lock', invoke: ()=>S_OK },
     ];
 
     const inPlace = [
-        { name: 'Process', argBytes: 24, invoke: ()=>{
+        { sig: 'HRESULT Process(ULONG ulSize, BYTE *pData, REFERENCE_TIME refTimeStart, DWORD '
+                + 'dwFlags)',
+        name: 'Process', invoke: ()=>{
             if (!said.has(effect.name))
             {
                 said.add(effect.name);
@@ -410,26 +444,29 @@ function createEffect(effect, host, pointerSize, said){
             }
             return S_OK;
         } },
-        { name: 'Clone', argBytes: 8, invoke: ()=>E_NOTIMPL },
-        { name: 'GetLatency', argBytes: 8,
+        { sig: 'HRESULT Clone(IMediaObjectInPlace **ppMediaObject)',
+            name: 'Clone', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT GetLatency(REFERENCE_TIME *pLatencyTime)',
+            name: 'GetLatency',
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [latency])=>{
-                if ((latency >>> 0) === 0)
+                if (latency === 0)
                 {
                     return E_POINTER;
                 }
-                host.guest.fill(latency >>> 0, 0, 8);
+                host.guest.fill(latency, 0, 8);
                 return S_OK;
             } },
     ];
 
     const parameterMethods = [
-        { name: 'SetAllParameters', argBytes: 8,
+        { sig: 'HRESULT SetAllParameters(const void *pcParameters)',
+            name: 'SetAllParameters',
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [at])=>{
-                if ((at >>> 0) === 0)
+                if (at === 0)
                 {
                     return E_POINTER;
                 }
-                const read = readParameters(host, at >>> 0, effect.fields);
+                const read = readParameters(host, at, effect.fields);
                 if (!read)
                 {
                     return E_INVALIDARG;
@@ -437,17 +474,19 @@ function createEffect(effect, host, pointerSize, said){
                 parameters = read;
                 return S_OK;
             } },
-        { name: 'GetAllParameters', argBytes: 8,
+        { sig: 'HRESULT GetAllParameters(void *pParameters)',
+            name: 'GetAllParameters',
             invoke: (/** @type {any} */ _, /** @type {number[]} */ [at])=>{
-                if ((at >>> 0) === 0)
+                if (at === 0)
                 {
                     return E_POINTER;
                 }
-                writeParameters(host, at >>> 0, effect.fields, parameters);
+                writeParameters(host, at, effect.fields, parameters);
                 return S_OK;
             } },
         ...reverb ? [
-            { name: 'SetPreset', argBytes: 8,
+            { sig: 'HRESULT SetPreset(DWORD dwPreset)',
+                name: 'SetPreset',
                 invoke: (/** @type {any} */ _, /** @type {number[]} */ [chosen])=>{
                     const values = I3DL2_PRESETS[chosen >>> 0];
                     if (!values)
@@ -458,16 +497,18 @@ function createEffect(effect, host, pointerSize, said){
                     parameters = [...values];
                     return S_OK;
                 } },
-            { name: 'GetPreset', argBytes: 8,
+            { sig: 'HRESULT GetPreset(LPDWORD pdwPreset)',
+                name: 'GetPreset',
                 invoke: (/** @type {any} */ _, /** @type {number[]} */ [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    host.guest.set32(out >>> 0, preset);
+                    host.guest.set32(out, preset);
                     return S_OK;
                 } },
-            { name: 'SetQuality', argBytes: 8,
+            { sig: 'HRESULT SetQuality(LONG lQuality)',
+                name: 'SetQuality',
                 invoke: (/** @type {any} */ _, /** @type {number[]} */ [value])=>{
                     if ((value | 0) < 0 || (value | 0) > I3DL2_QUALITY_MAX)
                     {
@@ -476,13 +517,14 @@ function createEffect(effect, host, pointerSize, said){
                     quality = value | 0;
                     return S_OK;
                 } },
-            { name: 'GetQuality', argBytes: 8,
+            { sig: 'HRESULT GetQuality(LONG *plQuality)',
+                name: 'GetQuality',
                 invoke: (/** @type {any} */ _, /** @type {number[]} */ [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    host.guest.set32(out >>> 0, quality);
+                    host.guest.set32(out, quality);
                     return S_OK;
                 } },
         ] : [],

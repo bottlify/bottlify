@@ -18,9 +18,11 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { COUNTERS, CS, enterCode, leaveCode, tryEnterCode } from './critical.js';
+import { COUNTERS, CRITICAL_SECTION, sectionCode } from './lock-code.js';
+import { linkedAt } from '../../../system/x86.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 
+const CS = CRITICAL_SECTION.at(4);
 const PROGRAM = 0x8000;
 const ENTER = 0x8100;
 const LEAVE = 0x8200;
@@ -59,10 +61,10 @@ function program(){
     code.push(...call(at(), TRY));
     code.push(0xa3, ...u32(RESULTS));           // mov [RESULTS], eax
     code.push(...call(at(), LEAVE));
-    // Somebody else holds it: LockCount 0, owner 99, recursion 1.
-    code.push(0xc7, 0x05, ...u32(SECTION + CS.LOCK_COUNT), ...u32(0));
-    code.push(0xc7, 0x05, ...u32(SECTION + CS.OWNING_THREAD), ...u32(99));
-    code.push(0xc7, 0x05, ...u32(SECTION + CS.RECURSION_COUNT), ...u32(1));
+    // Somebody else holds it: LockCount -2, owner 99, recursion 1.
+    code.push(0xc7, 0x05, ...u32(SECTION + CS.LockCount), ...u32(-2));
+    code.push(0xc7, 0x05, ...u32(SECTION + CS.OwningThread), ...u32(99));
+    code.push(0xc7, 0x05, ...u32(SECTION + CS.RecursionCount), ...u32(1));
     code.push(...call(at(), TRY));
     code.push(0xa3, ...u32(RESULTS + 4));       // mov [RESULTS+4], eax
     code.push(0xf4);                             // hlt
@@ -79,12 +81,15 @@ test('enter, leave and try run on the processor and keep the structure Windows k
         cork: { sliceMs: Infinity },
     });
 
-    host.writePhysical(ENTER, enterCode(ENTER, TRAP, COUNTERS_AT));
-    host.writePhysical(LEAVE, leaveCode(LEAVE, TRAP, COUNTERS_AT));
-    host.writePhysical(TRY, tryEnterCode(COUNTERS_AT));
+    const { enter, leave, tryEnter } = sectionCode(false, COUNTERS_AT);
+    for (const [at, routine] of /** @type {const} */ ([[ENTER, enter], [LEAVE, leave],
+        [TRY, tryEnter]]))
+    {
+        host.writePhysical(at, linkedAt(routine, at, { wait: TRAP, wake: TRAP }));
+    }
     host.writePhysical(TRAP, new Uint8Array([0xf4]));               // hlt: never reached
     host.writePhysical(THREAD_ID_AT, new Uint8Array(u32(7)));
-    host.writePhysical(SECTION + CS.LOCK_COUNT, new Uint8Array(u32(-1)));
+    host.writePhysical(SECTION + CS.LockCount, new Uint8Array(u32(-1)));
 
     // The program halts after each call, so the section can be checked between.
     const code = program();
@@ -104,23 +109,23 @@ test('enter, leave and try run on the processor and keep the structure Windows k
     };
 
     // The first slice ran the first phase, up to its halt.
-    // First enter: free -> owned by 7, entered once, LockCount 0.
-    assert.equal(read(SECTION + CS.LOCK_COUNT), 0);
-    assert.equal(read(SECTION + CS.OWNING_THREAD), 7);
-    assert.equal(read(SECTION + CS.RECURSION_COUNT), 1);
-    // Second enter: recursion, LockCount counts it.
+    // First enter: free -> owned by 7, entered once, LockCount without its free bit.
+    assert.equal(read(SECTION + CS.LockCount), -2);
+    assert.equal(read(SECTION + CS.OwningThread), 7);
+    assert.equal(read(SECTION + CS.RecursionCount), 1);
+    // Second enter: recursion alone.
     run();
-    assert.equal(read(SECTION + CS.LOCK_COUNT), 1);
-    assert.equal(read(SECTION + CS.RECURSION_COUNT), 2);
+    assert.equal(read(SECTION + CS.LockCount), -2);
+    assert.equal(read(SECTION + CS.RecursionCount), 2);
     // First leave: still owned.
     run();
-    assert.equal(read(SECTION + CS.LOCK_COUNT), 0);
-    assert.equal(read(SECTION + CS.RECURSION_COUNT), 1);
-    assert.equal(read(SECTION + CS.OWNING_THREAD), 7);
+    assert.equal(read(SECTION + CS.LockCount), -2);
+    assert.equal(read(SECTION + CS.RecursionCount), 1);
+    assert.equal(read(SECTION + CS.OwningThread), 7);
     // Second leave: free again, nobody to wake.
     run();
-    assert.equal(read(SECTION + CS.LOCK_COUNT), -1);
-    assert.equal(read(SECTION + CS.OWNING_THREAD), 0);
+    assert.equal(read(SECTION + CS.LockCount), -1);
+    assert.equal(read(SECTION + CS.OwningThread), 0);
     assert.equal(read(COUNTERS_AT + COUNTERS.ENTERED), 2);
     assert.equal(read(COUNTERS_AT + COUNTERS.LEFT), 2);
 
@@ -129,8 +134,8 @@ test('enter, leave and try run on the processor and keep the structure Windows k
     assert.equal(read(RESULTS), 1, 'a try on a free section takes it');
     assert.equal(read(RESULTS + 4), 0, 'a try on somebody else\'s section is refused');
     assert.equal(read(COUNTERS_AT + COUNTERS.ENTERED), 3, 'the try that took it is an entry');
-    assert.equal(read(SECTION + CS.OWNING_THREAD), 99, 'and leaves it theirs');
-    assert.equal(read(SECTION + CS.LOCK_COUNT), 0);
+    assert.equal(read(SECTION + CS.OwningThread), 99, 'and leaves it theirs');
+    assert.equal(read(SECTION + CS.LockCount), -2);
     assert.equal(read(COUNTERS_AT + COUNTERS.LEFT), 3);
 
     host.stop();

@@ -21,7 +21,8 @@
  *   as Windows counts it: from an array, the insert's own slot and then the
  *   slots after the last one used; from a va_list, the arguments in the order
  *   they are read, an insert seen before naming what it named then, and the
- *   ones an insert skips read at its own size (an I64 value two slots).
+ *   ones an insert skips read at its own size (an I64 value two slots). A slot
+ *   is a pointer's width: a 64-bit caller's I64 value is one.
  * - The specification is printf's (`ll` a long, `h` a short), what follows its
  *   conversion is printed as written, and one longer than thirty characters
  *   or with three stars cannot be formatted.
@@ -43,7 +44,8 @@ const MAX_WIDTH = 0xff;
 /**
  * @typedef {Object} MessageArguments
  * @property {boolean} array   FORMAT_MESSAGE_ARGUMENT_ARRAY: the slots are an array.
- * @property {(slot: number) => number} read  A DWORD slot, from the first.
+ * @property {4 | 8} width    A slot's bytes: a pointer's in the process.
+ * @property {(slot: number) => bigint} read  A slot, unsigned, from the first.
  */
 
 /**
@@ -56,6 +58,20 @@ const MAX_WIDTH = 0xff;
  * @property {number} [room]  Stop once the text is longer than this: what the
  *           caller's buffer holds, so no argument past it is read.
  */
+
+/**
+ * The arguments a caller of FormatMessage has at `list`: an array, or what a va_list points at.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} list @param {boolean} array
+ * @returns {MessageArguments}
+ */
+export const messageArguments = (guest, list, array)=>({
+    array, width: guest.pointerSize,
+    read: slot=>{
+        const at = list + slot * guest.pointerSize;
+        return guest.pointerSize === 8 ? guest.u64(at) : BigInt(guest.u32(at));
+    },
+});
 
 /**
  * The argument slots a message's inserts read, the two ways Windows counts.
@@ -83,7 +99,7 @@ function argumentReader(args){
         },
         /**
          * An insert's slots: its stars' and then its value's, which is `size`
-         * slots (2 for an I64 value, 1 otherwise). From a va_list, an insert
+         * slots (2 for a 32-bit caller's I64 value, 1 otherwise). From a va_list, an insert
          * not yet read past the arguments read so far first reads the ones
          * before it at the same size, as Windows does; the first argument an
          * insert reads (its value, or its first star) is what it names from
@@ -92,7 +108,7 @@ function argumentReader(args){
          * @param {number} insert @param {number} stars @param {number} size
          */
         take(insert, stars, size){
-            /** @type {number[]} */
+            /** @type {bigint[]} */
             const slots = [];
             const count = stars + size;
             if (args.array)
@@ -118,7 +134,7 @@ function argumentReader(args){
             slots.push(...named.get(insert).slice(0, first));
             while (slots.length < first)
             {
-                slots.push(0);
+                slots.push(0n);
             }
             if (stars > 0)
             {
@@ -184,7 +200,7 @@ function lines(width){
  * One insert's text, as printf writes its conversion.
  *
  * @param {string} spec  What stands between the exclamation marks.
- * @param {(stars: number, size: number) => number[]} take  The insert's slots:
+ * @param {(stars: number, size: number) => bigint[]} take  The insert's slots:
  *     its stars', then its value's (`size` of them).
  * @param {MessageOptions} options
  * @returns {string | null}  Null for a specification that is none.
@@ -206,7 +222,9 @@ function insertText(spec, take, options){
     }
     const [whole, flags, widthText, precisionText, size = '', conversion] = match;
     const rest = spec.slice(whole.length);
-    const long = size === 'I64';
+    const wide = options.args?.width === 8;
+    // Eight bytes: two slots of a 32-bit caller's, one of a 64-bit one's.
+    const long = size === 'I64' || (wide && (size === 'I' || conversion === 'p'));
     const stars = (widthText === '*' ? 1 : 0) + (precisionText === '*' ? 1 : 0);
     if (conversion === undefined)
     {
@@ -216,15 +234,16 @@ function insertText(spec, take, options){
         }
         return rest;
     }
-    const slots = take(stars, long ? 2 : 1);
+    const slots = take(stars, long && !wide ? 2 : 1);
+    /** @param {bigint} slot */
+    const lowHalf = slot=>Number(BigInt.asIntN(32, slot));
     let at = 0;
-    const width = widthText === '*' ? slots[at++] | 0 : Number(widthText || 0);
+    const width = widthText === '*' ? lowHalf(slots[at++]) : Number(widthText || 0);
     const precision = precisionText === undefined ? -1
-        : precisionText === '*' ? slots[at++] | 0 : Number(precisionText || 0);
+        : precisionText === '*' ? lowHalf(slots[at++]) : Number(precisionText || 0);
     const short = size === 'h' && 'diuxXo'.includes(conversion);
-    const value = short ? slots[at] & 0xffff : slots[at] >>> 0;
-    const high = long ? slots[at + 1] >>> 0 : 0;
-    const big = BigInt(high) << 32n | BigInt(value);
+    const value = short ? lowHalf(slots[at]) & 0xffff : lowHalf(slots[at]) >>> 0;
+    const big = long && !wide ? slots[at + 1] << 32n | slots[at] : slots[at];
 
     let body;
     switch (conversion)
@@ -233,7 +252,7 @@ function insertText(spec, take, options){
         case 'S': {
             const wideString = size === 'l' || size === 'w' ? true : size === 'h' ? false
                 : options.wide !== (conversion === 'S');
-            body = value === 0 ? '(null)' : options.readString(value, wideString);
+            body = big === 0n ? '(null)' : options.readString(Number(big), wideString);
             if (precision >= 0)
             {
                 body = body.slice(0, precision);
@@ -260,7 +279,7 @@ function insertText(spec, take, options){
                         ? magnitude.toString(16).toUpperCase() : magnitude.toString();
             if (conversion === 'p')
             {
-                digits = digits.padStart(8, '0');
+                digits = digits.padStart(wide ? 16 : 8, '0');
             }
             if (precision >= 0)
             {

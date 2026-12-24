@@ -30,28 +30,28 @@ const { sameAt64 } = equivalence(COMPILED, sources);
 
 const SELF = DATA;
 const BLOCK = DATA + 0x10;
-const CLOCK = DATA + 0x40;
-const CHECKSUM = DATA + 0x44;
-const APPLIED = DATA + 0x48;
-const DEVICE = DATA + 0x50;
-const VTABLE = DATA + 0x60;
+const CLOCK = DATA + 0x80;
+const CHECKSUM = DATA + 0x84;
+const APPLIED = DATA + 0x88;
+const DEVICE = DATA + 0x90;
+const STATE_BLOCK = DATA + 0x98;
+const VTABLE = DATA + 0xa0;
+const BLOCK_VTABLE = DATA + 0xd0;
 const VERSIONS = DATA + 0x100;
+const PASSES = DATA + 0x140;
+const TECHNIQUE = DATA + 0x180;
+const TECHNIQUES = DATA + 0x1b0;
+const OUT = DATA + 0x1f0;
+const WORDS = DATA + 0x200;
+const SCRATCH = DATA + 0x300;
 const TABLE = DATA + 0x400;
-const WORDS = DATA + 0x800;
-const LAYOUTS = DATA + 0xa00;
-const SCRATCH = DATA + 0x1000;
-const PASSES = DATA + 0x180;
-const STATE_BLOCK = DATA + 0x90;
-const TECHNIQUE = DATA + 0x1c0;
-const TECHNIQUES = DATA + 0x1e0;
-const BLOCK_VTABLE = DATA + 0x200;
-const OUT = DATA + 0x220;
-/** Past a state block's vtable of quadwords. */
-const OUT_64 = DATA + 0x240;
+const LAYOUTS = DATA + 0x700;
 /** Eight expressions' cells (`CELL`), a program they may share, and its registers. */
-const CELLS = DATA + 0xc00;
-const PROGRAM = DATA + 0xc80;
-const REGISTERS = DATA + 0xe00;
+const CELLS = DATA + 0x900;
+const PROGRAM = DATA + 0xa00;
+const REGISTERS = DATA + 0xd00;
+/** An object's pointer for each entry, past 4 GiB now and then. */
+const OBJECTS = DATA + 0xe00;
 const SLOTS = 28;
 /** The operations Evaluate runs, each with how many inputs it takes. */
 const EVALUATED = [[256, 1], [257, 1], [259, 1], [260, 1], [262, 1], [263, 1], [268, 1],
@@ -78,28 +78,29 @@ const randomDouble = next=>{
  * @param {(at: number, value: number) => void} put
  * @param {(at: number, value: number) => void} putDouble
  * @param {() => number} next
+ * @param {number} [w]  the process's pointer, every slot of a record as wide
  */
-const program = (put, putDouble, next)=>{
+const program = (put, putDouble, next, w = 4)=>{
     const inputs = next() % 3;
     const count = next() % 7;
     [inputs, count, REGISTERS, SLOTS, next() % 5, next() % SLOTS, next() % 6]
-        .forEach((value, k)=>put(PROGRAM + 4 * k, value));
-    let at = PROGRAM + 28;
-    for (let i = 0; i < inputs; i++, at += 20)
+        .forEach((value, k)=>put(PROGRAM + w * k, value));
+    let at = PROGRAM + 7 * w;
+    for (let i = 0; i < inputs; i++, at += 5 * w)
     {
         // A register's components, or a register each for a scalar array.
         const step = next() % 2 === 0 ? 1 : 4;
         const words = 1 + next() % 4;
         [WORDS + 4 * (next() % 60), next() % 3, words,
             next() % (SLOTS - (step === 4 ? 4 * words : 4)), step]
-            .forEach((value, k)=>put(at + 4 * k, value));
+            .forEach((value, k)=>put(at + w * k, value));
     }
-    for (let k = 0; k < count; k++, at += 32)
+    for (let k = 0; k < count; k++, at += 8 * w)
     {
         const [op, arity] = EVALUATED[next() % EVALUATED.length];
         [op, arity, 1 + next() % 4, next() % 3 === 0 ? 1 : 0, next() % (SLOTS - 4),
             next() % (SLOTS - 4), next() % (SLOTS - 4), next() % (SLOTS - 4)]
-            .forEach((value, j)=>put(at + 4 * j, value));
+            .forEach((value, j)=>put(at + w * j, value));
     }
     for (let slot = 0; slot < SLOTS; slot++)
     {
@@ -177,10 +178,9 @@ const HANDED = { host: ()=>0x8876086c };
  * A commit table at random, with everything it names.
  *
  * @param {() => number} next
- * @param {4 | 8} [pointer]  The process's pointer: where the interface keeps its
- *     block, and a vtable's slot.
+ * @param {4 | 8} [w]  The process's pointer: every slot of a record, a vtable's among them.
  */
-function layout(next, pointer = 4){
+function layout(next, w = 4){
     const bytes = new Uint8Array(0x1100);
     const view = new DataView(bytes.buffer);
     const put = (/** @type {number} */ at, /** @type {number} */ value)=>
@@ -189,51 +189,51 @@ function layout(next, pointer = 4){
         view.setFloat32(at - DATA, value, true);
     const putDouble = (/** @type {number} */ at, /** @type {number} */ value)=>
         view.setFloat64(at - DATA, value, true);
-    put(SELF + pointer, next() % 20 === 0 ? 0 : BLOCK);
-    put(BLOCK + 12, CLOCK);
-    put(BLOCK + 16, next() % 15 === 0 ? 0 : TABLE);
+    put(SELF + w, next() % 20 === 0 ? 0 : BLOCK);
+    put(BLOCK + 3 * w, CLOCK);
+    put(BLOCK + 4 * w, next() % 15 === 0 ? 0 : TABLE);
     // The pass begun, the passes (each a table, standing for one, and a number), Walk.
-    put(BLOCK + 20, next() % 3 === 0 ? 1 + next() % 3 : 0);
-    put(BLOCK + 24, next() % 5 === 0 ? 0 : PASSES);
-    put(BLOCK + 28, CALLBACK);
+    put(BLOCK + 5 * w, next() % 3 === 0 ? 1 + next() % 3 : 0);
+    put(BLOCK + 6 * w, next() % 5 === 0 ? 0 : PASSES);
+    put(BLOCK + 7 * w, CALLBACK);
     // Begun or not and with what flags, the technique current, the techniques
     // (each a handle and its record), the state blocks Begin keeps.
-    put(BLOCK + 32, next() % 3 === 0 ? 0 : 1);
-    put(BLOCK + 36, next() % 8);
-    put(BLOCK + 40, next() % 6 === 0 ? 0 : TECHNIQUE);
-    put(BLOCK + 44, next() % 6 === 0 ? 0 : TECHNIQUES);
+    put(BLOCK + 8 * w, next() % 3 === 0 ? 0 : 1);
+    put(BLOCK + 9 * w, next() % 8);
+    put(BLOCK + 10 * w, next() % 6 === 0 ? 0 : TECHNIQUE);
+    put(BLOCK + 11 * w, next() % 6 === 0 ? 0 : TECHNIQUES);
     put(TECHNIQUE, next() % 4 === 0 ? 0 : PASSES);
     for (let k = 0; k < 4; k++)
     {
-        put(TECHNIQUE + 4 + 4 * k, next() % 3 === 0 ? 0 : STATE_BLOCK);
+        put(TECHNIQUE + w + w * k, next() % 3 === 0 ? 0 : STATE_BLOCK);
     }
     put(STATE_BLOCK, BLOCK_VTABLE);
-    put(BLOCK_VTABLE + 4 * pointer, CALLBACK + 0xc0);
-    put(BLOCK_VTABLE + 5 * pointer, CALLBACK + 0xc0);
+    put(BLOCK_VTABLE + 4 * w, CALLBACK + 0xc0);
+    put(BLOCK_VTABLE + 5 * w, CALLBACK + 0xc0);
     const techniques = next() % 4;
     put(TECHNIQUES, techniques);
     for (let i = 0; i < techniques; i++)
     {
-        put(TECHNIQUES + 4 + 8 * i, 0x5000 + 16 * i);
-        put(TECHNIQUES + 8 + 8 * i, next() % 5 === 0 ? 0 : TECHNIQUE);
+        put(TECHNIQUES + w + 2 * w * i, 0x5000 + 16 * i);
+        put(TECHNIQUES + 2 * w + 2 * w * i, next() % 5 === 0 ? 0 : TECHNIQUE);
     }
     const passes = next() % 4;
     put(PASSES, passes);
     for (let i = 0; i < passes; i++)
     {
         // BeginPass reads a table's stale pairs: the one table, or none.
-        put(PASSES + 4 + 8 * i, next() % 4 === 0 ? 0 : TABLE);
-        put(PASSES + 8 + 8 * i, 1 + next() % 5);
+        put(PASSES + w + 2 * w * i, next() % 4 === 0 ? 0 : TABLE);
+        put(PASSES + 2 * w + 2 * w * i, 1 + next() % 5);
     }
     put(CLOCK, 1000 + next() % 100);
     const applied = 500 + next() % 100;
     put(APPLIED, applied);
     put(DEVICE, VTABLE);
     // Slot 2 the setter of three, 3 of four, 4 the constants', 5 the setter of two.
-    put(VTABLE + 2 * pointer, CALLBACK);
-    put(VTABLE + 3 * pointer, CALLBACK + 0x30);
-    put(VTABLE + 4 * pointer, CALLBACK + 0x60);
-    put(VTABLE + 5 * pointer, CALLBACK + 0x90);
+    put(VTABLE + 2 * w, CALLBACK);
+    put(VTABLE + 3 * w, CALLBACK + 0x30);
+    put(VTABLE + 4 * w, CALLBACK + 0x60);
+    put(VTABLE + 5 * w, CALLBACK + 0x90);
     for (let i = 0; i < 16; i++)
     {
         // Versions before and after the pass's date.
@@ -256,49 +256,56 @@ function layout(next, pointer = 4){
     const stale = next() % 4;
     const entries = next() % 8;
     put(TABLE, DEVICE);
-    put(TABLE + 4, APPLIED);
-    put(TABLE + 8, entries);
-    put(TABLE + 12, SCRATCH);
-    put(TABLE + 16, triggers);
-    put(TABLE + 20, stale);
+    put(TABLE + w, APPLIED);
+    put(TABLE + 2 * w, entries);
+    put(TABLE + 3 * w, SCRATCH);
+    put(TABLE + 4 * w, triggers);
+    put(TABLE + 5 * w, stale);
     for (let t = 0; t < triggers; t++)
     {
-        put(TABLE + 24 + 4 * t, VERSIONS + 4 * (next() % 16));
+        put(TABLE + 6 * w + w * t, VERSIONS + 4 * (next() % 16));
     }
     // Each cell's date either side of the versions, and a program, or none:
     // the host's then.
-    program(put, putDouble, next);
+    program(put, putDouble, next, w);
     for (let k = 0; k < 8; k++)
     {
-        put(CELLS + 16 * k, next());
-        put(CELLS + 16 * k + 4, applied - 50 + next() % 100);
-        put(CELLS + 16 * k + 8, next() % 2 === 0 ? PROGRAM : 0);
+        put(CELLS + 32 * k, next());
+        put(CELLS + 32 * k + w, applied - 50 + next() % 100);
+        put(CELLS + 32 * k + 2 * w, next() % 2 === 0 ? PROGRAM : 0);
     }
     for (let k = 0; k < stale; k++)
     {
-        put(TABLE + 24 + 4 * triggers + 8 * k, VERSIONS + 4 * (next() % 16));
-        put(TABLE + 28 + 4 * triggers + 8 * k, CELLS + 16 * (next() % 8) + 4);
+        put(TABLE + (6 + triggers + 2 * k) * w, VERSIONS + 4 * (next() % 16));
+        put(TABLE + (7 + triggers + 2 * k) * w, CELLS + 32 * (next() % 8) + w);
     }
     for (let e = 0; e < entries; e++)
     {
-        const at = TABLE + 24 + 4 * triggers + 8 * stale + 32 * e;
-        const kind = 1 + next() % 9;
+        const at = TABLE + (6 + triggers + 2 * stale + 8 * e) * w;
+        // An object's pointer is an entry of its own at 64 bits.
+        const kind = 1 + next() % (w === 8 ? 10 : 9);
         const constants = kind <= 6;
-        const arity = constants ? 0 : 1 + next() % 3;
+        const arity = constants ? 0 : 1 + next() % (kind === 10 ? 2 : 3);
         let data = WORDS + 4 * (next() % 64);
+        if (kind === 10)
+        {
+            data = OBJECTS + 8 * e;
+            put(data, next());
+            put(data + 4, next() % 4);
+        }
         if (constants)
         {
             data = LAYOUTS + 0x40 * e;
             const units = next() % 9;
             put(data, units);
-            put(data + 4, WORDS + 4 * (next() % 32));
+            put(data + w, WORDS + 4 * (next() % 32));
             for (let i = 0; i < units; i++)
             {
-                put(data + 8 + 4 * i, next() % 5 === 0 ? -1 : next() % 16);
+                put(data + 2 * w + 4 * i, next() % 5 === 0 ? -1 : next() % 16);
             }
         }
         [kind, VERSIONS + 4 * (next() % 16), constants ? 4 : [0, 5, 2, 3][arity], next() % 300,
-            next() % 300, data, next() % 4, arity].forEach((value, k)=>put(at + 4 * k, value));
+            next() % 300, data, next() % 4, arity].forEach((value, k)=>put(at + w * k, value));
     }
     return bytes;
 }
@@ -365,7 +372,7 @@ test('CommitChanges, BeginPass, EndPass, Begin, End, SetTechnique and GetTechniq
 });
 
 test('at 64 bits the same methods, Walk and Evaluate answer, call and date as their JavaScript:'
-    + ' the block a quadword into the interface, a vtable\'s slots eight bytes, no control word',
+    + ' the block a quadword into the interface, every slot of a record as wide, no control word',
 ()=>{
     const double = { ...HANDED, callback64: SETTERS_64, call: setter };
     const next = random(64);
@@ -378,7 +385,7 @@ test('at 64 bits the same methods, Walk and Evaluate answer, call and date as th
         const handle = next() % 5 === 0 ? next() : 0x5000 + 16 * (next() % 4);
         const [name, stack] = /** @type {[string, number[]]} */ ([['CommitChanges', [SELF]],
             ['BeginPass', [SELF, index]], ['EndPass', [SELF]],
-            ['Begin', [SELF, next() % 4 === 0 ? 0 : OUT_64, next() % 8]], ['End', [SELF]],
+            ['Begin', [SELF, next() % 4 === 0 ? 0 : OUT, next() % 8]], ['End', [SELF]],
             ['SetTechnique', [SELF, next() % 9 === 0 ? 0 : handle]],
             ['GetTechnique', [SELF, index]]][round % 7]);
         taken[name] = (taken[name] ?? 0) + (sameAt64(name, { stack, memory }, double).handedOver
@@ -399,7 +406,7 @@ test('at 64 bits the same methods, Walk and Evaluate answer, call and date as th
         const view = new DataView(bytes.buffer);
         const put = (/** @type {number} */ at, /** @type {number} */ value)=>
             view.setUint32(at - DATA, value >>> 0, true);
-        program(put, (at, value)=>view.setFloat64(at - DATA, value, true), next);
+        program(put, (at, value)=>view.setFloat64(at - DATA, value, true), next, 8);
         for (let w = 0; w < 64; w++)
         {
             if (next() % 2 === 0)
@@ -411,7 +418,7 @@ test('at 64 bits the same methods, Walk and Evaluate answer, call and date as th
                 put(WORDS + 4 * w, next() % 3 === 0 ? next() % 5 : next());
             }
         }
-        put(CELLS + 8, PROGRAM);
+        put(CELLS + 16, PROGRAM);
         put(CLOCK, 1000 + next() % 100);
         sameAt64('Evaluate', { stack: [CELLS, CLOCK], memory: [[DATA, bytes]] }, HANDED);
     }

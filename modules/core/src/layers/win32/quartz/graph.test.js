@@ -261,8 +261,8 @@ test('every slot counts the interface pointer, and a REFTIME counts as two words
     const position = methodsOf(object, IID_IMEDIA_POSITION);
     const setter = position.find(entry=>entry.name === 'put_CurrentPosition');
     const getter = position.find(entry=>entry.name === 'get_CurrentPosition');
-    assert.equal(argBytesOf(setter), 12, 'a double by value is two words');
-    assert.equal(argBytesOf(getter), 8, 'a pointer to one is a single word');
+    assert.equal(argBytesOf(setter, { method: true }), 12, 'a double by value is two words');
+    assert.equal(argBytesOf(getter, { method: true }), 8, 'a pointer to one is a single word');
 });
 
 test('a slot nothing implements keeps its place and answers E_NOTIMPL', ()=>{
@@ -1005,7 +1005,8 @@ test('IFilterMapper takes a filter DLL\'s registration, and an instance gets a G
             'RegisterFilterInstance', 'RegisterPin', 'RegisterPinType', 'UnregisterFilter',
             'UnregisterFilterInstance', 'UnregisterPin', 'EnumMatchingFilters']);
         // A CLSID by value is four dwords: the name and the merit come after it.
-        assert.deepEqual(methods.map(entry=>argBytesOf(entry)), [28, 28, 60, 56, 20, 20, 24, 88]);
+        assert.deepEqual(methods.map(entry=>
+            argBytesOf(entry, { method: true })), [28, 28, 60, 56, 20, 20, 24, 88]);
         assert.equal(call(object, IID_IFILTER_MAPPER, 'RegisterFilter',
             [1, 2, 3, 4, 0x2000, 0x600000]), S_OK);
         assert.equal(call(object, IID_IFILTER_MAPPER, 'RegisterPin',

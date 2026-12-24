@@ -67,30 +67,42 @@ A translator takes one batch at a time. Its [record](../../modules/cork/src/runt
 uses the worker's shared workspace before and after emission. The worker reads the request
 before taking any tables. The executor reads the answer before sending another batch.
 Numbers that do not fit travel in the same order in the message. Text travels as a list.
-The compiled module travels by handle. Each backing buffer changes hands once.
+The compiled module travels by handle. Its bytes, and the functions the worker hands over to
+keep, are written once into ranges of the run's memory that the executor lends the batch
+([`batch-rooms.js`](../../modules/cork/src/runtime/batch-rooms.js)): compiled, hashed and given
+its record's header there, stored from there, and the ranges given back when the store has read
+them. A module made on the executor's own thread lies in such a range too. A batch is lent only
+pages free at that moment, an eighth of them at most, in as many as eight runs: none is asked of
+the program's frames or the cache, and none is waited for. What does not fit, and every batch
+where no page is to spare, the engine does not compile from shared memory or the store keeps the
+arrays it is put (it does not say `lent`), goes into arrays of its own, each handed over once.
 
 A pool loan has a word for the current job. A runtime’s own worker keeps that word
 after its tables and reports progress at job boundaries on a clock. A silent worker loses its batch after the timeout and two event loop turns.
-Recall lets the last batch finish. A cancelled worker's workspace stays reserved while it
-could still write to it.
+Recall lets the last batch finish. A cancelled worker's workspace and its batch's ranges stay
+reserved while it could still write to them.
 
-A relink can reuse a function from the run's cache without forming its region again.
-The worker and the inline translator check the emitting options and the inputs that
-decided the shape. These include the pages allowed, predictions, stops, switch bases
-and every byte forming read, even in a callee it left out. A mismatch sends the job
-through forming again. The executor still checks for writes before publication.
+A relink takes a region's function out of its stored batch's module without forming the region
+again. The worker and the inline translator check the region's record: its bytes' hash, what
+forming was told (predictions, stops, switch bases), its variant and the options it was emitted
+under. A mismatch sends the job through forming and emitting. The executor still checks for writes
+before publication.
 
-The run's [function record](../../modules/cork/src/runtime/kept.js) has its own version.
-It holds the complete key, numeric shape, wasm bodies, declarations, hints, publication
-data and optional formation proof. The encoder records the call operands that may move
-as it writes them. A hit copies the bodies into the new module before the loan ends.
-The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its summary
-as text. Publication and relinking pass that text through. Only a reader that needs
-the summary's fields parses it.
+The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its
+[summary](../../modules/cork/src/runtime/summary.js) as words, written once from the region's
+blocks. A relink passes them through, a later run reads what it needs of them where they lie, and
+publication copies the parts a running region shares with them. What the runtime asks of a
+running region all the time - its blocks, labels and pages - lies in
+[one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the region
+is taken out.
+
+A process of several executors has one 4 GiB block of code, and the record its executors share
+([`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)) is of that block's pages; the
+second runtime for a block below 4 GiB beside an image above it exists with one executor alone.
 
 Each executor's entry hash maps a block address and x87 top to a function table cell
 and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,
-so only the host map holds entries at those addresses. Each region record owns its cell,
+so only the host's rows hold entries at those addresses. Each region record owns its cell,
 even when two tops use the same stored function. A relink installs the new function and
 moves the entries before releasing the old cell. A write that changes the code removes
 the entries, including any shortcut for an empty function, before the cell can be reused.
@@ -143,7 +155,7 @@ its memory has room, so a translation is made for the range at 0 (`placedLayout`
 in it is an offset from where the range lies. A region function takes that place as its last
 parameter (`Width.range`, in place of carrying ebx, where the host has SIMD), so it stays in a
 register across calls and transfers; what has no such parameter reads the module's first global
-(`RANGE_IMPORT`). The bytes, the key they are stored under, a kept function and the compiled code
+(`RANGE_IMPORT`). The bytes, the key they are stored under and the compiled code
 are the same in every run and every process: a module is compiled from the store's bytes where
 they lie and shared by processes whose ranges lie apart. The benchmark programs' regions are 8 %
 smaller than with each address a five-byte constant moved as the module was loaded, which copied

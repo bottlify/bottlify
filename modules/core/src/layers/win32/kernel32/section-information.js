@@ -24,7 +24,7 @@ const IMAGE_FLAGS = { comPlusNativeReady: 0x1, comPlusIlOnly: 0x2, dynamicallyRe
 /** The .NET header's flags this reads. */
 const COMIMAGE_FLAGS = { ilOnly: 0x1, required32: 0x2, preferred32: 0x20000 };
 /** The COM descriptor's data directory: a .NET image's header. */
-const COM_DESCRIPTOR = 14;
+export const COM_DESCRIPTOR = 14;
 
 /**
  * A section can exist before any view is mapped. A process, by contrast,
@@ -43,9 +43,10 @@ const COM_DESCRIPTOR = 14;
 export function writeImageInformation(guest, base, laid){
     const { size: fileSize, image } = laid;
     const header = 'mappedAt' in laid
-        ? guestFields(guest, laid.mappedAt, Math.min(image.sizeOfHeaders, image.sizeOfImage))
+        ? guestFields(guest, laid.mappedAt,
+            Math.min(Math.max(image.sizeOfHeaders, PAGE_SIZE), image.sizeOfImage))
         : new DataView(laid.headers.buffer, laid.headers.byteOffset, laid.headers.byteLength);
-    const coff = header.getUint32(0x3c, true) + 4;
+    const coff = image.peOffset + 4;
     const optional = coff + 20;
     const fileU16 = (/** @type {number} */ at)=>at + 2 <= header.byteLength
         ? header.getUint16(at, true) : 0;

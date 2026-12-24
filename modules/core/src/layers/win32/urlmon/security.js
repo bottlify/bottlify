@@ -81,27 +81,32 @@ export function createSecurityManager(host){
         let site = 0;
         const object = host.makeObject(CLSID_INTERNET_SECURITY_MANAGER, {
             interfaces: [{ id: IID_IINTERNETSECURITYMANAGER, methods: [
-                { name: 'SetSecuritySite', argBytes: 8, invoke: (_, [given])=>{
-                    site = wholeAddress(given);
-                    return S_OK;
-                } },
-                { name: 'GetSecuritySite', argBytes: 8, invoke: (_, [out])=>{
-                    if (out === 0)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    guest.setPtr(out, site);
-                    return S_OK;
-                } },
-                { name: 'MapUrlToZone', argBytes: 16, invoke: (_, [url, out])=>{
-                    if (url === 0 || out === 0)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    guest.set32(out, zoneOfUrl(urlAt(url)));
-                    return S_OK;
-                } },
-                { name: 'GetSecurityId', argBytes: 20, invoke: (_, [url, out, size])=>{
+                { sig: 'HRESULT SetSecuritySite(IInternetSecurityMgrSite *pSite)',
+                    name: 'SetSecuritySite', invoke: (_, [given])=>{
+                        site = given;
+                        return S_OK;
+                    } },
+                { sig: 'HRESULT GetSecuritySite(IInternetSecurityMgrSite **ppSite)',
+                    name: 'GetSecuritySite', invoke: (_, [out])=>{
+                        if (out === 0)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        guest.setPtr(out, site);
+                        return S_OK;
+                    } },
+                { sig: 'HRESULT MapUrlToZone(LPCWSTR pwszUrl, DWORD *pdwZone, DWORD dwFlags)',
+                    name: 'MapUrlToZone', invoke: (_, [url, out])=>{
+                        if (url === 0 || out === 0)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        guest.set32(out, zoneOfUrl(urlAt(url)));
+                        return S_OK;
+                    } },
+                { sig: 'HRESULT GetSecurityId(LPCWSTR pwszUrl, BYTE *pbSecurityId, DWORD '
+                        + '*pcbSecurityId, DWORD_PTR dwReserved)',
+                name: 'GetSecurityId', invoke: (_, [url, out, size])=>{
                     if (url === 0 || out === 0 || size === 0)
                     {
                         return E_INVALIDARG;
@@ -116,31 +121,40 @@ export function createSecurityManager(host){
                     guest.setBytes(out, id);
                     return S_OK;
                 } },
-                { name: 'ProcessUrlAction', argBytes: 36,
-                    invoke: (_, [url, , policy, policySize])=>{
-                        if (url === 0)
-                        {
-                            return E_INVALIDARG;
-                        }
-                        const local = zoneOfUrl(urlAt(url)) === URLZONE_LOCAL_MACHINE;
-                        if (!local)
-                        {
-                            sayOnce('IInternetSecurityManager::ProcessUrlAction',
-                                'an action outside the local machine zone is refused');
-                        }
-                        if (policy !== 0 && (policySize >>> 0) >= 4)
-                        {
-                            guest.set32(policy, local ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW);
-                        }
-                        return local ? S_OK : S_FALSE;
-                    } },
-                { name: 'QueryCustomPolicy', argBytes: 32, invoke: ()=>INET_E_DEFAULT_ACTION },
-                { name: 'SetZoneMapping', argBytes: 16, invoke: ()=>{
-                    sayOnce('IInternetSecurityManager::SetZoneMapping',
-                        'zone mappings are not kept');
-                    return E_NOTIMPL;
+                { sig: 'HRESULT ProcessUrlAction(LPCWSTR pwszUrl, DWORD dwAction, BYTE *pPolicy, '
+                        + 'DWORD cbPolicy, BYTE *pContext, DWORD cbContext, DWORD dwFlags, DWORD '
+                        + 'dwReserved)',
+                name: 'ProcessUrlAction',
+                invoke: (_, [url, , policy, policySize])=>{
+                    if (url === 0)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    const local = zoneOfUrl(urlAt(url)) === URLZONE_LOCAL_MACHINE;
+                    if (!local)
+                    {
+                        sayOnce('IInternetSecurityManager::ProcessUrlAction',
+                            'an action outside the local machine zone is refused');
+                    }
+                    if (policy !== 0 && (policySize >>> 0) >= 4)
+                    {
+                        guest.set32(policy, local ? URLPOLICY_ALLOW : URLPOLICY_DISALLOW);
+                    }
+                    return local ? S_OK : S_FALSE;
                 } },
-                { name: 'GetZoneMappings', argBytes: 16, invoke: (_, [, out])=>{
+                { sig: 'HRESULT QueryCustomPolicy(LPCWSTR pwszUrl, REFGUID guidKey, BYTE '
+                        + '**ppPolicy, DWORD *pcbPolicy, BYTE *pContext, DWORD cbContext, DWORD '
+                        + 'dwReserved)',
+                name: 'QueryCustomPolicy', invoke: ()=>INET_E_DEFAULT_ACTION },
+                { sig: 'HRESULT SetZoneMapping(DWORD dwZone, LPCWSTR lpszPattern, DWORD dwFlags)',
+                    name: 'SetZoneMapping', invoke: ()=>{
+                        sayOnce('IInternetSecurityManager::SetZoneMapping',
+                            'zone mappings are not kept');
+                        return E_NOTIMPL;
+                    } },
+                { sig: 'HRESULT GetZoneMappings(DWORD dwZone, IEnumString **ppenumString, DWORD '
+                        + 'dwFlags)',
+                name: 'GetZoneMappings', invoke: (_, [, out])=>{
                     if (out !== 0)
                     {
                         guest.setPtr(out, 0);

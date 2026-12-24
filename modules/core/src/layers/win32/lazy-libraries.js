@@ -17,35 +17,54 @@
  * was made already. `each` is a patch of every library. The table is a plain
  * object whose properties are getters: its names are read without making
  * anything (`Object.keys`, `in`); a value read is made then.
+ *
+ * A library's code is a part of its own, brought before it is made by whoever
+ * may wait (`bring`); one made without its code is an error naming it.
  */
 
-/**
- * @typedef {Record<string, any>} Library
- * @typedef {{
- *     table: Record<string, Library>,
- *     define: (name: string, make: () => Library) => void,
- *     patch: (name: string, apply: (library: Library) => void) => void,
- *     each: (apply: (library: Library, name: string) => void) => void,
- *     made: (name: string) => boolean,
- * }} LazyLibraries
- */
+import { createParts } from '../../system/parts.js';
+
+/** @typedef {Record<string, any>} Library */
 
 /**
- * The libraries whose factories register COM classes: made when a CLSID is
- * first not found (`ComRegistry.whenMissing`), so a program that asks for one
- * by its CLSID alone finds it, as Windows finds its server in the registry.
+ * `around` runs each library's making, for a check of what it did; `brought` is waited for
+ * with each library's code: the guest code it declares; `windows`, the major version of
+ * the machine's, which has no class of a later one.
+ *
+ * @param {{ around?: (name: string, make: () => Library) => Library,
+ *     code?: Readonly<Record<string, import('./library-code.js').LibraryCode>>,
+ *     brought?: () => Promise<void>, windows?: number }} [options]
  */
-export const CLASS_SERVERS = Object.freeze(['ole32.dll', 'SHELL32.dll', 'windowscodecs.dll']);
-
-/**
- * @param {{ around?: (name: string, make: () => Library) => Library }} [options]
- *     `around`: runs each library's making, for a check of what it did
- * @returns {LazyLibraries}
- */
-export function createLazyLibraries({ around = (name, make)=>make() } = {}){
+export function createLazyLibraries(options = {}){
+    const { around = (name, make)=>make(), code = {}, brought = async()=>{},
+        windows = Infinity } = options;
+    const parts = createParts('library', Object.fromEntries(
+        Object.entries(code).filter(([, one])=>one.code).map(([name, one])=>[name,
+            async()=>{
+                const own = await one.code?.();
+                await brought();
+                return own;
+            }])));
+    /** A library's code, undefined for one with none of its own. @param {string} name */
+    const codeOf = name=>(code[name]?.code ? parts.get(name) : undefined);
+    /** The library that serves each COM class. @type {Map<string, string>} */
+    const servers = new Map(Object.entries(code).flatMap(([name, one])=>
+        ((one.since ?? 0) > windows ? [] : one.classes ?? []).map(clsid=>[clsid, name])));
+    /** What a library needs, itself first and each once. @param {string} name */
+    const withNeeds = name=>{
+        const all = new Set([name]);
+        for (const each of all)
+        {
+            for (const need of code[each]?.needs ?? [])
+            {
+                all.add(need);
+            }
+        }
+        return all;
+    };
     /** @type {Record<string, Library>} */
     const table = {};
-    /** @type {Map<string, () => Library>} */
+    /** @type {Map<string, (code: any) => Library>} */
     const makers = new Map();
     /** @type {Map<string, Library>} */
     const made = new Map();
@@ -54,15 +73,14 @@ export function createLazyLibraries({ around = (name, make)=>make() } = {}){
     /** @type {((library: Library, name: string) => void)[]} */
     const everyOne = [];
 
+    /** Only the first lookup needs to bind the factory to its code. @param {string} name */
+    const make = name=>made.get(name) ?? build(name);
+
     /** @param {string} name */
-    const make = name=>{
-        const already = made.get(name);
-        if (already !== undefined)
-        {
-            return already;
-        }
-        const maker = /** @type {() => Library} */ (makers.get(name));
-        const library = around(name, maker);
+    const build = name=>{
+        const maker = /** @type {(code: any) => Library} */ (makers.get(name));
+        const own = codeOf(name);
+        const library = around(name, ()=>maker(own));
         // Known before its patches run, so one that reads it back - or reads
         // a library that reads it - finds it rather than making it twice.
         made.set(name, library);
@@ -92,13 +110,44 @@ export function createLazyLibraries({ around = (name, make)=>make() } = {}){
         },
     });
 
+    /**
+     * Brings a library's code and that of all it needs; null where nothing
+     * is to wait for.
+     *
+     * @param {string} name
+     * @returns {Promise<void> | null}
+     */
+    const bring = name=>{
+        const missing = [...withNeeds(name)].filter(each=>
+            code[each]?.code && !parts.has(each));
+        return missing.length === 0 ? null
+            : Promise.all(missing.map(each=>parts.load(each))).then(()=>{});
+    };
+
     return {
         table,
+        /**
+         * A maker of COM classes alone: no library a program can load.
+         *
+         * @template {string} N @param {N} name
+         * @param {(code: import('./library-code.js').CodeOf<N>) => void} maker
+         */
+        serve(name, maker){
+            makers.set(name, own=>{
+                maker(own);
+                return {};
+            });
+        },
+        /**
+         * @template {string} N @param {N} name
+         * @param {(code: import('./library-code.js').CodeOf<N>) => Library} maker
+         */
         define(name, maker){
             makers.set(name, maker);
             made.delete(name);
             describe(name);
         },
+        /** @param {string} name @param {(library: Library) => void} apply */
         patch(name, apply){
             const library = made.get(name);
             if (library !== undefined)
@@ -110,6 +159,7 @@ export function createLazyLibraries({ around = (name, make)=>make() } = {}){
             waiting.push(apply);
             patches.set(name, waiting);
         },
+        /** @param {(library: Library, name: string) => void} apply */
         each(apply){
             everyOne.push(apply);
             for (const [name, library] of made)
@@ -117,7 +167,41 @@ export function createLazyLibraries({ around = (name, make)=>make() } = {}){
                 apply(library, name);
             }
         },
+        /** @param {string} name */
         made: name=>made.has(name),
+        /** One made already, null otherwise. @param {string} name @returns {any} */
+        peek: name=>made.get(name) ?? null,
+        bring,
+        /**
+         * Brings and makes the server of a COM class; null where that is done
+         * at once or there is none.
+         *
+         * @param {string} clsid @returns {Promise<void> | null}
+         */
+        bringClass(clsid){
+            const name = servers.get(clsid);
+            if (name === undefined || !makers.has(name))
+            {
+                return null;
+            }
+            const coming = bring(name)?.then(()=>void make(name)) ?? null;
+            if (coming === null)
+            {
+                make(name);
+            }
+            return coming;
+        },
+        /**
+         * What `use` makes of a library, waited for where its code is not here:
+         * for a call that may answer later.
+         *
+         * @template T @param {string} name @param {(library: any) => T} use
+         * @returns {T | Promise<Awaited<T>>}
+         */
+        arrived: (name, use)=>/** @type {any} */ (bring(name)?.then(()=>use(table[name]))
+            ?? use(table[name])),
+        /** @param {string} name @returns {Record<number, string> | undefined} */
+        ordinals: name=>code[name]?.ordinals?.(codeOf(name)),
     };
 }
 

@@ -295,6 +295,6 @@ async function entryInto(db, stream, name, range){
         range.used = entry.size;
         return { write: (offset, bytes)=>writeRange(range.bytes, offset, bytes),
             close: async()=>{} };
-    }, { eager: true });
+    }, { eager: true, run: range.run });
     return found;
 }

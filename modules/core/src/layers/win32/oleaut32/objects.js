@@ -25,11 +25,13 @@
 
 import { IID_IUNKNOWN, IUNKNOWN_METHODS } from '../ole32/objects.js';
 import {
-    TKIND_DISPATCH, TKIND_INTERFACE,
+    TKIND_DISPATCH, TKIND_INTERFACE, TKIND_RECORD, TKIND_UNION,
     VT_BSTR, VT_CARRAY, VT_PTR, VT_SAFEARRAY, VT_USERDEFINED,
-    isImport, resolveReference,
+    instanceOf, isImport, recordLayout, resolveReference, slotOf, widthOf,
 } from './typelib.js';
 import { createInvoker } from './invoke.js';
+import { VARIANT } from '../common/variant.js';
+import { struct, union } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
 
@@ -69,17 +71,32 @@ const VT_I4 = 3;
 const VT_UINT = 23;
 const VT_I1 = 16;
 
-/** Structure sizes, 32-bit. */
-const TLIBATTR_BYTES = 32;
-const TYPEATTR_BYTES = 76;
-const FUNCDESC_BYTES = 52;
-const VARDESC_BYTES = 36;
-const ELEMDESC_BYTES = 16;
-const TYPEDESC_BYTES = 8;
-const VARIANT_BYTES = 16;
+/** The structures oaidl.h describes a type library with, at either width. */
+const TLIBATTR = struct([['guid', 'u8', 16], ['lcid', 'u32'], ['syskind', 'u32'],
+    ['wMajorVerNum', 'u16'], ['wMinorVerNum', 'u16'], ['wLibFlags', 'u16']]);
+const TYPEDESC = struct([[null, union([['pointed', 'ptr'], ['hreftype', 'u32']])], ['vt', 'u16']]);
+const ELEMDESC = struct([['tdesc', TYPEDESC], ['pparamdescex', 'ptr'], ['wParamFlags', 'u16']]);
+/** ARRAYDESC with no bound: a SAFEARRAYBOUND for each dimension follows. */
+const ARRAYDESC = struct([['tdescElem', TYPEDESC], ['cDims', 'u16'], ['rgbounds', 'u32', 0]]);
+const TYPEATTR = struct([['guid', 'u8', 16], ['lcid', 'u32'], ['dwReserved', 'u32'],
+    ['memidConstructor', 'u32'], ['memidDestructor', 'u32'], ['lpstrSchema', 'ptr'],
+    ['cbSizeInstance', 'u32'], ['typekind', 'u32'], ['cFuncs', 'u16'], ['cVars', 'u16'],
+    ['cImplTypes', 'u16'], ['cbSizeVft', 'u16'], ['cbAlignment', 'u16'], ['wTypeFlags', 'u16'],
+    ['wMajorVerNum', 'u16'], ['wMinorVerNum', 'u16'], ['tdescAlias', TYPEDESC],
+    ['idldescReserved', 'ptr'], ['wIDLFlags', 'u16']]);
+const FUNCDESC = struct([['memid', 'u32'], ['lprgscode', 'ptr'], ['lprgelemdescParam', 'ptr'],
+    ['funckind', 'u32'], ['invkind', 'u32'], ['callconv', 'u32'], ['cParams', 'u16'],
+    ['cParamsOpt', 'u16'], ['oVft', 'u16'], ['cScodes', 'u16'], ['elemdescFunc', ELEMDESC],
+    ['wFuncFlags', 'u16']]);
+const VARDESC = struct([['memid', 'u32'], ['lpstrSchema', 'ptr'],
+    [null, union([['oInst', 'u32'], ['lpvarValue', 'ptr']])], ['elemdescVar', ELEMDESC],
+    ['wVarFlags', 'u16'], ['varkind', 'u32']]);
 
-/** The pointer size, and IDispatch's vtable in slots. */
+/** A vtable's slot in the 32-bit form the standard interfaces are described in. */
 const WORD = 4;
+/** A DISPID, a MEMBERID. */
+const ID = 4;
+/** IDispatch's vtable in slots. */
 const IDISPATCH_SLOTS = 7;
 
 /** Where the well-known imports come from, and which they are. */
@@ -251,10 +268,12 @@ function standardInterface(name, guid, functions){
  * it is known.
  */
 class Block {
-    constructor(){
+    /** @param {4 | 8} width  its pointers' */
+    constructor(width){
+        this.width = width;
         /** @type {number[]} */
         this.bytes = [];
-        /** @type {number[]} */
+        /** @type {{ at: number, target: number }[]} */
         this.fixups = [];
     }
 
@@ -282,8 +301,16 @@ class Block {
 
     /** @param {number} at @param {number} target  An offset in this block. */
     pointer(at, target){
-        this.fixups.push(at);
-        this.u32(at, target);
+        this.fixups.push({ at, target });
+    }
+
+    /** @param {number} at @param {number} address */
+    address(at, address){
+        this.u32(at, address >>> 0);
+        if (this.width === 8)
+        {
+            this.u32(at + 4, Math.floor(address / 2 ** 32));
+        }
     }
 
     /** @param {number} at @param {Uint8Array} data */
@@ -300,23 +327,17 @@ class Block {
      * @returns {number} the block's address, or 0
      */
     commit(heap, write){
-        const address = heap.allocate(this.bytes.length);
+        const address = wholeAddress(heap.allocate(this.bytes.length));
         if (address === 0)
         {
             return 0;
         }
-        for (const at of this.fixups)
+        for (const { at, target } of this.fixups)
         {
-            this.u32(at, this.wordAt(at) + address);
+            this.address(at, address + target);
         }
         write(address, Uint8Array.from(this.bytes));
         return address;
-    }
-
-    /** @param {number} at */
-    wordAt(at){
-        return (this.bytes[at] | (this.bytes[at + 1] << 8) | (this.bytes[at + 2] << 16)
-            | (this.bytes[at + 3] << 24)) >>> 0;
     }
 }
 
@@ -326,29 +347,31 @@ class Block {
  * @param {Block} block @param {number} at @param {TypeDescription} type
  */
 function writeTypeDesc(block, at, type){
-    block.u16(at + 4, type.vt);
+    const TD = TYPEDESC.at(block.width);
+    block.u16(at + TD.vt, type.vt);
     if ((type.vt === VT_PTR || type.vt === VT_SAFEARRAY) && type.element)
     {
-        const inner = block.reserve(TYPEDESC_BYTES);
-        block.pointer(at, inner);
+        const inner = block.reserve(TD.SIZE);
+        block.pointer(at + TD.pointed, inner);
         writeTypeDesc(block, inner, type.element);
     }
     else if (type.vt === VT_USERDEFINED)
     {
-        block.u32(at, type.hreftype);
+        block.u32(at + TD.hreftype, type.hreftype);
     }
     else if (type.vt === VT_CARRAY && type.array)
     {
-        // ARRAYDESC: the element's TYPEDESC, the dimension count, then one
-        // SAFEARRAYBOUND (elements, lower bound) per dimension.
+        // The element's TYPEDESC, the dimension count, then one SAFEARRAYBOUND
+        // (elements, lower bound) per dimension.
+        const AD = ARRAYDESC.at(block.width);
         const bounds = type.array.bounds;
-        const array = block.reserve(TYPEDESC_BYTES + 4 + bounds.length * 8);
-        block.pointer(at, array);
-        writeTypeDesc(block, array, type.array.element);
-        block.u16(array + TYPEDESC_BYTES, bounds.length);
+        const array = block.reserve(AD.rgbounds + bounds.length * 8);
+        block.pointer(at + TD.pointed, array);
+        writeTypeDesc(block, array + AD.tdescElem, type.array.element);
+        block.u16(array + AD.cDims, bounds.length);
         bounds.forEach((bound, index)=>{
-            block.u32(array + TYPEDESC_BYTES + 4 + index * 8, bound.elements);
-            block.u32(array + TYPEDESC_BYTES + 8 + index * 8, bound.lower);
+            block.u32(array + AD.rgbounds + index * 8, bound.elements);
+            block.u32(array + AD.rgbounds + 4 + index * 8, bound.lower);
         });
     }
 }
@@ -359,8 +382,9 @@ function writeTypeDesc(block, at, type){
  * @param {Block} block @param {number} at @param {TypeDescription} type @param {number} flags
  */
 function writeElemDesc(block, at, type, flags){
-    writeTypeDesc(block, at, type);
-    block.u16(at + 12, flags);
+    const ED = ELEMDESC.at(block.width);
+    writeTypeDesc(block, at + ED.tdesc, type);
+    block.u16(at + ED.wParamFlags, flags);
 }
 
 /**
@@ -369,7 +393,7 @@ function writeElemDesc(block, at, type, flags){
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => boolean }} heap
  *           The task allocator's heap: what the Release methods give back to.
  * @property {(object: ComAdapter, interfaceId: string) => number} publish
- * @property {(entry: number, args: number[]) => Promise<number>} call
+ * @property {(entry: number, args: (number | bigint)[]) => Promise<number>} call
  *           A stdcall into guest code, for ITypeInfo::Invoke.
  * @property {(pvar: number) => void} clearVariant
  * @property {(bstr: number) => string} readBstr
@@ -426,6 +450,13 @@ function writeElemDesc(block, at, type, flags){
  */
 export function createTypeLibraryObjects(host){
     const { guest } = host;
+    const P = guest.pointerSize;
+    const LA = TLIBATTR.at(P);
+    const TA = TYPEATTR.at(P);
+    const FD = FUNCDESC.at(P);
+    const VD = VARDESC.at(P);
+    const ED = ELEMDESC.at(P);
+    const PV = VARIANT.at(P);
     const invoker = createInvoker({
         guest,
         heap: host.heap,
@@ -452,11 +483,11 @@ export function createTypeLibraryObjects(host){
         }
         if (text === null)
         {
-            guest.set32(slot, 0);
+            guest.setPtr(slot, 0);
             return true;
         }
         const bstr = host.allocateBstr(text);
-        guest.set32(slot, bstr);
+        guest.setPtr(slot, bstr);
         return bstr !== 0;
     };
 
@@ -602,42 +633,45 @@ export function createTypeLibraryObjects(host){
         /** The count itself, not an HRESULT. */
         { sig: 'UINT GetTypeInfoCount()',
             name: 'GetTypeInfoCount', invoke: object=>object.state.library.typeInfos.length },
-        { name: 'GetTypeInfo', argBytes: 12,
+        { sig: 'HRESULT GetTypeInfo(UINT index, ITypeInfo **ppTInfo)',
+            name: 'GetTypeInfo',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
                 /** @type {LibraryState} */
                 const state = object.state;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const description = state.library.typeInfos[index >>> 0];
                 if (!description)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     return TYPE_E_ELEMENTNOTFOUND;
                 }
                 const pointer = typeInfoFor(state, description.hreftype, description);
-                guest.set32(wholeAddress(out), pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             } },
-        { name: 'GetTypeInfoType', argBytes: 12,
+        { sig: 'HRESULT GetTypeInfoType(UINT index, TYPEKIND *pTKind)',
+            name: 'GetTypeInfoType',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
                 const description = object.state.library.typeInfos[index >>> 0];
-                if (!description || (out >>> 0) === 0)
+                if (!description || out === 0)
                 {
                     return description ? E_INVALIDARG : TYPE_E_ELEMENTNOTFOUND;
                 }
-                guest.set32(wholeAddress(out), description.kind);
+                guest.set32(out, description.kind);
                 return S_OK;
             } },
-        { name: 'GetTypeInfoOfGuid', argBytes: 12,
+        { sig: 'HRESULT GetTypeInfoOfGuid(REFGUID guid, ITypeInfo **ppTinfo)',
+            name: 'GetTypeInfoOfGuid',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [guid, out])=>{
                 /** @type {LibraryState} */
                 const state = object.state;
-                if ((guid >>> 0) === 0 || (out >>> 0) === 0)
+                if (guid === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -645,31 +679,32 @@ export function createTypeLibraryObjects(host){
                 const description = state.library.typeInfos.find(entry=>entry.guid === wanted);
                 if (!description)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     return TYPE_E_ELEMENTNOTFOUND;
                 }
                 const pointer = typeInfoFor(state, description.hreftype, description);
-                guest.set32(wholeAddress(out), pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             } },
-        { name: 'GetLibAttr', argBytes: 8,
+        { sig: 'HRESULT GetLibAttr(TLIBATTR **ppTLibAttr)',
+            name: 'GetLibAttr',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [out])=>{
                 /** @type {TypeLibrary} */
                 const library = object.state.library;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const block = new Block();
-                block.reserve(TLIBATTR_BYTES);
-                block.u32(16, library.lcid);
-                block.u32(20, library.sysKind);
-                block.u16(24, library.majorVersion);
-                block.u16(26, library.minorVersion);
-                block.u16(28, library.flags);
+                const block = new Block(P);
+                block.reserve(LA.SIZE);
+                block.u32(LA.lcid, library.lcid);
+                block.u32(LA.syskind, library.sysKind);
+                block.u16(LA.wMajorVerNum, library.majorVersion);
+                block.u16(LA.wMinorVerNum, library.minorVersion);
+                block.u16(LA.wLibFlags, library.flags);
                 const address = block.commit(host.heap, guest.setBytes);
-                guest.set32(wholeAddress(out), address);
+                guest.setPtr(out, address);
                 if (address === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -680,70 +715,77 @@ export function createTypeLibraryObjects(host){
                 }
                 return S_OK;
             } },
-        { name: 'GetTypeComp', argBytes: 8,
+        { sig: 'HRESULT GetTypeComp(ITypeComp **ppTComp)',
+            name: 'GetTypeComp',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [out])=>{
-                guest.set32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 host.divergence('ITypeLib::GetTypeComp', 'no ITypeComp is offered');
                 return E_NOTIMPL;
             } },
-        { name: 'GetDocumentation', argBytes: 24,
-            /** @param {ComAdapter} object @param {number[]} args */
-            invoke: (object, [index, name, doc, helpContext, helpFile])=>{
-                /** @type {TypeLibrary} */
-                const library = object.state.library;
-                // Index -1 documents the library itself.
-                const described = index === -1
-                    ? { name: library.name, helpString: library.helpString }
-                    : library.typeInfos[index >>> 0];
-                if (!described)
-                {
-                    return TYPE_E_ELEMENTNOTFOUND;
-                }
-                if ((helpContext >>> 0) !== 0)
-                {
-                    guest.set32(wholeAddress(helpContext), 0);
-                }
-                const given = giveString(name >>> 0, described.name)
-                    && giveString(doc >>> 0, described.helpString)
-                    && giveString(helpFile >>> 0, library.helpFile);
-                return given ? S_OK : E_OUTOFMEMORY;
-            } },
-        { name: 'IsName', argBytes: 16,
+        { sig: 'HRESULT GetDocumentation(INT index, BSTR *pBstrName, BSTR *pBstrDocString, DWORD '
+                + '*pdwHelpContext, BSTR *pBstrHelpFile)',
+        name: 'GetDocumentation',
+        /** @param {ComAdapter} object @param {number[]} args */
+        invoke: (object, [index, name, doc, helpContext, helpFile])=>{
+            /** @type {TypeLibrary} */
+            const library = object.state.library;
+            // Index -1 documents the library itself.
+            const described = index === -1
+                ? { name: library.name, helpString: library.helpString }
+                : library.typeInfos[index >>> 0];
+            if (!described)
+            {
+                return TYPE_E_ELEMENTNOTFOUND;
+            }
+            if (helpContext !== 0)
+            {
+                guest.set32(helpContext, 0);
+            }
+            const given = giveString(name, described.name)
+                    && giveString(doc, described.helpString)
+                    && giveString(helpFile, library.helpFile);
+            return given ? S_OK : E_OUTOFMEMORY;
+        } },
+        { sig: 'HRESULT IsName(LPOLESTR szNameBuf, ULONG lHashVal, BOOL *pfName)',
+            name: 'IsName',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [nameBuffer, , out])=>{
-                const found = findByName(object.state.library, guest.wstr(wholeAddress(nameBuffer),
+                const found = findByName(object.state.library, guest.wstr(nameBuffer,
                     WHOLE));
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    guest.set32(wholeAddress(out), found.length > 0 ? 1 : 0);
+                    guest.set32(out, found.length > 0 ? 1 : 0);
                 }
                 return S_OK;
             } },
-        { name: 'FindName', argBytes: 24,
-            /** @param {ComAdapter} object @param {number[]} args */
-            invoke: (object, [nameBuffer, , typeInfos, memberIds, count])=>{
-                /** @type {LibraryState} */
-                const state = object.state;
-                if ((count >>> 0) === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                const wanted = guest.u16(count);
-                const found = findByName(state.library, guest.wstr(wholeAddress(nameBuffer), WHOLE))
-                    .slice(0, wanted);
-                found.forEach((hit, index)=>{
-                    guest.set32(wholeAddress(typeInfos) + index * WORD,
-                        typeInfoFor(state, hit.type.hreftype, hit.type));
-                    guest.set32(wholeAddress(memberIds) + index * WORD, hit.memberId);
-                });
-                guest.set16(count, found.length);
-                return S_OK;
-            } },
-        { name: 'ReleaseTLibAttr', argBytes: 8,
+        { sig: 'HRESULT FindName(LPOLESTR szNameBuf, ULONG lHashVal, ITypeInfo **ppTInfo, '
+                + 'MEMBERID *rgMemId, USHORT *pcFound)',
+        name: 'FindName',
+        /** @param {ComAdapter} object @param {number[]} args */
+        invoke: (object, [nameBuffer, , typeInfos, memberIds, count])=>{
+            /** @type {LibraryState} */
+            const state = object.state;
+            if (count === 0)
+            {
+                return E_INVALIDARG;
+            }
+            const wanted = guest.u16(count);
+            const found = findByName(state.library, guest.wstr(nameBuffer, WHOLE))
+                .slice(0, wanted);
+            found.forEach((hit, index)=>{
+                guest.setPtr(typeInfos + index * P,
+                    typeInfoFor(state, hit.type.hreftype, hit.type));
+                guest.set32(memberIds + index * ID, hit.memberId);
+            });
+            guest.set16(count, found.length);
+            return S_OK;
+        } },
+        { sig: 'void ReleaseTLibAttr(TLIBATTR *pTLibAttr)',
+            name: 'ReleaseTLibAttr',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [attr])=>{
-                host.heap.free(attr >>> 0);
+                host.heap.free(attr);
                 return 0;
             } },
     ]);
@@ -761,14 +803,14 @@ export function createTypeLibraryObjects(host){
         {
             return E_INVALIDARG;
         }
-        const wanted = guest.wstr(guest.u32(names), WHOLE).toLowerCase();
+        const wanted = guest.wstr(guest.ptr(names), WHOLE).toLowerCase();
         const members = [...inheritedFunctionsOf(library, type), ...type.variables];
         const member = members.find(entry=>entry.name?.toLowerCase() === wanted);
         if (!member)
         {
             for (let index = 0; index < count; index++)
             {
-                guest.set32(out + index * WORD, MEMBERID_NIL);
+                guest.set32(out + index * ID, MEMBERID_NIL);
             }
             return DISP_E_UNKNOWNNAME;
         }
@@ -777,10 +819,10 @@ export function createTypeLibraryObjects(host){
         const parameters = 'parameters' in member ? member.parameters : [];
         for (let index = 1; index < count; index++)
         {
-            const name = guest.wstr(guest.u32(names + index * WORD), WHOLE).toLowerCase();
+            const name = guest.wstr(guest.ptr(names + index * P), WHOLE).toLowerCase();
             const position = parameters.findIndex(
                 parameter=>parameter.name?.toLowerCase() === name);
-            guest.set32(out + index * WORD, position < 0 ? MEMBERID_NIL : position);
+            guest.set32(out + index * ID, position < 0 ? MEMBERID_NIL : position);
             if (position < 0)
             {
                 result = DISP_E_UNKNOWNNAME;
@@ -816,42 +858,57 @@ export function createTypeLibraryObjects(host){
         return hits;
     };
 
+    /**
+     * Where a type's variable lives in an instance.
+     *
+     * @param {TypeInfoState} state @param {number} index
+     */
+    const offsetOf = ({ owner, description }, index)=>(description.kind === TKIND_RECORD
+        || description.kind === TKIND_UNION
+        ? recordLayout(owner.library, description, P).offsets[index]
+        : description.variables[index].offset);
+
     /** @type {readonly import('../../bridge/com-seam.js').ComMethodDescription[]} */
     const TYPEINFO_METHODS = Object.freeze([
         ...IUNKNOWN_METHODS,
-        { name: 'GetTypeAttr', argBytes: 8,
+        { sig: 'HRESULT GetTypeAttr(TYPEATTR **ppTypeAttr)',
+            name: 'GetTypeAttr',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [out])=>{
                 /** @type {TypeInfoState} */
                 const state = object.state;
                 const type = state.description;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const dispatch = type.kind === TKIND_DISPATCH;
-                const block = new Block();
-                block.reserve(TYPEATTR_BYTES);
-                block.u32(16, state.owner.library.lcid);
-                block.u32(24, MEMBERID_NIL);
-                block.u32(28, MEMBERID_NIL);
-                block.u32(36, type.instanceSize);
-                block.u32(40, type.kind);
-                block.u16(44, functionsOf(type).length);
-                block.u16(46, type.variables.length);
-                block.u16(48, type.implementedTypes.length);
+                const { library } = state.owner;
+                const instance = instanceOf(library, type, P);
+                const block = new Block(P);
+                block.reserve(TA.SIZE);
+                block.u32(TA.lcid, library.lcid);
+                block.u32(TA.memidConstructor, MEMBERID_NIL);
+                block.u32(TA.memidDestructor, MEMBERID_NIL);
+                block.u32(TA.cbSizeInstance, instance.size);
+                block.u32(TA.typekind, type.kind);
+                block.u16(TA.cFuncs, functionsOf(type).length);
+                block.u16(TA.cVars, type.variables.length);
+                block.u16(TA.cImplTypes, type.implementedTypes.length);
                 // A dispinterface's table is IDispatch's, whatever it declares.
-                block.u16(50, dispatch ? IDISPATCH_SLOTS * WORD : type.vtableSize);
-                block.u16(52, type.alignment);
-                block.u16(54, dispatch ? type.flags & ~TYPEFLAG_FOLEAUTOMATION : type.flags);
-                block.u16(56, type.majorVersion);
-                block.u16(58, type.minorVersion);
+                block.u16(TA.cbSizeVft, (dispatch ? IDISPATCH_SLOTS
+                    : Math.floor(type.vtableSize / widthOf(library))) * P);
+                block.u16(TA.cbAlignment, instance.align);
+                block.u16(TA.wTypeFlags, dispatch ? type.flags & ~TYPEFLAG_FOLEAUTOMATION
+                    : type.flags);
+                block.u16(TA.wMajorVerNum, type.majorVersion);
+                block.u16(TA.wMinorVerNum, type.minorVersion);
                 if (type.alias)
                 {
-                    writeTypeDesc(block, 60, type.alias);
+                    writeTypeDesc(block, TA.tdescAlias, type.alias);
                 }
                 const address = block.commit(host.heap, guest.setBytes);
-                guest.set32(wholeAddress(out), address);
+                guest.setPtr(out, address);
                 if (address === 0)
                 {
                     return E_OUTOFMEMORY;
@@ -862,19 +919,21 @@ export function createTypeLibraryObjects(host){
                 }
                 return S_OK;
             } },
-        { name: 'GetTypeComp', argBytes: 8,
+        { sig: 'HRESULT GetTypeComp(ITypeComp **ppTComp)',
+            name: 'GetTypeComp',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [out])=>{
-                guest.set32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 host.divergence('ITypeInfo::GetTypeComp', 'no ITypeComp is offered');
                 return E_NOTIMPL;
             } },
-        { name: 'GetFuncDesc', argBytes: 12,
+        { sig: 'HRESULT GetFuncDesc(UINT index, FUNCDESC **ppFuncDesc)',
+            name: 'GetFuncDesc',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
                 /** @type {TypeInfoState} */
                 const state = object.state;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -882,72 +941,69 @@ export function createTypeLibraryObjects(host){
                 const fn = functionsOf(type)[index >>> 0];
                 if (!fn)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     return TYPE_E_ELEMENTNOTFOUND;
                 }
-                const block = new Block();
-                block.reserve(FUNCDESC_BYTES);
+                const block = new Block(P);
+                block.reserve(FD.SIZE);
                 const dispatch = type.kind === TKIND_DISPATCH;
-                block.u32(0, fn.memberId);
-                block.u32(12, dispatch ? FUNC_DISPATCH : fn.funcKind);
-                block.u32(16, fn.invokeKind);
-                block.u32(20, fn.callingConvention);
-                block.u16(24, fn.parameters.length);
-                block.u16(26, fn.optionalParameters);
-                block.u16(28, dispatch ? 0 : fn.vtableOffset);
-                block.u16(48, fn.flags);
-                writeElemDesc(block, 32, fn.returns, 0);
+                block.u32(FD.memid, fn.memberId);
+                block.u32(FD.funckind, dispatch ? FUNC_DISPATCH : fn.funcKind);
+                block.u32(FD.invkind, fn.invokeKind);
+                block.u32(FD.callconv, fn.callingConvention);
+                block.u16(FD.cParams, fn.parameters.length);
+                block.u16(FD.cParamsOpt, fn.optionalParameters);
+                block.u16(FD.oVft, dispatch ? 0 : slotOf(state.owner.library, fn) * P);
+                block.u16(FD.wFuncFlags, fn.flags);
+                writeElemDesc(block, FD.elemdescFunc, fn.returns, 0);
                 if (fn.parameters.length > 0)
                 {
-                    const parameters = block.reserve(fn.parameters.length * ELEMDESC_BYTES);
-                    block.pointer(8, parameters);
+                    const parameters = block.reserve(fn.parameters.length * ED.SIZE);
+                    block.pointer(FD.lprgelemdescParam, parameters);
                     fn.parameters.forEach((parameter, at)=>writeElemDesc(
-                        block, parameters + at * ELEMDESC_BYTES, parameter.type, parameter.flags));
+                        block, parameters + at * ED.SIZE, parameter.type, parameter.flags));
                 }
                 const address = block.commit(host.heap, guest.setBytes);
-                guest.set32(wholeAddress(out), address);
+                guest.setPtr(out, address);
                 return address === 0 ? E_OUTOFMEMORY : S_OK;
             } },
-        { name: 'GetVarDesc', argBytes: 12,
+        { sig: 'HRESULT GetVarDesc(UINT index, VARDESC **ppVarDesc)',
+            name: 'GetVarDesc',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
                 /** @type {TypeInfoState} */
                 const state = object.state;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const variable = state.description.variables[index >>> 0];
                 if (!variable)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     return TYPE_E_ELEMENTNOTFOUND;
                 }
-                const block = new Block();
-                block.reserve(VARDESC_BYTES);
-                block.u32(0, variable.memberId);
-                writeElemDesc(block, 12, variable.type, 0);
-                block.u16(28, variable.flags);
-                block.u32(32, variable.varKind);
+                const block = new Block(P);
+                block.reserve(VD.SIZE);
+                block.u32(VD.memid, variable.memberId);
+                writeElemDesc(block, VD.elemdescVar, variable.type, 0);
+                block.u16(VD.wVarFlags, variable.flags);
+                block.u32(VD.varkind, variable.varKind);
                 let bstr = 0;
                 if (variable.constant)
                 {
                     // A constant is a VARIANT the descriptor points at; a
                     // string one owns a BSTR, released with the descriptor.
-                    const variant = block.reserve(VARIANT_BYTES);
-                    block.pointer(8, variant);
+                    const variant = block.reserve(PV.SIZE);
+                    block.pointer(VD.lpvarValue, variant);
                     block.u16(variant, variable.constant.vt);
                     const value = variable.constant.value;
                     if (typeof value === 'string')
                     {
                         bstr = host.allocateBstr(value);
-                        block.u32(variant + 8, bstr);
+                        block.address(variant + PV.value, bstr);
                     }
-                    else if (variable.constant.vt === VT_BSTR)
-                    {
-                        block.u32(variant + 8, 0);
-                    }
-                    else
+                    else if (variable.constant.vt !== VT_BSTR)
                     {
                         const bytes = new Uint8Array(8);
                         const view = new DataView(bytes.buffer);
@@ -959,15 +1015,15 @@ export function createTypeLibraryObjects(host){
                         {
                             view.setFloat64(0, /** @type {number} */ (value ?? 0), true);
                         }
-                        block.put(variant + 8, bytes);
+                        block.put(variant + PV.value, bytes);
                     }
                 }
                 else
                 {
-                    block.u32(8, variable.offset);
+                    block.u32(VD.oInst, offsetOf(state, index >>> 0));
                 }
                 const address = block.commit(host.heap, guest.setBytes);
-                guest.set32(wholeAddress(out), address);
+                guest.setPtr(out, address);
                 if (address === 0)
                 {
                     host.freeBstr(bstr);
@@ -979,44 +1035,47 @@ export function createTypeLibraryObjects(host){
                 }
                 return S_OK;
             } },
-        { name: 'GetNames', argBytes: 20,
-            /** @param {ComAdapter} object @param {number[]} args */
-            invoke: (object, [memberId, names, max, count])=>{
-                /** @type {TypeInfoState} */
-                const state = object.state;
-                const type = state.description;
-                const fn = functionsOf(type).find(entry=>entry.memberId === (memberId | 0));
-                const variable = fn ? null
-                    : type.variables.find(entry=>entry.memberId === (memberId | 0));
-                if (!fn && !variable)
+        { sig: 'HRESULT GetNames(MEMBERID memid, BSTR *rgBstrNames, UINT cMaxNames, UINT '
+                + '*pcNames)',
+        name: 'GetNames',
+        /** @param {ComAdapter} object @param {number[]} args */
+        invoke: (object, [memberId, names, max, count])=>{
+            /** @type {TypeInfoState} */
+            const state = object.state;
+            const type = state.description;
+            const fn = functionsOf(type).find(entry=>entry.memberId === (memberId | 0));
+            const variable = fn ? null
+                : type.variables.find(entry=>entry.memberId === (memberId | 0));
+            if (!fn && !variable)
+            {
+                return TYPE_E_ELEMENTNOTFOUND;
+            }
+            // The member's own name first, then its parameters', as many as
+            // the caller has room for.
+            const all = fn
+                ? [fn.name ?? '', ...fn.parameters.map(parameter=>parameter.name ?? '')]
+                : [variable?.name ?? ''];
+            const given = all.slice(0, max >>> 0);
+            for (let index = 0; index < given.length; index++)
+            {
+                if (!giveString(names + index * P, given[index]))
                 {
-                    return TYPE_E_ELEMENTNOTFOUND;
+                    return E_OUTOFMEMORY;
                 }
-                // The member's own name first, then its parameters', as many as
-                // the caller has room for.
-                const all = fn
-                    ? [fn.name ?? '', ...fn.parameters.map(parameter=>parameter.name ?? '')]
-                    : [variable?.name ?? ''];
-                const given = all.slice(0, max >>> 0);
-                for (let index = 0; index < given.length; index++)
-                {
-                    if (!giveString((names >>> 0) + index * WORD, given[index]))
-                    {
-                        return E_OUTOFMEMORY;
-                    }
-                }
-                if ((count >>> 0) !== 0)
-                {
-                    guest.set32(wholeAddress(count), given.length);
-                }
-                return S_OK;
-            } },
-        { name: 'GetRefTypeOfImplType', argBytes: 12,
+            }
+            if (count !== 0)
+            {
+                guest.set32(count, given.length);
+            }
+            return S_OK;
+        } },
+        { sig: 'HRESULT GetRefTypeOfImplType(UINT index, HREFTYPE *pRefType)',
+            name: 'GetRefTypeOfImplType',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
                 /** @type {TypeInfoDescription} */
                 const type = object.state.description;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1028,7 +1087,7 @@ export function createTypeLibraryObjects(host){
                     {
                         return TYPE_E_ELEMENTNOTFOUND;
                     }
-                    guest.set32(wholeAddress(out), DUAL_TWIN_HREFTYPE);
+                    guest.set32(out, DUAL_TWIN_HREFTYPE);
                     return S_OK;
                 }
                 const implemented = type.implementedTypes[index >>> 0];
@@ -1036,25 +1095,27 @@ export function createTypeLibraryObjects(host){
                 {
                     return TYPE_E_ELEMENTNOTFOUND;
                 }
-                guest.set32(wholeAddress(out), implemented.hreftype);
+                guest.set32(out, implemented.hreftype);
                 return S_OK;
             } },
-        { name: 'GetImplTypeFlags', argBytes: 12,
+        { sig: 'HRESULT GetImplTypeFlags(UINT index, INT *pImplTypeFlags)',
+            name: 'GetImplTypeFlags',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
                 const implemented = object.state.description.implementedTypes[index >>> 0];
-                if (!implemented || (out >>> 0) === 0)
+                if (!implemented || out === 0)
                 {
                     return implemented ? E_INVALIDARG : TYPE_E_ELEMENTNOTFOUND;
                 }
-                guest.set32(wholeAddress(out), implemented.flags);
+                guest.set32(out, implemented.flags);
                 return S_OK;
             } },
-        { name: 'GetIDsOfNames', argBytes: 16,
+        { sig: 'HRESULT GetIDsOfNames(LPOLESTR *rgszNames, UINT cNames, MEMBERID *pMemId)',
+            name: 'GetIDsOfNames',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [names, count, out])=>
                 getIDsOfNames(object.state.owner.library, object.state.description,
-                    names >>> 0, count >>> 0, out >>> 0) },
+                    names, count >>> 0, out) },
         { sig: 'HRESULT Invoke(PVOID pvInstance, MEMBERID memid, WORD wFlags, '
               + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, '
               + 'UINT *puArgErr)',
@@ -1064,7 +1125,7 @@ export function createTypeLibraryObjects(host){
             /** @type {TypeInfoState} */
             const state = object.state;
             const type = state.description;
-            if ((instance >>> 0) === 0 || (params >>> 0) === 0)
+            if (instance === 0 || params === 0)
             {
                 return E_INVALIDARG;
             }
@@ -1074,53 +1135,58 @@ export function createTypeLibraryObjects(host){
             {
                 return DISP_E_MEMBERNOTFOUND;
             }
-            return invoker.invoke(state.owner.library, type, fn, instance >>> 0,
-                flags & 0xffff, params >>> 0, result >>> 0, excepInfo >>> 0, argErr >>> 0);
+            return invoker.invoke(state.owner.library, type, fn, instance,
+                flags & 0xffff, params, result, excepInfo, argErr);
         } },
-        { name: 'GetDocumentation', argBytes: 24,
-            /** @param {ComAdapter} object @param {number[]} args */
-            invoke: (object, [memberId, name, doc, helpContext, helpFile])=>{
-                /** @type {TypeInfoState} */
-                const state = object.state;
-                const type = state.description;
-                /** @type {{ name: string | null, helpString: string | null } | undefined} */
-                let described;
-                if (memberId === MEMBERID_NIL)
-                {
-                    described = type;
-                }
-                else
-                {
-                    const variable = type.variables.find(entry=>entry.memberId === (memberId | 0));
-                    described = functionsOf(type).find(entry=>entry.memberId === (memberId | 0))
+        { sig: 'HRESULT GetDocumentation(INT index, BSTR *pBstrName, BSTR *pBstrDocString, DWORD '
+                + '*pdwHelpContext, BSTR *pBstrHelpFile)',
+        name: 'GetDocumentation',
+        /** @param {ComAdapter} object @param {number[]} args */
+        invoke: (object, [memberId, name, doc, helpContext, helpFile])=>{
+            /** @type {TypeInfoState} */
+            const state = object.state;
+            const type = state.description;
+            /** @type {{ name: string | null, helpString: string | null } | undefined} */
+            let described;
+            if (memberId === MEMBERID_NIL)
+            {
+                described = type;
+            }
+            else
+            {
+                const variable = type.variables.find(entry=>entry.memberId === (memberId | 0));
+                described = functionsOf(type).find(entry=>entry.memberId === (memberId | 0))
                         ?? (variable ? { name: variable.name, helpString: null } : undefined);
-                }
-                if (!described)
-                {
-                    return TYPE_E_ELEMENTNOTFOUND;
-                }
-                if ((helpContext >>> 0) !== 0)
-                {
-                    guest.set32(wholeAddress(helpContext), 0);
-                }
-                const given = giveString(name >>> 0, described.name)
-                    && giveString(doc >>> 0, described.helpString)
-                    && giveString(helpFile >>> 0, state.owner.library.helpFile);
-                return given ? S_OK : E_OUTOFMEMORY;
-            } },
-        { name: 'GetDllEntry', argBytes: 24,
-            /** @param {ComAdapter} object */
-            invoke: object=>{
-                host.divergence('ITypeInfo::GetDllEntry',
-                    `${object.state.description.name} is not a module`);
-                return E_NOTIMPL;
-            } },
-        { name: 'GetRefTypeInfo', argBytes: 12,
+            }
+            if (!described)
+            {
+                return TYPE_E_ELEMENTNOTFOUND;
+            }
+            if (helpContext !== 0)
+            {
+                guest.set32(helpContext, 0);
+            }
+            const given = giveString(name, described.name)
+                    && giveString(doc, described.helpString)
+                    && giveString(helpFile, state.owner.library.helpFile);
+            return given ? S_OK : E_OUTOFMEMORY;
+        } },
+        { sig: 'HRESULT GetDllEntry(MEMBERID memid, INVOKEKIND invKind, BSTR *pBstrDllName, BSTR '
+                + '*pBstrName, WORD *pwOrdinal)',
+        name: 'GetDllEntry',
+        /** @param {ComAdapter} object */
+        invoke: object=>{
+            host.divergence('ITypeInfo::GetDllEntry',
+                `${object.state.description.name} is not a module`);
+            return E_NOTIMPL;
+        } },
+        { sig: 'HRESULT GetRefTypeInfo(HREFTYPE hRefType, ITypeInfo **ppTInfo)',
+            name: 'GetRefTypeInfo',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [hreftype, out])=>{
                 /** @type {TypeInfoState} */
                 const state = object.state;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1128,83 +1194,90 @@ export function createTypeLibraryObjects(host){
                 {
                     // The vtable view of a dual interface: the same type.
                     object.addRef();
-                    guest.set32(wholeAddress(out), state.pointer);
+                    guest.setPtr(out, state.pointer);
                     return S_OK;
                 }
                 const pointer = referencedTypeInfo(state.owner, hreftype | 0);
-                guest.set32(wholeAddress(out), pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? TYPE_E_CANTLOADLIBRARY : S_OK;
             } },
-        { name: 'AddressOfMember', argBytes: 16,
+        { sig: 'HRESULT AddressOfMember(MEMBERID memid, INVOKEKIND invKind, PVOID *ppv)',
+            name: 'AddressOfMember',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [, , out])=>{
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                 }
                 host.divergence('ITypeInfo::AddressOfMember',
                     `${object.state.description.name} is not a module`);
                 return E_NOTIMPL;
             } },
-        { name: 'CreateInstance', argBytes: 16,
+        { sig: 'HRESULT CreateInstance(IUnknown *pUnkOuter, REFIID riid, PVOID *ppvObj)',
+            name: 'CreateInstance',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [, , out])=>{
-                if ((out >>> 0) !== 0)
+                if (out !== 0)
                 {
-                    guest.set32(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                 }
                 host.divergence('ITypeInfo::CreateInstance',
                     `${object.state.description.name}: no class factory is reachable `
                     + 'from a description');
                 return E_NOTIMPL;
             } },
-        { name: 'GetMops', argBytes: 12,
+        { sig: 'HRESULT GetMops(MEMBERID memid, BSTR *pBstrMops)',
+            name: 'GetMops',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [, out])=>{
-                guest.set32(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return S_OK;
             } },
-        { name: 'GetContainingTypeLib', argBytes: 12,
+        { sig: 'HRESULT GetContainingTypeLib(ITypeLib **ppTLib, UINT *pIndex)',
+            name: 'GetContainingTypeLib',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [out, index])=>{
                 /** @type {TypeInfoState} */
                 const state = object.state;
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 state.owner.object.addRef();
-                guest.set32(wholeAddress(out), state.owner.pointer);
-                if ((index >>> 0) !== 0)
+                guest.setPtr(out, state.owner.pointer);
+                if (index !== 0)
                 {
-                    guest.set32(wholeAddress(index), state.description.index >>> 0);
+                    guest.set32(index, state.description.index >>> 0);
                 }
                 return S_OK;
             } },
-        { name: 'ReleaseTypeAttr', argBytes: 8,
+        { sig: 'void ReleaseTypeAttr(TYPEATTR *pTypeAttr)',
+            name: 'ReleaseTypeAttr',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [attr])=>{
-                host.heap.free(attr >>> 0);
+                host.heap.free(attr);
                 return 0;
             } },
-        { name: 'ReleaseFuncDesc', argBytes: 8,
+        { sig: 'void ReleaseFuncDesc(FUNCDESC *pFuncDesc)',
+            name: 'ReleaseFuncDesc',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [desc])=>{
-                host.heap.free(desc >>> 0);
+                host.heap.free(desc);
                 return 0;
             } },
-        { name: 'ReleaseVarDesc', argBytes: 8,
+        { sig: 'void ReleaseVarDesc(VARDESC *pVarDesc)',
+            name: 'ReleaseVarDesc',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [desc])=>{
                 /** @type {TypeInfoState} */
                 const state = object.state;
-                const bstr = state.bstrs.get(desc >>> 0);
+                const bstr = state.bstrs.get(desc);
                 if (bstr !== undefined)
                 {
                     host.freeBstr(bstr);
-                    state.bstrs.delete(desc >>> 0);
+                    state.bstrs.delete(desc);
                 }
-                host.heap.free(desc >>> 0);
+                host.heap.free(desc);
                 return 0;
             } },
     ]);
@@ -1226,9 +1299,9 @@ export function createTypeLibraryObjects(host){
             }
             return state.pointer;
         },
-        libraryAt: pointer=>byPointer.get(pointer >>> 0) ?? null,
+        libraryAt: pointer=>byPointer.get(wholeAddress(pointer)) ?? null,
         typeInfoAt(pointer){
-            const state = typeInfosByPointer.get(pointer >>> 0);
+            const state = typeInfosByPointer.get(wholeAddress(pointer));
             return state
                 ? { getIDsOfNames: (names, count, out)=>
                     getIDsOfNames(state.owner.library, state.description, names, count, out),

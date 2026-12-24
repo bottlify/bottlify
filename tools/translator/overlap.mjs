@@ -18,8 +18,10 @@
  */
 import { readFileSync } from 'node:fs';
 import { unpackSeed } from '../../modules/core/src/layers/cpu/internal/translation-store.js';
-import { unframe } from '../../modules/core/src/layers/cpu/internal/record-frame.js';
-import { unpackRegion } from '../../modules/cork/src/runtime/cache.js';
+import { unframe } from '../../modules/cork/src/runtime/record-frame.js';
+import { CACHE_VERSION, unpackRegion } from '../../modules/cork/src/runtime/cache.js';
+import { spansOf } from '../../modules/cork/src/runtime/region-words.js';
+import { SUMMARY_PARTS } from '../../modules/cork/src/runtime/summary.js';
 
 const [file] = process.argv.slice(2);
 if (!file)
@@ -36,6 +38,8 @@ if (records === null)
 /** @type {Map<string, any[]>} by layout id, its regions */
 const byLayout = new Map();
 let wasm = 0;
+/** Records of another version, whose form this one cannot read. */
+let others = 0;
 /** @param {string | undefined} key  a record's module key: `cork/<flags>/<layout>/...` */
 const layoutOf = key=>key?.split('/')[2] ?? 'own module';
 for (const [, framed] of records)
@@ -45,11 +49,10 @@ for (const [, framed] of records)
     {
         continue;
     }
-    // A record of another emitter version is read with its own version.
-    const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
-    const region = unpackRegion(record, view.getUint32(4, true));
+    const region = unpackRegion(record);
     if (region === null)
     {
+        others++;
         continue;
     }
     // A batch's module is a record of its own, its regions' records naming it.
@@ -69,11 +72,14 @@ const report = (name, regions)=>{
     const lengths = new Map();
     const shapes = new Set();
     let twins = 0;
+    let unsaid = 0;
     for (const region of regions)
     {
-        const spans = region.shape?.summary?.plan.spans ?? region.labels.map(([start])=>[start,
-            start]);
-        for (const [start, end] of spans)
+        // One stored without its summary does not say where its blocks end.
+        const { summary } = region.shape ?? {};
+        unsaid += summary === undefined ? 1 : 0;
+        for (const [start, end] of summary === undefined ? []
+            : spansOf(summary, 0, SUMMARY_PARTS))
         {
             holders.set(start, (holders.get(start) ?? 0) + 1);
             lengths.set(start, end - start);
@@ -95,11 +101,13 @@ const report = (name, regions)=>{
     console.log(`  ${name}: ${regions.length} regions; ${holders.size} blocks, held by`
         + ` ${each.toFixed(2)} regions each; guest code ${counted} bytes in the regions,`
         + ` ${once} distinct (${(counted / Math.max(1, once)).toFixed(2)}x);`
-        + ` ${twins} regions of the same bytes and top as another`);
+        + ` ${twins} regions of the same bytes and top as another`
+        + (unsaid > 0 ? `; ${unsaid} regions do not say their blocks and are not in this` : ''));
     console.log(`    held by most regions: ${most.join(', ')}`);
     return new Set(holders.keys());
 };
-console.log(`${file}: wasm ${(wasm / 1048576).toFixed(1)} MB`);
+console.log(`${file}: wasm ${(wasm / 1048576).toFixed(1)} MB`
+    + (others > 0 ? `; ${others} records not read: not of version ${CACHE_VERSION}` : ''));
 const sets = [...byLayout].map(([layout, regions])=>report(`layout ${layout}`, regions));
 report('all', [...byLayout.values()].flat());
 if (sets.length > 1)

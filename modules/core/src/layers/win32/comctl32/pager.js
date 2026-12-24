@@ -25,10 +25,20 @@
  * PGS_AUTOSCROLL.
  */
 
-import { WM_CREATE, WM_PAINT, COLOR_3DFACE, after } from '../user32/controls.js';
+import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
+import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, COLOR_3DFACE } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
-import { readText } from './strings.js';
+import { readText, textPointer, LPSTR_TEXTCALLBACK } from './strings.js';
+import {
+    HDITEM, HDTEXTFILTER, NMCBEDRAGBEGINA, NMCBEDRAGBEGINW, NMCBEENDEDITA, NMCBEENDEDITW,
+    NMCOMBOBOXEX, NMDATETIMEFORMAT, NMDATETIMEFORMATQUERY, NMDATETIMESTRING, NMDATETIMEWMKEYDOWN,
+    NMHDDISPINFO, NMHEADER, NMLVDISPINFO, NMLVFINDITEM, NMLVGETINFOTIP, NMPGCALCSIZE,
+    NMTBGETINFOTIP, NMTOOLBAR, NMTREEVIEW, NMTTDISPINFOA, NMTTDISPINFOW, NMTVDISPINFO,
+    NMTVGETINFOTIP, fieldsIn,
+} from './structs.js';
+import { fieldOf, fieldsOf } from '../../../system/layout.js';
 import { utf16 } from '../common/utf16.js';
 
 /** The class name a program creates the control by. */
@@ -101,72 +111,74 @@ const ZERO = 0x10;
 const EDITED = SEND | RECEIVE | NULL_IF_NO_MASK;
 
 /**
- * A field at the same place in both forms, by pointer width: its offset in
- * a 32-bit structure, then a 64-bit one.
- *
- * @typedef {[number, number]} At
+ * A text of a notification: the structure in it that holds the text, none for the notification
+ * itself; its pointer, its buffer's length in characters, and the field and bit that say the
+ * text is there; and how it crosses.
  *
  * @typedef {Object} TextField
- * @property {At} text  The text pointer.
- * @property {At} [max]  Its buffer's length in characters.
- * @property {[At, number]} [mask]  The mask and the bit that says the text is there.
+ * @property {string} [in]
+ * @property {string} text @property {string} [max]
+ * @property {[string, number]} [said]
  * @property {number} flags
+ *
+ * @typedef {{ ansi: number, layout: import('../../../system/layout.js').Layout,
+ *     fields: TextField[] }} TextNotification
  */
 
-/** TVITEM's text and its length and mask, from the start of the item. */
-const TVITEM_FIELDS = (/** @type {At} */ item)=>({
-    text: /** @type {At} */ ([item[0] + 16, item[1] + 24]),
-    max: /** @type {At} */ ([item[0] + 20, item[1] + 32]),
-    mask: /** @type {[At, number]} */ ([item, 0x0001]),
-});
+/** An item's text, as TVITEM, LVITEM and COMBOBOXEXITEM alike name it. */
+const itemText = (/** @type {string} */ item, /** @type {number} */ flags)=>({ in: item,
+    text: 'pszText', max: 'cchTextMax', said: /** @type {[string, number]} */ (['mask', 1]), flags });
+/** A tip's text, in the notification itself. */
+const tipText = (/** @type {number} */ flags)=>({ text: 'pszText', max: 'cchTextMax', flags });
 
 /**
- * The notifications with text an ANSI parent is given in the A form: the
- * Unicode code, the A code and each text field. Offsets are after the
- * NMHDR's start; Wine's pager test, test_wm_notify, says how each field
- * crosses on Windows.
+ * The notifications with text an ANSI parent is given in the A form, by the Unicode code. How
+ * each field crosses on Windows is Wine's pager test, test_wm_notify.
  *
- * @type {Map<number, { ansi: number, fields: TextField[] }>}
+ * @type {Map<number, TextNotification>}
  */
 const TEXT_NOTIFICATIONS = new Map([
-    // CBEN_GETDISPINFO: NMCOMBOBOXEX's COMBOBOXEXITEM.
-    [-807, { ansi: -800, fields: [{ text: [20, 40], max: [24, 48], mask: [[12, 24], 0x0001],
-        flags: ZERO | NULL_IF_NO_MASK | RECEIVE }] }],
+    // CBEN_GETDISPINFO.
+    [-807, { ansi: -800, layout: NMCOMBOBOXEX,
+        fields: [itemText('ceItem', ZERO | NULL_IF_NO_MASK | RECEIVE)] }],
     // DTN_FORMATQUERY, DTN_WMKEYDOWN and DTN_USERSTRING: a format or a string.
-    [-742, { ansi: -755, fields: [{ text: [12, 24], flags: SEND }] }],
-    [-744, { ansi: -757, fields: [{ text: [16, 32], flags: SEND }] }],
-    [-745, { ansi: -758, fields: [{ text: [12, 24], flags: SEND }] }],
-    // HDN_GETDISPINFO: NMHDDISPINFO.
-    [-329, { ansi: -309, fields: [{ text: [20, 32], max: [24, 40], mask: [[16, 28], 0x0002],
-        flags: EMPTY_IF_NULL | SEND | RECEIVE }] }],
-    // LVN_INCREMENTALSEARCH and LVN_ODFINDITEM: NMLVFINDITEM's LVFINDINFO.
-    [-163, { ansi: -162, fields: [{ text: [20, 40], mask: [[16, 32], 0x0002], flags: SEND }] }],
-    [-179, { ansi: -152, fields: [{ text: [20, 40], mask: [[16, 32], 0x0004], flags: SEND }] }],
-    // LVN_BEGINLABELEDIT, _ENDLABELEDIT, _GETDISPINFO, _SETDISPINFO: NMLVDISPINFO's LVITEM.
+    [-742, { ansi: -755, layout: NMDATETIMEFORMATQUERY,
+        fields: [{ text: 'pszFormat', flags: SEND }] }],
+    [-744, { ansi: -757, layout: NMDATETIMEWMKEYDOWN,
+        fields: [{ text: 'pszFormat', flags: SEND }] }],
+    [-745, { ansi: -758, layout: NMDATETIMESTRING,
+        fields: [{ text: 'pszUserString', flags: SEND }] }],
+    // HDN_GETDISPINFO.
+    [-329, { ansi: -309, layout: NMHDDISPINFO, fields: [
+        { ...tipText(EMPTY_IF_NULL | SEND | RECEIVE), said: ['mask', 0x0002] }] }],
+    // LVN_INCREMENTALSEARCH and LVN_ODFINDITEM.
+    [-163, { ansi: -162, layout: NMLVFINDITEM,
+        fields: [{ in: 'lvfi', text: 'psz', said: ['flags', 0x0002], flags: SEND }] }],
+    [-179, { ansi: -152, layout: NMLVFINDITEM,
+        fields: [{ in: 'lvfi', text: 'psz', said: ['flags', 0x0004], flags: SEND }] }],
+    // LVN_BEGINLABELEDIT, _ENDLABELEDIT, _GETDISPINFO, _SETDISPINFO.
     ...[[-175, -105, EDITED], [-176, -106, EDITED], [-177, -150, RECEIVE], [-178, -151, EDITED]]
-        .map(([code, ansi, flags])=>/** @type {[number, any]} */ ([code, { ansi, fields: [{
-            text: [32, 48], max: [36, 56], mask: [[12, 24], 0x0001], flags }] }])),
-    // LVN_GETINFOTIP: NMLVGETINFOTIP.
-    [-158, { ansi: -157, fields: [{ text: [16, 32], max: [20, 40], flags: SEND | RECEIVE }] }],
-    // TBN_GETBUTTONINFO: NMTOOLBAR, past its TBBUTTON.
-    [-720, { ansi: -700, fields: [{ text: [40, 72], max: [36, 64],
-        flags: EMPTY_IF_NULL | SEND | RECEIVE }] }],
-    // TBN_GETINFOTIP: NMTBGETINFOTIP.
-    [-719, { ansi: -718, fields: [{ text: [12, 24], max: [16, 32], flags: RECEIVE }] }],
-    // TVN_BEGINLABELEDIT, _ENDLABELEDIT, _GETDISPINFO, _SETDISPINFO: NMTVDISPINFO's TVITEM.
+        .map(([code, ansi, flags])=>/** @type {[number, TextNotification]} */ ([code,
+            { ansi, layout: NMLVDISPINFO, fields: [itemText('item', flags)] }])),
+    // LVN_GETINFOTIP, TBN_GETINFOTIP, TVN_GETINFOTIP.
+    [-158, { ansi: -157, layout: NMLVGETINFOTIP, fields: [tipText(SEND | RECEIVE)] }],
+    [-719, { ansi: -718, layout: NMTBGETINFOTIP, fields: [tipText(RECEIVE)] }],
+    [-414, { ansi: -413, layout: NMTVGETINFOTIP, fields: [tipText(RECEIVE)] }],
+    // TBN_GETBUTTONINFO.
+    [-720, { ansi: -700, layout: NMTOOLBAR, fields: [
+        { text: 'pszText', max: 'cchText', flags: EMPTY_IF_NULL | SEND | RECEIVE }] }],
+    // TVN_BEGINLABELEDIT, _ENDLABELEDIT, _GETDISPINFO, _SETDISPINFO.
     ...[[-459, -410, EDITED], [-460, -411, EDITED], [-452, -403, ZERO | RECEIVE],
         [-453, -404, EDITED]]
-        .map(([code, ansi, flags])=>/** @type {[number, any]} */ ([code, { ansi,
-            fields: [{ ...TVITEM_FIELDS([12, 24]), flags }] }])),
-    // TVN_GETINFOTIP: NMTVGETINFOTIP.
-    [-414, { ansi: -413, fields: [{ text: [12, 24], max: [16, 32], flags: RECEIVE }] }],
-    // NMTREEVIEW's two items: itemOld, then itemNew.
+        .map(([code, ansi, flags])=>/** @type {[number, TextNotification]} */ ([code,
+            { ansi, layout: NMTVDISPINFO, fields: [itemText('item', flags)] }])),
+    // NMTREEVIEW's two items.
     ...[[-456, -407, 0, SEND], [-457, -408, 0, SEND], [-455, -406, 0, SEND],
         [-454, -405, 0, SEND], [-458, -409, SEND, 0], [-450, -401, SEND, SEND],
         [-451, -402, SEND, SEND]]
-        .map(([code, ansi, old, now])=>/** @type {[number, any]} */ ([code, { ansi, fields: [
-            { ...TVITEM_FIELDS([16, 32]), flags: old },
-            { ...TVITEM_FIELDS([56, 88]), flags: now }] }])),
+        .map(([code, ansi, old, now])=>/** @type {[number, TextNotification]} */ ([code,
+            { ansi, layout: NMTREEVIEW, fields: [itemText('itemOld', old),
+                itemText('itemNew', now)] }])),
 ]);
 
 /** The header's notifications whose item is handed over in the A form. */
@@ -193,9 +205,10 @@ const TTN_GETDISPINFOW = -530;
  */
 export function createPagerProcedure(host, tk){
     const { guest } = host;
-    const pointer = guest.pointerSize;
-    const wide = pointer === 8 ? 1 : 0;
-    const HEADER = NMHDR.sizeOf(pointer);
+    const { get, put } = fieldsIn(guest);
+    const [HEADER, ITEM_NOTE, ITEM, FILTER, ASKED, GIVEN, FORMAT, CALC] = [NMHDR, NMHEADER, HDITEM,
+        HDTEXTFILTER, NMTTDISPINFOW, NMTTDISPINFOA, NMDATETIMEFORMAT, NMPGCALCSIZE]
+        .map(each=>each.at(guest.pointerSize));
 
     /**
      * @param {any} record
@@ -214,16 +227,8 @@ export function createPagerProcedure(host, tk){
         return held;
     };
 
-    /** @param {At} at */
-    const offset = at=>at[wide];
-
-    /**
-     * A text pointer that names a string: not NULL and not LPSTR_TEXTCALLBACK,
-     * all ones at the width, which `ptr` cannot tell from an address.
-     *
-     * @param {number} at
-     */
-    const named = at=>guest.ptr(at) !== 0 && guest.iptr(at) !== -1;
+    /** Whether a text's pointer names one: not NULL and not LPSTR_TEXTCALLBACK. */
+    const named = (/** @type {number} */ text)=>text !== 0 && text !== LPSTR_TEXTCALLBACK;
 
     /** Guest memory, zeroed. @param {number} bytes */
     const block = bytes=>{
@@ -276,26 +281,30 @@ export function createPagerProcedure(host, tk){
      * A text field of a notification on its way to an ANSI parent, and back.
      * Returns what undoes it after the parent answered.
      *
-     * @param {number} address  the notification @param {TextField} field
+     * @param {number} note  the notification @param {TextNotification['layout']} layout
+     * @param {TextField} field
      * @returns {() => void}
      */
-    const crossText = (address, field)=>{
-        const textAt = address + offset(field.text);
-        const maxAt = field.max ? address + offset(field.max) : 0;
-        const masked = field.mask
-            ? (guest.u32(address + offset(field.mask[0])) & field.mask[1]) !== 0
-            : true;
+    const crossText = (note, layout, field)=>{
+        const whole = layout.at(guest.pointerSize);
+        const part = field.in ? fieldOf(whole, field.in) : null;
+        const address = note + (part?.offset ?? 0);
+        const table = part?.of?.at(guest.pointerSize) ?? whole;
+        const textOf = ()=>textPointer(get(address, table, field.text));
+        const setText = (/** @type {number} */ text)=>put(address, table, field.text, text);
+        const masked = !field.said
+            || (get(address, table, field.said[0]) & field.said[1]) !== 0;
         if (!masked)
         {
             if ((field.flags & NULL_IF_NO_MASK) !== 0)
             {
-                guest.setPtr(textAt, 0);
+                setText(0);
             }
             return ()=>{};
         }
-        const original = guest.ptr(textAt);
-        const room = maxAt !== 0 ? guest.u32(maxAt) | 0 : 0;
-        const textual = named(textAt);
+        const original = textOf();
+        const room = field.max ? get(address, table, field.max) : 0;
+        const textual = named(original);
         /** @type {number[]} */
         const made = [];
         let handed = original;
@@ -319,21 +328,21 @@ export function createPagerProcedure(host, tk){
         }
         if (handed !== original)
         {
-            guest.setPtr(textAt, handed);
+            setText(handed);
         }
         return ()=>{
-            const now = guest.ptr(textAt);
-            if ((field.flags & RECEIVE) !== 0 && textual && named(textAt))
+            const now = textOf();
+            if ((field.flags & RECEIVE) !== 0 && textual && named(now))
             {
                 // What the parent left - in the buffer it was given, or a
                 // string of its own - in the program's buffer.
                 const text = guest.cstr(now, 0x10000);
                 convertWide(original, text, room > 0 ? room : text.length + 1);
-                guest.setPtr(textAt, original);
+                setText(original);
             }
             else if (textual && handed !== original && now === handed)
             {
-                guest.setPtr(textAt, original);
+                setText(original);
             }
             made.forEach(at=>host.release?.(at));
         };
@@ -347,76 +356,71 @@ export function createPagerProcedure(host, tk){
      * @returns {() => void}
      */
     const crossHeaderItem = address=>{
-        const itemAt = address + (pointer === 8 ? 32 : 20);
-        const item = guest.ptr(itemAt);
+        const item = get(address, ITEM_NOTE, 'pitem');
         if (item === 0)
         {
             return ()=>{};
         }
-        const size = pointer === 8 ? 72 : 48;
-        const copy = block(size);
+        const copy = block(ITEM.SIZE);
         if (copy === 0)
         {
             return ()=>{};
         }
-        guest.copy(copy, item, size);
-        const mask = guest.u32(copy);
+        guest.copy(copy, item, ITEM.SIZE);
+        const mask = get(copy, ITEM, 'mask');
         /** @type {number[]} */
         const made = [copy];
-        const textAt = copy + 8;
-        if ((mask & 0x0002) !== 0 && named(textAt))
+        const text = textPointer(get(copy, ITEM, 'pszText'));
+        if ((mask & 0x0002) !== 0 && named(text))
         {
-            const ansi = ansiCopy(readText(host, guest.ptr(textAt), true));
+            const ansi = ansiCopy(readText(host, text, true));
             made.push(ansi);
-            guest.setPtr(textAt, ansi);
+            put(copy, ITEM, 'pszText', ansi);
         }
-        const filterAt = copy + (pointer === 8 ? 56 : 40);
-        const filter = guest.ptr(filterAt);
-        const type = guest.u32(copy + (pointer === 8 ? 48 : 36));
+        const filter = get(copy, ITEM, 'pvFilter');
+        const type = get(copy, ITEM, 'type');
         if ((mask & 0x0100) !== 0 && filter !== 0 && (type & 0xf) === 0)
         {
-            const filterSize = 2 * pointer;
-            const filterCopy = block(filterSize);
-            guest.copy(filterCopy, filter, filterSize);
-            const filterText = guest.ptr(filterCopy);
+            const filterCopy = block(FILTER.SIZE);
+            guest.copy(filterCopy, filter, FILTER.SIZE);
+            const filterText = get(filterCopy, FILTER, 'pszText');
             if (filterText !== 0)
             {
                 const ansi = ansiCopy(readText(host, filterText, true));
                 made.push(ansi);
-                guest.setPtr(filterCopy, ansi);
+                put(filterCopy, FILTER, 'pszText', ansi);
             }
             made.push(filterCopy);
-            guest.setPtr(filterAt, filterCopy);
+            put(copy, ITEM, 'pvFilter', filterCopy);
         }
-        guest.setPtr(itemAt, copy);
+        put(address, ITEM_NOTE, 'pitem', copy);
         return ()=>{
-            guest.setPtr(itemAt, item);
+            put(address, ITEM_NOTE, 'pitem', item);
             made.forEach(at=>host.release?.(at));
         };
     };
 
     /**
-     * A notification of fixed text inside it, given to the parent as an A
-     * copy; the program's own is left as it was.
+     * A notification with its text inside it, given to the parent as an A copy; the program's
+     * own is left as it was.
      *
-     * @param {number} address @param {number} ansi @param {number} textAt
-     *     where the text starts, after the NMHDR
-     * @param {number} chars  its length in characters
-     * @param {number} rest  bytes that follow it, copied as they are
+     * @param {number} address @param {number} ansi
+     * @param {import('../../../system/layout.js').Layout[]} layouts  the W form and the A form
      */
-    const ansiStructure = (address, ansi, textAt, chars, rest)=>{
-        const size = textAt + chars + rest;
-        const copy = block(size);
+    const ansiStructure = (address, ansi, layouts)=>{
+        const [from, to] = layouts.map(each=>each.at(guest.pointerSize));
+        const copy = block(to.SIZE);
         if (copy === 0)
         {
             return 0;
         }
-        guest.copy(copy, address, textAt);
-        guest.set32(copy + 2 * pointer, ansi);
-        const text = readText(host, address + textAt, true, chars);
-        const bytes = encodeAnsi(text).subarray(0, chars - 1);
-        guest.setBytes(copy + textAt, bytes);
-        guest.copy(copy + textAt + chars, address + textAt + 2 * chars, rest);
+        guest.copy(copy, address, HEADER.SIZE);
+        put(copy, HEADER, 'code', ansi);
+        fieldsOf(to).filter(({ kind, count })=>kind !== 'struct' && count === 1)
+            .forEach(({ name })=>put(copy, to, name, get(address, from, name)));
+        const { count } = /** @type {{ count: number }} */ (fieldOf(to, 'szText'));
+        guest.setBytes(copy + to.szText,
+            encodeAnsi(readText(host, address + from.szText, true, count)).subarray(0, count - 1));
         return copy;
     };
 
@@ -429,40 +433,38 @@ export function createPagerProcedure(host, tk){
      * @param {any} record @param {number} address @param {unknown} thread
      */
     const tooltipText = (record, address, thread)=>{
-        const textOffset = HEADER + pointer;
-        const wideRest = textOffset + 160;
-        const ansiRest = textOffset + 80;
-        const tail = pointer === 8 ? 24 : 12;
-        const copy = block(ansiRest + tail);
+        const copy = block(GIVEN.SIZE);
         if (copy === 0)
         {
             return 0;
         }
-        guest.copy(copy, address, HEADER);
-        guest.set32(copy + 2 * pointer, -520);
-        guest.setBytes(copy + textOffset, encodeAnsi(readText(host, address + textOffset, true,
+        /** What follows szText, the same in both. */
+        const rest = /** @type {const} */ (['hinst', 'uFlags', 'lParam']);
+        guest.copy(copy, address, HEADER.SIZE);
+        put(copy, HEADER, 'code', -520);
+        guest.setBytes(copy + GIVEN.szText, encodeAnsi(readText(host, address + ASKED.szText, true,
             80)).subarray(0, 79));
-        guest.setPtr(copy + HEADER, copy + textOffset);
-        guest.copy(copy + ansiRest, address + wideRest, tail);
-        return after(host.send(parentOf(record), WM_NOTIFY, guest.ptr(address + pointer), copy,
+        put(copy, GIVEN, 'lpszText', copy + GIVEN.szText);
+        rest.forEach(name=>put(copy, GIVEN, name, get(address, ASKED, name)));
+        return after(host.send(parentOf(record), WM_NOTIFY, get(address, HEADER, 'idFrom'), copy,
             thread),
         answer=>{
-            const text = guest.ptr(copy + HEADER);
-            guest.copy(address + wideRest, copy + ansiRest, tail);
-            if (text === copy + textOffset)
+            const text = textPointer(get(copy, GIVEN, 'lpszText'));
+            rest.forEach(name=>put(address, ASKED, name, get(copy, GIVEN, name)));
+            if (text === copy + GIVEN.szText)
             {
-                convertWide(address + textOffset, guest.cstr(text, 80), 80);
-                guest.setPtr(address + HEADER, address + textOffset);
+                convertWide(address + ASKED.szText, guest.cstr(text, 80), 80);
+                put(address, ASKED, 'lpszText', address + ASKED.szText);
             }
             else if (text !== 0 && text < 0x10000)
             {
-                guest.setPtr(address + HEADER, text);
+                put(address, ASKED, 'lpszText', text);
             }
             else if (text !== 0)
             {
                 const whole = guest.cstr(text, 0x10000);
-                convertWide(address + textOffset, whole, 80);
-                guest.setPtr(address + HEADER, wideCopy(whole));
+                convertWide(address + ASKED.szText, whole, 80);
+                put(address, ASKED, 'lpszText', wideCopy(whole));
             }
             host.release?.(copy);
             return answer;
@@ -478,26 +480,24 @@ export function createPagerProcedure(host, tk){
      * @param {any} record @param {number} address @param {unknown} thread
      */
     const dateFormat = (record, address, thread)=>{
-        const formatAt = address + HEADER;
-        const displayAt = address + (pointer === 8 ? 48 : 32);
-        const display = address + (pointer === 8 ? 56 : 36);
-        const format = guest.ptr(formatAt);
+        const display = address + FORMAT.SIZE;
+        const format = get(address, FORMAT, 'pszFormat');
         const ansiFormat = format !== 0 ? ansiCopy(readText(host, format, true)) : 0;
-        guest.set32(address + 2 * pointer, -756);
-        guest.setPtr(formatAt, ansiFormat);
-        guest.setPtr(displayAt, display);
-        return after(host.send(parentOf(record), WM_NOTIFY, guest.ptr(address + pointer), address,
-            thread), answer=>{
-            guest.setPtr(formatAt, format);
+        put(address, HEADER, 'code', -756);
+        put(address, FORMAT, 'pszFormat', ansiFormat);
+        put(address, FORMAT, 'pszDisplay', display);
+        return after(host.send(parentOf(record), WM_NOTIFY, get(address, HEADER, 'idFrom'),
+            address, thread), answer=>{
+            put(address, FORMAT, 'pszFormat', format);
             host.release?.(ansiFormat);
-            const shown = guest.ptr(displayAt);
+            const shown = get(address, FORMAT, 'pszDisplay');
             if (shown === display)
             {
                 convertWide(display, guest.cstr(display, 64), 64);
             }
             else if (shown !== 0)
             {
-                guest.setPtr(displayAt, wideCopy(guest.cstr(shown, 0x10000)));
+                put(address, FORMAT, 'pszDisplay', wideCopy(guest.cstr(shown, 0x10000)));
             }
             return answer;
         });
@@ -517,7 +517,7 @@ export function createPagerProcedure(host, tk){
         {
             return 0;
         }
-        const code = address !== 0 ? guest.u32(address + 2 * pointer) | 0 : 0;
+        const code = address !== 0 ? get(address, HEADER, 'code') : 0;
         if (!held.ansiParent || address === 0)
         {
             return host.send(to, WM_NOTIFY, wParam, address, thread);
@@ -533,8 +533,8 @@ export function createPagerProcedure(host, tk){
         if (code === CBEN_DRAGBEGINW || code === CBEN_ENDEDITW)
         {
             const drag = code === CBEN_DRAGBEGINW;
-            const copy = ansiStructure(address, drag ? -808 : -805,
-                HEADER + (drag ? 4 : 8), 260, drag ? 0 : 4);
+            const copy = ansiStructure(address, drag ? -808 : -805, drag
+                ? [NMCBEDRAGBEGINW, NMCBEDRAGBEGINA] : [NMCBEENDEDITW, NMCBEENDEDITA]);
             return copy === 0 ? 0 : after(host.send(to, WM_NOTIFY, wParam, copy, thread),
                 answer=>{
                     host.release?.(copy);
@@ -544,7 +544,7 @@ export function createPagerProcedure(host, tk){
         const header = HEADER_ITEM_NOTIFICATIONS.get(code);
         if (header !== undefined)
         {
-            guest.set32(address + 2 * pointer, header);
+            put(address, HEADER, 'code', header);
             const undo = crossHeaderItem(address);
             return after(host.send(to, WM_NOTIFY, wParam, address, thread), answer=>{
                 undo();
@@ -556,8 +556,8 @@ export function createPagerProcedure(host, tk){
         {
             return host.send(to, WM_NOTIFY, wParam, address, thread);
         }
-        guest.set32(address + 2 * pointer, spec.ansi);
-        const undo = spec.fields.map(field=>crossText(address, field));
+        put(address, HEADER, 'code', spec.ansi);
+        const undo = spec.fields.map(field=>crossText(address, spec.layout, field));
         return after(host.send(to, WM_NOTIFY, wParam, address, thread), answer=>{
             undo.forEach(step=>step());
             return answer;
@@ -578,13 +578,13 @@ export function createPagerProcedure(host, tk){
             return 0;
         }
         const across = (record.style & PGS_HORZ) !== 0;
-        return after(sendNotify(host, record, parentOf(record), PGN_CALCSIZE, HEADER + 12, thread,
+        return after(sendNotify(host, record, parentOf(record), PGN_CALCSIZE, CALC.SIZE, thread,
             address=>{
-                guest.set32(address + HEADER, across ? PGF_CALCWIDTH : PGF_CALCHEIGHT);
-                guest.set32(address + HEADER + 4, child.width);
-                guest.set32(address + HEADER + 8, child.height);
+                put(address, CALC, 'dwFlag', across ? PGF_CALCWIDTH : PGF_CALCHEIGHT);
+                put(address, CALC, 'iWidth', child.width);
+                put(address, CALC, 'iHeight', child.height);
             }, address=>{
-                held.extent = guest.u32(address + HEADER + (across ? 4 : 8)) | 0;
+                held.extent = get(address, CALC, across ? 'iWidth' : 'iHeight');
             }), ()=>0);
     };
 
@@ -638,7 +638,7 @@ export function createPagerProcedure(host, tk){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE: {
                 const to = parentOf(record);
@@ -666,7 +666,8 @@ export function createPagerProcedure(host, tk){
                 return after(tk.common(record, message, thread), answer=>after(
                     calcSize(record, thread), ()=>answer));
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     /** @type {any} */ (host.draw)?.fill(hdc, tk.clientRect(record),
                         held.background === CLR_DEFAULT ? tk.color(COLOR_3DFACE)
                             : held.background);

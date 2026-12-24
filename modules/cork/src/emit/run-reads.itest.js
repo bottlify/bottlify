@@ -1,0 +1,228 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Flat code over a space's run (`inRun`) as a program has it, no relaxation off: its reads
+ * are held against the run's ends, several off one register by one look (`emitGroupChecks`),
+ * and those off esp by none. Seeded random programs read and write around both ends, in the
+ * middle and off the stack, translated and by the interpreter alone: the same end, the same
+ * registers, the same bytes. Outside the run every byte is a value no program wrote, so a
+ * read that went there is seen.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createTestMachine } from '../testing/machine.js';
+import { interpret, blockState } from '../interp.js';
+import { Fault } from '../ir.js';
+import { regionModule } from '../region-module.js';
+import { NULL_RANGE } from '../runtime/layout.js';
+import { PageFlag } from '../runtime/pages.js';
+import { random } from '../testing/sequences.js';
+import { Exit } from './region.js';
+
+const RAM = 2 << 20;
+const RANGE_AT = 4 << 20;
+const RUN_AT = 32 << 20;
+const CODE = 0x100000;
+const STACK = 0x180000;
+const MIDDLE = 0x140000;
+const NAMES = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
+const [EAX, , , EBX, ESP, , ESI, EDI] = NAMES.keys();
+
+/** @param {number} value */
+const le = value=>[...new Uint8Array(Uint32Array.of(value).buffer)];
+
+/** The operand `[base + index * 4 + disp]`. @param {number} reg @param {number} base
+ * @param {number} disp @param {number} [index] */
+const at = (reg, base, disp, index = ESP)=>(base === ESP || index !== ESP
+    ? [0x84 | reg << 3, (index === ESP ? 0 : 2) << 6 | index << 3 | base, ...le(disp)]
+    : [0x80 | reg << 3 | base, ...le(disp)]);
+
+/** @param {() => number} next */
+function programOf(next){
+    const pick = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+    const disp = ()=>pick([0, 0, 1, 4, 8, 12, 0x40, 0xfff, -4, -8, -0x40]);
+    /** @type {number[]} */
+    const bytes = [];
+    for (let i = 0; i < 14; i++)
+    {
+        const [base, reg] = [pick([EBX, EBX, ESI, EDI]), pick([0, 1, 2])];
+        bytes.push(.../** @type {(() => number[])[]} */ ([
+            ()=>[0x8b, ...at(reg, base, disp())],                    // mov reg, [base+disp]
+            ()=>[0x8b, ...at(reg, base, disp())],
+            ()=>[0x03, ...at(reg, base, disp())],                    // add reg, [base+disp]
+            ()=>[0x0f, 0xb6, ...at(reg, base, disp())],              // movzx reg, byte [base+disp]
+            ()=>[0x8b, ...at(reg, base, disp(), 5)],                 // mov reg, [base+ebp*4+disp]
+            ()=>[0x89, ...at(reg, base, disp())],                    // mov [base+disp], reg
+            ()=>[0x8b, ...at(reg, ESP, pick([0, 4, 0x20, 0x100]))],  // mov reg, [esp+disp]
+            ()=>[0x89, ...at(reg, ESP, pick([0, 4, 0x20, 0x100]))],
+            ()=>[0x83, 0xc0 | base, pick([4, 0x10, 0xfc])],          // add base, imm8
+            ()=>[0x50 | reg, 0x58 | pick([0, 1, 2])],                // push reg; pop other
+            ()=>[0x85, 0xc0 | reg << 3 | reg, 0x74, 0x01, 0x90],     // test reg, reg; jz +1; nop
+        ])[Math.floor(next() * 11)]());
+    }
+    return [...bytes, 0xf4];
+}
+
+/** @param {() => number} next */
+const placeOf = next=>{
+    const near = [MIDDLE, MIDDLE, MIDDLE, NULL_RANGE, RAM, 0, 0xfffffff0][Math.floor(next() * 7)];
+    return near + Math.floor(next() * 12) * 4 - 16;
+};
+
+/** @param {number[]} code @param {number[]} registers */
+function machineOf(code, registers){
+    const m = createTestMachine({ ramSize: RAM, precise: false, looseStacks: true,
+        rangeAt: RANGE_AT, runAt: RUN_AT });
+    const bytes = new Uint8Array(m.memory.buffer);
+    bytes.fill(0xa5, RUN_AT - 0x20000, RUN_AT);
+    bytes.fill(0xa5, RUN_AT + RAM);
+    m.pages.markRange(0, NULL_RANGE, PageFlag.INACCESSIBLE);
+    m.write(MIDDLE - 0x100, Array.from({ length: 0x2000 }, (_, i)=>i * 37 + 11 & 0xff));
+    m.write(NULL_RANGE, Array.from({ length: 0x1200 }, (_, i)=>i * 53 + 5 & 0xff));
+    m.write(RAM - 0x1200, Array.from({ length: 0x1200 }, (_, i)=>i * 29 + 3 & 0xff));
+    m.write(CODE, code);
+    registers.forEach((value, i)=>m.setReg(NAMES[i], value));
+    new DataView(m.memory.buffer).setUint32(m.layout.eip, CODE, true);
+    return m;
+}
+
+/** The interpreter from where a machine stands to its end. @param {ReturnType<typeof machineOf>} m */
+function finish(m){
+    const state = blockState({ memory: m.memory, layout: m.layout });
+    state.syncIn();
+    let end = 'halt';
+    try
+    {
+        interpret(state, 5000);
+    }
+    catch (e){
+        if (!(e instanceof Fault))
+        {
+            throw e;
+        }
+        end = `fault ${e.vector} at ${e.eip.toString(16)}`;
+    }
+    state.syncOut();
+    return end;
+}
+
+/** @param {ReturnType<typeof machineOf>} m */
+const seen = m=>({ registers: NAMES.map(name=>m.reg(name)), low: m.read(NULL_RANGE, 0x1200),
+    middle: m.read(MIDDLE - 0x100, 0x2000), stack: m.read(STACK - 0x100, 0x400),
+    high: m.read(RAM - 0x1200, 0x1200) });
+
+test('flat reads around a run\'s ends, translated and interpreted, end the same', ()=>{
+    const next = random(0x51ab);
+    let whole = 0;
+    let left = 0;
+    for (let trial = 0; trial < 400; trial++)
+    {
+        const code = programOf(next);
+        const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === 5 ? Math.floor(next() * 3)
+            : i === EAX ? 0 : placeOf(next)));
+        const alone = machineOf(code, registers);
+        const expected = finish(alone);
+        const m = machineOf(code, registers);
+        const exit = m.translate(CODE).run(CODE);
+        // Any other way out is before an instruction, which the host makes by itself: one in
+        // the run's last bytes faults here and not there.
+        const end = exit.kind === Exit.HALT ? 'halt' : finish(m);
+        const what = `trial ${trial}: ${Buffer.from(code).toString('hex')}`;
+        assert.equal(end, expected, what);
+        assert.deepEqual(seen(m), seen(alone), what);
+        whole += Number(exit.kind === Exit.HALT);
+        left += Number(expected !== 'halt');
+    }
+    assert.ok(whole > 50, `${whole} programs ran to their halt translated`);
+    assert.ok(left > 100, `${left} programs met an end of the run`);
+});
+
+/**
+ * A loop of several blocks over a pointer, a turn's reads off it in more than one block, so a
+ * look at the run's ends in one serves the next, and a way between them that moves the pointer
+ * and so needs a look of its own (an entry test), by more than the look's margin at the end.
+ *
+ * @param {() => number} next
+ */
+function loopOf(next){
+    const pick = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+    const near = ()=>pick([0, 1, 2, 3]);
+    const load = ()=>[0x8a, ...at(pick([0, 1, 2]), EBX, near())];     // mov r8, [ebx+disp]
+    const jump = (/** @type {number[]} */ over)=>[pick([0x74, 0x75, 0x72, 0x73]), over.length,
+        ...over];
+    const compare = ()=>[0x80, pick([0xf8, 0xf9, 0xfa]), pick([0x5e, 0x80, 0])]; // cmp r8, imm8
+    const add = ()=>[0x0f, 0xb6, 0xc0 | pick([0, 1, 2]), 0x01, 0xc6]; // movzx eax, r8; add esi, eax
+    const step = pick([1, 0x20, 0x40]);
+    const past = [...add(), ...next() < 0.5 ? load() : []];
+    // add ebx, step; jmp past
+    const moved = [0x83, 0xc3, step, ...next() < 0.7 ? [0xeb, past.length] : []];
+    const body = [...load(), ...compare(), ...jump([...load(), ...compare(), ...jump(moved)]),
+        ...past, ...load(), 0x43];
+    const count = [0x4f, 0x75];                                       // dec edi; jnz head
+    return [...body, ...count, -(body.length + count.length + 1) & 0xff, 0xf4];
+}
+
+for (const part of [0, 1])
+{
+    test('a loop whose reads share a look across its blocks ends as interpreted, two turns a wasm'
+        + ` turn (${part + 1} of 2)`, ()=>{
+        const next = random(0x7a11);
+        let ran = 0;
+        let left = 0;
+        for (let trial = 0; trial < 1200; trial++)
+        {
+            const code = loopOf(next);
+            const place = trial % 4 === 0 ? MIDDLE : RAM - 2 - Math.floor(next() * 200);
+            const registers = NAMES.map((_, i)=>(i === ESP ? STACK : i === EBX ? place
+                : i === EDI ? 1 + Math.floor(next() * 40) : Math.floor(next() * 2 ** 31)));
+            if ((trial >> 2) % 2 !== part)
+            {
+                continue;
+            }
+            const alone = machineOf(code, registers);
+            const expected = finish(alone);
+            const m = machineOf(code, registers);
+            const exit = m.translate(CODE).run(CODE);
+            const end = exit.kind === Exit.HALT ? 'halt' : finish(m);
+            const what = `trial ${trial}: ${Buffer.from(code).toString('hex')}`;
+            assert.equal(end, expected, what);
+            assert.deepEqual(seen(m), seen(alone), what);
+            ran += Number(exit.kind === Exit.HALT);
+            left += Number(expected !== 'halt');
+        }
+        assert.ok(ran > 50, `${ran} loops ran to their end translated`);
+        assert.ok(left > 100, `${left} loops ran off the run`);
+    });
+}
+
+test('the head of a loop whose reads share a look is emitted once a turn of the two', ()=>{
+    // cmp byte [ebx], 5Eh; jne; mov al, [ebx+1]; ... mov al, [ebx+1]; inc ebx; test al, al; jne
+    const scan = [0x8a, 0x0b, 0x80, 0xf9, 0x5e, 0x75, 0x03, 0x8a, 0x43, 0x01, 0x01, 0xce,
+        0x8a, 0x43, 0x01, 0x43, 0x84, 0xc0, 0x75, 0xec, 0xf4];
+    let heads = 0;
+    regionModule({ code: scan, at: CODE, looseStacks: true, ramSize: RAM,
+        run: { at: RUN_AT, bytes: RAM }, expansion: ({ eip })=>{
+            heads += Number(eip === CODE);
+        } });
+    assert.equal(heads, 2, 'the loop\'s head is emitted once a turn of the two');
+});
+
+test('reads off one register look at the run\'s ends once, reads off esp never', ()=>{
+    /** Times the code takes the null range off an address: `i32.const 65536; i32.sub`.
+     * @param {number[]} code */
+    const looks = code=>Buffer.from(regionModule({ code, at: CODE, looseStacks: true,
+        ramSize: RAM, run: { at: RUN_AT, bytes: RAM } }).wasm).toString('latin1')
+        .split('\x41\x80\x80\x04\x6b').length - 1;
+    const read = (/** @type {number} */ base, /** @type {number} */ disp)=>
+        [0x8b, ...at(EAX, base, disp)];
+    const none = looks([0xf4]);
+    assert.equal(looks([...read(EBX, 0), 0xf4]) - none, 1);
+    assert.equal(looks([...read(EBX, 0), ...read(EBX, 4), ...read(EBX, 0x40), 0xf4]) - none, 1);
+    assert.equal(looks([...read(EBX, 0), ...read(ESI, 0), 0xf4]) - none, 2);
+    assert.equal(looks([...read(ESP, 0), ...read(ESP, 8), 0xf4]) - none, 0);
+});

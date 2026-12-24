@@ -16,7 +16,11 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createApp } from './app.js';
+import { LISTED_BYTES } from './system/buffers.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+
+/** Small enough that the worker lists tables of its own, so its answer is seen to come. */
+const WATCHED_BYTES = LISTED_BYTES / 4;
 
 /** @param {number} value */
 const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
@@ -41,7 +45,7 @@ test('the buffers of a run whose program stands in a worker of its own list that
             executable: made(),
             imagePath: 'C:\\alone.exe',
             concurrency: 2,
-            watchBuffers: true,
+            watchBuffers: WATCHED_BYTES,
         });
         t.after(()=>app.dispose());
         const running = app.run({ timeoutMs: 90_000 });
@@ -53,20 +57,28 @@ test('the buffers of a run whose program stands in a worker of its own list that
         gc();
         await new Promise(resolve=>setTimeout(resolve, 50));
         gc();
-        const report = await app.report();
+        // The worker's first turn, which the program's file came in, holds it to its end,
+        // and that comes late on a loaded machine: asked while the program sleeps.
         /** @type {any[]} */
-        const listed = report.buffers?.metrics?.listed ?? [];
+        let listed = [];
+        const held = ()=>listed.filter(one=>one.purpose === 'program file');
+        for (let asked = 0; asked < 2 || held().length > 0 && asked < 30; asked++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 50));
+            listed = (await app.report()).buffers?.metrics?.listed ?? [];
+        }
         const guest = listed.filter(one=>one.purpose === 'guest memory');
         assert.equal(guest.length, 1, `the program's memory is listed: ${JSON.stringify(
             listed.map(one=>[one.realm, one.purpose]))}`);
         assert.equal(new Set(listed.map(one=>one.realm)).size >= 2, true,
             'the engine\'s thread and the program\'s worker each under a name of its own');
-        assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
-            'every one named by its creation site');
+        assert.deepEqual(listed.filter(one=>!one.named && one.bytes >= LISTED_BYTES)
+            .map(one=>one.site), [],
+        'every one named by its creation site');
         // The program's image lies in its worker's memory, read there: neither
         // the engine's thread nor the worker keeps the file it was started from.
-        assert.deepEqual(listed.filter(one=>one.purpose === 'program file').map(one=>
-            [one.realm, one.bytes]), [], 'no file of the program is held anywhere');
+        assert.deepEqual(held().map(one=>[one.realm, one.bytes]), [],
+            'no file of the program is held anywhere');
         assert.equal(await running, 9);
         // Once the program is over no process stands, and the run's list is
         // read from the tables it ended with - what a report after a timed run

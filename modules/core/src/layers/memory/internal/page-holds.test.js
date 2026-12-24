@@ -84,6 +84,12 @@ const modelled = (/** @type {{ stash?: boolean }} */ options = {})=>{
     return { holds, closed, ...lendsReader(options) };
 };
 
+/** Numbers from 0 to 1, the same every run. @param {number} seed */
+const seeded = seed=>()=>{
+    seed = Math.imul(seed ^ seed >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0;
+    return ((seed ^ seed >>> 14) >>> 0) / 2 ** 32;
+};
+
 /** A lend and its pages held, as `fence.js` makes them. @param {ReturnType<typeof modelled>} model @param {number} address @param {number} length @param {string} [kind] */
 const lendHeld = (model, address, length, kind)=>{
     const first = Math.floor(address / 4096) * 4096;
@@ -91,6 +97,12 @@ const lendHeld = (model, address, length, kind)=>{
     const hold = model.holds.hold(first, end - first, model.reader);
     assert.ok(hold);
     const one = model.lend(address, length, kind);
+    if ('rewritten' in hold)
+    {
+        // Copied as it is lent: read in place by nothing.
+        one.read = true;
+        return one;
+    }
     // Told its lend, as `fence.js` tells it: the cheap look first.
     hold.lend = one.id;
     return one;
@@ -104,7 +116,8 @@ test('a store that waits on a held page is counted with how long it waited and b
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
-        timedOut: 0, refused: 0, untested: 0, holds: 0, waitedBy: '' });
+        timedOut: 0, refused: 0, untested: 0, faulted: 0, raced: 0, rewritten: 0, holds: 0,
+        waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
     const claim = reader.claim;
@@ -155,6 +168,111 @@ test('a store whose reader never finishes is said, by what it was and where it w
     assert.match(lost[1], /^a free of 16 bytes at 0x5000 waited for the graphics worker/);
 });
 
+for (const base of [0x10000, 2 ** 33 + 0x10000])
+{
+    test(`at 0x${base.toString(16)}: a range written while a lend of it was still to be read is`
+        + ' copied for what a fault costs, then held again, and longer after a race at once', ()=>{
+        const model = modelled();
+        const { holds, closed, reader } = model;
+        const LENGTH = 0xa000;
+        /** One lend of the range, raced for where it is held: whether it was copied. */
+        const lent = (race = false)=>{
+            const copied = 'rewritten' in (holds.hold(base, LENGTH, reader) ?? {});
+            const one = model.lend(base, LENGTH);
+            one.read = copied || !race;
+            assert.equal(closed.size > 0, !copied);
+            holds.faulted(base + 0x5010);
+            assert.equal(closed.size, 0);
+            return copied;
+        };
+        const copies = ()=>{
+            let count = 0;
+            while (lent())
+            {
+                count++;
+            }
+            return count;
+        };
+        assert.equal(lent(), false, 'a store after the read ended is no race');
+        assert.equal(lent(true), false);
+        const first = copies();
+        assert.equal(first, 16);
+        // `copies` ended on a lend held and read: the next finds it came through.
+        assert.equal(lent(true), false, 'forgotten');
+        assert.equal(copies(), first, 'as after the first race');
+        lent(true);
+        for (let k = 0; k < first; k++)
+        {
+            assert.equal(lent(), true);
+        }
+        assert.equal(lent(true), false, 'raced for as soon as it is held again');
+        assert.equal(copies(), first * 2);
+        assert.equal(holds.figures().raced, 4);
+        // What costs more to copy than to fault for is held whatever came before.
+        assert.ok(holds.hold(base, 0x100000, reader));
+        lendHeld(model, base, 0x100000);
+        holds.faulted(base + 0x5010);
+        assert.equal('rewritten' in (holds.hold(base, 0x100000, reader) ?? {}), false);
+        // A host's write waits without a fault, and is none the next lend is to spare.
+        lendHeld(model, base + 0x400000, 0x1000);
+        holds.writing(base + 0x400000, 4);
+        assert.equal('rewritten' in (holds.hold(base + 0x400000, 0x1000, reader) ?? {}), false);
+    });
+}
+
+test('whatever the odds of a race, lends cost no more than some twice the cheaper of a copy each'
+    + ' and a hold each', ()=>{
+    const random = seeded(0x51c3);
+    const LENGTH = 0xa000;
+    // As measured, in microseconds (`RACE_BYTES`).
+    const [COPY, FAULT] = [5.6, 90];
+    const LENDS = 20_000;
+    for (const odds of [0, 0.002, 0.01, 0.06, 0.2, 0.5, 1])
+    {
+        const { holds, reader, lend } = modelled();
+        let cost = 0;
+        let races = 0;
+        for (let n = 0; n < LENDS; n++)
+        {
+            const race = random() < odds;
+            races += race ? 1 : 0;
+            if ('rewritten' in (holds.hold(0x10000, LENGTH, reader) ?? {}))
+            {
+                cost += COPY;
+                continue;
+            }
+            const one = lend(0x10000, LENGTH);
+            if (race)
+            {
+                holds.faulted(0x10000);
+                cost += FAULT;
+            }
+            one.read = true;
+            reader.look?.();
+        }
+        const cheaper = Math.min(LENDS * COPY, races * FAULT);
+        assert.ok(cost <= 2.2 * cheaper + FAULT, `odds ${odds}: ${cost} against ${cheaper}`);
+    }
+});
+
+test('a look opens the ranges whose reads ended, up to those still read, and not the one whose'
+    + ' lend is being made', ()=>{
+    const model = modelled();
+    const { holds, closed, reader } = model;
+    const lends = Array.from({ length: 12 }, (_, k)=>lendHeld(model, 0x10000 + k * 0x2000, 0x1000));
+    reader.look?.();
+    assert.equal(closed.size, 12, 'none read');
+    lends.slice(0, 9).forEach(one=>{
+        one.read = true;
+    });
+    // Held, and its lend not made yet: nothing reads it, and it is to stay.
+    holds.hold(0x80000, 0x1000, reader);
+    reader.look?.();
+    reader.look?.();
+    assert.deepEqual([...closed].sort((a, b)=>a - b), [0x22, 0x24, 0x26, 0x80]);
+    assert.equal(holds.figures().faulted, 0);
+});
+
 test('a range whose stores test no page is answered untested, none of it closed, and counted',
     ()=>{
         /** @type {number[]} */
@@ -164,9 +282,10 @@ test('a range whose stores test no page is answered untested, none of it closed,
             untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
         const { reader } = lendsReader();
         const hold = holds.hold(0x1f000, 0x2000, reader);
-        assert.equal(hold?.untested, true);
+        assert.equal(hold && 'untested' in hold && hold.untested, true);
         assert.deepEqual(closed, [], 'no page closed');
-        assert.equal(holds.hold(0x20000, 0x1000, reader)?.untested, undefined, 'a range past it');
+        assert.equal('untested' in (holds.hold(0x20000, 0x1000, reader) ?? {}), false,
+            'a range past it');
         assert.deepEqual(closed, [0x20000]);
         assert.deepEqual([holds.figures().untested, holds.figures().held], [1, 0x1000]);
     });

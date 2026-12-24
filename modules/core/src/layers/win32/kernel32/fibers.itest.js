@@ -79,3 +79,134 @@ test('a thread made a fiber switches to a fiber it made and back, each on its ow
         await app.dispose();
     }
 });
+
+/** @param {any} app @param {string} name @returns {any} */
+const layerOf = (app, name)=>app.diagnostics()
+    .find((/** @type {any} */ layer)=>layer.name === name);
+
+/** The turns each fiber makes, far past where its code is translated. */
+const TURNS = 20_000;
+
+/**
+ * Two fibers in one function, whose callee switches to the other each turn: a `ret` on one
+ * fiber's stack comes back where the other's call waits. The function works off esp at once,
+ * so one that went on with the other stack's place in the memory would add to the wrong sum.
+ * @param {32 | 64} bits
+ */
+function fibersInOneFunction(bits){
+    const wide = bits === 64 ? [0x48] : [];
+    const slot = bits / 8;
+    return buildExe({
+        bits,
+        imports: { 'KERNEL32.dll': ['ConvertThreadToFiber', 'CreateFiberEx', 'SwitchToFiber',
+            'ExitProcess'] },
+        codeSize: 0x300,
+        data: { fibers: new Array(16).fill(0), sum: [0, 0, 0, 0], pad: [0, 0, 0, 0] },
+        code: ({ iat, at, code })=>{
+            const WORK = 0x180;
+            const TURN = 0x200;
+            const ROUTINE = 0x240;
+            /** @type {number[]} */
+            const bytes = [];
+            /** An instruction whose disp32 names `to`: absolute, or past itself in long mode.
+             * @param {number[]} op @param {number} to */
+            const named = (op, to)=>bytes.push(...op, ...u32(bits === 32 ? to
+                : to - (code(bytes.length) + op.length + 4)));
+            /** @param {string} name */
+            const call = name=>named([0xff, 0x15], iat(name));
+            /** @param {number} to */
+            const near = to=>bytes.push(0xe8, ...u32(to - (bytes.length + 5)));
+            /** @param {number} to */
+            const pad = to=>bytes.push(...new Array(to - bytes.length).fill(0x90));
+            const [mine, other] = [at('fibers'), at('fibers') + slot];
+            // main: the shadow space and the fifth argument's slot in long mode, aligned
+            if (bits === 64)
+            {
+                bytes.push(0x48, 0x83, 0xec, 0x38); //      sub rsp, 38h
+                bytes.push(0x31, 0xc9); //                  xor ecx, ecx
+                call('ConvertThreadToFiber');
+                named([0x48, 0x89, 0x05], mine); //         mov [mine], rax
+                bytes.push(0x31, 0xc9, 0x31, 0xd2, 0x45, 0x31, 0xc0); // three zeros
+                named([0x4c, 0x8d, 0x0d], code(ROUTINE)); // lea r9, [routine]
+                bytes.push(0x48, 0xc7, 0x44, 0x24, 0x20, 0, 0, 0, 0);
+            }
+            else
+            {
+                bytes.push(0x6a, 0x00);
+                call('ConvertThreadToFiber');
+                named([0xa3], mine);
+                bytes.push(0x6a, 0x00, 0x68, ...u32(code(ROUTINE)), 0x6a, 0x00, 0x6a, 0x00,
+                    0x6a, 0x00);
+            }
+            call('CreateFiberEx');
+            named([...wide, 0x89, 0x05], other); //         mov [other], eax
+            named([...wide, 0x8d, 0x1d], other); //         lea ebx, [other]
+            bytes.push(0xbe, ...u32(1)); //                 mov esi, 1
+            near(WORK);
+            bytes.push(0x89, 0xc7); //                      mov edi, eax
+            // The other fiber has a turn left: until its sum is there.
+            const wait = bytes.length;
+            near(TURN);
+            named([0x8b, 0x05], at('sum')); //              mov eax, [sum]
+            bytes.push(0x85, 0xc0, 0x74, wait - (bytes.length + 4)); // test eax, eax; jz wait
+            bytes.push(0x8d, 0x04, 0x47); //                lea eax, [edi + eax * 2]
+            bytes.push(...bits === 64 ? [0x89, 0xc1] : [0x50]);
+            call('ExitProcess');
+            pad(WORK);
+            // WORK: the sum of its turns' numbers and esi, kept on its own stack
+            bytes.push(0x57, ...wide, 0x83, 0xec, 2 * slot); // push edi; sub esp, two slots
+            bytes.push(0x89, 0x74, 0x24, slot, 0xbf, ...u32(TURNS)); // mov [esp+slot], esi
+            const loop = bytes.length;
+            bytes.push(0x57, 0x57); //                      push edi; push edi
+            near(TURN);
+            bytes.push(0x59, 0x59); //                      pop ecx; pop ecx
+            bytes.push(0x01, 0x4c, 0x24, slot); //          add [esp+slot], ecx
+            bytes.push(0xff, 0xcf, 0x75, loop - (bytes.length + 4)); // dec edi; jnz loop
+            bytes.push(0x8b, 0x44, 0x24, slot); //          mov eax, [esp+slot]
+            bytes.push(...wide, 0x83, 0xc4, 2 * slot, 0x5f, 0xc3);
+            pad(TURN);
+            // TURN: SwitchToFiber([ebx])
+            bytes.push(...bits === 64 ? [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x0b] : [0xff, 0x33]);
+            call('SwitchToFiber');
+            bytes.push(...bits === 64 ? [0x48, 0x83, 0xc4, 0x28] : [], 0xc3);
+            pad(ROUTINE);
+            // The fiber's routine: the same work with another seed, its sum, then only turns
+            bytes.push(...wide, 0x83, 0xec, 0x28);
+            named([...wide, 0x8d, 0x1d], mine);
+            bytes.push(0xbe, ...u32(5));
+            near(WORK);
+            named([0x89, 0x05], at('sum'));
+            const again = bytes.length;
+            near(TURN);
+            bytes.push(0xeb, again - (bytes.length + 2));
+            return bytes;
+        },
+    });
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`two fibers in one function keep each its own stack while translated, ${bits}-bit`,
+        async()=>{
+            const app = await createApp({ executable: fibersInOneFunction(bits),
+                cork: { config: { feed: 'slice', timings: true, hotThreshold: 2,
+                    worker: false, formDepth: 0 } } });
+            try
+            {
+                const code = await app.run({ timeoutMs: 60_000 });
+                const turns = TURNS * (TURNS + 1) / 2;
+                assert.equal(code >>> 0, (turns + 1 + 2 * (turns + 5)) >>> 0);
+                const { cork } = layerOf(app, 'cpu').metrics;
+                assert.ok(cork.translatedShare > 0.9, `translated share ${cork.translatedShare}`);
+                // A function met on the other stack leaves once, then is made for either.
+                const { stackFrame } = cork.untranslatedBy;
+                // By the table alone: flat code finds each stack where its address says.
+                assert.ok(cork.oneRun ? stackFrame === 0 : stackFrame > 0 && stackFrame < 100,
+                    `${stackFrame} left for a stack`);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        });
+}

@@ -33,12 +33,18 @@
  * the combo box to draw the selected item's image beside its edit.
  */
 
-import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT, after }
+import { measureAtLeast, readDrawItem } from '../user32/owner-draw.js';
+import { after } from '../common/after.js';
+import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT }
     from '../user32/controls.js';
-import { NMHDR, notifyWindow, sendNotify } from './notify.js';
+import { notifyWindow, sendNotify } from './notify.js';
+import {
+    COMBOBOXEXITEM, NMCBEENDEDITA, NMCBEENDEDITW, NMCOMBOBOXEX, fieldsIn,
+} from './structs.js';
+import { userLayouts } from '../user32/structs.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { readText as readString, writeText as writeString } from './strings.js';
-import { wholeAddress } from '../common/pointers.js';
+import { readText as readString, textPointer, writeText as writeString } from './strings.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const COMBOBOXEX_CLASS = 'ComboBoxEx32';
@@ -177,16 +183,10 @@ const IMAGE_GAP = 3;
  * @property {number} lParam
  */
 
-/**
- * COMBOBOXEXITEM's offsets at a pointer size.
- *
- * @param {number} pointer
- */
-const itemLayout = pointer=>(pointer === 8
-    ? { mask: 0, iItem: 8, pszText: 16, cchTextMax: 24, iImage: 28, iSelectedImage: 32,
-        iOverlay: 36, iIndent: 40, lParam: 48, size: 56 }
-    : { mask: 0, iItem: 4, pszText: 8, cchTextMax: 12, iImage: 16, iSelectedImage: 20,
-        iOverlay: 24, iIndent: 28, lParam: 32, size: 36 });
+/** The messages that point at a structure, and which. */
+export const COMBOBOXEX_STRUCTURES = new Map([CBEM_INSERTITEMA, CBEM_INSERTITEMW, CBEM_SETITEMA,
+    CBEM_SETITEMW, CBEM_GETITEMA, CBEM_GETITEMW]
+    .map(message=>/** @type {const} */ ([message, COMBOBOXEXITEM])));
 
 /**
  * Builds the window procedure of an extended combo box.
@@ -200,17 +200,21 @@ const itemLayout = pointer=>(pointer === 8
  */
 export function createComboBoxExProcedure(host, tk, images, subclassing){
     const { guest } = host;
-    const pointer = guest.pointerSize;
-    const HEADER = NMHDR.sizeOf(pointer);
-    const ITEM = itemLayout(pointer);
+    const { get, put } = fieldsIn(guest);
+    const [ITEM, TOLD, ENDED, ENDEDW] = [COMBOBOXEXITEM, NMCOMBOBOXEX, NMCBEENDEDITA, NMCBEENDEDITW]
+        .map(each=>each.at(guest.pointerSize));
+    const { WINDOWPOS } = userLayouts(guest.pointerSize);
+
     /**
      * pszText as an item holds it: CALLBACK for LPSTR_TEXTCALLBACK, all ones
      * at the width, else the address, NULL for none.
      *
      * @param {number} at
      */
-    const textPointer = at=>(guest.iptr(at + ITEM.pszText) === CALLBACK ? CALLBACK
-        : guest.ptr(at + ITEM.pszText));
+    const textAt = at=>{
+        const text = get(at, ITEM, 'pszText');
+        return text === CALLBACK ? CALLBACK : textPointer(text);
+    };
 
     /** @param {number} address @param {boolean} wide */
     const readText = (address, wide)=>readString(host, address, wide, 0x10000);
@@ -269,14 +273,14 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
      * @param {number} text  Where the text is, or zero.
      */
     const fillItem = (at, mask, index, item, text)=>{
-        guest.set32(at + ITEM.mask, mask);
-        guest.setIptr(at + ITEM.iItem, index);
-        guest.setPtr(at + ITEM.pszText, text);
-        guest.set32(at + ITEM.iImage, item.image ?? 0);
-        guest.set32(at + ITEM.iSelectedImage, item.selectedImage ?? 0);
-        guest.set32(at + ITEM.iOverlay, item.overlay ?? 0);
-        guest.set32(at + ITEM.iIndent, item.indent === CALLBACK ? 0 : item.indent ?? 0);
-        guest.setIptr(at + ITEM.lParam, item.lParam);
+        put(at, ITEM, 'mask', mask);
+        put(at, ITEM, 'iItem', index);
+        put(at, ITEM, 'pszText', text);
+        put(at, ITEM, 'iImage', item.image ?? 0);
+        put(at, ITEM, 'iSelectedImage', item.selectedImage ?? 0);
+        put(at, ITEM, 'iOverlay', item.overlay ?? 0);
+        put(at, ITEM, 'iIndent', item.indent === CALLBACK ? 0 : item.indent ?? 0);
+        put(at, ITEM, 'lParam', item.lParam);
     };
 
     /**
@@ -285,8 +289,8 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
      * @param {any} record @param {number} code @param {number} index @param {Item} item
      * @param {unknown} thread
      */
-    const tellItem = (record, code, index, item, thread)=>notify(record, code, HEADER + ITEM.size,
-        block=>fillItem(block + HEADER, code === CBEN_DELETEITEM ? 0
+    const tellItem = (record, code, index, item, thread)=>notify(record, code, TOLD.SIZE,
+        block=>fillItem(block + TOLD.ceItem, code === CBEN_DELETEITEM ? 0
             : CBEIF_TEXT | CBEIF_IMAGE | CBEIF_SELECTEDIMAGE | CBEIF_OVERLAY | CBEIF_INDENT
                 | CBEIF_LPARAM, index, item, 0), thread);
 
@@ -296,31 +300,31 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
      * @param {number} address @param {Item} item @param {boolean} wide
      */
     const store = (address, item, wide)=>{
-        const mask = guest.i32(address + ITEM.mask);
+        const mask = get(address, ITEM, 'mask');
         if ((mask & CBEIF_TEXT) !== 0)
         {
-            const text = textPointer(address);
+            const text = textAt(address);
             item.text = text === CALLBACK ? CALLBACK : text === 0 ? null : readText(text, wide);
         }
         if ((mask & CBEIF_IMAGE) !== 0)
         {
-            item.image = guest.i32(address + ITEM.iImage);
+            item.image = get(address, ITEM, 'iImage');
         }
         if ((mask & CBEIF_SELECTEDIMAGE) !== 0)
         {
-            item.selectedImage = guest.i32(address + ITEM.iSelectedImage);
+            item.selectedImage = get(address, ITEM, 'iSelectedImage');
         }
         if ((mask & CBEIF_OVERLAY) !== 0)
         {
-            item.overlay = guest.i32(address + ITEM.iOverlay);
+            item.overlay = get(address, ITEM, 'iOverlay');
         }
         if ((mask & CBEIF_INDENT) !== 0)
         {
-            item.indent = guest.i32(address + ITEM.iIndent);
+            item.indent = get(address, ITEM, 'iIndent');
         }
         if ((mask & CBEIF_LPARAM) !== 0)
         {
-            item.lParam = guest.iptr(address + ITEM.lParam);
+            item.lParam = get(address, ITEM, 'lParam');
         }
         return mask;
     };
@@ -356,7 +360,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         {
             return CB_ERR;
         }
-        const asked = guest.iptr(address + ITEM.iItem);
+        const asked = get(address, ITEM, 'iItem');
         const index = asked === -1 ? held.items.length : asked;
         if (index < 0 || index > held.items.length)
         {
@@ -421,13 +425,13 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         {
             return 0;
         }
-        const index = guest.iptr(address + ITEM.iItem);
+        const index = get(address, ITEM, 'iItem');
         const item = index === -1 ? held.editItem : held.items[index];
         if (!item)
         {
             return 0;
         }
-        const mask = guest.i32(address + ITEM.mask);
+        const mask = get(address, ITEM, 'mask');
         const fields = /** @type {[number, keyof Item][]} */ ([[CBEIF_TEXT, 'text'],
             [CBEIF_IMAGE, 'image'], [CBEIF_SELECTEDIMAGE, 'selectedImage'],
             [CBEIF_OVERLAY, 'overlay'], [CBEIF_INDENT, 'indent']]);
@@ -444,37 +448,37 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
                 if ((mask & CBEIF_TEXT) !== 0 && typeof answer.text === 'string'
                     && answer.text !== '')
                 {
-                    writeText(guest.ptr(address + ITEM.pszText),
-                        guest.i32(address + ITEM.cchTextMax),
+                    writeText(textAt(address),
+                        get(address, ITEM, 'cchTextMax'),
                         answer.text, wide);
                 }
-                else if ((mask & CBEIF_TEXT) !== 0 && guest.ptr(address + ITEM.pszText) !== 0)
+                else if ((mask & CBEIF_TEXT) !== 0 && get(address, ITEM, 'pszText') !== 0)
                 {
                     // No text is an empty string where the caller gave room
                     // for one (Wine's test_comboex_CB_GETLBTEXT).
-                    writeText(guest.ptr(address + ITEM.pszText),
-                        guest.i32(address + ITEM.cchTextMax),
+                    writeText(textAt(address),
+                        get(address, ITEM, 'cchTextMax'),
                         '', wide);
                 }
                 if ((mask & CBEIF_IMAGE) !== 0)
                 {
-                    guest.set32(address + ITEM.iImage, answer.image ?? 0);
+                    put(address, ITEM, 'iImage', answer.image ?? 0);
                 }
                 if ((mask & CBEIF_SELECTEDIMAGE) !== 0)
                 {
-                    guest.set32(address + ITEM.iSelectedImage, answer.selectedImage ?? 0);
+                    put(address, ITEM, 'iSelectedImage', answer.selectedImage ?? 0);
                 }
                 if ((mask & CBEIF_OVERLAY) !== 0)
                 {
-                    guest.set32(address + ITEM.iOverlay, answer.overlay ?? 0);
+                    put(address, ITEM, 'iOverlay', answer.overlay ?? 0);
                 }
                 if ((mask & CBEIF_INDENT) !== 0)
                 {
-                    guest.set32(address + ITEM.iIndent, answer.indent ?? 0);
+                    put(address, ITEM, 'iIndent', answer.indent ?? 0);
                 }
                 if ((mask & CBEIF_LPARAM) !== 0)
                 {
-                    guest.setIptr(address + ITEM.lParam, answer.lParam);
+                    put(address, ITEM, 'lParam', answer.lParam);
                 }
                 return 1;
             }));
@@ -491,37 +495,37 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
     const askParent = (record, index, item, asked, answer, thread)=>{
         const held = state(record);
         const wide = held.unicode;
-        const buffer = HEADER + ITEM.size;
+        const buffer = TOLD.SIZE;
         const size = buffer + CBEMAXSTRLEN * (wide ? 2 : 1);
         return notify(record, wide ? CBEN_GETDISPINFOW : CBEN_GETDISPINFOA, size, block=>{
-            fillItem(block + HEADER, asked, index, item, (asked & CBEIF_TEXT) !== 0
+            fillItem(block + TOLD.ceItem, asked, index, item, (asked & CBEIF_TEXT) !== 0
                 ? block + buffer : 0);
-            guest.set32(block + HEADER + ITEM.cchTextMax, 0);
+            put(block + TOLD.ceItem, ITEM, 'cchTextMax', 0);
         }, thread, block=>{
-            const at = block + HEADER;
-            const back = guest.i32(at + ITEM.mask);
+            const at = block + TOLD.ceItem;
+            const back = get(at, ITEM, 'mask');
             /** @type {Item} */
             const given = { ...item };
             if ((asked & CBEIF_TEXT) !== 0)
             {
-                const text = textPointer(at);
+                const text = textAt(at);
                 given.text = text === 0 || text === CALLBACK ? null : readText(text, wide);
             }
             if ((asked & CBEIF_IMAGE) !== 0)
             {
-                given.image = guest.i32(at + ITEM.iImage);
+                given.image = get(at, ITEM, 'iImage');
             }
             if ((asked & CBEIF_SELECTEDIMAGE) !== 0)
             {
-                given.selectedImage = guest.i32(at + ITEM.iSelectedImage);
+                given.selectedImage = get(at, ITEM, 'iSelectedImage');
             }
             if ((asked & CBEIF_OVERLAY) !== 0)
             {
-                given.overlay = guest.i32(at + ITEM.iOverlay);
+                given.overlay = get(at, ITEM, 'iOverlay');
             }
             if ((asked & CBEIF_INDENT) !== 0)
             {
-                given.indent = guest.i32(at + ITEM.iIndent);
+                given.indent = get(at, ITEM, 'iIndent');
             }
             Object.assign(answer, given);
             if ((back & CBEIF_DI_SETITEM) !== 0)
@@ -543,7 +547,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         {
             return 0;
         }
-        const index = guest.iptr(address + ITEM.iItem);
+        const index = get(address, ITEM, 'iItem');
         const item = index === -1 ? held.editItem : held.items[index];
         if (!item)
         {
@@ -593,16 +597,16 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
             return 0;
         }
         const wide = held.unicode;
-        const size = HEADER + 12 + CBEMAXSTRLEN * (wide ? 2 : 1);
+        const END = wide ? ENDEDW : ENDED;
         return after(editText(record, thread), text=>after(held.combo !== 0
             ? host.send(held.combo, CB_GETCURSEL, 0, 0, thread) : CB_ERR, selection=>{
             const changed = held.changed;
             held.changed = false;
-            return notify(record, wide ? CBEN_ENDEDITW : CBEN_ENDEDITA, size, block=>{
-                guest.set32(block + HEADER, changed ? 1 : 0);
-                guest.set32(block + HEADER + 4, selection);
-                writeText(block + HEADER + 8, CBEMAXSTRLEN, text, wide);
-                guest.set32(block + size - 4, why);
+            return notify(record, wide ? CBEN_ENDEDITW : CBEN_ENDEDITA, END.SIZE, block=>{
+                put(block, END, 'fChanged', changed ? 1 : 0);
+                put(block, END, 'iNewSelection', selection);
+                writeText(block + END.szText, CBEMAXSTRLEN, text, wide);
+                put(block, END, 'iWhy', why);
             }, thread);
         }));
     };
@@ -782,11 +786,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
     const drawItem = (record, address)=>{
         const held = state(record);
         const draw = host.draw;
-        const index = guest.i32(address + 8);
-        const itemState = guest.u32(address + 16);
-        const hdc = guest.u32(address + 24);
-        const rect = { left: guest.i32(address + 28), top: guest.i32(address + 32),
-            right: guest.i32(address + 36), bottom: guest.i32(address + 40) };
+        const { item: index, state: itemState, hdc, rect } = readDrawItem(guest, address);
         const item = held.items[index];
         if (!draw || !item)
         {
@@ -823,7 +823,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         const size = held.imageList !== 0 ? images?.size(held.imageList) : null;
         if (size)
         {
-            guest.set32(address + 16, Math.max(guest.i32(address + 16), size.cy + 2));
+            measureAtLeast(guest, address, size.cy + 2);
         }
         return 1;
     };
@@ -859,7 +859,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE: {
                 const to = notifyWindow(record);
@@ -884,10 +884,10 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
             }
             case WM_WINDOWPOSCHANGING: {
                 // As tall as the field, whatever it is given.
-                const at = lParam + 2 * pointer;
-                if (lParam !== 0 && held.height > 0 && (guest.i32(at + 16) & SWP_NOSIZE) === 0)
+                if (lParam !== 0 && held.height > 0
+                    && (get(lParam, WINDOWPOS, 'flags') & SWP_NOSIZE) === 0)
                 {
-                    guest.set32(at + 12, held.height);
+                    put(lParam, WINDOWPOS, 'cy', held.height);
                 }
                 return 0;
             }
@@ -932,7 +932,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
                             return onward();
                         });
                     case CBN_SETFOCUS:
-                        return after(notify(record, CBEN_BEGINEDIT, HEADER, ()=>{}, thread),
+                        return after(notify(record, CBEN_BEGINEDIT, TOLD.ceItem, ()=>{}, thread),
                             onward);
                     default:
                         return onward();

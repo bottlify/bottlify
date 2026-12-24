@@ -31,7 +31,8 @@ import {
     IID_IDirectDraw4, IID_IDirectDraw7, IID_IDirectDrawGammaControl, IID_IDirectDrawSurface4,
     IID_IDirectDrawSurface7, IID_IDirectDrawSurface2, IID_IDirectDrawColorControl,
     IID_IDirect3DDevice7, IID_IDirect3DTexture2, IID_IDirectDrawSurface, IID_IDirectDrawSurface3,
-    IID_IDirectDraw,
+    IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3, IID_IDirect3D7, IID_IDirectDraw,
+    IID_IDirectDraw2,
 } from './iids.js';
 import { IDIRECTDRAWGAMMACONTROL_SLOTS } from './vtables-ddraw.js';
 import { DDBLTFX, DDCAPS, DDCOLORKEY, RECT, createFields } from './structs.js';
@@ -43,10 +44,11 @@ import { DEVICE_IDS } from '../d3d7/constants.js';
 import {
     DDBLT_COLORFILL, DDCAPS2_PRIMARYGAMMA, DDCAPS_BLT, DDERR_DCALREADYCREATED, DDERR_INVALIDPARAMS,
     DDGDI_GETHOSTIDENTIFIER, DDERR_NOCOOPERATIVELEVELSET, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND,
-    DDERR_NOTONMIPMAPSUBLEVEL, DDERR_SURFACEBUSY, DDPCAPS_8BIT, DDPF_RGB, DDERR_BLTFASTCANTCLIP,
+    DDERR_NOTONMIPMAPSUBLEVEL, DDERR_SURFACEBUSY, DDPCAPS_8BIT, DDPF_PALETTEINDEXED8, DDPF_RGB,
+    DDERR_BLTFASTCANTCLIP,
     DDSCAPS2_MIPMAPSUBLEVEL, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP, DDSCAPS_MIPMAP,
     DDSCAPS_OFFSCREENPLAIN, DDSCAPS_PRIMARYSURFACE, DDSCAPS_TEXTURE, DDSCL_EXCLUSIVE,
-    DDSCL_FULLSCREEN, DDSCL_NORMAL, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_HEIGHT,
+    DDSCL_FULLSCREEN, DDSCL_NORMAL, DDSD_BACKBUFFERCOUNT, DDSD_REFRESHRATE, DDSD_CAPS, DDSD_HEIGHT,
     DDSD_MIPMAPCOUNT, DDSD_PIXELFORMAT, DDSD_WIDTH, DD_OK, DDERR_UNSUPPORTED,
     DDERR_EXCLUSIVEMODEALREADYSET, DDERR_NOEXCLUSIVEMODE, DDERR_SURFACELOST, DDERR_WRONGMODE,
     DDERR_ALREADYINITIALIZED, DDERR_NOPALETTEATTACHED, DDSD_ZBUFFERBITDEPTH,
@@ -60,7 +62,7 @@ import { stagingRun } from './staging.fixture.js';
 const HWND = 0x00010044;
 const SCREEN = { width: 16, height: 16, bitsPerPixel: 32, displayWidth: 16, displayHeight: 16 };
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);
@@ -1307,7 +1309,9 @@ test('a palette round-trips its entries and is owned by the surface it is set on
     assert.equal(h.box.call(palette, slot(IDIRECTDRAWPALETTE_SLOTS, 'GetEntries'),
         [0, 250, 10, 0x5b00]), DDERR_INVALIDPARAMS, 'past the end');
 
-    const surface = h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 4, height: 4 });
+    const surface = h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 4, height: 4,
+        pixelFormat: { size: 0x20, flags: DDPF_PALETTEINDEXED8 | DDPF_RGB, fourCC: 0, bitCount: 8,
+            redMask: 0, greenMask: 0, blueMask: 0, alphaMask: 0 } });
     const surfaceModel = h.publisher.objectAt(surface);
     assert.equal(h.surface7(surface, 'SetPalette', [palette]), DD_OK);
     assert.equal(paletteModel.refCount, 2, 'SetPalette raises the palette');
@@ -1460,7 +1464,7 @@ test('a mode set through the first generation is what the seventh reads back', (
     assert.equal(h.box.memory.readU32(desc + DDSURFACEDESC.dwHeight), 4);
     assert.equal(h.box.memory.readU32(desc + DDSURFACEDESC.lPitch), 8, 'one byte a pixel');
     assert.equal(h.box.memory.readU32(desc + DDSURFACEDESC.ddpfPixelFormat + 0x0c), 8);
-    assert.equal(h.box.memory.readU32(desc + DDSURFACEDESC.dwRefreshRate), REFRESH_HZ,
+    assert.equal(h.box.memory.readU32(desc + DDSURFACEDESC.dwMipMapCount), REFRESH_HZ,
         'a mode set with no rate runs at the display\'s (test_get_display_mode)');
 
     // A primary made now is 8x4 at 8 bits, and the presenter is handed the
@@ -3395,4 +3399,82 @@ test('another object holding the screen exclusively refuses a mode set'
     assert.equal(h.release(holding), 0);
     assert.equal(h.display.width, 16, 'the registry\'s once the holder goes');
     h.assertAllReleased();
+});
+
+test('a refused CreateSurface answers no surface, once there is a level and a descriptor', ()=>{
+    // Wine's test_coop_level_surf_create for the first two, ddrawmodes and dsurface for the last.
+    const h = seamed();
+    const ddraw = h.create7();
+    const [desc, out, OLD] = [0x5000, 0x5100, 0xdeadbeef];
+    h.box.bytes.fill(0, desc, desc + DDSURFACEDESC2.SIZE);
+    h.box.memory.writeU32(desc, DDSURFACEDESC2.SIZE);
+    h.box.memory.writeU32(desc + DDSURFACEDESC2.dwFlags, DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT);
+    const refused = (/** @type {number} */ at)=>{
+        h.box.memory.writeU32(out, OLD);
+        assert.notEqual(h.box.call(ddraw, slot(IDIRECTDRAW7_SLOTS, 'CreateSurface'),
+            [at, out, 0]), DD_OK);
+        return h.box.memory.readU32(out);
+    };
+    assert.equal(refused(0), OLD, 'no descriptor');
+    assert.equal(refused(desc), 0, 'a surface of no size');
+});
+
+test('GetDDInterface answers the interface the surface was made through', ()=>{
+    // Wine's dsurface GetDDInterface_1, _2 and _4.
+    const h = seamed();
+    const ddraw = h.create7();
+    const surface = h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 4, height: 4 });
+    const at = 0x5300;
+    const riid = h.box.putGuid(0x4000, IID_IDirectDrawSurface3);
+    assert.equal(h.box.call(surface, 0, [riid, at]), DD_OK);
+    const third = h.box.memory.readU32(at);
+    assert.equal(h.box.call(third, slot(IDIRECTDRAWSURFACE3_SLOTS, 'GetDDInterface'), [at]), DD_OK);
+    assert.equal(h.box.memory.readU32(at), ddraw);
+});
+
+test('which Direct3D an object answers with is by what it was made as and asked through', ()=>{
+    // Wine's refcount test_iface_refcnt and test_d3d_ifaces.
+    const h = seamed();
+    const [E_NOINTERFACE, S_OK] = [0x80004002, 0];
+    const ask = (/** @type {number} */ through, /** @type {string} */ iid)=>{
+        const hr = h.box.call(through, 0, [h.box.putGuid(0x4000, iid), 0x4300]) >>> 0;
+        return { hr, pointer: h.box.memory.readU32(0x4300) };
+    };
+    const seventh = h.create7();
+    const fourth = ask(seventh, IID_IDirectDraw4).pointer;
+    for (const through of [seventh, fourth])
+    {
+        assert.deepEqual([IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3]
+            .map(iid=>ask(through, iid).hr), new Array(3).fill(E_NOINTERFACE));
+    }
+    const newest = ask(seventh, IID_IDirect3D7);
+    assert.equal(newest.hr, S_OK);
+    assert.equal(ask(newest.pointer, IID_IDirect3D).hr, E_NOINTERFACE);
+
+    assert.equal(h.ddrawDll.DirectDrawCreate.handler([0, 0x4100, 0]), DD_OK);
+    const first = h.box.memory.readU32(0x4100);
+    const [second, later] = [IID_IDirectDraw2, IID_IDirectDraw4].map(iid=>ask(first, iid).pointer);
+    for (const through of [first, second, later])
+    {
+        assert.equal(ask(through, IID_IDirect3D7).hr, E_NOINTERFACE);
+    }
+    // The first asked through is the one they all count against.
+    assert.deepEqual([[first, IID_IDirect3D], [second, IID_IDirect3D2], [later, IID_IDirect3D3]]
+        .map(([through, iid])=>ask(Number(through), String(iid)).hr), [S_OK, S_OK, S_OK]);
+    const model = h.roots[1];
+    assert.deepEqual(['IDirectDraw', 'IDirectDraw2', 'IDirectDraw4']
+        .map(name=>model.refCount(name)), [4, 1, 1]);
+});
+
+test('EnumDisplayModes names none at a rate the display has not', async()=>{
+    const h = enumerating();
+    h.box.bytes.fill(0, 0x6000, 0x6000 + DDSURFACEDESC2.SIZE);
+    h.box.memory.writeU32(0x6000, DDSURFACEDESC2.SIZE);
+    h.box.memory.writeU32(0x6000 + DDSURFACEDESC2.dwFlags, DDSD_REFRESHRATE);
+    h.box.memory.writeU32(0x6000 + DDSURFACEDESC2.dwMipMapCount, 2);
+    assert.equal(await h.ddraw('EnumDisplayModes', [0, 0x6000, 0, 0x1234]), DD_OK);
+    assert.equal(h.calls.length, 0);
+    h.box.memory.writeU32(0x6000 + DDSURFACEDESC2.dwMipMapCount, 60);
+    assert.equal(await h.ddraw('EnumDisplayModes', [0, 0x6000, 0, 0x1234]), DD_OK);
+    assert.notEqual(h.calls.length, 0);
 });

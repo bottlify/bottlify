@@ -45,7 +45,7 @@ for (const [width, executable] of /** @type {const} */ ([
                     // Asking a system library for its first export by number
                     // places it, which makes its table; the program's own
                     // image answers null.
-                    if (app.debug.exported(name, null, 1) !== null)
+                    if (await app.debug.exported(name, null, 1) !== null)
                     {
                         placed++;
                     }

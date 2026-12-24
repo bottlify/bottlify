@@ -42,6 +42,10 @@ flowchart TB
   table once per opening and keeps the resampler state of each surviving table. A busy writer
   can leave a block silent. The processor never waits. A process withdrawing its table first
   removes it from the directory and defers release until the current block ends.
+- **A block is mixed in two steps** (`output/mix.js`): a slot's frames are decoded and folded to
+  stereo into one room of doubles, a loop for each width of sample, and another loop interpolates
+  them into the block. A slot's position and gains lie in its row of doubles. So a block makes no
+  object, and its loops are warmed on the audio thread before the first is due (`warmMixer`).
 - **DirectMusic** parses segment descriptors while the guest owns them. Each download holds one
   range of PCM per named wave. Cellar places small ranges in spans and large ones in pages.
   PCM from a borrowed file is retained once. MPEG decodes directly into its final range.
@@ -98,12 +102,16 @@ flowchart TB
 - **The audio adapter.** A queue track - waveOut's, WASAPI's - tells the program its sound was
   taken `DEVICE_LEAD_MS` (80 ms, `output/mix.js`) before the AudioWorklet plays it, as a sound
   card's FIFO takes it ahead of the speaker, never past what was written and not while the track
-  is held, as a stream is before its Start (`playedBytes`). That much is always in the table already, so a turn of the engine's
+  is held, as a stream is before its Start (`playedBytes`). What comes to an empty track is played once
+  that much is behind it, or 80 ms after it came, so a sound of 80 ms or more written at once
+  starts at once and a shorter queue starts with its lead (`hasLead`). A sound at hand whole -
+  PlaySound's, a DirectMusic wave - waits for none. A turn of the engine's
   thread up to that long (a busy frame, 40 ms at worst under a virtual machine) does not reach the
   speaker, whatever queue the program keeps. `played()`, which films are timed by, stays what was
   heard.
-- **waveOut** is one track per device. `waveOutWrite` copies the block at once, and `WOM_DONE`
-  arrives when the adapter has taken it.
+- **waveOut** is one track per device. A track holds 64 KB: `waveOutWrite` copies what it has room
+  for at once and the rest as it drains, read where the program's block lies (`winmm/player.js`,
+  which PlaySound's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the

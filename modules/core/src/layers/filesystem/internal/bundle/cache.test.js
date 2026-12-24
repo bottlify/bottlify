@@ -32,7 +32,7 @@ const blockOf = index=>{
  * bundle's blocks in it. `close` ends both, as a run's end does.
  *
  * @param {any} root
- * @param {{ budget?: number, kept?: boolean, now?: () => number,
+ * @param {{ budget?: number, kept?: boolean, blocksHot?: number, now?: () => number,
  *     onFull?: (reason: string) => void, onLoss?: (detail: string) => void }} [options]
  */
 const open = async(root, { budget = 16 << 20, kept = true, ...options } = {})=>{
@@ -88,6 +88,30 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
         assert.deepEqual(readOf(cache, index), blockOf(index), `block ${index} back from the disk`);
     }
     assert.ok(cache.run.figures().raised >= 4, 'read back from the disk, not kept');
+    cache.close();
+});
+
+test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
+    const origin = fakeOpfs();
+    // A read's time is a number of milliseconds: each use one of its own.
+    let ms = 0;
+    const cache = await open(origin.root, { blocksHot: 3 * BLOCK, now: ()=>ms++ });
+    const hot = ()=>Array.from({ length: 10 }, (_, index)=>index).filter(index=>cache.hot(index));
+    for (let index = 0; index < 10; index++)
+    {
+        assert.equal(await putBlock(cache, index, blockOf(index)), true);
+    }
+    assert.deepEqual(hot(), [7, 8, 9]);
+    readOf(cache, 7);
+    assert.deepEqual(readOf(cache, 2), blockOf(2), 'read back as it was put');
+    assert.deepEqual(hot(), [2, 7, 9], 'the one used longest ago left');
+    cache.readThrough(7);
+    readOf(cache, 4);
+    assert.deepEqual(hot(), [2, 4, 9], 'one read through is not among those that stay');
+    assert.equal(cache.with(9, ()=>{
+        readOf(cache, 5);
+        return cache.hot(9);
+    }), true, 'one being read stays');
     cache.close();
 });
 
@@ -200,12 +224,12 @@ test('what a run fetched last is on the disk within seconds, though it never clo
     const cache = await open(origin.root);
     await putBlock(cache, 0, blockOf(0));
     await cache.persist();
+    // Put while the first one's save is made, a part at a time: the next save's.
     await putBlock(cache, 1, blockOf(1));
     await cache.persist();
     const saved = async()=>[...(await savedBlocks(origin.root, NAME))?.bodies.keys() ?? []]
         .filter(name=>name !== 'order').sort();
-    assert.deepEqual(await saved(), ['0'], 'the second batch waits for its turn');
-    // Due two seconds after the first save; looked at for five.
+    // Due two seconds after the first save's end; looked at for five.
     for (let look = 0; look < 50 && (await saved()).length < 2; look++)
     {
         await sleep(100);
@@ -389,7 +413,7 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
     // their bodies reach them, so one can be held to fewer.
     const memory = await createMemory({ memory: { hot: 128 * MIB } });
     const run = await openRunCache({ account: account.machine, store: fakeOpfs().root,
-        memory: memory.arena, pages: memory.pages });
+        memory: memory.arena, pages: memory.pages, blocksHot: 1024 * MIB });
     const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096 });
     try
     {

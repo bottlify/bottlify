@@ -227,7 +227,8 @@ async function run(seed, which, guests, buffer){
         switch (op)
         {
             case 'set':
-                return `woke ${sync.setEvent(object).map(one=>one.name).join(',')}`;
+                sync.setEvent(object);
+                return 'done';
             case 'reset':
                 sync.resetEvent(object);
                 return 'done';

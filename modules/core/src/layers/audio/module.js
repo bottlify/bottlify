@@ -58,12 +58,12 @@ const DSSCL_WRITEPRIMARY = 4;
  * therefore the honest thing for it to look like from inside this one.
  */
 
-/** The audio layer's module for one graph; see `defaultModules`. */
+/** The audio layer's module for one graph; see `bringLayers`. */
 export function createAudioModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * @type {any}
@@ -203,6 +203,7 @@ export function createAudioModule(){
             };
 
             const dsound = createDirectSound({
+                run: config?.run,
                 guest,
                 allocate,
                 free,
@@ -317,25 +318,18 @@ export function createAudioModule(){
              */
             let behind = 0;
 
+            /** @param {any} buffer @param {any} voice */
+            const attachDevice = (buffer, voice)=>{
+                /** @param {number} from @param {number} count */
+                const copy = (from, count)=>voice.writeMade(from, count, guest.snapshot,
+                    buffer.playbackAddress + from);
+                buffer.attachDevice(voice, copy);
+                voices++;
+            };
+
             /**
-             * Hands every playing buffer's newly-played bytes to the mixer.
-             *
-             * DirectSound's cursors used to advance with nobody reading what they
-             * passed over, so every buffer behaved correctly in everything a
-             * program can observe and none of it was ever heard. This is the seam
-             * that was missing: the wave-out path writes into the mixer when a
-             * program hands over a buffer, and this one reads out of a buffer the
-             * program wrote into long ago, at the rate the cursor moves.
-             */
-            /**
-             * Gives a playing buffer the sound device's voice, as a sound card
-             * plays one: a mirror of the whole buffer read on the device's own
-             * clock. At Play itself, so the voice starts where the cursor was
-             * put; a voice first opened at the next pump was put where the
-             * cursor had run on to by the clock meanwhile, and the sound's first
-             * milliseconds were never heard. The pump gives one to a buffer
-             * still without (a device that came later).
-             *
+             * A voice starts at Play, or on the first pump after its device
+             * opens. Only a new voice needs the callback that mirrors writes.
              * @param {any} buffer
              */
             const attachVoice = buffer=>{
@@ -353,194 +347,125 @@ export function createAudioModule(){
                 });
                 if (voice)
                 {
-                    /**
-                     * @param {number} base @param {number} offset @param {Uint8Array} part
-                     */
-                    const writePart = (base, offset, part)=>{
-                        voice.write(base + offset, part);
-                        return base;
-                    };
-                    /** @param {number} from @param {number} count */
-                    const copy = (from, count)=>{
-                        if (count > 0)
-                        {
-                            guest.foldBytes(buffer.playbackAddress + from, count, writePart, from);
-                        }
-                    };
-                    buffer.attachDevice(voice, copy);
-                    voices++;
+                    attachDevice(buffer, voice);
                 }
+            };
+
+            /**
+             * @param {any} buffer @param {number} from @param {number} first @param {number} wrap
+             */
+            const mix = (buffer, from, first, wrap)=>{
+                let track = tracks.get(buffer);
+                if (!track)
+                {
+                    track = mixer.open({
+                        // The rate playback actually runs at, which a program
+                        // may have retuned away from the format's own.
+                        sampleRate: buffer.frequency,
+                        channels: buffer.format.channels,
+                        bitsPerSample: buffer.format.bitsPerSample,
+                        float: buffer.format.float,
+                    });
+                    tracks.set(buffer, track);
+                    openTracks++;
+                }
+                // The cursor advances at the new rate as soon as the program retunes it.
+                if (track.format.sampleRate !== buffer.frequency)
+                {
+                    track.retune(buffer.frequency);
+                }
+                // Drop an old backlog so a late turn cannot leave playback a turn behind.
+                if (track.pending() > track.capacityFrames)
+                {
+                    track.reset();
+                    behind++;
+                }
+                track.gain = buffer.gain;
+                track.balance = buffer.balance;
+                fedBytes += first + wrap;
+                fedRanges += wrap ? 2 : 1;
+                track.writeMade(first, guest.snapshot, buffer.playbackAddress + from);
+                if (wrap)
+                {
+                    track.writeMade(wrap, guest.snapshot, buffer.playbackAddress);
+                }
+            };
+
+            /** @param {any} buffer */
+            const notifyBuffer = buffer=>{
+                if (buffer.idle())
+                {
+                    if (buffer.references > 0)
+                    {
+                        dsound.rest(buffer);
+                    }
+                    return;
+                }
+                const events = buffer.drainNotifications();
+                for (let at = 0; at < events.length; at++)
+                {
+                    notified++;
+                    signal?.(events[at]);
+                }
+            };
+
+            /** @param {any} buffer */
+            const feedBuffer = buffer=>{
+                // Only a primary buffer the program mixes into has samples of its own.
+                if (buffer.primary && dsound.cooperativeLevel() !== DSSCL_WRITEPRIMARY)
+                {
+                    return;
+                }
+                // A released track still owns its slot until we close it.
+                if (buffer.references <= 0)
+                {
+                    tracks.get(buffer)?.close();
+                    tracks.delete(buffer);
+                    buffer.device?.close();
+                    return;
+                }
+                if (buffer.idle())
+                {
+                    return;
+                }
+                const sounding = (buffer.status() & DSBSTATUS_PLAYING) !== 0;
+                if (buffer.device && !sounding)
+                {
+                    buffer.detachDevice()?.close();
+                }
+                if (sounding && !buffer.device)
+                {
+                    attachVoice(buffer);
+                }
+                const voice = buffer.device;
+                if (voice)
+                {
+                    const given = mixed.get(voice);
+                    if (given?.volume !== buffer.volume || given?.pan !== buffer.pan)
+                    {
+                        voice.gain = buffer.gain;
+                        voice.balance = buffer.balance;
+                        mixed.set(voice, { volume: buffer.volume, pan: buffer.pan });
+                    }
+                }
+                buffer.drainPlayed(mix);
             };
 
             const feedBuffers = ()=>{
                 fills++;
-                // DirectMusic first: a segment's waves are due at a moment on
-                // the guest's clock, and this is the one place a turn of that
-                // clock reaches the mixer. Opening a track just before the mix
-                // that will play it is what keeps a wave's first frame from
-                // being a turn late.
+                // Waves due on this turn must reach the mixer before the mix starts.
                 dmusic?.tick?.();
-                // Told first, and told whatever else happens here.
-                //
-                // A program that streams into a sound buffer does not poll it: it
-                // asks to be woken at positions and waits on an event, and the
-                // thread that refills the buffer is that wait. Nothing ever tested
-                // those positions, so the wake never came, the refill never
-                // happened, and a program that had set its sound up correctly sat
-                // in silence with several threads blocked for ever.
-                //
-                // Deliberately before the check below, because this is owed whether
-                // or not anything is listening to the result. A build with no sound
-                // device must still not hang the program that asked for one.
-                for (const buffer of dsound.awakeBuffers())
+                // A program may wait on a notification even with no sound output.
+                const awake = dsound.awakeBuffers();
+                awake.forEach(notifyBuffer);
+                if (drained)
                 {
-                    // A stopped buffer nothing has touched since the last look
-                    // has nothing to say, and a program makes dozens of them --
-                    // a thousand, kept loaded: it is let out of the walk until
-                    // the program calls it again. One let go is not, so that
-                    // the walk below closes what it played.
-                    if (buffer.idle())
-                    {
-                        if (buffer.references > 0)
-                        {
-                            dsound.rest(buffer);
-                        }
-                        continue;
-                    }
-                    for (const event of buffer.drainNotifications())
-                    {
-                        notified++;
-                        signal?.(event);
-                    }
+                    awake.forEach(feedBuffer);
                 }
-                // Nothing is reading the other end, so everything read out here
-                // would be mixed and thrown away. The cursors still advance -- that
-                // is DirectSound's own business and the program watches them -- but
-                // the samples they pass over have nowhere to go, and this runs on
-                // every mix of every turn.
-                if (!drained)
+                else
                 {
                     refusedFills++;
-                    // No tracks are ever opened here, so a released buffer has
-                    // nothing to close first; it still has to leave the walk
-                    // above, or that walk grows with every buffer ever made.
-                    dsound.pruneReleased();
-                    return;
                 }
-                for (const buffer of dsound.awakeBuffers())
-                {
-                    // The primary buffer is the mix target and holds no samples of
-                    // the program's own -- except under DSSCL_WRITEPRIMARY, where
-                    // the program mixes into it itself and it is played as it is.
-                    if (buffer.primary && dsound.cooperativeLevel() !== DSSCL_WRITEPRIMARY)
-                    {
-                        continue;
-                    }
-                    // The program let this buffer go. A track's slot in the
-                    // shared backend is spent for as long as it is STATE_OPEN,
-                    // not for as long as its queue is non-empty -- so a track
-                    // that outlives its buffer is a slot the engine can never get
-                    // back, and the ceiling becomes every buffer *ever* played in
-                    // the session rather than every buffer open at once.
-                    if (buffer.references <= 0)
-                    {
-                        tracks.get(buffer)?.close();
-                        tracks.delete(buffer);
-                        buffer.device?.close();
-                        continue;
-                    }
-                    if (buffer.idle())
-                    {
-                        continue;
-                    }
-                    // The sound device plays it, as a sound card does: a voice with
-                    // a mirror of the whole buffer, read on the device's own clock,
-                    // so what the engine thread is doing is not heard. Given once;
-                    // after that only what a program can change between two looks
-                    // is carried over, and nothing is read out here.
-                    const sounding = (buffer.status() & DSBSTATUS_PLAYING) !== 0;
-                    if (buffer.device && !sounding)
-                    {
-                        buffer.detachDevice()?.close();
-                    }
-                    if (sounding)
-                    {
-                        attachVoice(buffer);
-                    }
-                    const voice = buffer.device;
-                    if (voice)
-                    {
-                        const given = mixed.get(voice);
-                        if (given?.volume !== buffer.volume || given?.pan !== buffer.pan)
-                        {
-                            voice.gain = buffer.gain;
-                            voice.balance = buffer.balance;
-                            mixed.set(voice, { volume: buffer.volume, pan: buffer.pan });
-                        }
-                        // Nothing to hand over; what the device passed is still
-                        // checked against what the program wrote (stale).
-                        buffer.drainPlayed();
-                        continue;
-                    }
-                    let track = tracks.get(buffer);
-                    const ranges = buffer.drainPlayed();
-                    if (ranges.length === 0)
-                    {
-                        continue;
-                    }
-                    if (!track)
-                    {
-                        track = mixer.open({
-                            // The rate playback actually runs at, which a program
-                            // may have retuned away from the format's own.
-                            sampleRate: buffer.frequency,
-                            channels: buffer.format.channels,
-                            bitsPerSample: buffer.format.bitsPerSample,
-                            float: buffer.format.float,
-                        });
-                        tracks.set(buffer, track);
-                        openTracks++;
-                    }
-                    // A program may retune a buffer while it plays, and its cursor
-                    // hands over bytes at the new rate from that moment. A track
-                    // left at the old one plays them at the wrong pitch and makes
-                    // more or less sound than the guest's clock allows for, which
-                    // the backlog policy below then throws away or starves on.
-                    if (track.format.sampleRate !== buffer.frequency)
-                    {
-                        track.retune(buffer.frequency);
-                    }
-                    // Too far ahead to be worth playing: the cursor is driven by the
-                    // guest's clock and the ring drains at the pace of a real
-                    // device, so a queue past the ring's own depth is audio whose
-                    // moment has gone.
-                    //
-                    // What goes is the backlog, not the span just read. Refusing the
-                    // new span instead leaves the old one queued in front of it, so
-                    // the machine plays a fixed lateness for ever and never catches
-                    // up -- and the sound a program is making *now* is the one it
-                    // meant to be heard.
-                    if (track.pending() > track.capacityFrames)
-                    {
-                        track.reset();
-                        behind++;
-                    }
-                    track.gain = buffer.gain;
-                    track.balance = buffer.balance;
-                    for (const range of ranges)
-                    {
-                        fedBytes += range.bytes;
-                        fedRanges++;
-                        const at = buffer.playbackAddress + range.from;
-                        track.writeMade(range.bytes, (/** @type {Uint8Array} */ dst,
-                            /** @type {number} */ offset)=>guest.snapshot(at + offset,
-                            dst.length, dst));
-                    }
-                }
-                // Drops whatever was just released above from the seam's own
-                // walk too, so a session that opens and releases many buffers
-                // keeps this loop to the ones still reachable rather than
-                // growing it for as long as the program runs.
                 dsound.pruneReleased();
             };
 
@@ -606,7 +531,7 @@ export function createAudioModule(){
                     fedRanges,
                     fedBytes,
                     tracksOpen: openTracks,
-                    awake: dsound.awakeBuffers().length,
+                    awake: dsound.awakeBuffers().size,
                 }),
 
                 /**
@@ -674,6 +599,7 @@ export function createAudioModule(){
             // closes with it. One replaced leaves its slots to its successor's
             // sweep, which may already have reused them.
             current?.dmusic()?.dispose();
+            current?.dsound().dispose();
             closeOnDispose();
             closeOnDispose = ()=>{};
             current = null;

@@ -9,13 +9,16 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { JUMP_BUFFER64, SETJMP64_CODE, createSeh64 } from './seh64.js';
 
+const thread = Object.freeze({ name: 'main' });
+
 /**
  * A 64-bit thread stopped in a host call: RSP at `stack`, and frames that are
  * leaves, each the return address on top of its stack and nothing more.
  *
  * @param {number[]} returns  the return addresses up the stack, a zero to end
+ * @param {Record<string, any>} [more]  of the dispatcher's host
  */
-function machine(returns){
+function machine(returns, more = {}){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     const stack = 0x8000;
@@ -25,7 +28,7 @@ function machine(returns){
     const seh = createSeh64(/** @type {any} */ ({
         guest: guestOver(bytes, 8),
         longState: ()=>({ gpr, eflags: 0x202, xmm: new Uint8Array(256), mxcsr: 0x1f80 }),
-        currentThread: ()=>null,
+        currentThread: ()=>thread,
         unwinder: {
             lookup: ()=>null,
             resolve: async()=>null,
@@ -37,6 +40,7 @@ function machine(returns){
                 context.gpr[4] = BigInt(rsp + 8);
             },
         },
+        ...more,
     }));
     return { seh, view };
 }
@@ -60,6 +64,43 @@ test('a walk stops at an address no image holds', async()=>{
     const { seh } = machine([0x401000, 0x12345678, 0x403000]);
     assert.equal(await seh.table.RtlCaptureStackBackTrace.handler([0, 8, 0x9000, 0]), 2);
 });
+
+test('what a guarded routine raises ends it, and an unwind past it takes its guard along',
+    async()=>{
+        // The call names no thread, as a window timer's does not: the running one's.
+        const [stack, sentinel] = [0x8000, 0x100];
+        /** @type {any[]} */
+        const log = [];
+        // The routine at its first instruction, its return the bridge's.
+        const { seh } = machine([sentinel], {
+            stackPointer: ()=>stack + 0x200,
+            // The bridge's: four registers' quadwords, then the return address.
+            callbackFrame: ()=>stack - 32,
+            // A routine that raises never answers its call.
+            callGuest: ()=>new Promise(()=>{}),
+            continueAt: (/** @type {any} */ where)=>(log.push(where), 'continued'),
+            terminate: (/** @type {any} */ what)=>log.push(what),
+            isMapped: ()=>true,
+        });
+        const at = { rip: 0x401000, gpr: seh.captureContext().gpr, xmm: new Uint8Array(256),
+            mxcsr: 0x1f80, eflags: 0x202 };
+        const fault = { code: 0xc0000005, address: 0x401000 };
+        const raise = ()=>seh.raiseOn(fault, /** @type {any} */ ({ ...at, gpr: at.gpr.slice() }));
+        const guard = ()=>void seh.guarded({ entry: 0x401000, args: [], failed: 7,
+            report: (...what)=>log.push(what) });
+
+        guard();
+        assert.deepEqual(await raise(), { handled: true, continuation: 'continued' });
+        assert.deepEqual(log[0], ['c0000005', '401000']);
+        assert.equal(log[1].rip, sentinel, 'at the routine\'s return');
+        assert.deepEqual([log[1].rsp, log[1].below], [stack + 8, stack - 32]);
+        assert.equal(log[1].long.gpr[0], 7n, 'with the answer of one that failed');
+
+        log.length = 0;
+        await seh.unwindEx(/** @type {any} */ ({ ...at, gpr: at.gpr.slice() }), 0, 0x402000, 0,
+            { code: 0xc0000027, flags: 2, address: 0 }, thread);
+        assert.equal((await raise()).handled, false, 'nothing guards it after');
+    });
 
 test('_setjmp\'s x86-64 writes the buffer its handler writes, from the same registers', async()=>{
     const { longMachine, QUADS, STACK_64, CODE_64 } = await import(

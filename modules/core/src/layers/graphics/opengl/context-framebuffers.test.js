@@ -14,6 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { glRun } from './run.fixture.js';
@@ -349,4 +350,19 @@ test('the default framebuffer\'s buffers answer as the pixel format has them', (
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'nothing there to size');
     assert.equal(query(GL.COLOR_ATTACHMENT0, GL.FRAMEBUFFER_ATTACHMENT_RED_SIZE), null);
     assert.equal(gl.glGetError(), GL.INVALID_ENUM, 'an object\'s attachment point is not one');
+});
+
+test('a change of draw buffer and polygon state writes the context in place', async()=>{
+    const gl = fixture();
+    const made = await bytesPerCall(()=>{
+        gl.glDrawBuffer(GL.BACK);
+        gl.glPolygonMode(GL.FRONT, GL.LINE);
+        gl.glPolygonMode(GL.BACK, GL.FILL);
+        gl.glShadeModel(GL.SMOOTH);
+        gl.glFrontFace(GL.CCW);
+    });
+    assert.deepEqual(gl.glGetIntegerv(GL.POLYGON_MODE), [GL.LINE, GL.FILL]);
+    assert.deepEqual(gl.glGetIntegerv(GL.DRAW_BUFFER0), [GL.BACK]);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.ok(made < 16, `${made} bytes a state change`);
 });

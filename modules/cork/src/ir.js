@@ -41,6 +41,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @typedef {Object} Memory
  * @property {(address: number, size: number) => number} read   unsigned, little-endian
  * @property {(address: number, size: number, value: number) => void} write
+ * @property {(address: number, size: number) => void} [probeStore]  faults as a store of
+ *     `size` bytes there would, and stores nothing
  * @property {(address: number, bytes: Uint8Array) => boolean} [same]  whether memory
  *     still holds `bytes` at `address`, faulting as reading them would: the
  *     interpreter's decode cache check, for a memory that answers it in place
@@ -126,13 +128,28 @@ export function createState(memory, { eip = 0, esp = 0, fsBase = 0 } = {}){
     };
 }
 
-/** A processor exception the model raises, by vector. */
-export class Fault extends Error {
+/**
+ * A processor exception the model raises, by vector. A value and no Error: a write to a page
+ * closed so that it is seen is one, every frame of a program that fills a buffer, and an
+ * Error's trace of our own stack, which nobody reads, was most of its cost.
+ */
+export class Fault {
     /** @param {number} vector @param {number} eip */
     constructor(vector, eip){
-        super(`fault #${vector} at 0x${eip.toString(16)}`);
         this.vector = vector;
         this.eip = eip;
+    }
+
+    get name(){
+        return 'Fault';
+    }
+
+    get message(){
+        return `fault #${this.vector} at 0x${this.eip.toString(16)}`;
+    }
+
+    toString(){
+        return this.message;
     }
 }
 

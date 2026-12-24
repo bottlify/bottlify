@@ -445,9 +445,7 @@ export class TextureLevels extends TextureMap
  * @property {number} name
  * @property {number} target
  * @property {Map<number, number>} parameters
- * @property {number} parametersVersion  bumped by every `glTexParameter*` write,
- *           so a cache keyed on the texture can tell a stale sampler from a
- *           current one without re-deriving it
+ * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {number} [completeAt]  the count of texture edits its completeness was found at
@@ -473,10 +471,10 @@ export class TextureLevels extends TextureMap
  * @property {number} size
  * @property {number} usage
  * @property {number} access
- * @property {Uint8Array} data  its store: memory held in the run's cache (`held`), or
- *           none while it has no size
+ * @property {Uint8Array} data  the room held in the run's cache. Only the first `size`
+ *           bytes belong to the store.
  * @property {import('../../cache/scratch.js').Held | null} [held]  the store's room, let
- *           go of when the store is made again or the buffer goes
+ *           go of when the room changes or the buffer goes
  * @property {boolean} [captured]  transform feedback has written it on the device
  * @property {boolean} immutable  its store was made by glBufferStorage (4.4)
  * @property {number} storageFlags  GL_BUFFER_STORAGE_FLAGS: what the store may be
@@ -495,7 +493,7 @@ export class TextureLevels extends TextureMap
  *           not null, the buffer's own, filled again
  * @property {number} version  raised on every glBufferDataARB, glBufferSubDataARB
  *           or write-back unmap, so a reader of its bytes elsewhere -- the
- *           index scan cache in gpu.js -- can tell a redefined or rewritten
+ *           index scan cache in gpu.js - can tell a redefined or rewritten
  *           buffer from the one it already scanned
  */
 
@@ -792,12 +790,15 @@ function contains(outer, inner){
             && (inner.z ?? 0) + inner.depth <= (outer.z ?? 0) + outer.depth));
 }
 
+/** A buffer without a store owns no bytes. */
+export const EMPTY_STORE = new Uint8Array(0);
+
 /**
  * @param {number} name
  * @returns {BufferObject}
  */
 export function createBufferObject(name){
-    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: new Uint8Array(0),
+    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
         immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
         mapLength: 0, flushed: [], written: null,
         version: 1 };
@@ -926,14 +927,19 @@ function createNamespace(){
     /** @type {Set<number>} */
     const reserved = new Set();
 
+    /**
+     * No name below this one is unused, so the look for one begins here: from 1, a
+     * program with two thousand textures stood still 40 ms as it generated more.
+     */
+    let low = 1;
+
     /** @returns {number} */
     const lowestUnused = ()=>{
-        let name = 1;
-        while (objects.has(name) || reserved.has(name))
+        while (objects.has(low) || reserved.has(low))
         {
-            name++;
+            low++;
         }
-        return name;
+        return low;
     };
 
     return {
@@ -961,24 +967,22 @@ function createNamespace(){
          * @returns {number}
          */
         reserveRange(count){
-            let first = 1;
-            for (;;)
+            let first = lowestUnused();
+            let free = 0;
+            while (free < count)
             {
-                let free = true;
-                for (let i = 0; i < count; i++)
+                if (objects.has(first + free) || reserved.has(first + free))
                 {
-                    if (objects.has(first + i) || reserved.has(first + i))
-                    {
-                        free = false;
-                        break;
-                    }
+                    // No run begins at or before the name in use.
+                    first += free + 1;
+                    free = 0;
                 }
-                if (free)
+                else
                 {
-                    return first;
+                    free++;
                 }
-                first++;
             }
+            return first;
         },
 
         /** @param {number} name @param {any} object */
@@ -991,6 +995,7 @@ function createNamespace(){
         remove(name){
             objects.delete(name);
             reserved.delete(name);
+            low = name > 0 ? Math.min(low, name) : low;
         },
     };
 }
@@ -1064,6 +1069,10 @@ export function attachedLevelKey(attachment){
     return LAYERED_TARGETS.has(attachment.texture.target) ? levelKey(attachment.level)
         : levelKey(attachment.level, attachment.face);
 }
+
+/** What an attachment attaches. @param {Attachment} attachment */
+export const attachedObject = attachment=>(attachment.kind === 'texture' ? attachment.texture
+    : attachment.renderbuffer);
 
 /**
  * A texture attachment is layered (3.2) when a cube map or an array was

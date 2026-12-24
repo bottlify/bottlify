@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setEnvironmentData } from 'node:worker_threads';
-import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
+import { STORE_SPACE } from './internal/store-relay.js';
 import { roomy, testCache } from '../cache/testing.fixture.js';
 import { memoryModule } from '../memory/module.js';
 import { cpuModule } from './module.js';
@@ -48,16 +48,6 @@ async function booted(code, at, config = {}){
     return { api, metrics, counters };
 }
 
-test('the translator keeps what it emits in the run\'s cache it is handed', async()=>{
-    // The cache layer of a test, as of a process whose executors join nothing:
-    // its spaces are still the run's, and the translator keeps its functions there.
-    const { api } = await booted(new Uint8Array([0xf4]), GUEST_CODE);
-    api.runSlice(100);
-    const kept = /** @type {any} */ (cpuModule.diagnostics().metrics).cork.kept;
-    assert.equal(typeof kept, 'object', String(kept));
-    await cpuModule.dispose();
-});
-
 for (const stop of ['boot', 'exit', 'failure', 'dispose', 'exit during dispose'])
 {
     test(`an unfinished executor write releases its names and bytes on ${stop}`,
@@ -66,7 +56,6 @@ for (const stop of ['boot', 'exit', 'failure', 'dispose', 'exit during dispose']
             const cache = { ...made.api, join: made.join };
             const log = await testLog();
             const run = await createMemory({ memory: { hot: 32 << 20 } });
-            const kept = cache.space(KEPT_SPACE, KEPT_OPTIONS);
             const space = cache.space(STORE_SPACE);
             const api = await cpuModule.create({ engineUrl: CORK, memoryBudget: testAccount(),
                 run, memorySize: 16 << 20, executors: 2, eagerExecutors: true,
@@ -82,13 +71,13 @@ for (const stop of ['boot', 'exit', 'failure', 'dispose', 'exit during dispose']
             });
             setEnvironmentData('executor-write', stop);
             await api.boot();
-            assert.equal(made.keeper.figures().reserved, 2);
+            assert.equal(made.keeper.figures().reserved, 1);
             if (stop !== 'boot')
             {
                 const [remote] = api.executors();
                 assert.ok(remote);
-                assert.ok(made.keeper.figures().placedBytes >= 8192);
-                assert.equal(kept.put('same', Uint8Array.of(3)), false);
+                assert.ok(made.keeper.figures().placedBytes >= 4096);
+                assert.equal(space.put('same', Uint8Array.of(3)), false);
                 if (stop === 'dispose' || stop === 'exit during dispose')
                 {
                     await cpuModule.dispose();
@@ -104,7 +93,7 @@ for (const stop of ['boot', 'exit', 'failure', 'dispose', 'exit during dispose']
                     if (stop === 'failure')
                     {
                         // The worker has reported failure but its termination is still pending.
-                        assert.equal(kept.put('same', Uint8Array.of(3)), false);
+                        assert.equal(space.put('same', Uint8Array.of(3)), false);
                     }
                     while (run.figures().workers && !t.signal.aborted)
                     {
@@ -115,12 +104,9 @@ for (const stop of ['boot', 'exit', 'failure', 'dispose', 'exit during dispose']
             assert.deepEqual(api.executors(), []);
             made.keeper.sweep();
             assert.equal(made.keeper.figures().placedBytes, 0);
-            // The process's own executor can now publish both records under the same key.
-            for (const target of [kept, space])
-            {
-                assert.equal(target.put('same', Uint8Array.of(7)), true);
-                assert.equal(target.with('same', body=>body[0]), 7);
-            }
+            // The process's own executor can now publish the record under the same key.
+            assert.equal(space.put('same', Uint8Array.of(7)), true);
+            assert.equal(space.with('same', body=>body[0]), 7);
         });
 }
 

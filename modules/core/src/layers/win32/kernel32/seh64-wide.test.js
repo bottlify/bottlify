@@ -33,11 +33,11 @@ const WIDE = 0x140000000;
  * return, at 0xc030, is zero: the walk's end.
  *
  * @param {{ callFunclet?: (call: any, read: (at: number) => bigint) => bigint,
- *     interpreter?: any }} [options]
+ *     interpreter?: any, vectored?: any, host?: any }} [options]
  *     What each funclet answers in RAX; a C++-like handler for the stub
  *     instead of the C one.
  */
-function wideMachine({ callFunclet = ()=>0n, interpreter } = {}){
+function wideMachine({ callFunclet = ()=>0n, interpreter, vectored, host = {} } = {}){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     /** @param {number} at @param {number} [length] */
@@ -74,6 +74,7 @@ function wideMachine({ callFunclet = ()=>0n, interpreter } = {}){
         guest,
         longState: ()=>({ gpr, eflags: 0x202, xmm: new Uint8Array(256), mxcsr: 0x1f80 }),
         currentThread: ()=>({}),
+        vectored,
         handlerStubs: ()=>(interpreter ? [] : [WIDE + 0x3000]),
         interpreters: ()=>(interpreter ? [{ stubs: [WIDE + 0x3000], interpreter }] : []),
         callFunclet: (/** @type {any} */ call)=>{
@@ -81,6 +82,7 @@ function wideMachine({ callFunclet = ()=>0n, interpreter } = {}){
             return Promise.resolve(callFunclet(call, read));
         },
         continueAt: (/** @type {any} */ where)=>({ continued: where }),
+        ...host,
     }));
     return { seh, view, read, funclets, stack };
 }
@@ -247,4 +249,74 @@ test('RtlUnwindEx to a target past 4 GiB goes on there whole, its return value a
         consolidating.stack + 8, WIDE + 0x1080, WIDE + 0xd800, 0, 0, 0]);
     assert.equal(consolidating.funclets[0].entry, WIDE + 0x1060, 'the callback, whole');
     assert.equal(consolidated.continued.rip, WIDE + 0x10b0, 'where it answered, whole');
+});
+
+// Windows' order: the vectored handlers, first in line first, before any frame is asked; the
+// first to answer EXCEPTION_CONTINUE_EXECUTION ends the search, and the continue handlers are
+// told before the thread goes on from the context as it was left.
+const CONTINUE = 0xffffffffn;
+const RIP = 0xf8;
+
+test('64-bit vectored handlers are offered an exception in line, before any frame', async()=>{
+    const vectored = { exception: [{ entry: 0x61000 }, { entry: 0x62000 }],
+        continue: [{ entry: 0x63000 }] };
+    /** @type {any[]} */
+    const seen = [];
+    const { seh, funclets } = wideMachine({ vectored, callFunclet: (call, read)=>{
+        const record = Number(read(call.rcx));
+        seen.push([call.entry, Number(read(record) & 0xffffffffn), read(record + 0x18),
+            read(Number(read(call.rcx + 8)) + RIP)]);
+        // The frame's filter takes it: nobody continues, so no continue handler is told.
+        return call.entry === WIDE + 0x1050 ? 1n : 0n;
+    } });
+    await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    assert.deepEqual(funclets.map(call=>call.entry), [0x61000, 0x62000, WIDE + 0x1050]);
+    assert.deepEqual(seen[0], [0x61000, 0xe0001234, 0n, BigInt(WIDE + 0x1020)],
+        'EXCEPTION_POINTERS: the record and the context');
+});
+
+test('a 64-bit vectored handler that fixes an exception goes on from its context, past the frames,'
+    + ' the continue handlers told', async()=>{
+    const vectored = { exception: [{ entry: 0x61000 }, { entry: 0x62000 }],
+        continue: [{ entry: 0x63000 }, { entry: 0x64000 }] };
+    /** @type {bigint[]} */
+    const told = [];
+    const { seh, funclets, view } = wideMachine({ vectored, callFunclet: (call, read)=>{
+        const context = Number(read(call.rcx + 8));
+        if (call.entry === 0x61000)
+        {
+            view.setBigUint64(context - WIDE + RIP, BigInt(WIDE + 0x1033), true);
+            return CONTINUE;
+        }
+        told.push(read(context + RIP));
+        return 0n;
+    } });
+    const answer = await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    assert.deepEqual(funclets.map(call=>call.entry), [0x61000, 0x63000, 0x64000]);
+    assert.deepEqual(told, new Array(2).fill(BigInt(WIDE + 0x1033)), 'where it goes on');
+    assert.equal(answer.continued.rip, WIDE + 0x1033);
+});
+
+test('the 64-bit last-chance filter is asked while there is stack left for it', async()=>{
+    for (const room of [true, false])
+    {
+        /** @type {any[]} */
+        const ended = [];
+        const { seh, funclets } = wideMachine({ host: { isMapped: ()=>room,
+            stackOverflowed: ()=>ended.push('overflowed'),
+            terminate: (/** @type {any} */ what)=>ended.push(what.code) } });
+        seh.table.SetUnhandledExceptionFilter.handler([0x71000]);
+        await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+        assert.deepEqual(funclets.map(call=>call.entry), room ? [WIDE + 0x1050, 0x71000] : []);
+        assert.deepEqual(ended, room ? [0xe0001234] : ['overflowed', 0xe0001234]);
+    }
+});
+
+test('a 64-bit frame that continues an exception tells the continue handlers too', async()=>{
+    const vectored = { exception: [], continue: [{ entry: 0x63000 }] };
+    const { seh, funclets } = wideMachine({ vectored,
+        callFunclet: call=>(call.entry === WIDE + 0x1050 ? CONTINUE : 0n) });
+    const answer = await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    assert.deepEqual(funclets.map(call=>call.entry), [WIDE + 0x1050, 0x63000]);
+    assert.equal(answer.continued.rip, WIDE + 0x1020);
 });

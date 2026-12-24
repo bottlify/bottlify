@@ -5,7 +5,9 @@
  */
 
 import { guestFields, guestBytesEqual, verifyGuestRange } from '../../../system/port.js';
-import { expandFile } from '../lz32/expand.js';
+import { pourFile } from '../common/pour-file.js';
+import { readNamed } from '../kernel32/vfs.js';
+import { expanded } from '../lz32/expand.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { ANSI_PAGE, writeSingleByte } from '../kernel32/locale.js';
@@ -13,6 +15,7 @@ import { verLanguageName } from '../kernel32/languages.js';
 import { DISPLAY_DRIVER } from '../user32/display.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { find, readNode, aligned } from './block.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -225,106 +228,7 @@ const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_RESOURCE_DATA_NOT_FOUND = 1812;
 const ERROR_RESOURCE_TYPE_NOT_FOUND = 1813;
 
-/** @typedef {Uint8Array | import('../../../system/port.js').GuestFields} Block */
-
-/** @param {Block} block @param {number} at */
-const field16 = (block, at)=>(block instanceof Uint8Array ? block[at] | block[at + 1] << 8
-    : block.getUint16(at, true));
-
-/** Rounds up to the next dword, which every part of this structure sits on. */
-const aligned = (/** @type {number} */ at)=>at + 3 & ~3;
-
-/**
- * One node of the tree, and where its parts are.
- *
- * @param {Block} block
- * @param {number} at
- * @returns {{ length: number, valueLength: number, type: number, key: string,
- *             value: number, children: number, end: number } | null}
- */
-function readNode(block, at){
-    if (at + 6 > block.byteLength)
-    {
-        return null;
-    }
-    const length = field16(block, at);
-    const valueLength = field16(block, at + 2);
-    const type = field16(block, at + 4);
-    if (length < 6 || at + length > block.byteLength)
-    {
-        return null;
-    }
-
-    let cursor = at + 6;
-    let key = '';
-    while (cursor + 1 < at + length)
-    {
-        const unit = field16(block, cursor);
-        cursor += 2;
-        if (unit === 0)
-        {
-            break;
-        }
-        key += String.fromCharCode(unit);
-    }
-
-    const value = aligned(cursor);
-    // Text values count characters, binary ones count bytes. Everything after
-    // the value is a child, so this asymmetry decides where the children start.
-    const valueBytes = type === 1 ? valueLength * 2 : valueLength;
-    return {
-        length,
-        valueLength,
-        type,
-        key,
-        value,
-        children: aligned(value + valueBytes),
-        end: at + length,
-    };
-}
-
-/**
- * Walks a path of keys down the tree.
- *
- * @param {Block} block
- * @param {string[]} path
- * @returns {ReturnType<typeof readNode>}
- */
-function find(block, path){
-    let node = readNode(block, 0);
-    for (const step of path)
-    {
-        if (!node)
-        {
-            return null;
-        }
-        let at = node.children;
-        /** @type {ReturnType<typeof readNode>} */
-        let found = null;
-        while (at < node.end)
-        {
-            const child = readNode(block, at);
-            if (!child)
-            {
-                break;
-            }
-            if (child.key.toLowerCase() === step.toLowerCase())
-            {
-                found = child;
-                break;
-            }
-            // A node of no length would make this loop for ever on a block that
-            // is merely damaged rather than hostile.
-            at = aligned(child.end);
-            if (child.length === 0)
-            {
-                break;
-            }
-        }
-        node = found;
-    }
-    return node;
-}
+/** @typedef {import('./block.js').Block} Block */
 
 /**
  * The file version a block carries, as one comparable number, or null when
@@ -345,34 +249,6 @@ function fileVersionOf(block){
     }
     return view.getUint32(root.value + FIXED_FILE_VERSION_MS, true) * 0x1_0000_0000
         + view.getUint32(root.value + FIXED_FILE_VERSION_LS, true);
-}
-
-/**
- * A text the block's first string table holds under a key -- `CompanyName`,
- * `OriginalFilename` -- whatever language that table is in; null when there
- * is none.
- *
- * @param {Uint8Array} block @param {string} key
- */
-export function versionStringOf(block, key){
-    const tables = find(block, ['StringFileInfo']);
-    const table = tables && tables.children < tables.end ? readNode(block, tables.children) : null;
-    const entry = table && find(block, ['StringFileInfo', table.key, key]);
-    if (!entry || entry.type !== 1)
-    {
-        return null;
-    }
-    let text = '';
-    for (let at = entry.value; at + 1 < entry.end; at += 2)
-    {
-        const unit = field16(block, at);
-        if (unit === 0)
-        {
-            break;
-        }
-        text += String.fromCharCode(unit);
-    }
-    return text;
 }
 
 /**
@@ -801,32 +677,23 @@ export function createVersionFunctions(host){
                     return VIF_CANNOTREADSRC;
                 }
                 const files = host.files;
-                const install = ()=>{
-                    const input = files.open(source, { read: true });
-                    if (!input)
-                    {
-                        return VIF_CANNOTREADSRC;
-                    }
+                const install = ()=>readNamed(files, source, (input, size)=>{
                     const output = files.open(destination,
                         { write: true, create: true, truncate: true });
                     if (!output)
                     {
-                        files.close(input);
                         return VIF_CANNOTCREATE;
                     }
-                    // Expanded as it is read and written as it expands, as
-                    // LZCopy does: no copy of the file whole anywhere.
-                    const done = ()=>{
-                        files.close(input);
-                        files.close(output);
-                    };
-                    /** @param {number | null} written */
-                    const installed = written=>{
-                        done();
-                        if (written === null)
+                    /** @param {import('../common/pour-file.js').Poured<number>} poured */
+                    const installed = ({ error, read })=>{
+                        if (error !== 0)
+                        {
+                            return VIF_OUTOFSPACE;
+                        }
+                        if (read !== size)
                         {
                             files.remove(destination);
-                            return VIF_OUTOFSPACE;
+                            return VIF_CANNOTREADSRC;
                         }
                         // The temp-file out-parameters name no temp file, because
                         // none was left: an empty string and a length of zero, which
@@ -841,20 +708,11 @@ export function createVersionFunctions(host){
                         }
                         return 0;
                     };
-                    let read;
-                    try
-                    {
-                        read = expandFile(files, input, stat.size, output);
-                    }
-                    catch (e){
-                        done();
-                        throw e;
-                    }
-                    return read instanceof Promise ? read.then(installed, e=>{
-                        done();
-                        throw e;
-                    }) : installed(read);
-                };
+                    const poured = pourFile(files, output, expanded(files, input, size),
+                        destination);
+                    return poured instanceof Promise ? poured.then(installed)
+                        : installed(poured);
+                }) ?? VIF_CANNOTREADSRC;
                 if (!files.stat(destination)?.exists
                     || ((flags >>> 0) & VIFF_FORCEINSTALL) !== 0)
                 {

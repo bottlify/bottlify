@@ -46,7 +46,9 @@
  * `addresses`, written or declared from the signature table) is read by its
  * own source (`cutHandlers`): one that cuts such an argument back to a dword
  * fails, whether or not the sweep's data reaches the cut. KNOWN_CUTS lists
- * what is left, with why.
+ * what is left, with why. A pointer-sized integer of the program's own is read
+ * the same way, and each export that takes one is called with a value only a
+ * bigint holds (`mixedNumbers`): what a helper of it cuts throws.
  *
  * The kernel and the bridge are stood in for as in check-guest-pointers.mjs.
  * KNOWN lists what differs today, by `library!function`, so the gate runs
@@ -77,7 +79,7 @@ import { standIn } from './check-guest-pointers.mjs';
 import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
 import { argBytesOf, partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
 import {
-    longAnswer, wholeAddresses, zeroExtendsOf,
+    longAnswer, wholeAddresses, wholeNumbers, zeroExtendsOf,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';
@@ -148,6 +150,7 @@ export async function layerAt(base){
     const { win32Module } = await load('win32/module.js');
     // A handler that places its routine reads the code of the process's width.
     await import('../../modules/core/scripts/guest-code/loaded.mjs');
+    const { createBrought } = await load('win32/brought.fixture.js');
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
     const slice = (at, length)=>{
@@ -201,6 +204,8 @@ export async function layerAt(base){
                 close: handle=>(opened.delete(handle) ? true : null),
                 /** @param {number} handle */
                 resolve: handle=>opened.get(handle)?.object ?? null,
+                // Every right a handle may have been granted.
+                access: ()=>0x1fffff,
                 /** @param {number} handle */
                 typeOf: handle=>opened.get(handle)?.type ?? null,
             }),
@@ -231,7 +236,7 @@ export async function layerAt(base){
         requireApi: name=>apis[name] ?? standIn(name),
         provide: ()=>{},
     };
-    const api = await win32Module.create(/** @type {any} */ ({
+    const api = await createBrought(/** @type {any} */ ({
         bits: 64,
         arena: { base: base + ARENA.offset, size: ARENA.size },
         idle: ()=>new Promise(()=>{}),
@@ -261,8 +266,8 @@ export async function layerAt(base){
 export const KNOWN_CUTS = new Map([]);
 
 /**
- * The handlers that cut an argument the bridge hands them whole (`addresses`,
- * written in the spec or declared from the signature table) back to its low
+ * The handlers that cut an argument the bridge hands them whole (`addresses`
+ * and `numbers`, written in the spec or declared by its signature) back to its low
  * dword (`cutsIn`): an address past 4 GiB names the memory 4 GiB below it.
  * Read from each handler's own source as the libraries hold it, so a handler
  * a helper makes, under no signature comment of its own, is read too; the
@@ -282,15 +287,17 @@ export function cutHandlers(libraries, only = null){
         for (const [name, entry] of Object.entries(table ?? {}))
         {
             const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
-            const addresses = spec
-                ? shapeOf(spec, { thiscall: spec.convention === 'thiscall' }).addresses : undefined;
-            if (typeof spec?.handler !== 'function' || !Array.isArray(addresses)
+            const declared = spec
+                ? shapeOf(spec, { thiscall: spec.convention === 'thiscall', name }) : {};
+            const whole = [...declared.addresses ?? [],
+                ...Object.keys(declared.numbers ?? {}).map(Number)];
+            if (typeof spec?.handler !== 'function' || whole.length === 0
                 || seen.has(spec.handler) || (only && !only.test(`${library}!${name}`)))
             {
                 continue;
             }
             seen.add(spec.handler);
-            const cuts = cutsIn(spec.handler.toString(), addresses);
+            const cuts = cutsIn(spec.handler.toString(), whole);
             if (cuts.length > 0)
             {
                 found.set(`${library}!${name}`, cuts);
@@ -298,6 +305,88 @@ export function cutHandlers(libraries, only = null){
         }
     }
     return found;
+}
+
+/** A pointer-sized integer only a bigint holds: `>>> 0`, `| 0` and `+ 1` throw on it. */
+const PAST_NUMBER = 0x7ff8_1234_5678_9abdn;
+/**
+ * What a program passes as one, each in the form the bridge hands it: a handler that makes a
+ * bigint of every one throws on the small number as one that takes numbers alone does on the last.
+ */
+const WHOLE_NUMBERS = [5, -5, 0xffff_fff5, 0x100_0000_0005, PAST_NUMBER];
+
+/**
+ * The handlers that throw on a pointer-sized integer handed whole, with where: a cut or a sum
+ * made of it in a helper, which the handler's own source does not show. Each is called with
+ * every form of one (`WHOLE_NUMBERS`), every other argument once a small count and once a pointer.
+ *
+ * @param {Layer} layer @param {RegExp | null} [only]
+ * @returns {Promise<{ called: number, found: Map<string, string[]> }>}
+ */
+export async function mixedNumbers(layer, only = null){
+    /** @type {Map<string, string[]>} */
+    const found = new Map();
+    let called = 0;
+    for (const [library, table] of Object.entries(layer.libraries))
+    {
+        for (const [name, entry] of Object.entries(table ?? {}))
+        {
+            const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
+            const thiscall = spec?.convention === 'thiscall';
+            const declared = spec ? shapeOf(spec, { thiscall, name }) : {};
+            const places = Object.keys(declared.numbers ?? {}).map(Number);
+            if (typeof spec?.handler !== 'function' || places.length === 0 || ENDS.test(name)
+                || (only && !only.test(`${library}!${name}`)))
+            {
+                continue;
+            }
+            called++;
+            const words = ((declared.argBytes ?? 0) >>> 2) + (thiscall ? 1 : 0);
+            /** @type {Set<string>} */
+            const where = new Set();
+            const forms = [[0, false], [1, false], [0, true], [1, true], [2, true]].flatMap(
+                ([small, pointers])=>WHOLE_NUMBERS.map(given=>({ small: Number(small),
+                    pointers: Boolean(pointers), given })));
+            for (const { small, pointers, given } of forms)
+            {
+                /** A negative one is no UINT_PTR. @param {number} at */
+                const passed = at=>(given < 0 && declared.numbers?.[at] === 'uptr' ? 5 : given);
+                /** @type {any} */
+                const args = Array.from({ length: words }, (_, at)=>(places.includes(at)
+                    ? passed(at) : pointers && declared.addresses?.includes(at)
+                        ? layer.base + DATA + at * 0x100 : small));
+                args.high = args.map((/** @type {number | bigint} */ value)=>
+                    Number(BigInt.asUintN(32, BigInt(value) >> 32n)));
+                const said = await thrownBy(spec.handler, args);
+                if (said instanceof TypeError && /BigInt/.test(said.message))
+                {
+                    where.add(/src\/layers\/([^?:]+)[^:]*:(\d+)/.exec(said.stack ?? '')
+                        ?.slice(1).join(':') ?? 'somewhere');
+                }
+            }
+            if (where.size > 0)
+            {
+                found.set(`${library}!${name}`, [...where]);
+            }
+        }
+    }
+    return { called, found };
+}
+
+/** What a call throws, at once or by the next turn. @param {Function} handler @param {any[]} args */
+async function thrownBy(handler, args){
+    try
+    {
+        const answer = handler(args);
+        if (typeof answer?.then === 'function')
+        {
+            await Promise.race([answer, new Promise(settle=>setImmediate(settle))]);
+        }
+        return null;
+    }
+    catch (e){
+        return e;
+    }
 }
 
 /**
@@ -528,6 +617,9 @@ export function sameAnswer(low, high, lowBase, highBase, kind){
     return inLow && high - low === BigInt(highBase - lowBase);
 }
 
+/** The bytes compared whole before a window's dwords are read: a call writes few of them. */
+const BLOCK = 4096;
+
 /**
  * The offsets of the dwords one call wrote that differ between the two
  * windows other than by a pointer moved by the bases' distance: a dword at a
@@ -549,8 +641,16 @@ export function writeDifferences(lowBefore, low, highBefore, high, lowBase, high
     const view = (/** @type {Uint8Array} */ b)=>new DataView(b.buffer, b.byteOffset, b.length);
     const [lb, la, hb, ha] = [lowBefore, low, highBefore, high].map(view);
     const distance = (highBase - lowBase) >>> 0;
+    /** @param {Uint8Array} before @param {Uint8Array} now @param {number} at */
+    const untouched = (before, now, at)=>Buffer.compare(before.subarray(at, at + BLOCK),
+        now.subarray(at, at + BLOCK)) === 0;
     for (let at = 0; at + 4 <= low.length && found.length < 4; at += 4)
     {
+        if (at % BLOCK === 0 && untouched(lowBefore, low, at) && untouched(highBefore, high, at))
+        {
+            at += BLOCK - 4;
+            continue;
+        }
         if (at % 8 === 0 && at + 8 <= low.length)
         {
             const a = la.getUint32(at, true) + la.getUint32(at + 4, true) * 2 ** 32;
@@ -709,6 +809,9 @@ export async function compare(low, high, only = null, rebuild = null){
     let handlers = 0;
     let calls = 0;
     let pristine = Uint8Array.from(low.window);
+    // Each window as a call finds it, in one buffer for all of them.
+    const lowBefore = new Uint8Array(WINDOW);
+    const highBefore = new Uint8Array(WINDOW);
     const { values, pointers } = signatures();
     for (const [library, table] of Object.entries(low.libraries))
     {
@@ -779,18 +882,18 @@ export async function compare(low, high, only = null, rebuild = null){
                     // Each window as it was: a handler writes through what it is handed.
                     lo.window.set(pristine.subarray(0, ARENA.offset));
                     hi.window.set(pristine.subarray(0, ARENA.offset));
-                    const lowBefore = Uint8Array.from(lo.window);
-                    const highBefore = Uint8Array.from(hi.window);
+                    lowBefore.set(lo.window);
+                    highBefore.set(hi.window);
                     const mine = lo.libraries[library]?.[name];
                     const theirs = hi.libraries[library]?.[name];
                     // The arguments as the bridge hands them: each the function
-                    // declares an address (`addresses`) whole past 4 GiB.
+                    // declares an address or a pointer-sized integer whole.
                     const owned = mine?.[ORIGINAL_EXPORT] ?? mine;
-                    const whole = owned
-                        ? shapeOf(owned, { thiscall: owned.convention === 'thiscall',
-                            name }).addresses ?? null : null;
+                    const handed = owned ? shapeOf(owned,
+                        { thiscall: owned.convention === 'thiscall', name }) : null;
                     const bridged = (/** @type {any[]} */ args)=>{
-                        wholeAddresses(whole, args, args.high);
+                        wholeAddresses(handed?.addresses ?? null, args, args.high);
+                        wholeNumbers(handed?.numbers, args, args.high);
                         return args;
                     };
                     const a = await outcome((mine?.[ORIGINAL_EXPORT] ?? mine).handler,
@@ -888,6 +991,14 @@ async function main(){
     // What the sweep's data may never reach: a handler that cuts an address it
     // is handed whole, read from its own source.
     const cut = cutHandlers(first.libraries, only);
+    const numbered = await layerAt(highBase);
+    const { called, found: mixed } = await mixedNumbers(numbered, only);
+    await numbered.dispose();
+    for (const [key, where] of mixed)
+    {
+        console.error(`${key} throws on a pointer-sized integer handed whole, at `
+            + `${where.join(', ')} (lowDword for its dword, countOf for a count)`);
+    }
     const result = await compare(first, await layerAt(highBase), only,
         async(low, high)=>{
             // Made again of the same modules: a layer keeps its state in what
@@ -940,8 +1051,8 @@ async function main(){
     const uncut = [...KNOWN_CUTS.keys()].filter(key=>!cut.has(key) && (!only || only.test(key)));
     for (const [key, cuts] of cutting)
     {
-        console.error(`${key} cuts an address it is handed whole to a dword: ${cuts.join(', ')}`
-            + ' (keep it with wholeAddress)');
+        console.error(`${key} cuts an argument it is handed whole to a dword: ${cuts.join(', ')}`
+            + ' (wholeAddress keeps an address; lowDword says a dword is all it wants)');
     }
     for (const key of uncut)
     {
@@ -955,8 +1066,9 @@ async function main(){
         + (parted.length > 0 ? ` (after ${parted.join('; ')})` : '')
         + `, and ${drifted.length} times where a value differed by state alone`
         + (drifted.length > 0 ? ` (${drifted.join(', ')}: the same made afresh)` : '')
-        + `; ${cut.size} handlers cut an address handed whole, ${cut.size - cutting.length} known`);
-    process.exitCode = fresh.length > 0 || stale.length > 0 || cutting.length > 0
+        + `; ${cut.size} handlers cut an argument handed whole, ${cut.size - cutting.length} known;`
+        + ` ${called} called with a pointer-sized integer past 2^53, ${mixed.size} throw on it`);
+    process.exitCode = mixed.size > 0 || fresh.length > 0 || stale.length > 0 || cutting.length > 0
         || uncut.length > 0 ? 1 : 0;
 }
 

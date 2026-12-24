@@ -113,10 +113,13 @@ test('a 64-bit program finds VirtualAlloc2 in kernelbase.dll and NtAllocateVirtu
             rip([0x48, 0x8d, 0x15], at('nativeName'));
             call('GetProcAddress');
             storeRax('native');
-            // *base = 0, *size = 0x1800, the high halves left as 0x55
-            bytes.push(0xc7, 0x05, ...u32(at('base') - (code(bytes.length) + 10)), ...u32(0));
-            bytes.push(0xc7, 0x05, ...u32(at('size') - (code(bytes.length) + 10)),
-                ...u32(0x1800));
+            // *base = 0, *size = 0x1800, each a quadword read whole: mov qword [name], imm32
+            for (const [name, value] of /** @type {[string, number][]} */ ([['base', 0],
+                ['size', 0x1800]]))
+            {
+                bytes.push(0x48, 0xc7, 0x05, ...u32(at(name) - (code(bytes.length) + 11)),
+                    ...u32(value));
+            }
             // NtAllocateVirtualMemoryEx(-1, &base, &size, 0x3000, 4, NULL, 0)
             bytes.push(0x48, 0xc7, 0xc1, ...u32(0xffffffff)); //           mov rcx, -1
             rip([0x48, 0x8d, 0x15], at('base'));

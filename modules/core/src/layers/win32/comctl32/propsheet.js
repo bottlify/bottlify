@@ -32,22 +32,19 @@
  */
 
 import { encodeAnsi } from '../kernel32/locale.js';
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { wholeAddress } from '../common/pointers.js';
+import { dialogTemplate } from '../common/dialog-template.js';
+import { utf16z } from '../common/utf16.js';
+import { userLayouts } from '../user32/structs.js';
+import { NMHDR } from './notify.js';
+import { PROPSHEETHEADER, PROPSHEETPAGE, PSHNOTIFY, TCITEM, fieldsIn } from './structs.js';
 
 /** The handle a page description is copied under can never be this small. */
 const MAX_INTRESOURCE = 0x10000;
 const RT_DIALOG = 5;
 
-/**
- * PROPSHEETPAGE: the same shape in both spellings. The header's title and
- * subtitle are the two members the second version adds.
- */
-export const PSP = Object.freeze({
-    dwSize: 0, dwFlags: 4, hInstance: 8, pszTemplate: 12, hIcon: 16, pszTitle: 20,
-    pfnDlgProc: 24, lParam: 28, pfnCallback: 32, pcRefParent: 36, V1_SIZE: 40,
-    pszHeaderTitle: 40, pszHeaderSubTitle: 44, V2_SIZE: 48,
-});
+/** PROPSHEETPAGE's flags, and its callback's messages. */
 const PSP_DLGINDIRECT = 0x0001;
 export const PSP_USETITLE = 0x0008;
 export const PSP_HASHELP = 0x0020;
@@ -60,11 +57,7 @@ export const PSPCB_ADDREF = 0;
 export const PSPCB_RELEASE = 1;
 export const PSPCB_CREATE = 2;
 
-/** PROPSHEETHEADER, likewise. */
-export const PSH = Object.freeze({
-    dwSize: 0, dwFlags: 4, hwndParent: 8, hInstance: 12, hIcon: 16, pszCaption: 20,
-    nPages: 24, nStartPage: 28, phpage: 32, pfnCallback: 36, V1_SIZE: 40,
-});
+/** PROPSHEETHEADER's flags. */
 const PSH_PROPTITLE = 0x0001;
 export const PSH_PROPSHEETPAGE = 0x0008;
 const PSH_WIZARDHASFINISH = 0x0010;
@@ -245,10 +238,6 @@ const HEADER = 50;
 const HEADER_TITLE = Object.freeze({ x: 2 * MARGIN, y: MARGIN, height: 10 });
 const HEADER_SUBTITLE = Object.freeze({ x: 3 * MARGIN, y: MARGIN + 12, height: 20 });
 
-/** A MSG: the window, the message, its two parameters, the time and the point. */
-const MSG_SIZE = 28;
-/** NMHDR and the lParam PSHNOTIFY adds to it. */
-const PSHNOTIFY_SIZE = 16;
 /** Guest memory each sheet keeps for the structures it hands user32. */
 const SCRATCH = 64;
 
@@ -338,6 +327,13 @@ export function createPropertySheetFunctions(host){
     let nextKey = 1;
     let sheetProcedure = 0;
 
+    const { get, put, getRect, putPoint, putRect } = fieldsIn(guest);
+    const [PSP, PSH, TOLD, TAB, HEAD] = [PROPSHEETPAGE, PROPSHEETHEADER, PSHNOTIFY, TCITEM, NMHDR]
+        .map(layout=>layout.at(guest.pointerSize));
+    const { MSG } = userLayouts(guest.pointerSize);
+    /** How long each version of a page's description is, and the first of a sheet's. */
+    const [PAGE_1, PAGE_2, SHEET_1] = [PSP.pszHeaderTitle, PSP.hActCtx, PSH.hbmWatermark];
+
     /** @param {string} name @param {number[]} args @returns {any} */
     const api = (name, args)=>host.user32?.(name)?.handler(args) ?? 0;
 
@@ -359,27 +355,22 @@ export function createPropertySheetFunctions(host){
     /** @param {number} address @param {boolean} wide */
     const readText = (address, wide)=>guest.text(address, wide, wide ? 2048 : 1024);
     /** Terminated, as UTF-16 or in the ANSI page. @param {string} text @param {boolean} wide */
-    const encode = (text, wide)=>{
-        const bytes = new Uint8Array((text.length + 1) * (wide ? 2 : 1));
-        if (!wide)
-        {
-            bytes.set(encodeAnsi(text));
-            return bytes;
-        }
-        for (let index = 0; index < text.length; index++)
-        {
-            const unit = text.charCodeAt(index);
-            bytes[index * 2] = unit & 0xff;
-            bytes[index * 2 + 1] = unit >>> 8;
-        }
-        return bytes;
-    };
+    const encode = (text, wide)=>(wide ? utf16z(text) : encodeAnsi(`${text}\0`));
     /** Guest memory holding some bytes, or zero. @param {Uint8Array} bytes */
     const place = bytes=>{
         const address = host.allocate?.(bytes.length) ?? 0;
         if (address !== 0)
         {
             guest.setBytes(address, bytes);
+        }
+        return address;
+    };
+    /** Zeroed guest memory for a structure, or zero. @param {number} size */
+    const room = size=>{
+        const address = host.allocate?.(size) ?? 0;
+        if (address !== 0)
+        {
+            guest.fill(address, 0, size);
         }
         return address;
     };
@@ -459,13 +450,13 @@ export function createPropertySheetFunctions(host){
 
     /** The template a page's dialog is made from, where it is, or zero. @param {Page} page */
     const templateOf = page=>{
-        const flags = guest.u32(page.handle + PSP.dwFlags);
-        const named = guest.u32(page.handle + PSP.pszTemplate);
+        const flags = get(page.handle, PSP, 'dwFlags');
+        const named = get(page.handle, PSP, 'pszTemplate');
         if ((flags & PSP_DLGINDIRECT) !== 0)
         {
             return named;
         }
-        const instance = guest.u32(page.handle + PSP.hInstance);
+        const instance = get(page.handle, PSP, 'hInstance');
         const key = named < MAX_INTRESOURCE ? named : readText(named, page.wide);
         const found = host.findResource?.(instance, RT_DIALOG, key) ?? null;
         const base = host.moduleBase?.(instance) ?? 0;
@@ -474,11 +465,11 @@ export function createPropertySheetFunctions(host){
 
     /** A page's title: its own, or its template's caption. @param {Page} page */
     const titleOf = page=>{
-        const flags = guest.u32(page.handle + PSP.dwFlags);
+        const flags = get(page.handle, PSP, 'dwFlags');
         if ((flags & PSP_USETITLE) !== 0)
         {
-            return stringOf(guest.u32(page.handle + PSP.pszTitle),
-                guest.u32(page.handle + PSP.hInstance),
+            return stringOf(get(page.handle, PSP, 'pszTitle'),
+                get(page.handle, PSP, 'hInstance'),
                 page.wide);
         }
         const template = templateOf(page);
@@ -493,8 +484,8 @@ export function createPropertySheetFunctions(host){
      * @returns {number | Promise<number>} what it answered, or 1 without one
      */
     const pageCallback = (page, message, thread)=>{
-        const flags = guest.u32(page.handle + PSP.dwFlags);
-        const callback = guest.u32(page.handle + PSP.pfnCallback);
+        const flags = get(page.handle, PSP, 'dwFlags');
+        const callback = get(page.handle, PSP, 'pfnCallback');
         if ((flags & PSP_USECALLBACK) === 0 || callback === 0 || !host.call)
         {
             return 1;
@@ -514,12 +505,12 @@ export function createPropertySheetFunctions(host){
      * @returns {number | Promise<number>}
      */
     const createPage = (address, wide, thread)=>{
-        if ((address >>> 0) === 0)
+        if (wholeAddress(address) === 0)
         {
             return 0;
         }
-        const size = guest.u32(address);
-        if (size < PSP.V1_SIZE || size > 0x10000)
+        const size = get(address, PSP, 'dwSize');
+        if (size < PAGE_1 || size > 0x10000)
         {
             return 0;
         }
@@ -535,15 +526,15 @@ export function createPropertySheetFunctions(host){
         }
         /** @type {Page} */
         const page = { handle, wide, titleCopy: 0 };
-        const flags = guest.u32(handle + PSP.dwFlags);
-        const title = guest.u32(handle + PSP.pszTitle);
+        const flags = get(handle, PSP, 'dwFlags');
+        const title = get(handle, PSP, 'pszTitle');
         if ((flags & PSP_USETITLE) !== 0 && title >= MAX_INTRESOURCE)
         {
             page.titleCopy = place(encode(readText(title, wide), wide));
-            guest.set32(handle + PSP.pszTitle, page.titleCopy);
+            put(handle, PSP, 'pszTitle', page.titleCopy);
         }
         pages.set(handle, page);
-        if (size > PSP.V1_SIZE)
+        if (size > PAGE_1)
         {
             return after(pageCallback(page, PSPCB_ADDREF, thread), ()=>handle);
         }
@@ -594,18 +585,18 @@ export function createPropertySheetFunctions(host){
      * @param {Sheet} sheet @param {Page} page @returns {Entry}
      */
     const entryFor = (sheet, page)=>{
-        const flags = guest.u32(page.handle + PSP.dwFlags);
-        const recent = guest.u32(page.handle + PSP.dwSize) >= PSP.V2_SIZE;
-        /** @param {number} flag @param {number} at */
+        const flags = get(page.handle, PSP, 'dwFlags');
+        const recent = get(page.handle, PSP, 'dwSize') >= PAGE_2;
+        /** @param {number} flag @param {string} at */
         const text = (flag, at)=>(recent && (flags & flag) !== 0
-            ? stringOf(guest.u32(page.handle + at), sheet.instance, page.wide) : '');
+            ? stringOf(get(page.handle, PSP, at), sheet.instance, page.wide) : '');
         return { page, hwnd: 0,
-            headerTitle: text(PSP_USEHEADERTITLE, PSP.pszHeaderTitle),
-            headerSubtitle: text(PSP_USEHEADERSUBTITLE, PSP.pszHeaderSubTitle) };
+            headerTitle: text(PSP_USEHEADERTITLE, 'pszHeaderTitle'),
+            headerSubtitle: text(PSP_USEHEADERSUBTITLE, 'pszHeaderSubTitle') };
     };
 
     /** @param {Entry} entry  Whether it is a Wizard97 page without the header. */
-    const exterior = entry=>(guest.u32(entry.page.handle + PSP.dwFlags) & PSP_HIDEHEADER) !== 0;
+    const exterior = entry=>(get(entry.page.handle, PSP, 'dwFlags') & PSP_HIDEHEADER) !== 0;
 
     /**
      * Where a page sits in the sheet: a Wizard97 interior page under the
@@ -626,26 +617,6 @@ export function createPropertySheetFunctions(host){
      * @param {number} flags @param {string} caption
      */
     const sheetTemplate = (flags, caption)=>{
-        /** @type {number[]} */
-        const words = [];
-        const pushWord = (/** @type {number} */ value)=>words.push(value & 0xffff);
-        const pushDword = (/** @type {number} */ value)=>{
-            pushWord(value);
-            pushWord(value >>> 16);
-        };
-        const text = (/** @type {string} */ value)=>{
-            for (let index = 0; index < value.length; index++)
-            {
-                pushWord(value.charCodeAt(index));
-            }
-            pushWord(0);
-        };
-        const align = ()=>{
-            if (words.length % 2 !== 0)
-            {
-                pushWord(0);
-            }
-        };
         const shown = (/** @type {boolean} */ on)=>(on ? WS_VISIBLE : 0);
         // A Wizard97 header, shown for the pages that have one: the band,
         // its title and subtitle, and the line under it.
@@ -683,39 +654,9 @@ export function createPropertySheetFunctions(host){
                     shown((flags & PSH_HASHELP) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
             ];
         const style = (flags & PSH_MODELESS) !== 0 ? SHEET_STYLE | WS_VISIBLE : SHEET_STYLE;
-        pushDword(style);
-        pushDword(0);
-        pushWord(controls.length);
-        [0, 0, 212, 188].forEach(pushWord);
-        pushWord(0);
-        pushWord(0);
-        text(caption);
-        pushWord(SHEET_FONT.points);
-        text(SHEET_FONT.face);
-        for (const [id, cls, label, controlStyle] of controls)
-        {
-            align();
-            pushDword((WS_CHILD | controlStyle) >>> 0);
-            pushDword(0);
-            [0, 0, BUTTON.width, BUTTON.height, id].forEach(pushWord);
-            if (typeof cls === 'number')
-            {
-                pushWord(0xffff);
-                pushWord(cls);
-            }
-            else
-            {
-                text(cls);
-            }
-            text(label);
-            pushWord(0);
-        }
-        const bytes = new Uint8Array(words.length * 2);
-        words.forEach((value, index)=>{
-            bytes[index * 2] = value & 0xff;
-            bytes[index * 2 + 1] = value >>> 8;
-        });
-        return bytes;
+        return dialogTemplate({ style, title: caption, font: SHEET_FONT, box: [0, 0, 212, 188],
+            items: controls.map(([id, type, text, itemStyle])=>({ id, type, text,
+                style: itemStyle, box: [0, 0, BUTTON.width, BUTTON.height] })) });
     };
 
     /**
@@ -739,13 +680,10 @@ export function createPropertySheetFunctions(host){
     };
 
     /** Reads the RECT at a sheet's scratch memory. @param {Sheet} sheet */
-    const readRect = sheet=>({
-        left: guest.u32(sheet.scratch) | 0, top: guest.u32(sheet.scratch + 4) | 0,
-        right: guest.u32(sheet.scratch + 8) | 0, bottom: guest.u32(sheet.scratch + 12) | 0,
-    });
+    const readRect = sheet=>getRect(sheet.scratch);
     /** @param {Sheet} sheet @param {number[]} values */
-    const writeRect = (sheet, values)=>values.forEach((value, index)=>
-        guest.set32(sheet.scratch + index * 4, value));
+    const writeRect = (sheet, [left, top, right, bottom])=>putRect(sheet.scratch,
+        { left, top, right, bottom });
 
     /** Dialog units in the sheet's font, as pixels. @param {Sheet} sheet */
     const units = (sheet, /** @type {number} */ x, /** @type {number} */ y)=>{
@@ -913,16 +851,14 @@ export function createPropertySheetFunctions(host){
         {
             return 0;
         }
-        const bytes = new Uint8Array(PSHNOTIFY_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, sheet.hwnd, true);
-        view.setInt32(8, code, true);
-        view.setUint32(12, lParam >>> 0, true);
-        const address = place(bytes);
+        const address = room(TOLD.SIZE);
         if (address === 0)
         {
             return 0;
         }
+        put(address, HEAD, 'hwndFrom', sheet.hwnd);
+        put(address, HEAD, 'code', code);
+        put(address, TOLD, 'lParam', lParam);
         return after(api('SendMessageA', [entry.hwnd, WM_NOTIFY, 0, address]), answer=>{
             free(address);
             return answer | 0;
@@ -954,8 +890,8 @@ export function createPropertySheetFunctions(host){
             {
                 return 0;
             }
-            return after(api('CreateDialogIndirectParamA', [guest.u32(page.handle + PSP.hInstance),
-                copy, sheet.hwnd, guest.u32(page.handle + PSP.pfnDlgProc), page.handle]), made=>{
+            return after(api('CreateDialogIndirectParamA', [get(page.handle, PSP, 'hInstance'),
+                copy, sheet.hwnd, get(page.handle, PSP, 'pfnDlgProc'), page.handle]), made=>{
                 free(copy);
                 const hwnd = wholeAddress(made);
                 if (hwnd === 0)
@@ -1130,7 +1066,7 @@ export function createPropertySheetFunctions(host){
 
     /** A page's index by the resource id its template was named by, or -1. */
     const indexOfId = (/** @type {Sheet} */ sheet, /** @type {number} */ id)=>sheet.entries
-        .findIndex(entry=>guest.u32(entry.page.handle + PSP.pszTemplate) === id);
+        .findIndex(entry=>get(entry.page.handle, PSP, 'pszTemplate') === id);
 
     /**
      * Inserts a page's tab and entry, a description taken for a page if it
@@ -1160,7 +1096,7 @@ export function createPropertySheetFunctions(host){
                 sheet.current++;
             }
             return after(addTab(sheet, at, titleOf(page)), ()=>{
-                if ((guest.u32(page.handle + PSP.dwFlags) & PSP_PREMATURE) === 0)
+                if ((get(page.handle, PSP, 'dwFlags') & PSP_PREMATURE) === 0)
                 {
                     return 1;
                 }
@@ -1186,11 +1122,12 @@ export function createPropertySheetFunctions(host){
      */
     const addTab = (sheet, index, title)=>{
         const text = place(encode(title, true));
-        const tcitem = new Uint8Array(28);
-        const view = new DataView(tcitem.buffer);
-        view.setUint32(0, TCIF_TEXT, true);
-        view.setUint32(12, text, true);
-        const address = place(tcitem);
+        const address = room(TAB.SIZE);
+        if (address !== 0)
+        {
+            put(address, TAB, 'mask', TCIF_TEXT);
+            put(address, TAB, 'pszText', text);
+        }
         return after(address !== 0 ? api('SendMessageA', [sheet.tab, TCM_INSERTITEMW, index,
             address]) : 0, ()=>{
             free(address);
@@ -1345,7 +1282,7 @@ export function createPropertySheetFunctions(host){
                 {
                     return 0;
                 }
-                const flags = guest.u32(sheet.entries[index].page.handle + PSP.dwFlags);
+                const flags = get(sheet.entries[index].page.handle, PSP, 'dwFlags');
                 return (flags & PSP_PREMATURE) !== 0
                     ? after(ensureCreated(sheet, index, thread), ()=>premature(index + 1))
                     : premature(index + 1);
@@ -1382,12 +1319,12 @@ export function createPropertySheetFunctions(host){
      * @returns {boolean | Promise<boolean>} whether the key was the sheet's
      */
     const pageKey = (sheet, msg, send, turnTo)=>{
-        const target = guest.u32(msg);
-        const key = guest.u32(msg + 8);
+        const target = get(msg, MSG, 'hwnd');
+        const key = get(msg, MSG, 'wParam');
         const held = (/** @type {number} */ vk)=>(api('GetKeyState', [vk]) & 0x8000) !== 0;
         const turn = key === VK_NEXT ? 1 : key === VK_PRIOR ? -1
             : key === VK_TAB ? (held(VK_SHIFT) ? -1 : 1) : 0;
-        if (guest.u32(msg + 4) !== WM_KEYDOWN || turn === 0 || !held(VK_CONTROL)
+        if (get(msg, MSG, 'message') !== WM_KEYDOWN || turn === 0 || !held(VK_CONTROL)
             || (target !== sheet.hwnd && api('IsChild', [sheet.hwnd, target]) === 0))
         {
             return false;
@@ -1415,7 +1352,7 @@ export function createPropertySheetFunctions(host){
      * @returns {number | Promise<number>}
      */
     const runSheet = (sheet, thread)=>{
-        const msg = place(new Uint8Array(MSG_SIZE));
+        const msg = room(MSG.SIZE);
         return after(/** @type {NonNullable<SheetHost['modal']>} */ (host.modal)(sheet.hwnd, {
             thread,
             first: (message, send)=>{
@@ -1423,12 +1360,10 @@ export function createPropertySheetFunctions(host){
                 {
                     return false;
                 }
-                const bytes = new Uint8Array(MSG_SIZE);
-                const view = new DataView(bytes.buffer);
-                [message.hwnd, message.message, message.wParam, message.lParam,
-                    message.time ?? 0, message.x ?? 0, message.y ?? 0].forEach((value, index)=>
-                    view.setUint32(index * 4, value >>> 0, true));
-                guest.setBytes(msg, bytes);
+                const { hwnd, message: number, wParam, lParam, time = 0, x = 0, y = 0 } = message;
+                Object.entries({ hwnd, message: number, wParam, lParam, time })
+                    .forEach(([name, value])=>put(msg, MSG, name, value));
+                putPoint(msg + MSG.ptX, { x, y });
                 return pageKey(sheet, msg, send, index=>send(sheet.hwnd, PSM_SETCURSEL, index, 0));
             },
         }), result=>{
@@ -1473,11 +1408,11 @@ export function createPropertySheetFunctions(host){
                 return done === null ? 0 : after(done, ()=>1);
             }
             case WM_NOTIFY: {
-                if ((guest.u32(handle + 4) & 0xffff) !== IDC_TABCONTROL)
+                if ((get(handle, HEAD, 'idFrom') & 0xffff) !== IDC_TABCONTROL)
                 {
                     return 0;
                 }
-                const code = guest.u32(handle + 8) | 0;
+                const code = get(handle, HEAD, 'code');
                 if (code === TCN_SELCHANGING)
                 {
                     return after(notifyPage(sheet, sheet.current, PSN_KILLACTIVE, 0), refused=>
@@ -1624,7 +1559,7 @@ export function createPropertySheetFunctions(host){
                 return answer(sheet, indexOfId(sheet, handle));
             case PSM_INDEXTOID: {
                 const entry = sheet.entries[index];
-                return answer(sheet, entry ? guest.u32(entry.page.handle + PSP.pszTemplate) : 0);
+                return answer(sheet, entry ? get(entry.page.handle, PSP, 'pszTemplate') : 0);
             }
             case PSM_GETRESULT:
                 return answer(sheet, sheet.ended ? sheet.result : -1);
@@ -1702,18 +1637,18 @@ export function createPropertySheetFunctions(host){
             host.divergence?.('PropertySheet', 'no window manager to make a sheet with');
             return -1;
         }
-        if ((header >>> 0) === 0 || guest.u32(header) < PSH.V1_SIZE)
+        if (wholeAddress(header) === 0 || get(header, PSH, 'dwSize') < SHEET_1)
         {
             return -1;
         }
-        const flags = guest.u32(header + PSH.dwFlags);
-        const count = guest.u32(header + PSH.nPages);
-        const list = guest.u32(header + PSH.phpage);
+        const flags = get(header, PSH, 'dwFlags');
+        const count = get(header, PSH, 'nPages');
+        const list = get(header, PSH, 'phpage');
         /** @type {Sheet} */
         const sheet = {
-            hwnd: 0, wide, flags, instance: guest.u32(header + PSH.hInstance),
-            owner: guest.u32(header + PSH.hwndParent),
-            callback: guest.u32(header + PSH.pfnCallback),
+            hwnd: 0, wide, flags, instance: get(header, PSH, 'hInstance'),
+            owner: get(header, PSH, 'hwndParent'),
+            callback: get(header, PSH, 'pfnCallback'),
             entries: [], current: -1, start: 0, changed: new Set(), applied: false, restart: 0,
             result: 0, ended: false,
             template: 0, scratch: 0, tab: 0, origin: { x: 0, y: 0 }, header: 0,
@@ -1729,11 +1664,11 @@ export function createPropertySheetFunctions(host){
             if ((flags & PSH_PROPSHEETPAGE) !== 0)
             {
                 made = createPage(cursor, wide, thread);
-                cursor += Math.max(PSP.V1_SIZE, guest.u32(cursor));
+                cursor += Math.max(PAGE_1, get(cursor, PSP, 'dwSize'));
             }
             else
             {
-                const value = guest.u32(list + index * 4);
+                const value = guest.ptr(list + index * guest.pointerSize);
                 made = pages.has(value) ? value : createPage(value, wide, thread);
             }
             return after(made, handle=>{
@@ -1746,12 +1681,12 @@ export function createPropertySheetFunctions(host){
             });
         };
         return after(collect(0), ()=>{
-            const start = guest.u32(header + PSH.nStartPage);
+            const start = get(header, PSH, 'nStartPage');
             sheet.start = (flags & PSH_USEPSTARTPAGE) !== 0
                 ? Math.max(0, sheet.entries.findIndex(entry=>titleOf(entry.page)
                     === stringOf(start, sheet.instance, wide)))
                 : start < sheet.entries.length ? start : 0;
-            const named = stringOf(guest.u32(header + PSH.pszCaption), sheet.instance, wide);
+            const named = stringOf(get(header, PSH, 'pszCaption'), sheet.instance, wide);
             const caption = (flags & PSH_PROPTITLE) !== 0 ? `Properties for ${named}` : named;
             sheet.template = place(sheetTemplate(flags, caption));
             if (sheet.template === 0)

@@ -39,8 +39,9 @@ import {
     frustum, identity, multiply, ortho, placeMatrices, pop, push, rotation, scaling, settle,
     translation,
 } from './matrix.js';
+import { createImmediate } from './immediate.js';
 import { createShareGroup } from './objects.js';
-import { TEXTURE_UNITS, createDefaultState, holdsValues, readState, settleDrawableState }
+import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
     from './state.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
@@ -318,7 +319,7 @@ const EMPTY_BYTES = new Uint8Array(0);
  * @property {import('./matrix.js').MatrixRun} [run]
  *           The run's memory, where the context's matrices are placed once one is
  *           needed (else it throws) and given back when it is deleted.
- * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
+ * @property {(name: string, length: number, whole?: boolean) => import('../../cache/scratch.js').Held} [holds]
  *           Memory held in the run's cache for as long as what keeps it lives: the
  *           RGBA a level's data or blocks make for the processor's rasteriser, which
  *           it samples in place every draw. Required once a level is made (else it throws).
@@ -418,6 +419,17 @@ export function createGlContext(options = {}){
     let primitive = null;
     /** @type {{ mode: number, vertices: any[] }[] | null} */
     const kept = options.keepPrimitives ? [] : null;
+    /**
+     * A renderer takes the vertices of glBegin packed as they come, or only their count
+     * where another side draws them; the processor's path, and a run that keeps its
+     * primitives, take them as objects.
+     */
+    const packs = gpu?.drawImmediate !== undefined && kept === null;
+    /** @type {ReturnType<typeof createImmediate> | null} */
+    let immediate = null;
+    let immediateCount = 0;
+    /** The one record of a primitive whose vertices are not kept as objects. */
+    const packedPrimitive = { mode: 0, vertices: [] };
 
     /** @type {any[]} */
     const attribStack = [];
@@ -505,18 +517,71 @@ export function createGlContext(options = {}){
         values[3] = d;
     };
 
+    /** The one value of a call that takes it alone, in the list the next such call fills
+     * again. A display list copies it, and keeps the call as its vector form, which is
+     * replayed with a list. @param {number} value */
+    const scalar = value=>{
+        SCALAR[0] = value;
+        return SCALAR;
+    };
+    const SCALAR = ownList(1);
+
+    /** The lists of floats `numbersOf` made, written again in place. */
+    const ownNumbers = new WeakSet();
     /**
-     * The current colour: a list of its own where it changed, since a reader keeps the
-     * one it was handed (`currentAttributes`); the same colour keeps the list it has.
+     * A query's floats, the context's own list to read or write in: a call that works them out
+     * writes them here itself, as a fraction handed on to another function is made on the heap.
+     *
+     * @param {number} query @param {number} length @returns {Float64Array}
+     */
+    const numbersOf = (query, length)=>{
+        const entry = record(query);
+        let values = /** @type {any} */ (entry.values);
+        if (!ownNumbers.has(values))
+        {
+            const given = values;
+            values = new Float64Array(length);
+            for (let k = 0; k < length; k++)
+            {
+                values[k] = given[k];
+            }
+            ownNumbers.add(values);
+            entry.values = values;
+        }
+        return values;
+    };
+
+    /**
+     * `setValue` and `setFour` of floats: a typed list holds them where a list of any values
+     * holds each fraction as a number made on the heap at every write.
+     *
+     * @param {number} query @param {number} length @param {number} a @param {number} [b]
+     * @param {number} [c] @param {number} [d]
+     */
+    const setNumbers = (query, length, a, b = 0, c = 0, d = 0)=>{
+        const values = numbersOf(query, length);
+        values[0] = a;
+        if (length > 1)
+        {
+            values[1] = b;
+        }
+        if (length > 2)
+        {
+            values[2] = c;
+            values[3] = d;
+        }
+    };
+
+    /**
+     * The current colour and normal, written in place: a reader that keeps them copies.
      *
      * @param {number} red @param {number} green @param {number} blue @param {number} alpha
      */
-    const setColour = (red, green, blue, alpha)=>{
-        if (!holdsValues(record(GL.CURRENT_COLOR).values, red, green, blue, alpha))
-        {
-            setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
-        }
-    };
+    const setColour = (red, green, blue, alpha)=>setNumbers(GL.CURRENT_COLOR, 4, red, green, blue,
+        alpha);
+
+    /** @param {number} x @param {number} y @param {number} z */
+    const setNormal = (x, y, z)=>setNumbers(GL.CURRENT_NORMAL, 3, x, y, z);
 
     /** What a ring's run says of a record its routines could not have written. @param {string} name */
     const refusedRun = name=>{
@@ -640,6 +705,12 @@ export function createGlContext(options = {}){
         return enterList(name, args);
     };
 
+    /**
+     * Whether a call runs as it is, with nothing to ask `enter`: a list form asks this first,
+     * since a fraction handed on as an argument is a number made on the heap.
+     */
+    const plain = ()=>!compiling && !core && !primitive;
+
     /** glClear's request, the clear's scissor box and what the device is asked: filled again. */
     const CLEAR_REQUEST = /** @type {Parameters<typeof clearWith>[0]} */ ({ mask: 0,
         colour: [0, 0, 0, 0], depth: 0, stencil: 0, masks: undefined });
@@ -696,14 +767,15 @@ export function createGlContext(options = {}){
      * under `name`; asked only when such an object is made, so a context that
      * makes none needs no holds.
      *
-     * @param {string} name @returns {(length: number) => import('../../cache/scratch.js').Held}
+     * @param {string} name
+     * @returns {(length: number, whole?: boolean) => import('../../cache/scratch.js').Held}
      */
-    const holding = name=>length=>{
+    const holding = name=>(length, whole)=>{
         if (!options.holds)
         {
             throw new TypeError('a GL context is handed its holds in the run cache');
         }
-        return options.holds(name, length);
+        return options.holds(name, length, whole);
     };
 
     const holdList = holding('gl/lists');
@@ -729,6 +801,10 @@ export function createGlContext(options = {}){
         record,
         setState,
         setValue,
+        setNumbers,
+        scalar,
+        taken: ()=>!compiling && !core,
+        plain,
         diverge,
         lose,
         shareGroup: ()=>shareGroup,
@@ -778,6 +854,8 @@ export function createGlContext(options = {}){
             : null,
         deviceHolds: gpu?.deviceHolds ? level=>gpu.deviceHolds(level) : null,
         textureGone: gpu?.textureGone ? texture=>gpu.textureGone(texture) : null,
+        renderbufferGone: gpu?.renderbufferGone
+            ? renderbuffer=>gpu.renderbufferGone(renderbuffer) : null,
         levelsGiven: gpu?.levelsGiven
             ? (texture, alive)=>{
                 if (attached)
@@ -939,7 +1017,10 @@ export function createGlContext(options = {}){
 
         destroy(){
             destroyed = true;
+            gpu?.detach?.(context);
             shareGroup.contexts--;
+            immediate?.release();
+            immediate = null;
             placed?.give();
             placed = null;
         },
@@ -1176,7 +1257,22 @@ export function createGlContext(options = {}){
         glClearColor(red, green, blue, alpha){
             if (enter('glClearColor', red, green, blue, alpha))
             {
-                setState(GL.COLOR_CLEAR_VALUE, [red, green, blue, alpha].map(clamp01));
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(red), clamp01(green), clamp01(blue),
+                    clamp01(alpha));
+            }
+        },
+
+        /**
+         * The list form of a call of floats, which the command ring makes (`commands.js`
+         * listed), as every `v` of a call without one in OpenGL is.
+         *
+         * @param {ArrayLike<number>} v
+         */
+        glClearColorv(v){
+            if (plain() || enter('glClearColor', v[0], v[1], v[2], v[3]))
+            {
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(v[0]), clamp01(v[1]), clamp01(v[2]),
+                    clamp01(v[3]));
             }
         },
 
@@ -1184,7 +1280,15 @@ export function createGlContext(options = {}){
         glClearDepth(depth){
             if (enter('glClearDepth', depth))
             {
-                setValue(GL.DEPTH_CLEAR_VALUE, clamp01(depth));
+                setNumbers(GL.DEPTH_CLEAR_VALUE, 1, clamp01(depth));
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glClearDepthv(v){
+            if (plain() || enter('glClearDepth', v[0]))
+            {
+                setNumbers(GL.DEPTH_CLEAR_VALUE, 1, clamp01(v[0]));
             }
         },
 
@@ -1280,7 +1384,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} func */
         glDepthFunc(func){
-            setEnum('glDepthFunc', GL.DEPTH_FUNC, func, COMPARE_FUNCTIONS);
+            setEnum('glDepthFunc', GL.DEPTH_FUNC, func, COMPARE_FUNCTIONS.has(func));
         },
 
         /** @param {number} flag */
@@ -1295,7 +1399,16 @@ export function createGlContext(options = {}){
         glDepthRange(near, far){
             if (enter('glDepthRange', near, far))
             {
-                setState(GL.DEPTH_RANGE, [clamp01(near), clamp01(far)]);
+                setNumbers(GL.DEPTH_RANGE, 2, clamp01(near), clamp01(far));
+                kernel.side.allViewports?.(GL.DEPTH_RANGE);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glDepthRangev(v){
+            if (plain() || enter('glDepthRange', v[0], v[1]))
+            {
+                setNumbers(GL.DEPTH_RANGE, 2, clamp01(v[0]), clamp01(v[1]));
                 kernel.side.allViewports?.(GL.DEPTH_RANGE);
             }
         },
@@ -1317,28 +1430,39 @@ export function createGlContext(options = {}){
 
         /** @param {number} mode */
         glCullFace(mode){
-            setEnum('glCullFace', GL.CULL_FACE_MODE, mode, FACES);
+            setEnum('glCullFace', GL.CULL_FACE_MODE, mode, FACES.has(mode));
         },
 
         /** @param {number} mode */
         glFrontFace(mode){
-            setEnum('glFrontFace', GL.FRONT_FACE, mode, new Set([GL.CW, GL.CCW]));
+            setEnum('glFrontFace', GL.FRONT_FACE, mode, mode === GL.CW || mode === GL.CCW);
         },
 
         /** @param {number} mode */
         glShadeModel(mode){
-            setEnum('glShadeModel', GL.SHADE_MODEL, mode, new Set([GL.FLAT, GL.SMOOTH]));
+            setEnum('glShadeModel', GL.SHADE_MODEL, mode, mode === GL.FLAT || mode === GL.SMOOTH);
         },
 
         /** @param {number} mode  glProvokingVertex (3.2, GL_ARB_provoking_vertex) */
         glProvokingVertex(mode){
             setEnum('glProvokingVertex', GL.PROVOKING_VERTEX, mode,
-                new Set([GL.FIRST_VERTEX_CONVENTION, GL.LAST_VERTEX_CONVENTION]));
+                mode === GL.FIRST_VERTEX_CONVENTION || mode === GL.LAST_VERTEX_CONVENTION);
         },
 
         /** @param {number} opcode */
         glLogicOp(opcode){
-            setEnum('glLogicOp', GL.LOGIC_OP_MODE, opcode, LOGIC_OPS);
+            setEnum('glLogicOp', GL.LOGIC_OP_MODE, opcode, LOGIC_OPS.has(opcode));
+        },
+
+        /** @param {number} func @param {ArrayLike<number>} v */
+        glAlphaFuncv(func, v){
+            if (plain() && COMPARE_FUNCTIONS.has(func))
+            {
+                setValue(GL.ALPHA_TEST_FUNC, func);
+                setNumbers(GL.ALPHA_TEST_REF, 1, clamp01(v[0]));
+                return;
+            }
+            context.glAlphaFunc(func, v[0]);
         },
 
         /** @param {number} func @param {number} ref */
@@ -1353,7 +1477,7 @@ export function createGlContext(options = {}){
                 return;
             }
             setValue(GL.ALPHA_TEST_FUNC, func);
-            setValue(GL.ALPHA_TEST_REF, clamp01(ref));
+            setNumbers(GL.ALPHA_TEST_REF, 1, clamp01(ref));
         },
 
         /** @param {number} func @param {number} ref @param {number} mask */
@@ -1426,19 +1550,42 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            const [front, back] = record(GL.POLYGON_MODE).values;
-            setState(GL.POLYGON_MODE, [
-                face === GL.BACK ? front : mode,
-                face === GL.FRONT ? back : mode,
-            ]);
+            const modes = numbersOf(GL.POLYGON_MODE, 2);
+            if (face !== GL.BACK)
+            {
+                modes[0] = mode;
+            }
+            if (face !== GL.FRONT)
+            {
+                modes[1] = mode;
+            }
         },
 
         /** @param {number} factor @param {number} units */
         glPolygonOffset(factor, units){
             if (enter('glPolygonOffset', factor, units))
             {
-                setValue(GL.POLYGON_OFFSET_FACTOR, factor);
-                setValue(GL.POLYGON_OFFSET_UNITS, units);
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, factor);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, units);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glPolygonOffsetv(v){
+            if (plain() || enter('glPolygonOffset', v[0], v[1]))
+            {
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, v[0]);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, v[1]);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glPolygonOffsetClampv(v){
+            if (plain() || enter('glPolygonOffsetClamp', v[0], v[1], v[2]))
+            {
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, v[0]);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, v[1]);
+                setNumbers(GL.POLYGON_OFFSET_CLAMP, 1, v[2]);
             }
         },
 
@@ -1451,9 +1598,9 @@ export function createGlContext(options = {}){
         glPolygonOffsetClamp(factor, units, clamp){
             if (enter('glPolygonOffsetClamp', factor, units, clamp))
             {
-                setValue(GL.POLYGON_OFFSET_FACTOR, factor);
-                setValue(GL.POLYGON_OFFSET_UNITS, units);
-                setValue(GL.POLYGON_OFFSET_CLAMP, clamp);
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, factor);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, units);
+                setNumbers(GL.POLYGON_OFFSET_CLAMP, 1, clamp);
             }
         },
 
@@ -1485,6 +1632,16 @@ export function createGlContext(options = {}){
         /** @param {number} size */
         glPointSize(size){
             setPositive('glPointSize', GL.POINT_SIZE, size);
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glLineWidthv(v){
+            setPositiveIn('glLineWidth', GL.LINE_WIDTH, v);
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glPointSizev(v){
+            setPositiveIn('glPointSize', GL.POINT_SIZE, v);
         },
 
         /** @param {number} factor @param {number} pattern */
@@ -1556,13 +1713,13 @@ export function createGlContext(options = {}){
             {
                 if (enter('glDrawBuffer', mode))
                 {
-                    kernel.side.setDrawBuffers([mode]);
+                    kernel.side.setDrawBuffers(mode);
                 }
                 return;
             }
             if (setBuffer('glDrawBuffer', GL.DRAW_BUFFER, mode))
             {
-                kernel.side.setDrawBuffers([mode]);
+                kernel.side.setDrawBuffers(mode);
             }
         },
 
@@ -1668,6 +1825,14 @@ export function createGlContext(options = {}){
             }
         },
 
+        /** @param {ArrayLike<number>} v */
+        glTranslatefv(v){
+            if (plain() || enter('glTranslatef', v[0], v[1], v[2]))
+            {
+                multiplyIn(translation(matricesOf().operand, v[0], v[1], v[2]));
+            }
+        },
+
         /**
          * @param {number} angle
          * @param {number} x
@@ -1677,7 +1842,15 @@ export function createGlContext(options = {}){
         glRotatef(angle, x, y, z){
             if (enter('glRotatef', angle, x, y, z))
             {
-                multiplyIn(rotation(matricesOf().operand, angle, x, y, z));
+                multiplyIn(rotation(matricesOf().operand, [angle, x, y, z]));
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glRotatefv(v){
+            if (plain() || enter('glRotatef', v[0], v[1], v[2], v[3]))
+            {
+                multiplyIn(rotation(matricesOf().operand, v));
             }
         },
 
@@ -1686,6 +1859,14 @@ export function createGlContext(options = {}){
             if (enter('glScalef', x, y, z))
             {
                 multiplyIn(scaling(matricesOf().operand, x, y, z));
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glScalefv(v){
+            if (plain() || enter('glScalef', v[0], v[1], v[2]))
+            {
+                multiplyIn(scaling(matricesOf().operand, v[0], v[1], v[2]));
             }
         },
 
@@ -1705,6 +1886,15 @@ export function createGlContext(options = {}){
             }
         },
 
+        /** @param {ArrayLike<number>} v */
+        glOrthov(v){
+            if (plain() || enter('glOrtho', v[0], v[1], v[2], v[3], v[4], v[5]))
+            {
+                const operand = matricesOf().operand;
+                multiplyMade(ortho(operand, v[0], v[1], v[2], v[3], v[4], v[5]), operand);
+            }
+        },
+
         /**
          * @param {number} left
          * @param {number} right
@@ -1718,6 +1908,15 @@ export function createGlContext(options = {}){
             {
                 const operand = matricesOf().operand;
                 multiplyMade(frustum(operand, left, right, bottom, top, near, far), operand);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glFrustumv(v){
+            if (plain() || enter('glFrustum', v[0], v[1], v[2], v[3], v[4], v[5]))
+            {
+                const operand = matricesOf().operand;
+                multiplyMade(frustum(operand, v[0], v[1], v[2], v[3], v[4], v[5]), operand);
             }
         },
 
@@ -1875,6 +2074,14 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
+            if (packs)
+            {
+                packedPrimitive.mode = mode;
+                primitive = packedPrimitive;
+                immediateCount = 0;
+                immediate?.begin();
+                return;
+            }
             primitive = { mode, vertices: [] };
         },
 
@@ -1890,6 +2097,11 @@ export function createGlContext(options = {}){
             }
             const finished = primitive;
             primitive = null;
+            if (packs)
+            {
+                drawImmediate(finished.mode);
+                return;
+            }
             kept?.push(finished);
             draw(finished.mode, finished.vertices);
         },
@@ -1911,18 +2123,14 @@ export function createGlContext(options = {}){
          * @param {number} w
          */
         glVertex4f(x, y, z, w){
-            if (!enter('glVertex4f', x, y, z, w))
+            if (enter('glVertex4f', x, y, z, w))
             {
-                return;
+                POSITION[0] = x;
+                POSITION[1] = y;
+                POSITION[2] = z;
+                POSITION[3] = w;
+                addVertex(POSITION);
             }
-            if (!primitive)
-            {
-                // Outside a primitive the call has no effect and is not an
-                // error, which is what lets a program guard its own loop badly
-                // and still run.
-                return;
-            }
-            primitive.vertices.push(immediateVertex(x, y, z, w));
         },
 
         /**
@@ -1966,7 +2174,11 @@ export function createGlContext(options = {}){
         glColor4ub(red, green, blue, alpha){
             if (enter('glColor4ub', red, green, blue, alpha))
             {
-                setColour(red / 255, green / 255, blue / 255, alpha / 255);
+                const colour = numbersOf(GL.CURRENT_COLOR, 4);
+                colour[0] = red / 255;
+                colour[1] = green / 255;
+                colour[2] = blue / 255;
+                colour[3] = alpha / 255;
             }
         },
 
@@ -1978,34 +2190,47 @@ export function createGlContext(options = {}){
             }
         },
 
-        /**
-         * The vector forms the command ring makes, its values in a list it fills again:
-         * handed on by the context's own name, they are not boxed at each call as a
-         * method found by its name is.
-         * @param {ArrayLike<number>} v
-         */
+        /** The list forms the command ring makes (`glClearColorv`). @param {ArrayLike<number>} v */
         glVertex4fv(v){
-            context.glVertex4f(v[0], v[1], v[2], v[3]);
+            if ((!compiling && !core) || enter('glVertex4f', v[0], v[1], v[2], v[3]))
+            {
+                addVertex(v);
+            }
         },
         /** @param {ArrayLike<number>} v */
         glColor4fv(v){
-            context.glColor4f(v[0], v[1], v[2], v[3]);
+            if ((!compiling && !core) || enter('glColor4f', v[0], v[1], v[2], v[3]))
+            {
+                const colour = numbersOf(GL.CURRENT_COLOR, 4);
+                for (let k = 0; k < 4; k++)
+                {
+                    colour[k] = v[k];
+                }
+            }
         },
         /** @param {ArrayLike<number>} v */
         glTexCoord4fv(v){
-            context.glTexCoord4f(v[0], v[1], v[2], v[3]);
+            if ((!compiling && !core) || enter('glTexCoord4f', v[0], v[1], v[2], v[3]))
+            {
+                kernel.side.setTexCoord(0, v);
+            }
         },
         /** @param {ArrayLike<number>} v */
         glNormal3fv(v){
-            context.glNormal3f(v[0], v[1], v[2]);
+            if ((!compiling && !core) || enter('glNormal3f', v[0], v[1], v[2]))
+            {
+                const normal = numbersOf(GL.CURRENT_NORMAL, 3);
+                normal[0] = v[0];
+                normal[1] = v[1];
+                normal[2] = v[2];
+            }
         },
 
         /** @param {number} x @param {number} y @param {number} z */
         glNormal3f(x, y, z){
-            if (enter('glNormal3f', x, y, z)
-                && !holdsValues(record(GL.CURRENT_NORMAL).values, x, y, z))
+            if (enter('glNormal3f', x, y, z))
             {
-                setState(GL.CURRENT_NORMAL, [x, y, z]);
+                setNormal(x, y, z);
             }
         },
 
@@ -2026,10 +2251,13 @@ export function createGlContext(options = {}){
          * @param {number} q
          */
         glTexCoord4f(s, t, r, q){
-            if (enter('glTexCoord4f', s, t, r, q)
-                && !holdsValues(kernel.side.texCoords[0], s, t, r, q))
+            if (enter('glTexCoord4f', s, t, r, q))
             {
-                kernel.side.texCoords[0] = [s, t, r, q];
+                COORDINATES[0] = s;
+                COORDINATES[1] = t;
+                COORDINATES[2] = r;
+                COORDINATES[3] = q;
+                kernel.side.setTexCoord(0, COORDINATES);
             }
         },
 
@@ -2270,14 +2498,14 @@ export function createGlContext(options = {}){
      * @param {string} name
      * @param {number} query
      * @param {number} value
-     * @param {Set<number>} allowed
+     * @param {boolean} allowed
      */
     function setEnum(name, query, value, allowed){
         if (!enter(name, value))
         {
             return;
         }
-        if (!allowed.has(value))
+        if (!allowed)
         {
             setError(GL.INVALID_ENUM);
             return;
@@ -2295,7 +2523,7 @@ export function createGlContext(options = {}){
      * @type {Map<number, number[]>}
      */
     const extStencilBack = new Map([...STENCIL_FACE_QUERIES.values()]
-        .map(query=>[query, [...record(query).values]]));
+        .map(query=>[query, stateList(record(query).values)]));
     kernel.side.extStencilBack = extStencilBack;
 
     /**
@@ -2336,7 +2564,21 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_VALUE);
             return;
         }
-        setValue(query, value);
+        setNumbers(query, 1, value);
+    }
+
+    /**
+     * `setPositive` of a list form's one float (`glClearColorv`).
+     *
+     * @param {string} name @param {number} query @param {ArrayLike<number>} v
+     */
+    function setPositiveIn(name, query, v){
+        if (plain() && v[0] > 0)
+        {
+            setNumbers(query, 1, v[0]);
+            return;
+        }
+        setPositive(name, query, v[0]);
     }
 
     /**
@@ -2483,86 +2725,93 @@ export function createGlContext(options = {}){
         };
     }
 
+    /** glVertex's and glTexCoord's own lists of what they were given one by one. */
+    const POSITION = new Float64Array(4);
+    const COORDINATES = new Float64Array(4);
     /**
-     * A vertex glVertex makes: its position, and the current attributes by
-     * reference -- each record's values and each unit's coordinates are
-     * replaced whole on a change, never written in place (`currentAttributes`),
-     * so the vertex keeps what they were. Only the list of units is copied,
-     * since a unit's entry in it is replaced on its own. Copying every array
-     * of every vertex was a dozen allocations a vertex in immediate mode.
+     * A vertex of the primitive being given, with the current attributes. Outside a
+     * primitive the call has no effect and is not an error, which is what lets a program
+     * guard its own loop badly and still run.
      *
-     * @param {number} x @param {number} y @param {number} z @param {number} w
+     * @param {ArrayLike<number>} position  read before this returns
      */
-    function immediateVertex(x, y, z, w){
-        const side = kernel.side;
-        return {
-            position: [x, y, z, w],
-            color: record(GL.CURRENT_COLOR).values,
-            secondary: record(GL.CURRENT_SECONDARY_COLOR).values,
-            normal: record(GL.CURRENT_NORMAL).values,
-            texCoord: side.texCoords[0],
-            texCoords: texCoordsNow(),
-            fogCoord: record(GL.CURRENT_FOG_COORDINATE).values[0],
-        };
-    }
+    const addVertex = position=>{
+        if (!primitive)
+        {
+            return;
+        }
+        if (!packs)
+        {
+            const vertex = currentVertex();
+            vertex.position = [position[0], position[1], position[2], position[3]];
+            primitive.vertices.push(vertex);
+            return;
+        }
+        immediateCount++;
+        if (gpu?.drawImmediate !== null)
+        {
+            immediate ??= createImmediate(holding('gl/immediate'));
+            immediate.vertex(position, record(GL.CURRENT_COLOR).values,
+                record(GL.CURRENT_SECONDARY_COLOR).values, record(GL.CURRENT_NORMAL).values,
+                record(GL.CURRENT_FOG_COORDINATE).values, kernel.side.texCoords);
+        }
+    };
 
-    /** The copy `texCoordsNow` handed out last. @type {(readonly number[])[] | null} */
-    let keptTexCoords = null;
-
+    /** A list of floats none of which is a value yet. @param {number} length */
+    const notYet = length=>new Float64Array(length).fill(NaN);
     /**
-     * The list of the units' current coordinates, as a reader may keep it:
-     * the copy made last while no unit's entry was replaced since, so the
-     * vertices between two changes share one.
+     * What `currentAttributes` hands out, the context's own, and its texture coordinates'
+     * count of changes when it copied them.
      *
-     * @returns {readonly (readonly number[])[]}
+     * @type {{ color: Float64Array, secondary: Float64Array, normal: Float64Array,
+     *     texCoords: Float64Array[], fogCoord: number, version: number }}
      */
-    function texCoordsNow(){
-        const units = kernel.side.texCoords;
-        const last = keptTexCoords;
-        let same = last !== null && last.length === units.length;
-        for (let i = 0; same && i < units.length; i++)
+    const keptCurrent = { color: notYet(4), secondary: notYet(4), normal: notYet(3),
+        texCoords: [], fogCoord: 0, version: 0 };
+    let keptTexCoordsVersion = -1;
+
+    /** @param {Float64Array} own @param {ArrayLike<number>} values @returns {number} 1 where they differed */
+    const copyChanged = (own, values)=>{
+        let changed = 0;
+        for (let k = 0; k < values.length; k++)
         {
-            same = /** @type {any[]} */ (last)[i] === units[i];
+            if (own[k] !== values[k])
+            {
+                own[k] = values[k];
+                changed = 1;
+            }
         }
-        if (!same)
-        {
-            keptTexCoords = units.slice();
-        }
-        return /** @type {any[]} */ (keptTexCoords);
-    }
+        return changed;
+    };
 
     /**
-     * The current attributes for a draw's state, read where they are kept: the parts are
-     * replaced whole, never written in place. The record is the context's own, written over
-     * where a part moved and its `version` raised, which a reader that keeps it compares.
+     * The current attributes for a draw's state: a record and lists of the context's own,
+     * written over where a value moved and its `version` raised, which a reader compares.
      *
-     * @returns {{ color: readonly number[], secondary: readonly number[],
-     *     normal: readonly number[], texCoords: readonly (readonly number[])[],
-     *     fogCoord: number, version: number }}
+     * @returns {Readonly<typeof keptCurrent>}
      */
     function currentAttributes(){
-        const color = record(GL.CURRENT_COLOR).values;
-        const secondary = record(GL.CURRENT_SECONDARY_COLOR).values;
-        const normal = record(GL.CURRENT_NORMAL).values;
-        const texCoords = texCoordsNow();
-        const fogCoord = record(GL.CURRENT_FOG_COORDINATE).values[0];
         const now = keptCurrent;
-        if (now.color !== color || now.secondary !== secondary || now.normal !== normal
-            || now.texCoords !== texCoords || now.fogCoord !== fogCoord)
+        const { texCoords, texCoordsVersion } = kernel.side;
+        let changed = copyChanged(now.color, numbersOf(GL.CURRENT_COLOR, 4))
+            | copyChanged(now.secondary, numbersOf(GL.CURRENT_SECONDARY_COLOR, 4))
+            | copyChanged(now.normal, numbersOf(GL.CURRENT_NORMAL, 3));
+        if (keptTexCoordsVersion !== texCoordsVersion)
         {
-            now.color = color;
-            now.secondary = secondary;
-            now.normal = normal;
-            now.texCoords = texCoords;
+            keptTexCoordsVersion = texCoordsVersion;
+            for (let unit = 0; unit < texCoords.length; unit++)
+            {
+                changed |= copyChanged(now.texCoords[unit] ??= notYet(4), texCoords[unit]);
+            }
+        }
+        const fogCoord = record(GL.CURRENT_FOG_COORDINATE).values[0];
+        if (changed !== 0 || now.fogCoord !== fogCoord)
+        {
             now.fogCoord = fogCoord;
             now.version++;
         }
         return now;
     }
-
-    /** What `currentAttributes` hands out, the context's own. @type {any} */
-    const keptCurrent = { color: null, secondary: null, normal: null, texCoords: null,
-        fogCoord: 0, version: 0 };
 
     /**
      * A primitive assembled by a draw call rather than glBegin. Recorded
@@ -2584,6 +2833,28 @@ export function createGlContext(options = {}){
             kept?.push({ mode, vertices });
             draw(mode, vertices, assembled);
         }
+    }
+
+    /** What glEnd draws where the vertices were packed as they came. @param {number} mode */
+    function drawImmediate(mode){
+        if (immediateCount === 0)
+        {
+            return;
+        }
+        if (!kernel.side.drawComplete())
+        {
+            setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
+        if (attached)
+        {
+            gpu?.noteAssembled?.('immediate', immediateCount);
+            if (immediate)
+            {
+                gpu?.drawImmediate(context, scenes.scene, mode, immediate.pieces, immediate.count);
+            }
+        }
+        immediate?.end();
     }
 
     /**
@@ -2687,7 +2958,7 @@ export function createGlContext(options = {}){
     function restore(values){
         for (const [query, saved] of values)
         {
-            record(query).values = [...saved];
+            record(query).values = stateList(saved);
         }
         matrixMode = record(GL.MATRIX_MODE).values[0];
     }

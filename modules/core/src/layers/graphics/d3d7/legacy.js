@@ -44,7 +44,7 @@ import {
     D3DTRANSFORMSTATE, D3D_OK, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from './constants.js';
 import { D3DTSS } from '../d3d8/constants.js';
-import { IDENTITY, multiplyMatrices } from '../d3d8/render.js';
+import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { DDERR_OUTOFMEMORY, DDPF_ALPHAPIXELS } from '../ddraw/constants.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -337,15 +337,18 @@ function primitivesOf(type, count){
  * @returns {Float32Array}
  */
 export function clipVolumeMatrix(data){
+    // An axis with no extent, which a scale of zero is, maps nothing: it is drawn as given.
     const sx = data.clipWidth !== 0 ? 2 / data.clipWidth : 1;
     const sy = data.clipHeight !== 0 ? 2 / data.clipHeight : 1;
+    const left = data.clipWidth !== 0 ? data.clipX * sx : -1;
+    const top = data.clipHeight !== 0 ? data.clipY * sy : 1;
     const depth = data.maxZ - data.minZ;
     const sz = depth !== 0 ? 1 / depth : 1;
     return Float32Array.from([
         sx, 0, 0, 0,
         0, sy, 0, 0,
         0, 0, sz, 0,
-        -data.clipX * sx - 1, 1 - data.clipY * sy, depth !== 0 ? -data.minZ * sz : 0, 1,
+        -left - 1, 1 - top, depth !== 0 ? -data.minZ * sz : 0, 1,
     ]);
 }
 
@@ -488,11 +491,11 @@ function createViewport(materialOf){
 
         /** @param {ScaledViewport} v  D3DVIEWPORT */
         setViewport(v){
-            const clipWidth = v.scaleX !== 0 ? v.width / v.scaleX : 2;
-            const clipHeight = v.scaleY !== 0 ? v.height / v.scaleY : 2;
+            const clipWidth = v.scaleX !== 0 ? v.width / v.scaleX : 0;
+            const clipHeight = v.scaleY !== 0 ? v.height / v.scaleY : 0;
             return viewport.setViewport2({
                 x: v.x, y: v.y, width: v.width, height: v.height,
-                clipX: -clipWidth / 2, clipY: clipHeight / 2, clipWidth, clipHeight,
+                clipX: 0 - clipWidth / 2, clipY: clipHeight / 2, clipWidth, clipHeight,
                 minZ: 0, maxZ: 1,
             });
         },
@@ -529,8 +532,10 @@ function createViewport(materialOf){
                 hr: D3D_OK,
                 viewport: {
                     x: data.x, y: data.y, width: data.width, height: data.height,
-                    scaleX: data.clipWidth !== 0 ? data.width / data.clipWidth : 0,
-                    scaleY: data.clipHeight !== 0 ? data.height / data.clipHeight : 0,
+                    // Infinite over a volume of no extent, as Windows answers (Wine's d3d
+                    // ViewportTest).
+                    scaleX: data.width / data.clipWidth,
+                    scaleY: data.height / data.clipHeight,
                     maxX: data.clipX + data.clipWidth,
                     maxY: data.clipY,
                     minZ: 0, maxZ: 1,

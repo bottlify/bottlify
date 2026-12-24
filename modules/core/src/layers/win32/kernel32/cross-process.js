@@ -33,7 +33,8 @@ import { wholeAddress } from '../common/pointers.js';
  * set none, as a call that succeeds mostly does, and the caller's stays -- and
  * for each argument the bytes it wrote there (null for one that is no buffer).
  *
- * @typedef {{ result: number, error: number | null, outs: (Uint8Array | null)[] }} CrossAnswer
+ * @typedef {{ result: number, error: number | null, outs: (Uint8Array | null)[],
+ *     modules?: LoadedModule[] }} CrossAnswer
  */
 
 /** What a call that cannot be made in the child answers. */
@@ -66,6 +67,11 @@ export const DEBUG_BREAK = '<debug break>';
  */
 export const VIRTUAL_READ = '<read virtual memory>';
 export const VIRTUAL_WRITE = '<write virtual memory>';
+/**
+ * The modules a child has loaded, for its parent's snapshot of them: no call
+ * of any library's, and answered as `modules`.
+ */
+export const LIST_MODULES = '<list modules>';
 
 const CROSS_CALLS = new Set([
     'VirtualAlloc', 'VirtualFree', 'VirtualProtect', 'VirtualQuery',
@@ -76,12 +82,26 @@ const CROSS_CALLS = new Set([
     DEBUG_ATTACH, DEBUG_BREAK,
 ]);
 
+/** @typedef {{ base: number, size: number, path: string }} LoadedModule */
+
+/**
+ * The loader's modules as a snapshot keeps them, the image first; one with no
+ * path of its own is the system's.
+ *
+ * @param {{ name: string, base: number, size?: number, path?: string }[]} modules
+ * @returns {LoadedModule[]}
+ */
+export const loadedModules = modules=>modules.map(module=>({
+    base: module.base, size: (module.size ?? 0) >>> 0,
+    path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}` }));
+
 /**
  * @typedef {Object} ServeHost
  * @property {Record<string, { handler?: Function }>} table  The child's kernel32, and
  *           the ntdll calls of CROSS_CALLS.
  * @property {(bytes: number) => number} allocate  Scratch in the child's memory; 0 for none.
  * @property {(address: number) => void} free
+ * @property {() => LoadedModule[]} [modules]  What `LIST_MODULES` answers.
  * @property {import('../../../system/port.js').Port} guest  the child's memory
  */
 
@@ -96,6 +116,10 @@ const CROSS_CALLS = new Set([
  * @returns {CrossAnswer}
  */
 export function serveCall(request, host){
+    if (request.call === LIST_MODULES)
+    {
+        return { result: 1, error: null, outs: [], modules: host.modules?.() ?? [] };
+    }
     const entry = CROSS_CALLS.has(request.call) ? host.table[request.call] : undefined;
     /** @type {(Uint8Array | null)[]} */
     const outs = request.args.map(()=>null);
@@ -131,7 +155,7 @@ export function serveCall(request, host){
         {
             if (typeof arg === 'number')
             {
-                values.push(arg >>> 0);
+                values.push(wholeAddress(arg));
                 places.push(null);
                 continue;
             }
@@ -171,7 +195,7 @@ export function serveCall(request, host){
                 outs[index] = host.guest.snapshot(place, size(arg));
             }
         });
-        return { result: result >>> 0, error, outs };
+        return { result: wholeAddress(result), error, outs };
     }
     finally
     {
@@ -209,7 +233,7 @@ export function takeAnswer(answer, into, host){
     {
         host.setLastError(answer.error >>> 0);
     }
-    return answer.result >>> 0;
+    return wholeAddress(answer.result);
 }
 
 /** What a call answers when the child it names is not one the run has. */
@@ -250,7 +274,7 @@ export function askChild(host, record, call, into, adopt){
             guest: host.guest,
             setLastError: code=>host.setLastErrorFor(thread, code),
         });
-        return adopt ? adopt(answer, result) >>> 0 : result;
+        return adopt ? wholeAddress(adopt(answer, result)) : result;
     });
 }
 

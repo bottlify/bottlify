@@ -57,7 +57,9 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
   handler. What `ptr` loads is a pointer where one stands - given to a pointer variable,
   returned, passed to a call, stored by `setPtr` - and so is `c ? p : q` of two pointers, and
   the call of a function of the module that answers a `ptr`; as an integer each is refused
-  (its 32 bits are `u32` of the same address).
+  (its 32 bits are `u32` of the same address). It is an address as it is, moved or not:
+  `setU32(ptr(record + 8) + i * 4, 1)`; to be compared or stepped it goes into a pointer variable
+  first. The null pointer is `0`, one of the two of a `?:` included.
 - **Guest memory**: through the helpers taken from the first parameter: the loads `u8` `i8`
   `u16` `i16` `u32` `i32` `f32` `f64`, the stores `setU8` `setU16` `setU32` `setF32` `setF64`,
   `copyUp`/`copyDown`/`fill`, `call(fn, ...)` for a cdecl function pointer, and

@@ -80,6 +80,15 @@ test('a call is made in the child over its own buffers, and its writes come back
     assert.deepEqual(child.freed, [0x800], 'the scratch is given back');
 });
 
+test('an address and a size past 4 GiB reach the child whole, and so does its answer', ()=>{
+    const { child, host } = childOf({ VirtualAlloc: ()=>2 ** 33 + 0x10000 });
+    const args = [2 ** 33, 5 * 2 ** 30, 0x2000, 4];
+    const answer = serveCall({ call: 'VirtualAlloc', args }, host);
+    assert.deepEqual(child.made.at(-1), { name: 'VirtualAlloc', args });
+    assert.equal(takeAnswer(answer, [], { guest: host.guest, setLastError: ()=>{} }),
+        2 ** 33 + 0x10000);
+});
+
 test('a served call leaves the child\'s own last error as it was, and reports its own', ()=>{
     // It runs between the child's turns: the thread that ran last keeps the
     // error its program set.

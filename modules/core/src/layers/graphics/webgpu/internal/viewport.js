@@ -29,16 +29,21 @@
  * origin is zero, and is wrong for every other one.
  */
 
-/**
- * @param {import('../contract.js').ViewportRect} rect
- * @returns {import('../contract.js').ViewportState}
- */
-export function viewportState(rect){
+/** @param {import('../contract.js').ViewportRect} rect */
+export function checkExtent(rect){
     if (!(rect.width > 0) || !(rect.height > 0))
     {
         throw new Error(
             `Viewport extent must be positive, got ${rect.width}x${rect.height}`);
     }
+}
+
+/**
+ * @param {import('../contract.js').ViewportRect} rect
+ * @returns {import('../contract.js').ViewportState}
+ */
+export function viewportState(rect){
+    checkExtent(rect);
     return {
         rect: {
             x: rect.x,

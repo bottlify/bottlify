@@ -8,9 +8,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { HDF_STRING, HDI_FORMAT, HDI_LPARAM, HDI_ORDER, HDI_TEXT, HDI_WIDTH,
-    HDITEM, HDM, createHeaderProcedure } from './header.js';
+    HDM, createHeaderProcedure } from './header.js';
 import { guestOver } from '../common/guest.fixture.js';
+import * as structs from './structs.js';
+import { HIGH, wideControl } from './wide.fixture.js';
 
+const HDITEM = structs.HDITEM.at(4);
 const ITEM = 0x10100;
 const TEXT = 0x10200;
 const BUFFER = 0x10400;
@@ -152,4 +155,36 @@ test('accessibility hears of an item made, an item gone and the order changed', 
     assert.equal(h.send(HDM.DELETEITEM, 0, 0), 1);
     assert.deepEqual(h.events, [[0x8004, 0], [0x8001, 1]],
         'EVENT_OBJECT_REORDER for the control, EVENT_OBJECT_DESTROY for the item');
+});
+
+test('a 64-bit header reads an item where the program put it and tells its parent whole', async()=>{
+    // commctrl.h under _WIN64: HDITEM's pszText at 8, cchTextMax 24, lParam 32, 72 bytes;
+    // NMHEADER's iItem at 24 and pitem at 32.
+    const [AT, NAME, OUT] = [HIGH + 0x1000, HIGH + 0x2000, HIGH + 0x3000];
+    const PARAM = 0x1_4000_0010;
+    /** @type {number[][]} */
+    const told = [];
+    /** @type {ReturnType<typeof wideControl>} */
+    const wide = wideControl(createHeaderProcedure, (hwnd, message, id, at)=>{
+        if (message === WM_NOTIFY)
+        {
+            told.push([wide.guest.i32(at + 16), wide.guest.i32(at + 24), wide.guest.ptr(at + 32)]);
+        }
+        return message === 0x0055 ? 2 : 0;
+    });
+    await wide.send(0x0001, 0, 0);
+    wide.guest.set32(AT, HDI_TEXT | HDI_WIDTH | HDI_LPARAM);
+    wide.guest.set32(AT + 4, 70);
+    wide.guest.setPtr(AT + 8, NAME);
+    wide.guest.setPtr(AT + 32, PARAM);
+    wide.putWide(NAME, 'Size');
+    assert.equal(await wide.send(HDM.INSERTITEMW, 0, AT), 0);
+    assert.equal(await wide.send(HDM.SETITEMW, 0, AT), 1);
+    assert.deepEqual(told, [[HDN_ITEMCHANGINGW, 0, AT], [HDN_ITEMCHANGEDW, 0, AT]]);
+    wide.guest.set32(OUT, HDI_TEXT | HDI_LPARAM);
+    wide.guest.setPtr(OUT + 8, OUT + 0x100);
+    wide.guest.set32(OUT + 24, 20);
+    assert.equal(await wide.send(HDM.GETITEMW, 0, OUT), 1);
+    assert.deepEqual([wide.guest.wstr(OUT + 0x100, 40), wide.guest.ptr(OUT + 32)],
+        ['Size', PARAM]);
 });

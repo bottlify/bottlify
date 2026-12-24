@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Tables, mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
+import { Tables, closeFramesPastRam, executorBytes, executorLayout, frameTableOf, mmuAt,
+    ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
 import { FRAME_CHECK, FRAME_CLOSED } from '@bottlify/cellar';
 
@@ -15,6 +16,28 @@ function machine(){
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
     return { layout, memory, pages: createPageTable(memory, layout) };
 }
+
+test('an executor past the first opens over the tables in use: the pages the program holds past'
+    + ' the RAM stay open, their frames where they are', ()=>{
+    const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, processors: 2 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+        executorBytes(layout)) + pagesFor(layout, tablesSize(layout)) });
+    const table = frameTableOf(memory, layout);
+    const pages = createPageTable(memory, layout);
+    closeFramesPastRam(memory, layout);
+    const held = 0x30000000;
+    assert.equal(pages.get(held / 4096), PageFlag.INACCESSIBLE);
+    pages.clearRange(held, 0x10000, PageFlag.INACCESSIBLE);
+    const before = table.slice();
+
+    const second = executorLayout(layout, Math.ceil((layout.tables + tablesSize(layout)) / 0x10000)
+        * 0x10000);
+    const its = createPageTable(memory, second);
+    closeFramesPastRam(memory, second);
+    assert.equal(its.get(held / 4096), 0, 'open still');
+    assert.equal(its.get(held / 4096 + 16), PageFlag.INACCESSIBLE, 'the next frame closed');
+    assert.deepEqual(table, before);
+});
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {

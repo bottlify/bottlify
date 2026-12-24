@@ -10,11 +10,22 @@
  * the program's buffer when it asks for one back.
  */
 
+import { wholeAddress } from '../common/pointers.js';
+
 /** What a control keeps of one text. */
 export const MAX_TEXT = 1024;
 
 /** The text pointer that asks the parent each time it is wanted. */
 export const LPSTR_TEXTCALLBACK = 0xffffffff;
+
+/**
+ * What a structure's text pointer names: a string's address, or LPSTR_TEXTCALLBACK, all ones
+ * at the process's width.
+ *
+ * @param {number} value  The field as an `iptr`, signed.
+ */
+export const textPointer = value=>(value === -1 ? LPSTR_TEXTCALLBACK
+    : value < 0 ? Number(value) >>> 0 : Number(value));
 
 /**
  * A string handed in, read up to its terminator or `max` characters.
@@ -35,5 +46,6 @@ export function readText(host, address, wide, max = MAX_TEXT){
  * @returns {number} the characters copied, the terminator not counted
  */
 export function writeText(host, address, text, wide, room){
-    return address >>> 0 === 0 ? 0 : host.guest.setText(address, text, wide, room);
+    return wholeAddress(address) === 0 || room <= 0 ? 0
+        : host.guest.setText(address, text, wide, room);
 }

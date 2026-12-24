@@ -10,8 +10,8 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
-    closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables, placeWorkspace,
-    placeWorkspaceIn, placeWorkerWorkspace,
+    closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables, optionalTables,
+    placeWorkspace, placeWorkspaceIn, placeWorkerWorkspace,
     releaseWorkspace, u8Table, workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
 
@@ -44,12 +44,13 @@ test('tables are zeroed and aligned; a scope gives back what was taken in it, th
             bytes.fill(7);
             const ints = i32Table(4);
             assert.equal(bytes.byteOffset, 64);
-            assert.equal(ints.byteOffset, 72, 'an i32 table starts on 8 bytes');
+            assert.equal(ints.byteOffset, 64 + 128, 'a table starts on 128 bytes');
             openTables();
             const inner = f64Table(2);
-            assert.equal(inner.byteOffset, 88);
+            assert.equal(inner.byteOffset, 64 + 256);
             closeTables();
-            assert.equal(i32Table(1).byteOffset, 88, 'the inner scope\'s bytes are taken again');
+            assert.equal(i32Table(1).byteOffset, 64 + 256,
+                'the inner scope\'s bytes are taken again');
             ints[0] = -1;
             closeTables();
             openTables();
@@ -66,20 +67,20 @@ test('tables are zeroed and aligned; a scope gives back what was taken in it, th
     });
 
 test('optional tables roll back both ends without hiding other errors', ()=>{
-    placeWorkerWorkspace(new WebAssembly.Memory({ initial: 1 }), 0, 256);
+    placeWorkerWorkspace(new WebAssembly.Memory({ initial: 1 }), 0, 768);
     openTables();
     try
     {
         const low = i32Table(8).fill(1);
         const high = lastingI32Table(8).fill(2);
         assert.equal(optionalTables(()=>{
-            i32Table(8);
-            lastingI32Table(16);
+            i32Table(32);
+            lastingI32Table(32);
             return i32Table(1);
         }), null);
         assert.throws(()=>optionalTables(()=>{ throw new Error('broken'); }), /broken/);
-        const middle = i32Table(48).fill(3);
-        assert.equal(middle.byteOffset, 32);
+        const middle = i32Table(128).fill(3);
+        assert.equal(middle.byteOffset, 128);
         assert.ok(low.every(word=>word === 1));
         assert.ok(high.every(word=>word === 2));
     }
@@ -97,27 +98,27 @@ test('a translation past its range goes on in a larger one, the first given back
         const given = [];
         /** @type {number[]} */
         const asked = [];
-        placeWorkspace(memory, 0, 256, bytes=>{
+        placeWorkspace(memory, 0, 512, bytes=>{
             asked.push(bytes);
             return { buffer: memory, offset: 4096, bytes };
         }, offset=>given.push(offset));
         try
         {
             openTables();
-            const first = i32Table(48);
+            const first = i32Table(96);
             first.fill(5);
             openTables();
-            const second = i32Table(48);
+            const second = i32Table(96);
             assert.equal(second.byteOffset, 4096, 'the rest lies in the larger range');
-            assert.ok(asked[0] >= 512, `asked ${asked[0]}, twice the range at least`);
+            assert.ok(asked[0] >= 1024, `asked ${asked[0]}, twice the range at least`);
             closeTables();
             assert.deepEqual([...first.subarray(0, 2)], [5, 5], 'the tables before stay');
-            assert.equal(i32Table(1).byteOffset, 4096 + 192,
+            assert.equal(i32Table(1).byteOffset, 4096 + 384,
                 'a scope begun in the outgrown range takes nothing back');
             assert.deepEqual(given, [], 'nothing given back while the translation runs');
             closeTables();
             assert.deepEqual(given, [0]);
-            assert.equal(workspaceMost(), 192 + 192 + 8, 'the most counts both ranges');
+            assert.equal(workspaceMost(), 384 + 384 + 128, 'the most counts both ranges');
             openTables();
             assert.equal(i32Table(1).byteOffset, 4096);
             closeTables();
@@ -146,19 +147,19 @@ test('a lasting table outlives the inner scopes, until the translation ends', ()
         openTables();
         assert.equal(workspaceTranslation(), translation, 'an inner scope is the same translation');
         const lasting = lastingI32Table(8);
-        assert.equal(lasting.byteOffset, 256 - 32, 'taken from the range\'s end');
+        assert.equal(lasting.byteOffset, 256 - 128, 'taken from the range\'s end');
         lasting.fill(9);
         closeTables();
-        const scoped = i32Table(50);
+        const scoped = i32Table(32);
         assert.equal(scoped.byteOffset, 0, 'the inner scope gave back only its own');
         assert.deepEqual([...lasting.subarray(0, 2)], [9, 9], 'the inner close kept it');
         const past = lastingI32Table(8);
-        assert.equal(past.byteOffset, 4096 + grown - 32, 'one past the range goes on in a larger');
+        assert.equal(past.byteOffset, 4096 + grown - 128, 'one past the range goes on in a larger');
         closeTables();
         assert.deepEqual(given, [0]);
         openTables();
         assert.notEqual(workspaceTranslation(), translation);
-        assert.equal(lastingI32Table(8).byteOffset, 4096 + grown - 32, 'the next starts over');
+        assert.equal(lastingI32Table(8).byteOffset, 4096 + grown - 128, 'the next starts over');
         closeTables();
     }
     finally
@@ -189,7 +190,7 @@ test('a workspace placed in a run lies in its memory, and goes back to it', asyn
 
 test('reused table headers match fresh views across scopes and replacement ranges', ()=>{
     const next = random(0x52e7);
-    const bytes = 32768;
+    const bytes = 65536;
     const base = 64;
     const sizes = Array.from({ length: 96 }, ()=>Math.floor(next() * 48));
     for (let range = 0; range < 2; range++)
@@ -213,7 +214,7 @@ test('reused table headers match fresh views across scopes and replacement range
                     {
                         const length = sizes[i];
                         const lasting = i % 3 === 0;
-                        const aligned = length + (length & 1);
+                        const aligned = Math.ceil(length / 32) * 32;
                         if (lasting)
                         {
                             high -= aligned;
@@ -244,5 +245,70 @@ test('reused table headers match fresh views across scopes and replacement range
         {
             releaseWorkspace();
         }
+    }
+});
+
+test('every kind of table is a view of its own bytes, whichever kept header it takes', ()=>{
+    const next = random(0x71e5);
+    const memory = new SharedArrayBuffer(1 << 17);
+    placeWorkspace(memory, 0, 1 << 17, ()=>{
+        throw new Error('unexpected growth');
+    }, ()=>{});
+    try
+    {
+        for (let pass = 0; pass < 24; pass++)
+        {
+            openTables();
+            // Few lengths, so a header kept for one kind lies where another is asked for.
+            const made = Array.from({ length: 64 }, ()=>{
+                const make = [i32Table, u8Table, f64Table][Math.floor(next() * 3)];
+                return { make, table: make(1 + Math.floor(next() * 40)) };
+            });
+            made.forEach(({ make, table }, i)=>{
+                assert.equal(table.constructor, { i32Table: Int32Array, u8Table: Uint8Array,
+                    f64Table: Float64Array }[make.name]);
+                assert.ok(table.every(value=>value === 0));
+                table.fill(i + 1);
+            });
+            made.forEach(({ table }, i)=>assert.ok(table.every(value=>value === i + 1)));
+            closeTables();
+        }
+    }
+    finally
+    {
+        releaseWorkspace();
+    }
+});
+
+test('lasting words keep what was written as they grow, and take no more than they hold', ()=>{
+    placeWorkspace(new SharedArrayBuffer(65536), 0, 65536, ()=>{
+        throw new Error('grew');
+    }, ()=>{});
+    try
+    {
+        openTables();
+        const words = new LastingWords();
+        assert.equal(words.room, 0);
+        for (let at = 0; at < 1000; at += 3)
+        {
+            words.reserve(at + 3);
+            for (let k = 0; k < 3; k++)
+            {
+                words.set(at + k, ~(at + k));
+            }
+            // A scope's tables between: a growing table is not alone in the workspace.
+            i32Table(5).fill(1);
+        }
+        for (let at = 0; at < 1002; at++)
+        {
+            assert.equal(words.get(at), ~at);
+        }
+        assert.equal(words.room, 1024);
+        assert.equal(words.chunks.reduce((sum, chunk)=>sum + chunk.length, 0), 1024);
+        closeTables();
+    }
+    finally
+    {
+        releaseWorkspace();
     }
 });

@@ -22,13 +22,16 @@
  *       [--digest [--dump <dir>]] [--profile <file>]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
- * frames after `--warm`; the worker's is the time spent in the receiver's takes); then a
+ * frames after `--warm`; the worker's is the time spent in the receiver's takes, the
+ * engine's the time in the device's calls less the takes made in them, and not what the
+ * bench spends writing the ring); then a
  * run more under V8's sampling heap profiler, garbage included, for the bytes a frame and a
  * draw each side allocates (`side-allocations.mjs`), and the `--sites` functions that
- * allocate most a side. `--cases` adds to a frame, called on the device rather than through
- * the ring, that many draws of the kinds the renderer takes apart or puts together itself:
- * strips and fans, points and wireframe, user pointers, one shader without the other, fog
- * under a shader, a further stream, and a texture written between two draws of the frame.
+ * allocate most a side; a line says whether each is told apart from its caller, as it is under
+ * node's --no-turbo-inlining --no-maglev-inlining. `--cases` adds to a frame, through the ring as
+ * a program's go, that many draws of the kinds the renderer takes apart or puts together itself:
+ * strips and fans, points and wireframe, user pointers, one shader without the other, fog under a
+ * shader, a further stream, and a texture written between two draws of the frame.
  * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log: a remote run and a direct one of a seed ask
  * the same (`d3d9-garbage.itest.js`).
@@ -46,6 +49,7 @@ const { commandObjects, commandSlot } = await import(inGraphics('d3d9/commands.j
 const { D3DDECLTYPE, D3DDECLUSAGE } = await import(inGraphics('d3d9/declaration.js'));
 const { D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } =
     await import(inGraphics('d3d9/constants.js'));
+const { indexedBytes } = await import(inGraphics('d3d8/commands.js'));
 const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
@@ -195,6 +199,15 @@ async function run(profiler = null){
         },
     };
     let workerMs = 0;
+    let engineTotal = 0;
+    /** The engine's work, marked and timed. @template T @param {() => T} work @returns {T} */
+    const onEngine = work=>{
+        const t0 = performance.now();
+        const worker0 = workerMs;
+        const answer = marks.side('engine', work);
+        engineTotal += performance.now() - t0 - (workerMs - worker0);
+        return answer;
+    };
     /** @type {(() => void) | null} */
     let take = null;
     /** @type {(() => void)[]} */
@@ -450,64 +463,107 @@ async function run(profiler = null){
         { Stream: 1, Offset: 12, Type: D3DDECLTYPE.FLOAT2, Method: 0,
             Usage: D3DDECLUSAGE.TEXCOORD, UsageIndex: 0 },
     ], twoStreams), 'CreateVertexDeclaration');
-    const pointers = Uint8Array.from({ length: 64 * STRIDE }, ()=>next.below(64));
-    const pointerIndices = new Uint8Array(Uint16Array.from({ length: 96 },
-        ()=>next.below(64)).buffer);
-    /** @param {number} f */
-    const drawCases = f=>{
-        for (const [k, one] of chosen.entries())
-        {
-            const object = (/** @type {number} */ pointer)=>byPointer.get(pointer);
-            const indexed = [D3DPT.TRIANGLESTRIP, D3DPT.TRIANGLEFAN, D3DPT.LINESTRIP];
-            const withVertex = one.kind === 6 || one.kind === 8 || one.kind === 9;
-            const withPixel = one.kind === 7 || one.kind === 9;
-            ok(device.SetVertexShader(withVertex ? vs.shader : null), 'SetVertexShader');
-            ok(device.SetPixelShader(withPixel ? ps.shader : null), 'SetPixelShader');
-            ok(one.kind === 9 ? device.SetVertexDeclaration(twoStreams.declaration)
-                : device.SetFVF(FVF.XYZ | (1 << FVF.TEXCOUNT_SHIFT)), 'the vertex format');
-            ok(device.SetTexture(0, textureObjects[one.texture]), 'SetTexture');
-            ok(device.SetRenderState(D3DRS.ALPHABLENDENABLE, one.blend), 'SetRenderState');
-            ok(device.SetRenderState(D3DRS.ALPHAFUNC, D3DCMP.ALWAYS), 'SetRenderState');
-            ok(device.SetRenderState(D3DRS.FOGENABLE, k & 1), 'SetRenderState');
-            ok(device.SetRenderState(D3DRS.FOGCOLOR, 0x00102030 * one.blend), 'SetRenderState');
-            ok(device.SetRenderState(D3DRS.FOGVERTEXMODE, D3DFOG.LINEAR), 'SetRenderState');
-            ok(device.SetRenderState(D3DRS.FILLMODE, one.kind === 3 ? D3DFILL.WIREFRAME
-                : one.kind === 4 ? D3DFILL.POINT : D3DFILL.SOLID), 'SetRenderState');
-            ok(device.SetTransform(D3DTS.WORLD, new Float32Array(matrix(k, f).map(value=>
-                new Float32Array(Uint32Array.of(value).buffer)[0]))), 'SetTransform');
-            ok(device.SetStreamSource(0, object(vertexBuffers[one.model]), one.blend * STRIDE,
-                STRIDE), 'SetStreamSource');
-            ok(device.SetStreamSource(1, object(vertexBuffers[(one.model + 1) % MODELS]), 0,
-                STRIDE), 'SetStreamSource');
-            ok(device.SetIndices(one.kind < 3 ? strips.buffer
-                : object(indexBuffers[one.model])), 'SetIndices');
-            // One the frame has drawn with already, so the upload keeps its place in it.
-            if (one.kind === 0)
-            {
-                writeTexture(textureObjects[one.texture], f * 0x01020304 + k, 8);
-            }
-            ok(one.kind === 5 ? (one.blend
-                ? device.DrawPrimitiveUP(D3DPT.TRIANGLEFAN, one.count, pointers, STRIDE)
-                : device.DrawIndexedPrimitiveUP(one.model & 1 ? D3DPT.TRIANGLELIST
-                    : D3DPT.TRIANGLESTRIP, 0, 64, one.count, pointerIndices,
-                D3DFMT_INDEX.INDEX16, pointers, STRIDE))
-                : one.kind === 8 ? device.DrawPrimitive(D3DPT.TRIANGLEFAN, one.first, one.count)
-                    : device.DrawIndexedPrimitive(one.kind < 3 ? indexed[one.kind]
-                        : D3DPT.TRIANGLELIST, 0, 0, VERTICES - 1, one.first, one.count),
-            `case ${one.kind}`);
-        }
-        ok(device.SetRenderState(D3DRS.FOGENABLE, 0), 'SetRenderState');
-        ok(device.SetRenderState(D3DRS.FILLMODE, D3DFILL.SOLID), 'SetRenderState');
-    };
-
-    let last = '';
     /** As the seam resolves a record's pointer, and the list its runs share. */
     const objectAt = (/** @type {number} */ pointer)=>byPointer.get(pointer);
     const runObjects = /** @type {any[]} */ ([]);
+    /** The most a ring run holds here. */
+    const RUN_BYTES = 128 << 10;
+    const openRing = ()=>{
+        write = RING_AT;
+        writing(RING_AT, RUN_BYTES);
+    };
+    /** What was recorded since `openRing`, played. */
+    const playRing = ()=>{
+        if (write > RING_AT + RUN_BYTES)
+        {
+            throw new Error(`a ring run of ${write - RING_AT} bytes`);
+        }
+        const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
+        onEngine(()=>device.commands(records, commandObjects(records, objectAt, null,
+            runObjects)));
+    };
+    // What a draw by pointer names, whose bytes its record carries.
+    const bytesOf = (/** @type {number} */ length)=>
+        Uint8Array.from({ length }, ()=>next.below(64));
+    const pointers = new Uint32Array(bytesOf(64 * STRIDE).buffer);
+    const pointerIndices = new Uint32Array(Uint16Array.from({ length: 96 },
+        ()=>next.below(64)).buffer);
+    const [stripPointer, twoStreamsPointer] = [strips.buffer, twoStreams.declaration]
+        .map(pointerOf);
+    /** @param {(typeof chosen)[number]} one */
+    const drawPointers = one=>{
+        const { count } = one;
+        if (one.blend)
+        {
+            record('DrawPrimitiveUP', D3DPT.TRIANGLEFAN, count, COPIED, STRIDE,
+                ...pointers.subarray(0, (count + 2) * STRIDE / 4));
+            return;
+        }
+        const type = one.model & 1 ? D3DPT.TRIANGLELIST : D3DPT.TRIANGLESTRIP;
+        const copied = indexedBytes(type, count, D3DFMT_INDEX.INDEX16, 64, STRIDE);
+        record('DrawIndexedPrimitiveUP', type, 0, 64, count, COPIED, D3DFMT_INDEX.INDEX16,
+            COPIED, STRIDE, ...pointerIndices.subarray(0, copied.at / 4), ...pointers);
+    };
+    /** @param {number} f */
+    const drawCases = f=>{
+        openRing();
+        for (const [k, one] of chosen.entries())
+        {
+            const indexed = [D3DPT.TRIANGLESTRIP, D3DPT.TRIANGLEFAN, D3DPT.LINESTRIP];
+            const withVertex = one.kind === 6 || one.kind === 8 || one.kind === 9;
+            const withPixel = one.kind === 7 || one.kind === 9;
+            record('SetVertexShader', withVertex ? shader.vs : 0);
+            record('SetPixelShader', withPixel ? shader.ps : 0);
+            if (one.kind === 9)
+            {
+                record('SetVertexDeclaration', twoStreamsPointer);
+            }
+            else
+            {
+                record('SetFVF', FVF.XYZ | (1 << FVF.TEXCOUNT_SHIFT));
+            }
+            record('SetTexture', 0, textures[one.texture]);
+            record('SetRenderState', D3DRS.ALPHABLENDENABLE, one.blend);
+            record('SetRenderState', D3DRS.ALPHAFUNC, D3DCMP.ALWAYS);
+            record('SetRenderState', D3DRS.FOGENABLE, k & 1);
+            record('SetRenderState', D3DRS.FOGCOLOR, 0x00102030 * one.blend);
+            record('SetRenderState', D3DRS.FOGVERTEXMODE, D3DFOG.LINEAR);
+            record('SetRenderState', D3DRS.FILLMODE, one.kind === 3 ? D3DFILL.WIREFRAME
+                : one.kind === 4 ? D3DFILL.POINT : D3DFILL.SOLID);
+            record('SetTransform', D3DTS.WORLD, COPIED, ...matrix(k, f));
+            record('SetStreamSource', 0, vertexBuffers[one.model], one.blend * STRIDE, STRIDE);
+            record('SetStreamSource', 1, vertexBuffers[(one.model + 1) % MODELS], 0, STRIDE);
+            record('SetIndices', one.kind < 3 ? stripPointer : indexBuffers[one.model]);
+            // One the frame has drawn with already, so the upload keeps its place in it.
+            if (one.kind === 0)
+            {
+                playRing();
+                onEngine(()=>writeTexture(textureObjects[one.texture], f * 0x01020304 + k, 8));
+                openRing();
+            }
+            if (one.kind === 5)
+            {
+                drawPointers(one);
+            }
+            else if (one.kind === 8)
+            {
+                record('DrawPrimitive', D3DPT.TRIANGLEFAN, one.first, one.count);
+            }
+            else
+            {
+                record('DrawIndexedPrimitive', one.kind < 3 ? indexed[one.kind]
+                    : D3DPT.TRIANGLELIST, 0, 0, VERTICES - 1, one.first, one.count);
+            }
+        }
+        record('SetRenderState', D3DRS.FOGENABLE, 0);
+        record('SetRenderState', D3DRS.FILLMODE, D3DFILL.SOLID);
+        playRing();
+    };
+
+    let last = '';
     /** @param {number} first @param {number} count @param {number} f */
     const playRun = (first, count, f)=>{
-        write = RING_AT;
-        writing(RING_AT, count * 512);
+        openRing();
         for (let d = first; d < first + count; d++)
         {
             if (plan[d].kind !== last)
@@ -517,9 +573,7 @@ async function run(profiler = null){
             }
             drawOf(d, f);
         }
-        const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
-        marks.side('engine', ()=>device.commands(records, commandObjects(records, objectAt, null,
-            runObjects)));
+        playRing();
     };
 
     /** @type {number[]} */
@@ -536,9 +590,9 @@ async function run(profiler = null){
                 includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
             marks.marking(true);
         }
-        const t0 = performance.now();
+        const engine0 = engineTotal;
         const worker0 = workerMs;
-        marks.side('engine', ()=>{
+        onEngine(()=>{
             ok(device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff000000 + f, 1, 0),
                 'Clear');
             ok(device.BeginScene(), 'BeginScene');
@@ -556,8 +610,8 @@ async function run(profiler = null){
         {
             playRun(d, Math.min(batch, draws - d), f);
         }
-        const presented = marks.side('engine', ()=>{
-            drawCases(f);
+        drawCases(f);
+        const presented = onEngine(()=>{
             ok(device.EndScene(), 'EndScene');
             return device.Present();
         });
@@ -566,10 +620,9 @@ async function run(profiler = null){
         await presented;
         await device.idle?.();
         marks.mark(MARKS.worker);
-        const frameMs = performance.now() - t0;
         if (f >= warm)
         {
-            engineMs.push(frameMs - (workerMs - worker0));
+            engineMs.push(engineTotal - engine0);
             workerFrameMs.push(workerMs - worker0);
         }
         if (digest)
@@ -589,7 +642,8 @@ async function run(profiler = null){
     {
         end();
     }
-    return { engineMs, workerFrameMs, digests, profile, errors: digest ? gpu.errors : [] };
+    return { engineMs, workerFrameMs, digests, profile, errors: digest ? gpu.errors : [],
+        drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
 /** @param {number[]} values */
@@ -621,18 +675,20 @@ for (let r = 0; r < runs; r++)
 const profiler = new Session();
 profiler.connect();
 await profiler.post('HeapProfiler.enable');
-const { profile } = await run(profiler);
+const { profile, drawn } = await run(profiler);
 if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
 }
-const { engine, worker, sites } = allocatedBySide(profile);
+const { engine, worker, sites, told } = allocatedBySide(profile);
 const measured = frames - warm;
 const kb = (/** @type {number} */ total)=>`${Math.round(total / measured / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : '')
     + `; a draw: engine ${Math.round(engine / measured / (draws + cases))} bytes`
     + (remote ? `, worker ${Math.round(worker / measured / (draws + cases))} bytes` : ''));
+console.log(`the device drew ${drawn} a frame`);
+console.log(told);
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {
     const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);

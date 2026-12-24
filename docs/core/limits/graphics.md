@@ -156,8 +156,9 @@
   - the border and mirror-once address modes, over a clamping sampler: the border colour is
     selected where the coordinate lies outside [0, 1], so a filtered read does not blend the
     edge texels into it over the last half texel, and a cube map's faces take neither.
-- Direct3D 9's 32-bit float formats are kept as half floats, and A16B16G16R16/G16R16 as half
-  floats of their value.
+- Direct3D 9's 32-bit float formats keep their 32 bits only on a GPU that both filters and
+  blends them (`float32-filterable` and `float32-blendable`), and are half floats elsewhere, said
+  once a format; A16B16G16R16 and G16R16 are half floats of their value everywhere.
 - The engine's own `d3dx9` reads BMP, DDS, TGA, PNG and JPEG images; `D3DXCreateTeapot`,
   `D3DXCreateTextA`, `D3DXSimplifyMesh`, `D3DXUVAtlasPartition` and `D3DXComputeNormalMap` answer
   `E_NOTIMPL`.

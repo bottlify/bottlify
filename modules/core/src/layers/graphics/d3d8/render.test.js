@@ -33,20 +33,18 @@ import { deviceRooms, testHold, testScratch } from '../../cache/testing.fixture.
 import {
     D3DBLEND, D3DCLEAR, D3DCMP, D3DFMT, D3DFMT_INDEX, D3DFOG, D3DLIGHTTYPE, D3DLOCK, D3DMCS,
     D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTA, D3DTADDRESS, D3DTEXF, D3DTOP, D3DTS, D3DTSS,
-    D3D_OK, D3DERR_INVALIDCALL,
+    D3DUSAGE, D3D_OK, D3DERR_INVALIDCALL,
 } from './constants.js';
 import { createDirect3D8 } from './device.js';
+import { IDENTITY, multiplyMatrices } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
 import {
-    IDENTITY, LIGHT_FLOATS, UNIFORM_AT, UNIFORM_FLOATS, colorToFloats, expandTexels, eyePosition,
-    gpuFormatOf,
-    normalMatrixFor, normalMatrixOf, viewerDirection,
-    HARDWARE_SAMPLER, filledIndices, indicesFrom, listIndices, multiplyMatrices, packLight,
-    pipelineStateOf,
-    samplerFlagsOf,
-    screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf, fogOf,
-    addressVariantOf, clipMaskOf, clipPlanesOf, isAffine, lodBiasOf, samplerDescriptorOf,
-    stageCascade,
-    vertexCountOf, describeConstants, describeDeclaration,
+    LIGHT_FLOATS, UNIFORM_AT, UNIFORM_FLOATS, colorToFloats, expandTexels, eyePosition,
+    gpuFormatOf, normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
+    filledIndices, indicesFrom, listIndices, packLight, pipelineStateOf, samplerFlagsOf,
+    screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf,
+    fogOf, addressVariantOf, clipMaskOf, clipPlanesOf, isAffine, lodBiasOf, samplerDescriptorOf,
+    stageCascade, describeConstants, describeDeclaration,
 } from './render.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -64,7 +62,7 @@ import { formatTraits } from '../webgpu/internal/textures.js';
 import { D3DFMT as D3DFMT9, FORMAT_INFO, isCompressed, sampledOnes } from '../d3d9/constants.js';
 import { floatBits, toHalf } from '../../../system/floats.js';
 import { decodeS3tc } from '../../media/internal/s3tc.js';
-import { GuestSpan } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
@@ -2435,40 +2433,59 @@ test('recorded: a fan drawn from user memory is expanded, and unbinds stream zer
     out.buffer.release();
 });
 
-test('a state drawn between any number of others is prepared once, and the one let go of is the'
-    + ' one drawn longest ago', async()=>{
-    // As many preparations as `PREPARED_CACHE_LIMIT` keeps.
-    const KEPT = 64;
-    const { device } = harness();
+test('a frame of any number of states prepares each once, and states no frame draws go', async()=>{
+    // More than `PREPARED_KEPT`: kept as the last sixty-four drawn with, a frame of more let go
+    // of every state before its next draw and prepared all of them again in every frame.
+    const [STATES, KEPT] = [200, 64];
+    const { device } = harness({ gpu: { quiet: true } });
+    assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+    /** How many states a frame of these prepared. @param {number} from @param {number} count */
+    const frame = async(from, count)=>{
+        const before = device.diagnostics().prepared.built;
+        assert.equal(device.BeginScene(), D3D_OK);
+        for (let state = from; state < from + count; state++)
+        {
+            assert.equal(device.SetRenderState(D3DRS.ALPHAREF, state), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20),
+                D3D_OK);
+        }
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+        await device.idle();
+        return device.diagnostics().prepared.built - before;
+    };
+    assert.equal(await frame(0, STATES), STATES);
+    for (let f = 0; f < 20; f++)
+    {
+        assert.equal(await frame(0, STATES), 0, `frame ${f} draws with what was prepared`);
+    }
+    assert.equal(device.diagnostics().preparedDropped, 0);
+    // Few enough are kept whether they are drawn or not; past that, only the drawn.
+    for (let f = 0; f < 20; f++)
+    {
+        await frame(0, 10);
+    }
+    assert.equal(device.diagnostics().preparedDropped, STATES - 10);
+    assert.equal(await frame(0, KEPT), KEPT - 10);
+    for (let f = 0; f < 20; f++)
+    {
+        await frame(0, 1);
+    }
+    assert.equal(await frame(0, KEPT), 0);
+});
+
+test('states without number in a frame that never ends are let go of at a bound', ()=>{
+    const { device } = harness({ gpu: { quiet: true } });
     assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
     assert.equal(device.BeginScene(), D3D_OK);
-    /** Draws under a state of its own; whether it was prepared anew. @param {number} state */
-    const drawn = state=>{
-        const before = device.diagnostics().prepared.built;
-        assert.equal(device.SetRenderState(D3DRS.ALPHAREF, state), D3D_OK);
+    const MOST = 2048;
+    for (let state = 0; state <= MOST; state++)
+    {
+        assert.equal(device.SetRenderState(D3DRS.TEXTUREFACTOR, state), D3D_OK);
         assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
-        return device.diagnostics().prepared.built > before;
-    };
-    assert.ok(drawn(0));
-    for (let state = 1; state < 3 * KEPT; state++)
-    {
-        assert.ok(drawn(state), `state ${state} is new`);
-        assert.ok(!drawn(0), `the state drawn throughout is kept past ${state} others`);
     }
-    assert.equal(device.diagnostics().preparedDropped, 2 * KEPT);
-    // The kept ones, all but the oldest drawn again: one more lets go of that one.
-    const oldest = 2 * KEPT + 1;
-    for (let state = oldest + 1; state < 3 * KEPT; state++)
-    {
-        assert.ok(!drawn(state), `state ${state} is kept`);
-    }
-    assert.ok(!drawn(0));
-    assert.ok(drawn(3 * KEPT));
-    assert.ok(!drawn(oldest + 1), 'one drawn since stays');
-    assert.ok(drawn(oldest), 'the one drawn longest ago went');
-    assert.equal(device.EndScene(), D3D_OK);
-    assert.equal(device.Present(), D3D_OK);
-    await device.idle();
+    assert.equal(device.diagnostics().prepared.built, MOST + 1);
+    assert.equal(device.diagnostics().preparedDropped, MOST);
 });
 
 test('a frame replayed holds nothing its commands named once its list is taken again', async()=>{
@@ -4150,6 +4167,32 @@ test('recorded: a draw that changes no state reuses the preparation before it', 
         'each draw still owns its own block in the arena');
 });
 
+test('recorded: a preparation asks for its pipeline by key at each recording, and holds none',
+    async()=>{
+        const h = harness();
+        const { backend } = h;
+        const asked = backend.pipelineFor;
+        /** @type {(string | undefined)[]} */
+        const keys = [];
+        /** @type {Promise<any>[]} */
+        const answered = [];
+        // The cache let go of what it built and builds it again, as one past its limit does.
+        backend.pipelineFor = (/** @type {any} */ state, /** @type {string} */ key)=>{
+            keys.push(key);
+            const made = asked(state, key).then((/** @type {any} */ one)=>({ ...one }));
+            answered.push(made);
+            return made;
+        };
+        const first = await twoDraws(h);
+        const second = await twoDraws(h);
+        assert.equal(second.prepared.built, first.prepared.built, 'prepared for once');
+        assert.equal(keys.length, 2, 'asked for once a recording');
+        assert.ok(keys[0], 'by a key kept with the preparation');
+        assert.equal(keys[1], keys[0]);
+        const [before, after] = await Promise.all(answered);
+        assert.notEqual(before, after);
+    });
+
 test('recorded: the world transform reaches each draw of one prepared state', async()=>{
     // Recorded commands. The world matrix moves between most draws of a frame,
     // which is why the device counter that gates the reuse deliberately ignores
@@ -4313,10 +4356,9 @@ test('recorded: a device reset ends the reuse', async()=>{
 
 test('recorded: a texture rewritten between two draws is uploaded before the second', async()=>{
     // Recorded commands. The upload owed to a texture happens inside the draw
-    // that samples it, so a preparation that already holds the view of that
-    // texture has to be built again when the program rewrites its bytes --
-    // otherwise the frame samples what the texture held last time. The first
-    // draw samples it too, so the second upload is the frame's, between them.
+    // that samples it, one that finds its preparation kept too, or the frame
+    // samples what the texture held last time. The first draw samples it as
+    // well, so the second upload is the frame's, between them.
     const h = harness();
     const { device, gpu } = h;
     const texture = textureFrom(h, 1, 1, D3DFMT.X8R8G8B8, Uint8Array.from([1, 2, 3, 255]));
@@ -4334,7 +4376,8 @@ test('recorded: a texture rewritten between two draws is uploaded before the sec
     assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2, geometry, 28), D3D_OK);
     assert.equal(device.EndScene(), D3D_OK);
     await h.present();
-    assert.deepEqual(device.diagnostics().prepared, { built: 2, reused: 0 });
+    assert.deepEqual(device.diagnostics().prepared, { built: 1, reused: 1 },
+        'the bytes are no part of a preparation');
     assert.equal(gpu.count('writeTexture'), 1, 'the old bytes went straight to the queue');
     const [copy] = gpu.of('copyBufferToTexture');
     assert.ok(copy, 'the new bytes went up as well as the old');
@@ -5495,6 +5538,40 @@ test('user pointers write split vertices and indices to the draw ring before ret
     }
 });
 
+test('user vertices are a part of what holds them: the draw ring gets that part alone', async()=>{
+    const memory = Uint8Array.from({ length: 0x4000 }, (_, i)=>i * 7);
+    const guest = portOver(memory);
+    // Past the few bytes a copy makes one by one, and starting past the source's first.
+    const part = memory.slice(0x1020, 0x1020 + 6 * 16);
+    for (const source of [memory.subarray(0x1000, 0x1200), new GuestSpan(guest, 0x1000, 0x200)])
+    {
+        for (const indexed of [false, true])
+        {
+            const h = harness();
+            const { device } = h;
+            const window = new ByteWindow(source, 0x20, part.length);
+            assert.equal(device.BeginScene(), D3D_OK);
+            assert.equal(device.SetVertexShader(FVF.XYZ | FVF.DIFFUSE), D3D_OK);
+            assert.equal(indexed
+                ? device.DrawIndexedPrimitiveUP(D3DPT.TRIANGLELIST, 0, 6, 1,
+                    new ByteWindow(new Uint8Array([9, 9, 2, 0, 1, 0, 0, 0]), 2, 6),
+                    D3DFMT_INDEX.INDEX16, window, 16)
+                : device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2, window, 16), D3D_OK);
+            // The window is the caller's again once the draw returns.
+            window.from = 0;
+            assert.equal(device.EndScene(), D3D_OK);
+            await h.present();
+            const { bytes } = h.gpu.of('writeBuffer').find((/** @type {any} */ item)=>
+                item.buffer.descriptor.label.startsWith('scratch-vertices'));
+            assert.deepEqual([...bytes.subarray(0, part.length)], [...part]);
+            const order = h.gpu.of('writeBuffer').find((/** @type {any} */ item)=>
+                item.buffer.descriptor.label.startsWith('scratch-indices'))?.bytes;
+            assert.deepEqual(indexed ? [...order.subarray(0, 6)] : order,
+                indexed ? [2, 0, 1, 0, 0, 0] : undefined);
+        }
+    }
+});
+
 test('an aligned fan expands from guest memory without individual index reads', ()=>{
     const memory = new Uint8Array(0x4100);
     const guest = portOver(memory);
@@ -5515,4 +5592,39 @@ test('an aligned fan expands from guest memory without individual index reads', 
         D3DFMT_INDEX.INDEX16, vertices, 16), D3D_OK);
     assert.equal(device.EndScene(), D3D_OK);
     assert.equal(reads, 1);
+});
+
+test('a report says what the textures take of the program\'s memory, by pool and by whether the'
+    + ' program can lock them', ()=>{
+    const { device } = harness();
+    /** @param {number} usage @param {number} pool @param {number} [levels] */
+    const texture = (usage, pool, levels = 1)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateTexture(64, 64, levels, usage, D3DFMT.A8R8G8B8, pool, out),
+            D3D_OK);
+        return out.texture;
+    };
+    const plain = texture(0, D3DPOOL.DEFAULT, 2);
+    const again = texture(0, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT);
+    texture(0, D3DPOOL.MANAGED);
+    texture(0, D3DPOOL.SYSTEMMEM);
+    /** @type {any} */
+    const cube = {};
+    assert.equal(device.CreateCubeTexture(16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, cube),
+        D3D_OK);
+    again.release();
+    const top = 64 * 64 * 4;
+    assert.deepEqual(device.diagnostics().textureStorage, {
+        'default, never locked': { count: 1, bytes: top + top / 4 },
+        'default, dynamic': { count: 1, bytes: top },
+        'default, drawn into': { count: 1, bytes: top },
+        managed: { count: 2, bytes: top + 6 * 16 * 16 * 4 },
+        system: { count: 1, bytes: top },
+    });
+    plain.release();
+    assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
+        { count: 0, bytes: 0 });
 });

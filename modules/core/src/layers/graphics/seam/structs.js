@@ -20,9 +20,11 @@
  * is a boolean that happens to be true.
  */
 
+import { blankLight, blankMaterial } from '../d3d8/state-values.js';
 import { GUID, POINT as POINT_LAYOUT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
     from '../../../system/layout.js';
 import { wholeAddress } from '../../../system/address.js';
+import { COLORKEY } from '../ddraw/structs.js';
 
 /** @typedef {import('../../../system/layout.js').Declared} Declared */
 
@@ -148,9 +150,9 @@ export function lockRectInto(fields, out, lock, layout = D3DLOCKED_RECT){
     const locked = {};
     /** @param {number} hr */
     const answer = hr=>{
-        if (hr === 0 && (out >>> 0) !== 0)
+        if (hr === 0 && out !== 0)
         {
-            fields.writeStruct(out >>> 0, layout, { Pitch: locked.Pitch ?? 0,
+            fields.writeStruct(wholeAddress(out), layout, { Pitch: locked.Pitch ?? 0,
                 pBits: locked.pBits ?? 0 });
         }
         return hr;
@@ -212,8 +214,6 @@ export const D3DCAPS8 = struct([...all(['DeviceType', 'AdapterOrdinal', 'Caps', 
 /** RECT, as DirectDraw's Blt and Lock take it: four longs. */
 export const RECT = RECT_LAYOUT.at(4);
 
-/** DDCOLORKEY: a low and a high value, inclusive. */
-const COLORKEY = struct([['low', 'u32'], ['high', 'u32']]);
 export const DDCOLORKEY = COLORKEY.at(4);
 
 /** DDSCAPS2, which the newer surface generations take where the old took one dword. */
@@ -230,10 +230,11 @@ const CONSTANT = [null, union([[null, 'u32'], [null, 'ptr']])];
  * colour is a union with the fill depth, the fill pixel and the pattern
  * surface, all at one offset.
  */
-export const DDBLTFX = struct([['dwSize', 'u32'], ['dwDDFX', 'u32'], ['dwROP', 'u32'],
+export const BLTFX = struct([['dwSize', 'u32'], ['dwDDFX', 'u32'], ['dwROP', 'u32'],
     [null, 'u32', 7], CONSTANT, [null, 'u32'], CONSTANT, [null, 'u32', 4], CONSTANT,
     [null, 'u32'], CONSTANT, [null, union([['dwFillColor', 'u32'], [null, 'ptr']])],
-    ['ddckDestColorkey', COLORKEY], ['ddckSrcColorkey', COLORKEY]]).at(4);
+    ['ddckDestColorkey', COLORKEY], ['ddckSrcColorkey', COLORKEY]]);
+export const DDBLTFX = BLTFX.at(4);
 
 /**
  * DDCAPS as DirectX 7 lays it out. The structure grew twice, and a caller
@@ -489,7 +490,7 @@ export function createLightReader(fields){
         {
             return last.light;
         }
-        const light = lightOf(floats, words);
+        const light = lightFromDwords(floats, words);
         if (last !== undefined)
         {
             last.words.set(words);
@@ -521,42 +522,53 @@ function sameDwords(a, b){
  * Neither is kept.
  *
  * @param {Float32Array} floats @param {Uint32Array} dwords
+ * @param {import('../d3d8/state-values.js').Light} [light]  written over, a new one without
  */
-export function lightFromDwords(floats, dwords){
-    return lightOf(floats, dwords);
+export function lightFromDwords(floats, dwords, light = blankLight()){
+    light.Type = dwords[D3DLIGHT7.dltType >>> 2];
+    readColour(light.Diffuse, floats, D3DLIGHT7.dcvDiffuse >>> 2);
+    readColour(light.Specular, floats, D3DLIGHT7.dcvSpecular >>> 2);
+    readColour(light.Ambient, floats, D3DLIGHT7.dcvAmbient >>> 2);
+    readVector(light.Position, floats, D3DLIGHT7.dvPosition >>> 2);
+    readVector(light.Direction, floats, D3DLIGHT7.dvDirection >>> 2);
+    light.Range = floats[D3DLIGHT7.dvRange >>> 2];
+    light.Falloff = floats[D3DLIGHT7.dvFalloff >>> 2];
+    light.Attenuation0 = floats[D3DLIGHT7.dvAttenuation0 >>> 2];
+    light.Attenuation1 = floats[D3DLIGHT7.dvAttenuation1 >>> 2];
+    light.Attenuation2 = floats[D3DLIGHT7.dvAttenuation2 >>> 2];
+    light.Theta = floats[D3DLIGHT7.dvTheta >>> 2];
+    light.Phi = floats[D3DLIGHT7.dvPhi >>> 2];
+    return light;
 }
 
 /**
- * A light out of its dwords, as `putLight` lays one out.
+ * A D3DMATERIAL out of its seventeen floats: four colours, then the power.
  *
- * @param {Float32Array} floats @param {Uint32Array} dwords
+ * @param {Float32Array} floats
+ * @param {import('../d3d8/state-values.js').Material} [material]  written over, a new one without
  */
-function lightOf(floats, dwords){
-    /** @param {number} offset */
-    const colour = offset=>{
-        const at = offset >>> 2;
-        return { r: floats[at], g: floats[at + 1], b: floats[at + 2], a: floats[at + 3] };
-    };
-    /** @param {number} offset */
-    const vector = offset=>{
-        const at = offset >>> 2;
-        return { x: floats[at], y: floats[at + 1], z: floats[at + 2] };
-    };
-    return {
-        Type: dwords[D3DLIGHT7.dltType >>> 2],
-        Diffuse: colour(D3DLIGHT7.dcvDiffuse),
-        Specular: colour(D3DLIGHT7.dcvSpecular),
-        Ambient: colour(D3DLIGHT7.dcvAmbient),
-        Position: vector(D3DLIGHT7.dvPosition),
-        Direction: vector(D3DLIGHT7.dvDirection),
-        Range: floats[D3DLIGHT7.dvRange >>> 2],
-        Falloff: floats[D3DLIGHT7.dvFalloff >>> 2],
-        Attenuation0: floats[D3DLIGHT7.dvAttenuation0 >>> 2],
-        Attenuation1: floats[D3DLIGHT7.dvAttenuation1 >>> 2],
-        Attenuation2: floats[D3DLIGHT7.dvAttenuation2 >>> 2],
-        Theta: floats[D3DLIGHT7.dvTheta >>> 2],
-        Phi: floats[D3DLIGHT7.dvPhi >>> 2],
-    };
+export function materialOf(floats, material = blankMaterial()){
+    readColour(material.Diffuse, floats, 0);
+    readColour(material.Ambient, floats, 4);
+    readColour(material.Specular, floats, 8);
+    readColour(material.Emissive, floats, 12);
+    material.Power = floats[16];
+    return material;
+}
+
+/** @param {Colour} colour @param {Float32Array} floats @param {number} at */
+function readColour(colour, floats, at){
+    colour.r = floats[at];
+    colour.g = floats[at + 1];
+    colour.b = floats[at + 2];
+    colour.a = floats[at + 3];
+}
+
+/** @param {import('../d3d8/state-values.js').Vector} vector @param {Float32Array} floats @param {number} at */
+function readVector(vector, floats, at){
+    vector.x = floats[at];
+    vector.y = floats[at + 1];
+    vector.z = floats[at + 2];
 }
 
 /** @param {Float32Array} floats @param {number} at @param {Colour} colour */
@@ -569,9 +581,11 @@ function putColour(floats, at, colour){
 
 /**
  * A layout's fields in the order of their offsets, and whether two of them
- * share one -- worked out once per layout, not per structure written.
+ * share one, and those that are pointers of eight bytes -- worked out once per
+ * layout, not per structure.
  *
- * @type {WeakMap<Record<string, number>, { order: [string, number][], shared: boolean }>}
+ * @type {WeakMap<Record<string, number>, { order: [string, number][], shared: boolean,
+ *     pointers: string[] | null }>}
  */
 const fieldOrders = new WeakMap();
 
@@ -584,7 +598,8 @@ function fieldOrder(layout){
         const order = Object.entries(layout).filter(([name])=>name !== 'SIZE');
         order.sort((a, b)=>a[1] - b[1]);
         const shared = order.some(([, offset], i)=>i > 0 && order[i - 1][1] + 4 > offset);
-        known = { order, shared };
+        const pointers = order.map(([name])=>name).filter(name=>wideKind(layout, name) === 'ptr');
+        known = { order, shared, pointers: pointers.length > 0 ? pointers : null };
         fieldOrders.set(layout, known);
     }
     return known;
@@ -765,15 +780,13 @@ export function createFields(memory){
         readStruct(address, layout, floats = []){
             /** @type {Record<string, number>} */
             const out = {};
-            for (const [name, offset] of Object.entries(layout))
+            const { order, pointers } = fieldOrder(layout);
+            for (const [name, offset] of order)
             {
-                if (name === 'SIZE')
-                {
-                    continue;
-                }
-                out[name] = floats.includes(name)
-                    ? scratchFloat(guest.u32(wholeAddress(address + offset)))
-                    : guest.u32(wholeAddress(address + offset));
+                const word = guest.u32(wholeAddress(address + offset));
+                out[name] = floats.includes(name) ? scratchFloat(word)
+                    : pointers?.includes(name)
+                        ? word + guest.u32(wholeAddress(address + offset + 4)) * 2 ** 32 : word;
             }
             return out;
         },

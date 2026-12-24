@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    clearTranslations, createCacheTranslationStore,
+    TRACED_KEYS, clearTranslations, createCacheTranslationStore,
     createMemoryDirectory, fileNameOf, packSeed, recordsPrefixOf, resolveTranslationStore,
     unpackSeed,
 } from './translation-store.js';
@@ -15,8 +15,12 @@ import { createDirectoryTranslationStore } from '../../../process/directory-tran
 import { openRunCache } from '../../../process/run-cache.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { STORE_FOLDER } from '../../cache/store.js';
-import { frame, unframe } from './record-frame.js';
+import { frame, unframe } from '../../../../../cork/src/runtime/record-frame.js';
 import { cacheSpace } from '../../cache/module.js';
+import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
+
+/** As the run asks the engine for them. */
+const framesOf = async()=>recordFrames;
 
 /** A run's cache on the origin's store `root`. @param {any} root */
 const runOn = root=>openRunCache({ budget: 16 << 20, store: root,
@@ -28,7 +32,7 @@ const SMALL = Uint8Array.of(1, 2, 3);
 
 test('a record put is read back, at once and later; another key misses', async()=>{
     const run = await runOn(fakeOpfs().root);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     await store.put('region-a', LARGE.slice());
     await store.put('region-b', SMALL.slice());
     assert.deepEqual(store.getNow('region-a'), LARGE);
@@ -45,7 +49,7 @@ test('a record put is read back, at once and later; another key misses', async()
 test('the store says whether its translators share: a key put again, a miss of a put on its way,'
     + ' keys missed then put and missed for good', async()=>{
     const run = await runOn(fakeOpfs().root);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     await store.put('twice', SMALL.slice());
     await store.put('twice', SMALL.slice());
     assert.equal(store.getNow('later'), null);
@@ -59,16 +63,46 @@ test('the store says whether its translators share: a key put again, a miss of a
     assert.ok(coming.done(true));
     assert.deepEqual(store.getNow('coming'), LARGE);
     assert.deepEqual(store.stats().sharing, { putAgain: 1, missedInFlight: 1, missedThenPut: 2,
-        missedNeverPut: 1 });
+        missedNeverPut: 1, keys: 4, untraced: 0 });
+    for (let i = 0; i < TRACED_KEYS; i++)
+    {
+        store.getNow(`past ${i}`);
+    }
+    const { keys, untraced, missedNeverPut } = store.stats().sharing ?? {};
+    assert.deepEqual([keys, untraced, missedNeverPut], [TRACED_KEYS, 4, TRACED_KEYS - 3]);
     await store.close();
     run.close();
 });
+
+test('a record the cache has no room for is said once, counted each time, and the store goes on',
+    async()=>{
+        const run = await runOn(null);
+        let full = true;
+        const reader = { ...run.reader,
+            reserve: (/** @type {Parameters<typeof run.reader.reserve>} */ ...args)=>(full
+                ? null : run.reader.reserve(...args)) };
+        /** @type {string[]} */
+        const said = [];
+        const store = await resolveTranslationStore('local', 'game', { ...run, reader }, framesOf,
+            detail=>said.push(detail));
+        assert.ok(store?.stats && store.getNow && store.close);
+        await store.put('module/a', LARGE);
+        await store.put('module/b', SMALL);
+        assert.equal(store.stats().refused, 2);
+        assert.equal(said.length, 1);
+        assert.match(said[0], /did not write module\/a: no room/);
+        full = false;
+        await store.put('module/a', LARGE);
+        assert.deepEqual(store.getNow('module/a'), LARGE);
+        await store.close();
+        run.close();
+    });
 
 test('opening and reporting count only live records without collecting their names', async()=>{
     const run = await runOn(null);
     const prefix = recordsPrefixOf('game');
     const reader = { ...run.reader, names: ()=>assert.fail('enumerated names') };
-    const store = createCacheTranslationStore({ ...run, reader }, 'game');
+    const store = createCacheTranslationStore({ ...run, reader }, 'game', recordFrames);
     assert.equal(store.stats().opened.records, 0);
     assert.ok(run.reader.put(`${prefix}.seeded`, SMALL));
     assert.ok(run.reader.put(`${prefix}unrelated`, SMALL));
@@ -90,7 +124,7 @@ test('a run that translates, saves and ends leaves its records to the next run o
     async()=>{
         const opfs = fakeOpfs();
         const first = await runOn(opfs.root);
-        const written = createCacheTranslationStore(first, 'game');
+        const written = createCacheTranslationStore(first, 'game', recordFrames);
         for (let i = 0; i < 50; i++)
         {
             await written.put(`region-${i}`, Uint8Array.of(i, i + 1, i + 2));
@@ -101,22 +135,23 @@ test('a run that translates, saves and ends leaves its records to the next run o
         assert.ok(opfs.names(STORE_FOLDER).some(file=>file.startsWith('pack')));
 
         const second = await runOn(opfs.root);
-        const read = createCacheTranslationStore(second, 'game');
+        const read = createCacheTranslationStore(second, 'game', recordFrames);
         assert.equal(read.stats().opened.records, 50, 'the names the last run knew');
         for (let i = 0; i < 50; i++)
         {
             assert.deepEqual(read.getNow(`region-${i}`), Uint8Array.of(i, i + 1, i + 2));
         }
         assert.equal(read.stats().hits, 50);
-        assert.equal(createCacheTranslationStore(second, 'other').getNow('region-1'), null,
-            'another bundle\'s names are its own');
+        assert.equal(createCacheTranslationStore(second, 'other',
+            recordFrames).getNow('region-1'), null,
+        'another bundle\'s names are its own');
         await read.close();
         second.close();
     });
 
 test('a store finishes reading shared input before its link can return the room', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     const room = run.reader.hold('source', LARGE.length + 10);
     assert.ok(room);
     const lent = room.subarray(5, 5 + LARGE.length);
@@ -147,7 +182,7 @@ test('a store finishes reading shared input before its link can return the room'
 test('a failed inflate on append gives the reservation back before starting a new record',
     async()=>{
         const run = await runOn(null);
-        const store = createCacheTranslationStore(run, 'game');
+        const store = createCacheTranslationStore(run, 'game', recordFrames);
         const name = `${recordsPrefixOf('game')}${fileNameOf('cut')}`;
         assert.ok(run.reader.put(name, Uint8Array.of(2, 64, 0, 0, 0, 1)));
         await store.append('cut', SMALL);
@@ -159,7 +194,7 @@ test('a failed inflate on append gives the reservation back before starting a ne
 
 test('a record grows by its additions, read whole', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     await store.append('blocks', Uint8Array.of(1, 2));
     await store.append('blocks', Uint8Array.of(3));
     assert.deepEqual(store.getNow('blocks'), Uint8Array.of(1, 2, 3));
@@ -176,7 +211,7 @@ test('a record grows by its additions, read whole', async()=>{
 test('an addition is written behind the record in the cache, the record not copied out',
     async()=>{
         const run = await runOn(null);
-        const store = createCacheTranslationStore(run, 'game');
+        const store = createCacheTranslationStore(run, 'game', recordFrames);
         const part = new Uint8Array(256 << 10).map((_, i)=>i * 31);
         await store.append('blocks', part);
         // Bytes read out of shared memory into memory of our own while the record grows.
@@ -218,7 +253,7 @@ test('an addition is written behind the record in the cache, the record not copi
 
 test('a record whose frame does not read is a miss, counted and let go of', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     const name = `${recordsPrefixOf('game')}${fileNameOf('bad')}`;
     assert.ok(run.reader.put(name, Uint8Array.of(7, 1, 2)), 'a frame of no kind');
     assert.equal(store.getNow('bad'), null);
@@ -234,7 +269,7 @@ test('a store whose put fails answers nothing from then on, and says why', async
     reader.reserve = ()=>{
         throw new RangeError('a body past the budget');
     };
-    const store = createCacheTranslationStore({ ...run, reader }, 'game');
+    const store = createCacheTranslationStore({ ...run, reader }, 'game', recordFrames);
     await store.put('a', SMALL.slice());
     const stats = store.stats();
     assert.equal(stats.broken, true);
@@ -245,7 +280,7 @@ test('a store whose put fails answers nothing from then on, and says why', async
 
 test('forget lets a record go; touch reads nothing', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     await store.put('a', SMALL.slice());
     store.touch('a');
     assert.equal(store.stats().hits, 0, 'touch is no lookup');
@@ -257,7 +292,7 @@ test('forget lets a record go; touch reads nothing', async()=>{
 
 test('seed export keeps name order when selection reorders and repeats records', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     const prefix = recordsPrefixOf('game');
     assert.ok(run.reader.put(prefix + '.seeded', SMALL));
     assert.ok(run.reader.put(prefix + 'other.cork', await frame(SMALL)));
@@ -276,7 +311,7 @@ test('seed export keeps name order when selection reorders and repeats records',
 
 test('a seed is taken in once before the lookups waiting for it, and exported again', async()=>{
     const run = await runOn(fakeOpfs().root);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     const seed = packSeed([[fileNameOf('a'), await frame(LARGE.slice())],
         [fileNameOf('b'), await frame(SMALL.slice())]]);
     const taking = store.seed(Promise.resolve(seed), 'sha-1');
@@ -298,8 +333,8 @@ test('a seed is taken in once before the lookups waiting for it, and exported ag
 test('the records a seed is exported from are the run\'s cache\'s names under the store, put by'
     + ' whichever opening of it, with no list of its own', async()=>{
     const run = await runOn(fakeOpfs().root);
-    const one = createCacheTranslationStore(run, 'game');
-    const other = createCacheTranslationStore(run, 'game');
+    const one = createCacheTranslationStore(run, 'game', recordFrames);
+    const other = createCacheTranslationStore(run, 'game', recordFrames);
     await one.put('a', SMALL.slice());
     await other.put('b', LARGE.slice());
     for (const store of [one, other])
@@ -320,42 +355,72 @@ test('the records a seed is exported from are the run\'s cache\'s names under th
 test('clearing a bundle\'s translations lets them go as the next run opens the store', async()=>{
     const opfs = fakeOpfs();
     const first = await runOn(opfs.root);
-    const store = createCacheTranslationStore(first, 'game');
+    const store = createCacheTranslationStore(first, 'game', recordFrames);
     await store.put('a', SMALL.slice());
     await store.close();
     first.close();
     assert.equal(await clearTranslations('game', opfs.root), 1);
     const second = await runOn(opfs.root);
-    assert.equal(createCacheTranslationStore(second, 'game').getNow('a'), null);
+    assert.equal(createCacheTranslationStore(second, 'game', recordFrames).getNow('a'), null);
     second.close();
 });
 
 test('a store over a directory of its own keeps its records for the next one there', async()=>{
     const directory = createMemoryDirectory();
-    const first = await createDirectoryTranslationStore(directory, 'game');
+    const first = await createDirectoryTranslationStore(directory, 'game', recordFrames);
     await first.put('a', SMALL.slice());
     await first.close();
-    const second = await createDirectoryTranslationStore(directory, 'game');
+    const second = await createDirectoryTranslationStore(directory, 'game', recordFrames);
     assert.deepEqual(second.getNow('a'), SMALL);
-    await assert.rejects(createDirectoryTranslationStore(directory, 'game'), /in use/,
+    await assert.rejects(createDirectoryTranslationStore(directory, 'game', recordFrames), /in use/,
         'a directory another keeper holds is refused');
     await second.close();
 });
 
 test('the run\'s store is its cache\'s, one of the caller\'s, or none', async()=>{
     const run = await runOn(null);
-    assert.equal(await resolveTranslationStore('local', 'game', null), null, 'no cache, no store');
-    assert.ok(await resolveTranslationStore('local', 'game', run));
+    assert.equal(await resolveTranslationStore('local', 'game', null, framesOf), null,
+        'no cache, no store');
+    assert.equal(await resolveTranslationStore('local', 'game', run, async()=>null), null,
+        'no engine of this core\'s, no store');
+    assert.ok(await resolveTranslationStore('local', 'game', run, framesOf));
     const mine = { get: async()=>null, put: async()=>{} };
-    assert.equal(await resolveTranslationStore(mine, 'game', run), mine);
-    assert.equal(await resolveTranslationStore(null, 'game', run), null);
+    assert.equal(await resolveTranslationStore(mine, 'game', run, framesOf), mine);
+    assert.equal(await resolveTranslationStore(null, 'game', run, framesOf), null);
+    run.close();
+});
+
+test('a record framed by the worker that made it is the body the store would have laid, and the'
+    + ' store compresses nothing', async()=>{
+    const run = await runOn(null);
+    let framings = 0;
+    const counting = { ...recordFrames, framing: (/** @type {Uint8Array} */ bytes)=>{
+        framings++;
+        return recordFrames.framing(bytes);
+    } };
+    const store = createCacheTranslationStore(run, 'game', counting);
+    const body = (/** @type {string} */ key)=>run.reader.with(
+        recordsPrefixOf('game') + fileNameOf(key), bytes=>bytes.slice());
+    for (const [i, record] of [SMALL, LARGE].entries())
+    {
+        await store.put(`own/${i}`, record);
+        assert.equal(framings, i + 1);
+        const framed = frame(record);
+        await store.put(`made/${i}`, record, { framed });
+        assert.equal(framings, i + 1, 'compressed again');
+        assert.deepEqual(body(`made/${i}`), body(`own/${i}`));
+        // Lent until the put settles, the store's own after.
+        framed.fill(0xff);
+        assert.deepEqual(store.getNow(`made/${i}`), record);
+    }
+    await store.close();
     run.close();
 });
 
 test('a record put is framed into the body the cache reserves for it, no array of its own',
     async()=>{
         const run = await runOn(null);
-        const store = createCacheTranslationStore(run, 'game');
+        const store = createCacheTranslationStore(run, 'game', recordFrames);
         const record = new Uint8Array(200000).map((_, i)=>(i * 7) % 251 & (i >> 9));
         /** @type {number[]} */
         const made = [];
@@ -385,7 +450,7 @@ test('a record put is framed into the body the cache reserves for it, no array o
 test('a record read in place is handed its body\'s bytes, never copied out; one compressed is '
     + 'inflated', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     // Bytes deflate does not shrink: kept as they are.
     let seed = 1;
     const record = new Uint8Array(4096).map(()=>(seed = seed * 1103515245 + 12345 >>> 0) >>> 24);
@@ -404,7 +469,7 @@ test('a record read in place is handed its body\'s bytes, never copied out; one 
 test('a record laid where the cache gives room is inflated straight into it, no array of its '
     + 'own; one whose frame does not read is let go of, the room with it', async()=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     const space = cacheSpace(run.reader, 'laid');
     const record = new Uint8Array(200000).map((_, i)=>(i * 7) % 251 & (i >> 9));
     await store.put('big', record);
@@ -448,7 +513,7 @@ test('a record laid where the cache gives room is inflated straight into it, no 
 test('a mutable record borrows its plain body or its inflation room', async t=>{
     const run = await runOn(fakeOpfs().root);
     t.after(()=>run.close());
-    const store = createCacheTranslationStore(run, 'game');
+    const store = createCacheTranslationStore(run, 'game', recordFrames);
     assert.equal(store.readCurrent('before', ()=>assert.fail()), null);
     await store.put('region', SMALL.slice());
     const score = store.readCurrent('region', (bytes, lent)=>{
@@ -468,7 +533,7 @@ test('a mutable record borrows its plain body or its inflation room', async t=>{
 test('module reads and borrowed writes make no private record buffers', async t=>{
     const run = await runOn(null);
     t.after(()=>run.close());
-    const store = createCacheTranslationStore(run, 'probe');
+    const store = createCacheTranslationStore(run, 'probe', recordFrames);
     t.after(()=>store.close());
     const length = 256 << 10;
     const source = run.reader.hold('input', length);
@@ -527,7 +592,7 @@ test('module reads and borrowed writes make no private record buffers', async t=
 
 test('borrowed reads match owned decoding across random private and shared puts', async t=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'gate');
+    const store = createCacheTranslationStore(run, 'gate', recordFrames);
     const source = run.reader.hold('source', 1 << 18);
     assert.ok(source);
     t.after(async()=>{
@@ -565,7 +630,7 @@ test('borrowed reads match owned decoding across random private and shared puts'
 
 test('overlapping compilations keep separate rooms and release them even on rejection', async t=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'overlap');
+    const store = createCacheTranslationStore(run, 'overlap', recordFrames);
     t.after(async()=>{
         await store.close();
         run.close();
@@ -588,7 +653,7 @@ test('overlapping compilations keep separate rooms and release them even on reje
 
 test('no inflation room is a temporary miss and leaves the compressed record intact', async t=>{
     const run = await runOn(null);
-    const store = createCacheTranslationStore(run, 'pressure');
+    const store = createCacheTranslationStore(run, 'pressure', recordFrames);
     t.after(async()=>{
         await store.close();
         run.close();

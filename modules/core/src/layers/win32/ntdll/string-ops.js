@@ -20,7 +20,7 @@ import { countedStringAccess } from './strings.js';
 import { verifyGuestRange, matchingGuestBytes } from '../../../system/port.js';
 import { guestInput } from '../kernel32/byte-input.js';
 import { textFromUtf8, utf8FromUnits } from '../kernel32/utf8.js';
-import { formatMessageText } from '../kernel32/format-message.js';
+import { formatMessageText, messageArguments } from '../kernel32/format-message.js';
 import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeOem, writeSingleByte } from '../kernel32/locale.js';
 import { x65599Step } from '../../../system/hash.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
@@ -443,9 +443,9 @@ export function createStringOperations(host){
             sig: 'WCHAR RtlAnsiCharToUnicodeChar(PUCHAR *SourceCharacter)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const at = guest.u32(wholeAddress(pointer));
+                const at = guest.ptr(wholeAddress(pointer));
                 const unit = ansiUnit(guest.u8(at));
-                guest.set32(wholeAddress(pointer), at + 1);
+                guest.setPtr(wholeAddress(pointer), at + 1);
                 return unit;
             },
         },
@@ -881,7 +881,7 @@ export function createStringOperations(host){
                 // A va_list is a pointer to the first argument, passed by
                 // address; an array is passed as itself.
                 const slots = list === 0 ? 0 : asked(isArray) ? wholeAddress(list)
-                    : guest.u32(wholeAddress(list));
+                    : guest.ptr(wholeAddress(list));
                 const total = Math.floor((size >>> 0) / 2);
                 const room = total - 1;
                 const { text, error, reads, piece } = formatMessageText(format, {
@@ -889,7 +889,7 @@ export function createStringOperations(host){
                     ignoreInserts: asked(ignoreInserts),
                     width: width >>> 0,
                     args: list === 0 ? null
-                        : { array: asked(isArray), read: slot=>guest.u32(slots + slot * 4) },
+                        : messageArguments(guest, slots, asked(isArray)),
                     readString: (address, wide)=>(address === 0 ? '(null)' : wide
                         ? guest.wstr(wholeAddress(address), 0x20000)
                         : guest.cstr(wholeAddress(address), 0x10000)),
@@ -898,7 +898,7 @@ export function createStringOperations(host){
                 // A va_list is used up as far as it was read, as va_arg leaves it.
                 if (list !== 0 && !asked(isArray) && reads > 0)
                 {
-                    guest.set32(wholeAddress(list), slots + reads * 4);
+                    guest.setPtr(wholeAddress(list), slots + reads * guest.pointerSize);
                 }
                 if (error === 87)
                 {

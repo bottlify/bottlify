@@ -612,7 +612,7 @@ test('a page whose regions partly go keeps the code range of the ones left on it
 });
 
 test('a region that leaves a block inside its loop to the host on purpose is formed again once'
-    + ' for it, each block testing its own windows, and never copied', async()=>{
+    + ' for it, each access a window of its own, and never copied', async()=>{
     const m = machine();
     // mov ecx, 10; L: inc edx; test dl, 1; jz N; mov [ebx], eax; mov [ebx+4], esi; N: dec
     // ecx; jnz L; hlt -- the stores a block of their own inside the loop, with no entry, one
@@ -626,15 +626,16 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     {
         if (m.runtime.entryOf(CODE) < 0)
         {
-            // Gone once it kept leaving (`heldMissed`): translated again, it tests
-            // the window where the stores are and leaves there as before.
+            // Gone once it kept leaving (`heldMissed`): translated again, the first
+            // store tests itself and faults there, with no window to hold it for.
             m.runtime.noteHot(CODE);
             await m.runtime.translatePending();
         }
         m.setReg(2, 0);
         m.setReg(3, 0x800000);
+        const own = m.runtime.diagnostics().windowsOwn === 1;
         const exit = m.runtime.run(m.runtime.entryOf(CODE), 1000);
-        assert.equal(exit.kind, 'untranslated');
+        assert.equal(exit.kind, own ? 'fault' : 'untranslated');
         assert.equal(m.eip(), CODE + 0xb);
     }
     await m.runtime.translatePending();
@@ -644,6 +645,43 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     assert.equal(d.queued, 0);
     assert.equal(d.exitsByTarget[0]?.address, CODE + 0xb, 'the exits still counted');
 });
+
+test('a region that leaves held now and then keeps its windows, one that does so often loses them',
+    async()=>{
+        const m = machine();
+        // The loop above: an instruction runs before its window faults, or no leave is counted.
+        m.write(CODE, [0xb9, 10, 0, 0, 0, 0x42, 0xf6, 0xc2, 0x01, 0x74, 0x05, 0x89, 0x03,
+            0x89, 0x73, 0x04, 0x49, 0x75, 0xf2, 0xf4]);
+        // mov ecx, 20000000; L: dec ecx; jnz L; hlt: more than a span of instructions.
+        const WAIT = CODE + 0x100;
+        m.write(WAIT, [0xb9, 0x00, 0x2d, 0x31, 0x01, 0x49, 0x75, 0xfd, 0xf4]);
+        m.runtime.noteHot(CODE);
+        m.runtime.noteHot(WAIT);
+        assert.equal(await m.runtime.translatePending(), 2);
+        /** @param {number} times */
+        const leave = times=>{
+            for (let i = 0; i < times; i++)
+            {
+                m.setReg(2, 0);
+                m.setReg(3, 0x800000);
+                assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1000).kind, 'untranslated');
+            }
+        };
+        const wait = ()=>assert.equal(m.runtime.run(m.runtime.entryOf(WAIT), 50_000_000).kind,
+            'halt');
+        for (let turn = 0; turn < 3; turn++)
+        {
+            leave(60);
+            wait();
+        }
+        assert.equal(m.runtime.diagnostics().windowsOwn, 0, '180 leaves over three spans');
+        // A leave is counted as the next run ends: the last wait's end counted one.
+        leave(63);
+        assert.equal(m.runtime.diagnostics().windowsOwn, 0);
+        leave(1);
+        assert.equal(m.runtime.diagnostics().windowsOwn, 1);
+        assert.equal(m.runtime.entryOf(CODE), -1);
+    });
 
 test('a store into a code page leaves stale and drops the page\'s regions', async()=>{
     // Precise: the store's own test, and the stale exit after it (outside precise the
@@ -810,6 +848,36 @@ test('code translated on a thread\'s stack drops the regions that store through 
     assert.equal(d.stackCode, 1);
     // precise is never loose.
     assert.equal(machine({ precise: true }).runtime.diagnostics().looseStacks, false);
+});
+
+test('code on a stack that a region only leads to stays out of it and the stores stay untested, '
+    + 'until it runs', async()=>{
+    const STACK = 0x80000;
+    const HERE = STACK + 0x8000;
+    const m = machine();
+    m.runtime.noteStack(STACK, 0x10000);
+    m.write(HERE, COUNTDOWN);
+    // test eax, eax; jz HERE; push eax; hlt
+    m.write(CODE, [0x85, 0xc0, 0x0f, 0x84, ...new Uint8Array(new Int32Array([HERE - CODE - 8])
+        .buffer), 0x50, 0xf4]);
+    // call HERE; hlt: a callee is batched with its caller, before it runs.
+    m.write(CODE + 0x100, [0xe8, ...new Uint8Array(new Int32Array([HERE - CODE - 0x105]).buffer),
+        0xf4]);
+    m.runtime.noteHot(CODE);
+    m.runtime.noteHot(CODE + 0x100);
+    assert.equal(await m.runtime.translatePending(), 2);
+    let d = m.runtime.diagnostics();
+    assert.deepEqual([d.looseStacks, d.stackCode, d.stacksTestedFor], [true, 0, null]);
+    assert.equal(m.runtime.entryOf(HERE), -1);
+    // Taken, the branch leaves for the code there, at its address.
+    m.setReg(0, 0);
+    m.runtime.run(m.runtime.entryOf(CODE), 1000);
+    assert.equal(m.eip(), HERE);
+    m.runtime.noteHot(HERE);
+    assert.equal(await m.runtime.translatePending(), 1);
+    d = m.runtime.diagnostics();
+    assert.deepEqual([d.looseStacks, d.stackCode, d.stacksTestedFor],
+        [false, 1, 'code at 0x88000 on a stack, in the region at 0x88000']);
 });
 
 test('a page whose writes keep dropping the regions that ran into it is a page of stubs:'
@@ -1448,7 +1516,7 @@ test('a region the store answers for at once is formed once, as its record says'
 });
 
 test('a region that keeps leaving held for a window behind a branch it does not take is'
-    + ' translated again with each block testing its own windows', async()=>{
+    + ' translated again with each access a window of its own', async()=>{
     // A second array written only where the caller gave one (ebx): the window off
     // ebp opens in the first conditional block, and the join after it tests it at
     // its start for the second - which a caller with no array never reaches.
@@ -1832,6 +1900,30 @@ test('every runtime of a run appends its new blocks to the store\'s map while it
     assert.equal(puts, 1);
     assert.equal((await inner.get(mapKey))?.length, held.length, 'each block once');
     await third.runtime.flush();
+});
+
+test('on the virtual clock the map takes a run\'s blocks at its flush, none by a timer', async t=>{
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { memoryTranslationStore } = await import('./cache.js');
+    const settle = ()=>new Promise(resolve=>setImmediate(resolve));
+    const inner = memoryTranslationStore();
+    let appends = 0;
+    const m = machine({ bundleId: 'test', clock: 'virtual', store: { ...inner,
+        append: (/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            appends++;
+            return inner.append(key, bytes);
+        } } });
+    m.write(CODE, COUNTDOWN);
+    await settle();
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    await settle();
+    assert.ok(m.runtime.entryOf(CODE) >= 0);
+    t.mock.timers.tick(30_000);
+    await settle();
+    assert.equal(appends, 0, 'a put by a timer moves what goes from the run\'s cache');
+    await m.runtime.flush();
+    assert.equal(appends, 1);
 });
 
 test('a flush made while the map of blocks is still read leaves no interval sending after it',
@@ -2600,11 +2692,13 @@ test('a stored region names the module its code is in, the relinked one once rel
         m.runtime.noteHot(CODE + 0x104);
         await m.runtime.translatePending();
         await settle();
-        // Whitespace makes a parse and rewrite visible in the replacement record.
+        // Other words show that the replacement record is made of the live ones.
         const { unpackRegion } = await import('./cache.js');
         const live = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE + 0x104));
-        const text = ` ${live.summaryText} `;
-        live.summaryText = text;
+        const summary = live.summary.slice();
+        // Its count of code bytes.
+        summary[10]++;
+        live.summary = summary;
         m.runtime.noteHot(CODE + 0x100, 0, 64);
         await m.runtime.translatePending();
         await settle();
@@ -2613,7 +2707,7 @@ test('a stored region names the module its code is in, the relinked one once rel
         assert.ok((m.runtime.diagnostics().relinked ?? 0) >= 2, 'relinked');
         assert.ok(puts.some(put=>{
             const record = unpackRegion(put.bytes);
-            return record?.linked && record.shape?.summaryText === text;
+            return record?.linked && record.shape?.summary?.join() === summary.join();
         }), 'the relink passed the live summary through unchanged');
         const modules = new Set(puts.filter(put=>put.key.includes('/module/')).map(put=>put.key));
         /** The module each region's last record names. @type {Map<string, string | undefined>} */
@@ -3032,6 +3126,12 @@ test('a variant for another x87 top the machine keeps reaching goes before cold 
     }
     await m.runtime.translatePending();
     assert.equal(reason(), 'translated since');
+    // Left for on and on with its region there: a thread come back from its wait.
+    for (let i = 0; i < 1100; i++)
+    {
+        m.runtime.missAt(CODE, 2);
+    }
+    assert.match(reason() ?? '', /^translated, entered by the host/);
 });
 
 test('the untranslated exits are told apart by what left, and a target only ever left on'
@@ -3221,6 +3321,8 @@ test('a block profile says what the hot code is made of: each form\'s executions
     m.write(CODE, COUNTDOWN);
     m.runtime.noteHot(CODE);
     await m.runtime.translatePending();
+    const early = /** @type {any} */ (m.runtime.diagnostics()).forms;
+    assert.equal(early.executed, 0, 'asked before anything ran, an answer not kept');
     m.runtime.run(m.runtime.entryOf(CODE), 100_000);
     const { forms } = /** @type {any} */ (m.runtime.diagnostics());
     assert.equal(forms.regions, 1);
@@ -4932,11 +5034,11 @@ test('a rep movs over several pages of translated code drops every page\'s regio
     }
 });
 
-test('a rep stos that stored into code and runs out of budget on a later page in bulk still '
-    + 'drops the code it wrote, the runtime looking at the note at that exit', async()=>{
+test('a rep stos that stored into code and faults on a later page still drops the code it wrote,'
+    + ' the runtime looking at the note at that exit', async()=>{
     const m = machine();
-    // A countdown loop translated at 0x10100; the copy starts on it and goes on through
-    // three plain pages, where it runs in bulk.
+    // A countdown loop translated at 0x10100; the fill starts on it and goes on
+    // through plain pages, where it runs in bulk, to one that is closed.
     m.write(0x10100, COUNTDOWN);
     m.runtime.noteHot(0x10100);
     // mov edi, 0x10100; mov ecx, 0xfc0; xor eax, eax; cld; rep stosd; hlt
@@ -4947,20 +5049,10 @@ test('a rep stos that stored into code and runs out of budget on a later page in
     await m.runtime.translatePending();
     assert.notEqual(m.runtime.entryOf(0x10100), -1);
     new DataView(m.memory.buffer).setUint32(m.layout.eip, copier, true);
-    // Enough for the elements on the loop's page one at a time, not for the bulk after.
-    const first = m.runtime.run(m.runtime.entryOf(copier), 960 + 40);
-    assert.equal(first.kind, 'budget', 'the budget ran out in the bulk part');
-    assert.ok(m.reg(1) > 0 && m.reg(7) > 0x11000, 'past the loop\'s page, the copy not done');
-    for (let turn = 0; turn < 8 && m.reg(1) !== 0; turn++)
-    {
-        if (m.runtime.entryOf(m.eip()) < 0)
-        {
-            m.runtime.noteHot(m.eip());
-            await m.runtime.translatePending();
-        }
-        m.runtime.run(m.runtime.entryOf(m.eip()), 1_000_000);
-    }
-    assert.equal(m.reg(1), 0, 'the copy finished');
+    m.runtime.pages.markRange(0x13000, 0x1000, PageFlag.INACCESSIBLE);
+    const first = m.runtime.run(m.runtime.entryOf(copier), 1_000_000);
+    assert.equal(first.kind, 'fault');
+    assert.equal(m.reg(7), 0x13000, 'the fill stands at the closed page');
     assert.equal(m.runtime.entryOf(0x10100), -1, 'the loop it overwrote is dropped');
 });
 
@@ -5067,8 +5159,8 @@ test('a region a run took from the store and never entered is forgotten; one it 
 
 for (const answers of ['later', 'now', 'linked'])
 {
-    test(`a stored region whose batch this run mostly does not want is made a module of its own;`
-        + ` a batch mostly wanted is taken whole (a store answering ${answers})`, async()=>{
+    test(`a few regions of a stored batch are cut out of it, until the cuts cost what it does; a`
+        + ` batch mostly wanted is taken whole (a store answering ${answers})`, async()=>{
     // An executor that met one function of another's batch of hundreds held the
     // whole batch for it: Doom 3's third executor 50 MB for 180 regions.
     /** @type {Map<string, Uint8Array>} */
@@ -5083,10 +5175,12 @@ for (const answers of ['later', 'now', 'linked'])
                     keys.map(key=>records.get(key) ?? null) } : {},
         };
         const LOOPS = Array.from({ length: 8 }, (_, i)=>CODE + i * 0x100);
-        /** @param {number[]} hot @param {number} [leaveBatchBytes]  0: any batch's rest counts */
-        const run = async(hot, leaveBatchBytes = 0)=>{
-            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions: 8,
-                leaveBatchBytes });
+        /** @param {number[]} hot @param {number} [moduleBytes]  a module's cost beside its wasm
+         * @param {number} [batchRegions] @param {number} [sharedModuleBytes]  0: each run
+         *     compiles for itself, as executors on threads of their own do */
+        const run = async(hot, moduleBytes = 0, batchRegions = 8, sharedModuleBytes = 0)=>{
+            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions,
+                maxBatchRegions: batchRegions, moduleBytes, sharedModuleBytes });
             for (const at of LOOPS)
             {
                 m.write(at, COUNTDOWN);
@@ -5109,23 +5203,34 @@ for (const answers of ['later', 'now', 'linked'])
         };
         const whole = await run(LOOPS);
         assert.equal(whole.modules, 1, 'the eight in one batch');
+        const cutOf = (/** @type {any} */ said)=>said.cutBatches;
         const one = await run([LOOPS[3]]);
         assert.ok((one.heldBytes ?? 0) < (whole.heldBytes ?? 0) / 2,
             `one region held ${one.heldBytes} bytes of the batch's ${whole.heldBytes}`);
-        assert.equal(one.foreignBatchesLeft, 1);
-        // A batch whose rest is a few kilobytes is taken whole: leaving it saves little.
+        assert.deepEqual([one.cacheHits, one.cacheMisses], [1, 0], 'taken, not made again');
+        const { batches, bytes, cuts, regions, spent, whole: taken } = cutOf(one);
+        assert.deepEqual([batches, cuts, regions, taken], [1, 1, 1, 0]);
+        assert.equal(bytes, whole.heldBytes);
+        assert.equal(spent, one.heldBytes, 'a cut costs its wasm, and here nothing beside');
+        // A batch smaller than what a module costs beside its wasm is taken whole at once.
         const small = await run([LOOPS[5]], 64 << 10);
         assert.equal(small.heldBytes, whole.heldBytes, 'the small batch taken whole');
-        assert.equal(small.foreignBatchesLeft, 0);
-        // Half of it wanted takes it whole: not the one the run before made alone.
-        const most = await run([LOOPS[0], LOOPS[1], LOOPS[2], LOOPS[4]]);
-        assert.equal(most.heldBytes, whole.heldBytes, 'four of eight take the batch');
-        assert.ok(most.cacheHits >= 4, `taken from the store: ${most.cacheHits}`);
+        assert.equal(cutOf(small).cuts, 0);
+        // Asked for one at a time, the batch is taken once the cuts have cost its wasm.
+        const apart = await run(LOOPS, 0, 1);
+        assert.deepEqual([apart.cacheHits, apart.cacheMisses], [8, 0]);
+        assert.equal(cutOf(apart).whole, 1);
+        assert.ok(cutOf(apart).spent < Number(whole.heldBytes)
+            && Number(apart.heldBytes) < 2 * Number(whole.heldBytes), `held ${apart.heldBytes}`);
+        // A batch a runtime of this thread has compiled already is taken as it is.
+        await run([...LOOPS], 64 << 10, 8, 1 << 20);
+        const shared = await run([LOOPS[6]], 0, 8, 1 << 20);
+        assert.deepEqual([shared.heldBytes, cutOf(shared).cuts], [whole.heldBytes, 0]);
     });
 }
 
-test('a running region\'s record keeps its blocks\' spans flat and its summary as text: no'
-    + ' small array a block for as long as it runs', async()=>{
+test('a running region\'s record holds no list of its own but its entries, and its summary as'
+    + ' words: no small array a block for as long as it runs', async()=>{
     // Doom 3's second executor held 305 726 two-element arrays (17.8 MB) for 4 094
     // running regions: their spans, by the record and its summary.
     const m = machine({ leafCalls: false });
@@ -5138,13 +5243,10 @@ test('a running region\'s record keeps its blocks\' spans flat and its summary a
         await new Promise(resolve=>setTimeout(resolve, 0));
     }
     const record = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE));
-    assert.ok(record.spans instanceof Uint32Array, 'spans flat');
-    assert.ok(record.spans.length >= 4 && record.spans.length % 2 === 0);
-    assert.equal(record.spans[0] <= CODE && CODE < record.spans[1], true);
-    assert.equal(record.summary, undefined, 'no summary of objects');
-    assert.equal(typeof record.summaryText, 'string');
-    assert.deepEqual(JSON.parse(record.summaryText).plan.spans[0], [record.spans[0],
-        record.spans[1]]);
+    assert.deepEqual(Object.keys(record).filter(name=>typeof record[name] === 'object'
+        && !['module', 'held'].includes(name)).sort(), ['slots', 'summary']);
+    assert.ok(Number.isInteger(record.facts));
+    assert.ok(record.summary instanceof Uint32Array);
 });
 
 test('closing a runtime gives back idle encoder storage on this thread', async()=>{
@@ -5314,7 +5416,55 @@ test('a hot window across separated frames runs up to the change of frame', asyn
     assert.fail('every entry still leaves held with nothing retired');
 });
 
-test('repeated held exits allocate no list of regions', async()=>{
+for (const late of [false, true])
+{
+    test(`a runtime released ${late ? 'before its block map is read' : 'with no flush'} sends no`
+        + ' blocks after', async t=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const settle = async()=>{
+            for (let i = 0; i < 20; i++)
+            {
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+        };
+        t.mock.timers.enable({ apis: ['setInterval'] });
+        const kept = memoryTranslationStore();
+        let sent = 0;
+        /** @type {() => void} */
+        let read = ()=>{};
+        const held = late ? new Promise(resolve=>{
+            read = ()=>resolve(undefined);
+        }) : undefined;
+        const store = { ...kept, append: async()=>{
+            sent++;
+        }, get: async(/** @type {string} */ key)=>{
+            await (key.includes('blocks') ? held : undefined);
+            return kept.get(key);
+        } };
+        const m = machine({ store, bundleId: 'test' });
+        const publish = async(/** @type {number} */ at)=>{
+            m.write(at, COUNTDOWN);
+            m.runtime.noteHot(at);
+            await m.runtime.translatePending();
+            await settle();
+            assert.ok(m.runtime.entryOf(at) >= 0);
+        };
+        await publish(CODE);
+        if (!late)
+        {
+            t.mock.timers.tick(3000);
+            assert.equal(sent, 1, 'its blocks sent while it lives');
+        }
+        await publish(CODE + 0x100);
+        m.runtime.releaseModules?.();
+        read();
+        await settle();
+        t.mock.timers.tick(10_000);
+        assert.equal(sent, late ? 0 : 1);
+    });
+}
+
+test('an exit made again and again allocates no list of regions, held or a fault', async()=>{
     const m = machine();
     m.write(CODE, [0x40, 0x89, 0x03, 0x89, 0x43, 4, 0xf4]);
     m.setReg(3, 0x800000);
@@ -5331,11 +5481,13 @@ test('repeated held exits allocate no list of regions', async()=>{
         {
             entry = await translate();
         }
-        assert.equal(m.runtime.run(entry, 100).vector, 1);
+        // Held for the window, then the store's own fault (`heldMissed`).
+        const own = m.runtime.diagnostics().windowsOwn === 1;
+        assert.equal(m.runtime.run(entry, 100).vector, own ? 13 : 1);
     }
     assert.equal(m.runtime.diagnostics().windowsOwn, 1);
     const bytes = await bytesPerCall(()=>{
         m.runtime.run(entry, 100);
     });
-    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a held exit`);
+    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes an exit`);
 });

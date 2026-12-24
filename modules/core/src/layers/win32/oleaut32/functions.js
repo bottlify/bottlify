@@ -61,7 +61,7 @@ import {
 } from './vartypes.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
-import { VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
+import { addressIn, VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
@@ -115,6 +115,10 @@ const ELEMENT_BYTES = Object.freeze({
     [VT_UI1]: 1, [VT_UI2]: 2, [VT_UI4]: 4, [VT_INT]: 4, [VT_UINT]: 4, [VT_CY]: 8, [VT_DATE]: 8,
     [VT_I8]: 8, [VT_UI8]: 8, [VT_DECIMAL]: 16,
 });
+
+/** Whether a VARTYPE's value is an address. @param {number} vt */
+const isAddress = vt=>(vt & (VT_BYREF | VT_ARRAY)) !== 0
+    || [VT_BSTR, VT_DISPATCH, VT_UNKNOWN, VT_INT_PTR, VT_UINT_PTR].includes(vt);
 
 /** VariantChangeType's flags: only the one that changes an answer here. */
 const VARIANT_ALPHABOOL = 0x0002;
@@ -249,7 +253,8 @@ const VARCMP_NULL = 3;
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  *           Puts an ITypeLib or ITypeInfo into guest memory.
  * @property {AutomationHive} [hive]  Where a library is registered.
- * @property {(entry: number, args: number[], thread?: unknown) => Promise<number>} [call]
+ * @property {(entry: number, args: (number | bigint)[], thread?: unknown)
+ *     => Promise<number>} [call]
  *           A stdcall into guest code, which is what ITypeInfo::Invoke is, and
  *           an interface's AddRef and Release are.
  * @property {() => unknown} [callerThread]  The thread whose call this is.
@@ -382,7 +387,7 @@ export function createAutomationFunctions(host){
             return null;
         }
         const byref = (declared & VT_BYREF) !== 0;
-        const at = byref ? guest.u32(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;
+        const at = byref ? guest.ptr(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;
         if (at === 0)
         {
             return null;
@@ -586,7 +591,7 @@ export function createAutomationFunctions(host){
         const declared = guest.u16(pvar);
         const type = declared & VT_TYPEMASK;
         const byref = (declared & VT_BYREF) !== 0;
-        const at = byref ? guest.u32(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;
+        const at = byref ? guest.ptr(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;
         if (byref && !indirect)
         {
             return { type, byref, pointer: at, number: null, text: null };
@@ -597,12 +602,12 @@ export function createAutomationFunctions(host){
         }
         if (type === VT_BSTR)
         {
-            const bstr = guest.u32(at);
+            const bstr = guest.ptr(at);
             return { type, byref: false, pointer: bstr, number: null, text: readBstr(bstr) };
         }
         if (type === VT_DISPATCH || type === VT_UNKNOWN)
         {
-            return { type, byref: false, pointer: guest.u32(at), number: null, text: null };
+            return { type, byref: false, pointer: guest.ptr(at), number: null, text: null };
         }
         return { type, byref: false, pointer: 0, number: numberAt(type, at), text: null };
     };
@@ -623,7 +628,7 @@ export function createAutomationFunctions(host){
         {
             if ((declared & VT_ARRAY) !== 0)
             {
-                const locked = destroyArray(guest.u32(pvar + VARIANT_VALUE), owed);
+                const locked = destroyArray(guest.ptr(pvar + VARIANT_VALUE), owed);
                 if (locked !== S_OK)
                 {
                     return locked;
@@ -631,11 +636,11 @@ export function createAutomationFunctions(host){
             }
             else if (type === VT_BSTR)
             {
-                freeBstr(guest.u32(pvar + VARIANT_VALUE));
+                freeBstr(guest.ptr(pvar + VARIANT_VALUE));
             }
             else if (type === VT_DISPATCH || type === VT_UNKNOWN)
             {
-                const pointer = guest.u32(pvar + VARIANT_VALUE);
+                const pointer = guest.ptr(pvar + VARIANT_VALUE);
                 if (pointer !== 0)
                 {
                     owed.release.push(pointer);
@@ -645,14 +650,14 @@ export function createAutomationFunctions(host){
             {
                 // The record is emptied by its own IRecordInfo, whose
                 // reference the variant held, and the variant lets go of it.
-                const record = guest.u32(pvar + VARIANT_VALUE);
-                const info = guest.u32(pvar + VARIANT_VALUE + 4);
+                const record = guest.ptr(pvar + VARIANT_VALUE);
+                const info = guest.ptr(pvar + VARIANT_VALUE + POINTER);
                 if (info !== 0)
                 {
                     owed.recordClear.push([info, record]);
                     owed.release.push(info);
                 }
-                guest.set32(pvar + VARIANT_VALUE, 0);
+                guest.setPtr(pvar + VARIANT_VALUE, 0);
             }
         }
         // Only the type changes: what was in the union stays where it was.
@@ -738,7 +743,7 @@ export function createAutomationFunctions(host){
                 owed.addRef.push(value.pointer);
             }
             guest.set16(pvar, type);
-            guest.set32(at, value.pointer);
+            guest.setPtr(at, value.pointer);
             return S_OK;
         }
         if (type === VT_BSTR)
@@ -754,7 +759,7 @@ export function createAutomationFunctions(host){
                 return E_OUTOFMEMORY;
             }
             guest.set16(pvar, VT_BSTR);
-            guest.set32(at, bstr);
+            guest.setPtr(at, bstr);
             return S_OK;
         }
 
@@ -1129,8 +1134,8 @@ export function createAutomationFunctions(host){
      * @returns {number | Promise<number>}
      */
     const copyRecord = (dest, src, thread)=>{
-        const record = guest.u32(src + VARIANT_VALUE);
-        const info = guest.u32(src + VARIANT_VALUE + 4);
+        const record = guest.ptr(src + VARIANT_VALUE);
+        const info = guest.ptr(src + VARIANT_VALUE + POINTER);
         const call = host.call;
         if (!call)
         {
@@ -1148,8 +1153,8 @@ export function createAutomationFunctions(host){
                 }
                 guest.fill(copy, 0, Math.max(size ?? 0, 1));
                 guest.set16(dest, VT_RECORD);
-                guest.set32(dest + VARIANT_VALUE, copy);
-                guest.set32(dest + VARIANT_VALUE + 4, info);
+                guest.setPtr(dest + VARIANT_VALUE, copy);
+                guest.setPtr(dest + VARIANT_VALUE + POINTER, info);
                 return call(guest.method(info, RECORDINFO_RECORDCLEAR + 1),
                     [info, record, copy], thread)
                     .then(hr=>addRefOf(info).then(()=>hr));
@@ -1162,8 +1167,8 @@ export function createAutomationFunctions(host){
      * @param {number} pvar
      */
     const objectIn = pvar=>{
-        const at = guest.u32(pvar + VARIANT_VALUE);
-        return (guest.u16(pvar) & VT_BYREF) !== 0 ? guest.u32(at) : at;
+        const at = guest.ptr(pvar + VARIANT_VALUE);
+        return (guest.u16(pvar) & VT_BYREF) !== 0 ? guest.ptr(at) : at;
     };
 
     /**
@@ -1248,7 +1253,7 @@ export function createAutomationFunctions(host){
         const declared = guest.u16(src);
         if (declared === (VT_ARRAY | VT_UI1) && vt === VT_BSTR)
         {
-            const array = safeArrayAt(guest.u32(src + VARIANT_VALUE));
+            const array = safeArrayAt(guest.ptr(src + VARIANT_VALUE));
             if (!array || array.dims !== 1)
             {
                 return DISP_E_TYPEMISMATCH;
@@ -1261,12 +1266,12 @@ export function createAutomationFunctions(host){
             }
             clear(dest, owed);
             guest.set16(dest, VT_BSTR);
-            guest.set32(dest + VARIANT_VALUE, bstr);
+            guest.setPtr(dest + VARIANT_VALUE, bstr);
             return S_OK;
         }
         if (declared === VT_BSTR && vt === (VT_ARRAY | VT_UI1))
         {
-            const bstr = guest.u32(src + VARIANT_VALUE);
+            const bstr = guest.ptr(src + VARIANT_VALUE);
             const length = byteLengthOf(bstr);
             const psa = /** @type {number} */ (createArray(VT_UI1, 1, 0, 0,
                 { lower: 0, elements: length }));
@@ -1277,7 +1282,7 @@ export function createAutomationFunctions(host){
             guest.copy(guest.ptr(psa + SAFEARRAY.DATA), bstr, length);
             clear(dest, owed);
             guest.set16(dest, VT_ARRAY | VT_UI1);
-            guest.set32(dest + VARIANT_VALUE, psa);
+            guest.setPtr(dest + VARIANT_VALUE, psa);
             return S_OK;
         }
         return null;
@@ -1599,32 +1604,32 @@ export function createAutomationFunctions(host){
             // Two variants holding one array would each destroy it: what a
             // program that is told it has its own copy changes or frees must
             // not reach the other.
-            const source = guest.u32(src + VARIANT_VALUE);
+            const source = guest.ptr(src + VARIANT_VALUE);
             const copy = source === 0 ? { hr: S_OK, descriptor: 0 } : copyArray(source, owed);
             if (copy.hr !== S_OK)
             {
                 return copy.hr;
             }
             guest.set16(dest, declared);
-            guest.set32(dest + VARIANT_VALUE, copy.descriptor);
+            guest.setPtr(dest + VARIANT_VALUE, copy.descriptor);
             return S_OK;
         }
         if (!byref && type === VT_BSTR)
         {
             // No string at all is copied as an empty one.
-            const source = guest.u32(src + VARIANT_VALUE);
+            const source = guest.ptr(src + VARIANT_VALUE);
             const copy = copyToBstr(source, byteLengthOf(source));
             if (copy === 0)
             {
                 return E_OUTOFMEMORY;
             }
             guest.set16(dest, VT_BSTR);
-            guest.set32(dest + VARIANT_VALUE, copy);
+            guest.setPtr(dest + VARIANT_VALUE, copy);
             return S_OK;
         }
         if (!byref && (type === VT_DISPATCH || type === VT_UNKNOWN))
         {
-            const pointer = guest.u32(src + VARIANT_VALUE);
+            const pointer = guest.ptr(src + VARIANT_VALUE);
             if (pointer !== 0)
             {
                 owed.addRef.push(pointer);
@@ -2172,7 +2177,7 @@ export function createAutomationFunctions(host){
         let at = pvar + VARIANT_VALUE;
         try
         {
-            const target = reference ? guest.u32(pvar + VARIANT_VALUE) : 0;
+            const target = reference ? guest.ptr(pvar + VARIANT_VALUE) : 0;
             if (target !== 0)
             {
                 flags = 0;
@@ -3845,7 +3850,8 @@ export function createAutomationFunctions(host){
                 const src = wholeAddress(pvargSrc);
                 // A record with no IRecordInfo to copy it by is copied as it is.
                 if (dest !== 0 && src !== 0 && dest !== src && guest.u16(src) === VT_RECORD
-                    && guest.u32(src + VARIANT_VALUE + 4) !== 0 && isVariantType(guest.u16(dest)))
+                    && guest.ptr(src + VARIANT_VALUE + POINTER) !== 0
+                    && isVariantType(guest.u16(dest)))
                 {
                     return copyRecord(dest, src, thread);
                 }
@@ -3877,7 +3883,7 @@ export function createAutomationFunctions(host){
                 // nothing, is an invalid argument.
                 const declared = guest.u16(src);
                 const type = declared & VT_TYPEMASK;
-                const target = guest.u32(src + VARIANT_VALUE);
+                const target = guest.ptr(src + VARIANT_VALUE);
                 if (type <= VT_NULL || type === 15 || type >= 24
                     || (declared & (VT_VECTOR | VT_RESERVED)) !== 0 || target === 0)
                 {
@@ -3890,8 +3896,8 @@ export function createAutomationFunctions(host){
                 /** @param {number} reference @param {number} at */
                 const valueOf = (reference, at)=>{
                     const bytes = new Uint8Array(VARIANT_BYTES);
-                    const size = (reference & VT_ARRAY) !== 0 ? 4
-                        : ELEMENT_BYTES[reference & VT_TYPEMASK];
+                    const size = (reference & VT_ARRAY) !== 0 ? POINTER
+                        : arrayElementBytes(reference & VT_TYPEMASK);
                     const decimal = (reference & VT_TYPEMASK) === VT_DECIMAL && size === 16;
                     guest.snapshot(at, size, decimal ? bytes : bytes.subarray(VARIANT_VALUE));
                     new DataView(bytes.buffer).setUint16(0, reference & ~VT_BYREF, true);
@@ -3909,9 +3915,9 @@ export function createAutomationFunctions(host){
                     const inner = guest.u16(target);
                     if ((inner & VT_BYREF) !== 0)
                     {
-                        const at = guest.u32(target + VARIANT_VALUE);
+                        const at = guest.ptr(target + VARIANT_VALUE);
                         if ((inner & VT_TYPEMASK) === VT_VARIANT || at === 0
-                            || ELEMENT_BYTES[inner & VT_TYPEMASK] === undefined)
+                            || arrayElementBytes(inner & VT_TYPEMASK) === 0)
                         {
                             return E_INVALIDARG;
                         }
@@ -4486,7 +4492,7 @@ export function createAutomationFunctions(host){
                 }
                 /** @param {number} result */
                 const register = result=>(result === S_OK
-                    ? registerTypeLib.handler([guest.u32(wholeAddress(out)), file, 0])
+                    ? registerTypeLib.handler([guest.ptr(wholeAddress(out)), file, 0])
                     : result);
                 return loaded instanceof Promise ? loaded.then(register) : register(loaded);
             },
@@ -5049,9 +5055,11 @@ export function createAutomationFunctions(host){
          * A call through a vtable slot (an instance given, oVft its byte
          * offset, the instance pushed first) or to oVft itself. Each argument
          * is pushed as its type occupies the stack: two dwords for the 64-bit
-         * types, the whole sixteen-byte variant for VT_VARIANT, one otherwise.
-         * The answer is EAX; a floating-point or 64-bit return comes back in
-         * registers the guest call does not hand over, and is refused.
+         * types, the whole sixteen-byte variant for VT_VARIANT, one otherwise;
+         * at 64 bits each is one quadword, a variant's the address of a copy.
+         * The answer is EAX, or RAX; a floating-point return, and a 64-bit one of
+         * a 32-bit routine, comes back in registers the guest call does not hand
+         * over, and is refused.
          */
         DispCallFunc: {
             sig: 'HRESULT DispCallFunc(void *pvInstance, ULONG_PTR oVft, CALLCONV cc, '
@@ -5061,18 +5069,41 @@ export function createAutomationFunctions(host){
             handler: ([instance, offset, , returnType, count, types, values, result])=>{
                 const wide64 = new Set([VT_R8, VT_CY, VT_DATE, VT_I8, VT_UI8]);
                 const returned = returnType & 0xffff;
-                if (!host.call || wide64.has(returned) || returned === VT_R4)
+                const floats = [VT_R4, VT_R8, VT_DATE].includes(returned);
+                if (!host.call || floats || (POINTER === 4 && wide64.has(returned)))
                 {
                     report('OLE Automation', `DispCallFunc cannot return type ${returned}`
                         + (host.call ? '' : ' or call into the program at all'));
                     return DISP_E_BADVARTYPE;
                 }
-                /** @type {number[]} */
-                const pushed = wholeAddress(instance) === 0 ? [] : [wholeAddress(instance)];
+                const self = wholeAddress(instance);
+                /** @type {(number | bigint)[]} */
+                const pushed = self === 0 ? [] : [self];
+                /** Copies of the variants x64 passes by address. @type {number[]} */
+                const copies = [];
+                const free = ()=>copies.forEach(copy=>host.heap.free(copy));
                 for (let index = 0; index < (count >>> 0); index++)
                 {
                     const type = guest.u16(wholeAddress(types) + index * 2);
-                    const variant = guest.u32(wholeAddress(values) + index * 4);
+                    const variant = guest.ptr(wholeAddress(values) + index * POINTER);
+                    if (POINTER === 8 && type === VT_VARIANT)
+                    {
+                        const copy = host.heap.allocate(VARIANT_BYTES);
+                        if (copy === 0)
+                        {
+                            free();
+                            return E_OUTOFMEMORY;
+                        }
+                        guest.copy(copy, variant, VARIANT_BYTES);
+                        copies.push(copy);
+                        pushed.push(copy);
+                        continue;
+                    }
+                    if (POINTER === 8)
+                    {
+                        pushed.push(guest.u64(variant + VARIANT_VALUE));
+                        continue;
+                    }
                     const dwords = type === VT_VARIANT ? 4 : wide64.has(type) ? 2 : 1;
                     const from = type === VT_VARIANT ? variant : variant + VARIANT_VALUE;
                     for (let word = 0; word < dwords; word++)
@@ -5080,15 +5111,21 @@ export function createAutomationFunctions(host){
                         pushed.push(guest.u32(from + word * 4));
                     }
                 }
-                const entry = wholeAddress(instance) === 0
-                    ? offset >>> 0
-                    : guest.u32(guest.u32(wholeAddress(instance)) + (offset >>> 0));
-                return host.call(entry, pushed, host.callerThread?.()).then(answer=>{
+                const at = wholeAddress(Number(offset));
+                const entry = self === 0 ? at : guest.ptr(guest.ptr(self) + at);
+                const calling = host.call(entry, pushed, host.callerThread?.());
+                return calling.then(answer=>{
+                    free();
                     if (wholeAddress(result) !== 0)
                     {
-                        guest.fill(wholeAddress(result), 0, 16);
+                        guest.fill(wholeAddress(result), 0, VARIANT_BYTES);
                         guest.set16(wholeAddress(result), returned);
                         guest.set32(wholeAddress(result) + VARIANT_VALUE, answer >>> 0);
+                        if (POINTER === 8 && (wide64.has(returned) || isAddress(returned)))
+                        {
+                            guest.set32(wholeAddress(result) + VARIANT_VALUE + 4,
+                                /** @type {any} */ (calling).high ?? 0);
+                        }
                     }
                     return S_OK;
                 });
@@ -5159,7 +5196,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.fill(wholeAddress(out), 0, 4);
+                guest.setPtr(wholeAddress(out), 0);
                 return pictureAtPath(guest.wstr(wholeAddress(path), WHOLE),
                     (riid >>> 0) === 0 ? IID_IPICTURE : guest.guid(wholeAddress(riid)),
                     wholeAddress(out));
@@ -5173,18 +5210,20 @@ export function createAutomationFunctions(host){
         OleLoadPictureFile: {
             sig: 'HRESULT OleLoadPictureFile(VARIANT varFileName, LPDISPATCH *lplpdispPicture)',
             /** @param {number[]} args */
-            handler: ([type, , name, , out])=>{
+            handler: args=>{
+                const [type, , , , out] = args;
                 if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
-                guest.fill(wholeAddress(out), 0, 4);
+                guest.setPtr(wholeAddress(out), 0);
                 if ((type & 0xffff) !== VT_BSTR)
                 {
                     return CTL_E_FILENOTFOUND;
                 }
                 // A file's path, never a URL: a name with a scheme is no path.
-                const file = wholeAddress(name) === 0 ? '' : guest.wstr(wholeAddress(name), WHOLE);
+                const name = addressIn(args, guest.pointerSize);
+                const file = name === 0 ? '' : guest.wstr(name, WHOLE);
                 if (/^[a-z][a-z0-9+.-]+:\/\//i.test(file))
                 {
                     return CTL_E_PATHFILEACCESSERROR;

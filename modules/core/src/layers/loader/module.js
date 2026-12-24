@@ -4,9 +4,9 @@
  * See LICENSE for details
  */
 
-import { bindDelayImports } from './internal/delayload.js';
-import { bindImports, buildImage, mapImage } from './internal/image.js';
-import { describeModule, synthesiseModule } from './internal/synth.js';
+import { bindDelayImports, mappedDelayImports } from './internal/delayload.js';
+import { bindImports, buildImage, mapImage, mappedImports } from './internal/image.js';
+import { synthesiseModule } from './internal/synth.js';
 import { jumpBytes, parseHexBytes, planHook, planSiteHook } from './internal/hooks.js';
 import { foldName } from '../../system/text.js';
 
@@ -152,9 +152,6 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
 /** What this layer publishes as numbers (`log.metrics`): the PE images it has loaded. */
 export const LOADER_COUNTERS = ['images'];
 
-// An immediately placed module needs no per-module placement closures.
-const ready = { placed: ()=>true, place: ()=>{} };
-
 /**
  * Drop the builder before invoking it. Besides making nested calls no-ops,
  * this releases its export descriptions and headers when the call returns.
@@ -173,10 +170,10 @@ function deferredPlacement(build, done){
     };
 }
 
-/** The loader layer's module for one graph; see `defaultModules`. */
+/** The loader layer's module for one graph; see `bringLayers`. */
 export function createLoaderModule(){
     // What this graph's loader has loaded and bound. Every graph is given module
-    // objects of its own (`defaultModules`), so a child's images are not its parent's.
+    // objects of its own (`bringLayers`), so a child's images are not its parent's.
     /** @type {{ name?: string, base: number, entryPoint: number, unresolved: string[] }[]} */
     let loaded = [];
     /** @type {{ bound: string[], refused: string[], pending: string[] }} */
@@ -365,127 +362,58 @@ export function createLoaderModule(){
                 },
 
                 /**
-                 * Puts a system module into guest memory: a real PE image with a
-                 * real export directory whose exports jump to host stubs.
+                 * The libraries a mapped image imports from, the delay-loaded ones
+                 * too: what has to be there before it is bound, which cannot wait.
                  *
-                 * Binding an import table covers only the calls a program makes
-                 * through its own IAT. A program that resolves a name at runtime,
-                 * walks an export directory itself, or copies the first bytes of an
-                 * exported function needs the module to be there -- and all three
-                 * are ordinary behaviour rather than exotic cases.
-                 *
-                 * @param {Object} options
-                 * @param {string} options.name    As an import descriptor names it.
-                 * @param {number} options.base
-                 * @param {import('./internal/synth.js').SynthExport[]} options.exports
-                 * @param {string} [options.entryPoint]  The export that is its DllMain.
-                 * @param {boolean} [options.long]  For an x86-64 process.
-                 * @param {string} [options.region]  Its region's name, where a
-                 *        second library of the same name is synthesised beside it.
-                 * @param {Uint8Array} [options.headers]  The real library's own headers
-                 *        (`installedHeaders`), laid over the synthesised ones.
-                 * @param {boolean} [options.later]  Its span held and its bytes
-                 *        written only at `place()`.
-                 * @returns {{ base: number, size: number, entryPoint: number,
-                 *   addressOf: (name: string) => number | null,
-                 *   ordinalOf: (name: string) => number | null,
-                 *   addressOfOrdinal: (ordinal: number) => number | null,
-                 *   entries: () => [string, number][],
-                 *   placed: () => boolean, place: () => void }}
+                 * @param {any} mapped  What `map` returned.
+                 * @returns {string[]}
                  */
-                synthesise(options){
-                    const { name, base, exports, entryPoint, long, headers } = options;
-                    const later = options.later ?? false;
-                    const region = options.region ?? name;
-                    const spec = { name, base, exports, entryPoint, long };
-                    const plan = later ? describeModule(spec) : null;
-                    const built = ()=>{
-                        const module = plan ? plan.build() : synthesiseModule(spec);
-                        // The real library's own headers, where its file is
-                        // installed (`installedHeaders`): within the headers' page.
+                importedBy: mapped=>[...new Set([...mappedImports(mapped.image),
+                    ...mappedDelayImports(mapped.image)].map(({ dll })=>dll))],
+
+                /**
+                 * Holds a system module's span, nothing built until `place()`: that
+                 * makes its exports (`exportsAt`), synthesises the image at `base`
+                 * and writes it, and refuses one larger than the span held for it.
+                 * A real PE image, its exports jumping to host stubs: a program
+                 * resolves a name at run time, walks an export directory, or copies
+                 * an export's first bytes, and needs the module to be there.
+                 *
+                 * @param {{ name: string, base: number, size: number, long?: boolean,
+                 *     region?: string, exportsAt: () => {
+                 *         exports: import('./internal/synth.js').SynthExport[],
+                 *         entryPoint?: string, headers?: Uint8Array,
+                 *         written?: (module: any) => void } }} options
+                 * @returns {{ placed: () => boolean, place: () =>
+                 *     (Omit<ReturnType<typeof synthesiseModule>, 'bytes'>
+                 *     & { bytes: null, entryPoint: number }) | null }}
+                 */
+                hold({ name, base, size, long, region = name, exportsAt }){
+                    const pending = `${region} (not placed)`;
+                    memory.register({ name: pending, base, size,
+                        kind: memory.RegionKind.RESERVED, access: memory.Access.NONE });
+                    const record = { base, entryPoint: 0, unresolved: [], name };
+                    took(record);
+                    return deferredPlacement(()=>{
+                        const { exports, entryPoint, headers, written } = exportsAt();
+                        const module = synthesiseModule({ name, base, exports, entryPoint, long });
+                        if (module.size > size)
+                        {
+                            throw new Error(`loader: ${region} came out ${module.size} bytes,`
+                                + ` its place holds ${size}`);
+                        }
                         if (headers)
                         {
                             module.bytes.set(headers, 0);
                         }
-                        return module;
-                    };
-                    /** @param {ReturnType<typeof synthesiseModule>} module */
-                    const write = module=>writeModule(module, base, region);
-                    const pending = later ? `${region} (not placed)` : null;
-                    let module;
-                    if (pending && plan)
-                    {
-                        module = plan;
-                        if (headers && headers.length > module.size)
-                        {
-                            throw new RangeError('headers exceed the module size');
-                        }
-                        memory.register({ name: pending, base, size: module.size,
-                            kind: memory.RegionKind.RESERVED, access: memory.Access.NONE });
-                    }
-                    else
-                    {
-                        module = built();
-                        write(module);
-                    }
-
-                    const entryAddress = module.entryPointRva === 0
-                        ? 0 : base + module.entryPointRva;
-                    const record = { base, entryPoint: entryAddress, unresolved: [], name };
-                    took(record);
-                    const placement = pending ? deferredPlacement(()=>{
-                        memory.unregister(pending);
-                        write(built());
-                    }, undefined) : ready;
-                    return {
-                        base,
-                        size: module.size,
-                        entryPoint: entryAddress,
-                        addressOf: module.addressOf,
-                        ordinalOf: module.ordinalOf,
-                        addressOfOrdinal: module.addressOfOrdinal,
-                        entries: module.entries,
-                        placed: placement.placed,
-                        place: placement.place,
-                    };
-                },
-
-                /**
-                 * Holds a system module's span for a module laid out before -
-                 * by an earlier process of the machine - whose exports are made
-                 * only when it is placed: nothing is built until then. place()
-                 * makes them (`exportsAt`), synthesises the image at `base` and
-                 * writes it, and refuses one that does not come out the size laid
-                 * out: the addresses every process was handed would be wrong.
-                 *
-                 * @param {{ name: string, base: number, size: number, entryPoint: number,
-                 *     long?: boolean, region?: string,
-                 *     exportsAt: () => { exports: import('./internal/synth.js').SynthExport[],
-                 *         entryPoint?: string, headers?: Uint8Array } }} options
-                 * @returns {{ placed: () => boolean,
-                 *     place: () => ReturnType<typeof synthesiseModule> | null }}
-                 */
-                hold({ name, base, size, entryPoint, long, region = name, exportsAt }){
-                    const pending = `${region} (not placed)`;
-                    memory.register({ name: pending, base, size,
-                        kind: memory.RegionKind.RESERVED, access: memory.Access.NONE });
-                    took({ base, entryPoint, unresolved: [], name });
-                    return deferredPlacement(()=>{
-                        const made = exportsAt();
-                        const module = synthesiseModule({ name, base, exports: made.exports,
-                            entryPoint: made.entryPoint, long });
-                        if (module.size !== size)
-                        {
-                            throw new Error(`loader: ${name} came out ${module.size} bytes,`
-                                + ` laid out as ${size}`);
-                        }
-                        if (made.headers)
-                        {
-                            module.bytes.set(made.headers, 0);
-                        }
                         memory.unregister(pending);
                         writeModule(module, base, region);
-                        return module;
+                        record.entryPoint = module.entryPointRva === 0
+                            ? 0 : base + module.entryPointRva;
+                        written?.(module);
+                        // Without the image's bytes: they are the guest's now.
+                        return Object.assign(module, { bytes: null,
+                            entryPoint: record.entryPoint });
                     }, null);
                 },
 

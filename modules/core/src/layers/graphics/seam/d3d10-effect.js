@@ -28,9 +28,11 @@ import { stateIndexNotTaken } from '../d3d10/effect-states.js';
 import {
     EffectRefused, INVALID, PASS_STATE, VARIABLE_KIND, createEffect,
 } from '../d3d10/effect-object.js';
+import { EFFECT_SHADER_DESC, PARAMETER_DESC } from '../d3d10/reflection-structs.js';
 import { STATE_BLOCK_MASK_SIZE } from '../d3d10/stateblock.js';
 import { describe as describeSlots } from './vtables.js';
 import { wholeAddress } from '../../../system/address.js';
+import { slotsOf } from '../../../system/signature.js';
 
 /** D3DERR_INVALIDCALL, which effect creation answers for a missing device. */
 const D3DERR_INVALIDCALL = 0x8876086c | 0;
@@ -41,86 +43,184 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 /** D3D10_EFFECT_COMPILE_CHILD_EFFECT: the effect takes what it shares from a pool. */
 const D3D10_EFFECT_COMPILE_CHILD_EFFECT = 1;
 
-export const ID3D10EFFECT_SLOTS = /** @type {[string, number][]} */ ([
-    ['IsValid', 0], ['IsPool', 0], ['GetDevice', 1], ['GetDesc', 1],
-    ['GetConstantBufferByIndex', 1], ['GetConstantBufferByName', 1], ['GetVariableByIndex', 1],
-    ['GetVariableByName', 1], ['GetVariableBySemantic', 1], ['GetTechniqueByIndex', 1],
-    ['GetTechniqueByName', 1], ['Optimize', 0], ['IsOptimized', 0],
+export const ID3D10EFFECT_SLOTS = slotsOf([
+    'BOOL IsValid(void)',
+    'BOOL IsPool(void)',
+    'HRESULT GetDevice(ID3D10Device **device)',
+    'HRESULT GetDesc(D3D10_EFFECT_DESC *desc)',
+    'ID3D10EffectConstantBuffer *GetConstantBufferByIndex(UINT index)',
+    'ID3D10EffectConstantBuffer *GetConstantBufferByName(LPCSTR name)',
+    'ID3D10EffectVariable *GetVariableByIndex(UINT index)',
+    'ID3D10EffectVariable *GetVariableByName(LPCSTR name)',
+    'ID3D10EffectVariable *GetVariableBySemantic(LPCSTR semantic)',
+    'ID3D10EffectTechnique *GetTechniqueByIndex(UINT index)',
+    'ID3D10EffectTechnique *GetTechniqueByName(LPCSTR name)',
+    'HRESULT Optimize(void)',
+    'BOOL IsOptimized(void)',
 ]);
 
-export const ID3D10EFFECTTECHNIQUE_SLOTS = /** @type {[string, number][]} */ ([
-    ['IsValid', 0], ['GetDesc', 1], ['GetAnnotationByIndex', 1], ['GetAnnotationByName', 1],
-    ['GetPassByIndex', 1], ['GetPassByName', 1], ['ComputeStateBlockMask', 1],
+export const ID3D10EFFECTTECHNIQUE_SLOTS = slotsOf([
+    'BOOL IsValid(void)',
+    'HRESULT GetDesc(D3D10_TECHNIQUE_DESC *desc)',
+    'ID3D10EffectVariable *GetAnnotationByIndex(UINT index)',
+    'ID3D10EffectVariable *GetAnnotationByName(LPCSTR name)',
+    'ID3D10EffectPass *GetPassByIndex(UINT index)',
+    'ID3D10EffectPass *GetPassByName(LPCSTR name)',
+    'HRESULT ComputeStateBlockMask(D3D10_STATE_BLOCK_MASK *mask)',
 ]);
 
-export const ID3D10EFFECTPASS_SLOTS = /** @type {[string, number][]} */ ([
-    ['IsValid', 0], ['GetDesc', 1], ['GetVertexShaderDesc', 1], ['GetGeometryShaderDesc', 1],
-    ['GetPixelShaderDesc', 1], ['GetAnnotationByIndex', 1], ['GetAnnotationByName', 1],
-    ['Apply', 1], ['ComputeStateBlockMask', 1],
+export const ID3D10EFFECTPASS_SLOTS = slotsOf([
+    'BOOL IsValid(void)',
+    'HRESULT GetDesc(D3D10_PASS_DESC *desc)',
+    'HRESULT GetVertexShaderDesc(D3D10_PASS_SHADER_DESC *desc)',
+    'HRESULT GetGeometryShaderDesc(D3D10_PASS_SHADER_DESC *desc)',
+    'HRESULT GetPixelShaderDesc(D3D10_PASS_SHADER_DESC *desc)',
+    'ID3D10EffectVariable *GetAnnotationByIndex(UINT index)',
+    'ID3D10EffectVariable *GetAnnotationByName(LPCSTR name)',
+    'HRESULT Apply(UINT flags)',
+    'HRESULT ComputeStateBlockMask(D3D10_STATE_BLOCK_MASK *mask)',
 ]);
 
-export const ID3D10EFFECTTYPE_SLOTS = /** @type {[string, number][]} */ ([
-    ['IsValid', 0], ['GetDesc', 1], ['GetMemberTypeByIndex', 1], ['GetMemberTypeByName', 1],
-    ['GetMemberTypeBySemantic', 1], ['GetMemberName', 1], ['GetMemberSemantic', 1],
+export const ID3D10EFFECTTYPE_SLOTS = slotsOf([
+    'BOOL IsValid(void)',
+    'HRESULT GetDesc(D3D10_EFFECT_TYPE_DESC *desc)',
+    'ID3D10EffectType *GetMemberTypeByIndex(UINT index)',
+    'ID3D10EffectType *GetMemberTypeByName(LPCSTR name)',
+    'ID3D10EffectType *GetMemberTypeBySemantic(LPCSTR semantic)',
+    'LPCSTR GetMemberName(UINT index)',
+    'LPCSTR GetMemberSemantic(UINT index)',
 ]);
 
-export const ID3D10EFFECTVARIABLE_SLOTS = /** @type {[string, number][]} */ ([
-    ['IsValid', 0], ['GetType', 0], ['GetDesc', 1], ['GetAnnotationByIndex', 1],
-    ['GetAnnotationByName', 1], ['GetMemberByIndex', 1], ['GetMemberByName', 1],
-    ['GetMemberBySemantic', 1], ['GetElement', 1], ['GetParentConstantBuffer', 0],
-    ['AsScalar', 0], ['AsVector', 0], ['AsMatrix', 0], ['AsString', 0], ['AsShaderResource', 0],
-    ['AsRenderTargetView', 0], ['AsDepthStencilView', 0], ['AsConstantBuffer', 0],
-    ['AsShader', 0], ['AsBlend', 0], ['AsDepthStencil', 0], ['AsRasterizer', 0],
-    ['AsSampler', 0], ['SetRawValue', 3], ['GetRawValue', 3],
+export const ID3D10EFFECTVARIABLE_SLOTS = slotsOf([
+    'BOOL IsValid(void)',
+    'ID3D10EffectType *GetType(void)',
+    'HRESULT GetDesc(D3D10_EFFECT_VARIABLE_DESC *desc)',
+    'ID3D10EffectVariable *GetAnnotationByIndex(UINT index)',
+    'ID3D10EffectVariable *GetAnnotationByName(LPCSTR name)',
+    'ID3D10EffectVariable *GetMemberByIndex(UINT index)',
+    'ID3D10EffectVariable *GetMemberByName(LPCSTR name)',
+    'ID3D10EffectVariable *GetMemberBySemantic(LPCSTR semantic)',
+    'ID3D10EffectVariable *GetElement(UINT index)',
+    'ID3D10EffectConstantBuffer *GetParentConstantBuffer(void)',
+    'ID3D10EffectScalarVariable *AsScalar(void)',
+    'ID3D10EffectVectorVariable *AsVector(void)',
+    'ID3D10EffectMatrixVariable *AsMatrix(void)',
+    'ID3D10EffectStringVariable *AsString(void)',
+    'ID3D10EffectShaderResourceVariable *AsShaderResource(void)',
+    'ID3D10EffectRenderTargetViewVariable *AsRenderTargetView(void)',
+    'ID3D10EffectDepthStencilViewVariable *AsDepthStencilView(void)',
+    'ID3D10EffectConstantBuffer *AsConstantBuffer(void)',
+    'ID3D10EffectShaderVariable *AsShader(void)',
+    'ID3D10EffectBlendVariable *AsBlend(void)',
+    'ID3D10EffectDepthStencilVariable *AsDepthStencil(void)',
+    'ID3D10EffectRasterizerVariable *AsRasterizer(void)',
+    'ID3D10EffectSamplerVariable *AsSampler(void)',
+    'HRESULT SetRawValue(void *data, UINT offset, UINT count)',
+    'HRESULT GetRawValue(void *data, UINT offset, UINT count)',
 ]);
 
 /**
  * Each kind's interface: its id and the methods it adds after
  * ID3D10EffectVariable's.
  *
- * @type {Readonly<Record<string, { iid: string, slots: [string, number][] }>>}
+ * @type {Readonly<Record<string, { iid: string, slots: readonly [string, number, string][] }>>}
  */
 export const EFFECT_VARIABLE_INTERFACES = Object.freeze({
     [VARIABLE_KIND.VARIABLE]: { iid: IID.ID3D10EffectVariable, slots: [] },
-    [VARIABLE_KIND.CONSTANT_BUFFER]: { iid: IID.ID3D10EffectConstantBuffer, slots: [
-        ['SetConstantBuffer', 1], ['GetConstantBuffer', 1], ['SetTextureBuffer', 1],
-        ['GetTextureBuffer', 1]] },
-    [VARIABLE_KIND.SCALAR]: { iid: IID.ID3D10EffectScalarVariable, slots: [
-        ['SetFloat', 1], ['GetFloat', 1], ['SetFloatArray', 3], ['GetFloatArray', 3],
-        ['SetInt', 1], ['GetInt', 1], ['SetIntArray', 3], ['GetIntArray', 3], ['SetBool', 1],
-        ['GetBool', 1], ['SetBoolArray', 3], ['GetBoolArray', 3]] },
-    [VARIABLE_KIND.VECTOR]: { iid: IID.ID3D10EffectVectorVariable, slots: [
-        ['SetBoolVector', 1], ['SetIntVector', 1], ['SetFloatVector', 1], ['GetBoolVector', 1],
-        ['GetIntVector', 1], ['GetFloatVector', 1], ['SetBoolVectorArray', 3],
-        ['SetIntVectorArray', 3], ['SetFloatVectorArray', 3], ['GetBoolVectorArray', 3],
-        ['GetIntVectorArray', 3], ['GetFloatVectorArray', 3]] },
-    [VARIABLE_KIND.MATRIX]: { iid: IID.ID3D10EffectMatrixVariable, slots: [
-        ['SetMatrix', 1], ['GetMatrix', 1], ['SetMatrixArray', 3], ['GetMatrixArray', 3],
-        ['SetMatrixTranspose', 1], ['GetMatrixTranspose', 1], ['SetMatrixTransposeArray', 3],
-        ['GetMatrixTransposeArray', 3]] },
-    [VARIABLE_KIND.STRING]: { iid: IID.ID3D10EffectStringVariable, slots: [
-        ['GetString', 1], ['GetStringArray', 3]] },
-    [VARIABLE_KIND.SHADER_RESOURCE]: { iid: IID.ID3D10EffectShaderResourceVariable, slots: [
-        ['SetResource', 1], ['GetResource', 1], ['SetResourceArray', 3],
-        ['GetResourceArray', 3]] },
+    [VARIABLE_KIND.CONSTANT_BUFFER]: { iid: IID.ID3D10EffectConstantBuffer, slots: slotsOf([
+        'HRESULT SetConstantBuffer(ID3D10Buffer *buffer)',
+        'HRESULT GetConstantBuffer(ID3D10Buffer **buffer)',
+        'HRESULT SetTextureBuffer(ID3D10ShaderResourceView *view)',
+        'HRESULT GetTextureBuffer(ID3D10ShaderResourceView **view)',
+    ]) },
+    [VARIABLE_KIND.SCALAR]: { iid: IID.ID3D10EffectScalarVariable, slots: slotsOf([
+        'HRESULT SetFloat(FLOAT value)',
+        'HRESULT GetFloat(FLOAT *value)',
+        'HRESULT SetFloatArray(FLOAT *values, UINT offset, UINT count)',
+        'HRESULT GetFloatArray(FLOAT *values, UINT offset, UINT count)',
+        'HRESULT SetInt(INT value)',
+        'HRESULT GetInt(INT *value)',
+        'HRESULT SetIntArray(INT *values, UINT offset, UINT count)',
+        'HRESULT GetIntArray(INT *values, UINT offset, UINT count)',
+        'HRESULT SetBool(BOOL value)',
+        'HRESULT GetBool(BOOL *value)',
+        'HRESULT SetBoolArray(BOOL *values, UINT offset, UINT count)',
+        'HRESULT GetBoolArray(BOOL *values, UINT offset, UINT count)',
+    ]) },
+    [VARIABLE_KIND.VECTOR]: { iid: IID.ID3D10EffectVectorVariable, slots: slotsOf([
+        'HRESULT SetBoolVector(BOOL *value)',
+        'HRESULT SetIntVector(INT *value)',
+        'HRESULT SetFloatVector(FLOAT *value)',
+        'HRESULT GetBoolVector(BOOL *value)',
+        'HRESULT GetIntVector(INT *value)',
+        'HRESULT GetFloatVector(FLOAT *value)',
+        'HRESULT SetBoolVectorArray(BOOL *values, UINT offset, UINT count)',
+        'HRESULT SetIntVectorArray(INT *values, UINT offset, UINT count)',
+        'HRESULT SetFloatVectorArray(FLOAT *values, UINT offset, UINT count)',
+        'HRESULT GetBoolVectorArray(BOOL *values, UINT offset, UINT count)',
+        'HRESULT GetIntVectorArray(INT *values, UINT offset, UINT count)',
+        'HRESULT GetFloatVectorArray(FLOAT *values, UINT offset, UINT count)',
+    ]) },
+    [VARIABLE_KIND.MATRIX]: { iid: IID.ID3D10EffectMatrixVariable, slots: slotsOf([
+        'HRESULT SetMatrix(FLOAT *value)',
+        'HRESULT GetMatrix(FLOAT *value)',
+        'HRESULT SetMatrixArray(FLOAT *values, UINT offset, UINT count)',
+        'HRESULT GetMatrixArray(FLOAT *values, UINT offset, UINT count)',
+        'HRESULT SetMatrixTranspose(FLOAT *value)',
+        'HRESULT GetMatrixTranspose(FLOAT *value)',
+        'HRESULT SetMatrixTransposeArray(FLOAT *values, UINT offset, UINT count)',
+        'HRESULT GetMatrixTransposeArray(FLOAT *values, UINT offset, UINT count)',
+    ]) },
+    [VARIABLE_KIND.STRING]: { iid: IID.ID3D10EffectStringVariable, slots: slotsOf([
+        'HRESULT GetString(LPCSTR *string)',
+        'HRESULT GetStringArray(LPCSTR *strings, UINT offset, UINT count)',
+    ]) },
+    [VARIABLE_KIND.SHADER_RESOURCE]: { iid: IID.ID3D10EffectShaderResourceVariable, slots: slotsOf([
+        'HRESULT SetResource(ID3D10ShaderResourceView *view)',
+        'HRESULT GetResource(ID3D10ShaderResourceView **view)',
+        'HRESULT SetResourceArray(ID3D10ShaderResourceView **views, UINT offset, UINT count)',
+        'HRESULT GetResourceArray(ID3D10ShaderResourceView **views, UINT offset, UINT count)',
+    ]) },
     [VARIABLE_KIND.RENDER_TARGET_VIEW]: { iid: IID.ID3D10EffectRenderTargetViewVariable,
-        slots: [['SetRenderTarget', 1], ['GetRenderTarget', 1], ['SetRenderTargetArray', 3],
-            ['GetRenderTargetArray', 3]] },
+        slots: slotsOf([
+            'HRESULT SetRenderTarget(ID3D10RenderTargetView *view)',
+            'HRESULT GetRenderTarget(ID3D10RenderTargetView **view)',
+            'HRESULT SetRenderTargetArray(ID3D10RenderTargetView **views, UINT offset, UINT count)',
+            'HRESULT GetRenderTargetArray(ID3D10RenderTargetView **views, UINT offset, UINT count)',
+        ]) },
     [VARIABLE_KIND.DEPTH_STENCIL_VIEW]: { iid: IID.ID3D10EffectDepthStencilViewVariable,
-        slots: [['SetDepthStencil', 1], ['GetDepthStencil', 1], ['SetDepthStencilArray', 3],
-            ['GetDepthStencilArray', 3]] },
-    [VARIABLE_KIND.SHADER]: { iid: IID.ID3D10EffectShaderVariable, slots: [
-        ['GetShaderDesc', 2], ['GetVertexShader', 2], ['GetGeometryShader', 2],
-        ['GetPixelShader', 2], ['GetInputSignatureElementDesc', 3],
-        ['GetOutputSignatureElementDesc', 3]] },
-    [VARIABLE_KIND.BLEND]: { iid: IID.ID3D10EffectBlendVariable, slots: [
-        ['GetBlendState', 2], ['GetBackingStore', 2]] },
-    [VARIABLE_KIND.DEPTH_STENCIL]: { iid: IID.ID3D10EffectDepthStencilVariable, slots: [
-        ['GetDepthStencilState', 2], ['GetBackingStore', 2]] },
-    [VARIABLE_KIND.RASTERIZER]: { iid: IID.ID3D10EffectRasterizerVariable, slots: [
-        ['GetRasterizerState', 2], ['GetBackingStore', 2]] },
-    [VARIABLE_KIND.SAMPLER]: { iid: IID.ID3D10EffectSamplerVariable, slots: [
-        ['GetSampler', 2], ['GetBackingStore', 2]] },
+        slots: slotsOf([
+            'HRESULT SetDepthStencil(ID3D10DepthStencilView *view)',
+            'HRESULT GetDepthStencil(ID3D10DepthStencilView **view)',
+            'HRESULT SetDepthStencilArray(ID3D10DepthStencilView **views, UINT offset, UINT count)',
+            'HRESULT GetDepthStencilArray(ID3D10DepthStencilView **views, UINT offset, UINT count)',
+        ]) },
+    [VARIABLE_KIND.SHADER]: { iid: IID.ID3D10EffectShaderVariable, slots: slotsOf([
+        'HRESULT GetShaderDesc(UINT index, D3D10_EFFECT_SHADER_DESC *desc)',
+        'HRESULT GetVertexShader(UINT index, ID3D10VertexShader **shader)',
+        'HRESULT GetGeometryShader(UINT index, ID3D10GeometryShader **shader)',
+        'HRESULT GetPixelShader(UINT index, ID3D10PixelShader **shader)',
+        'HRESULT GetInputSignatureElementDesc(UINT shader, UINT element,'
+            + ' D3D10_SIGNATURE_PARAMETER_DESC *desc)',
+        'HRESULT GetOutputSignatureElementDesc(UINT shader, UINT element,'
+            + ' D3D10_SIGNATURE_PARAMETER_DESC *desc)',
+    ]) },
+    [VARIABLE_KIND.BLEND]: { iid: IID.ID3D10EffectBlendVariable, slots: slotsOf([
+        'HRESULT GetBlendState(UINT index, ID3D10BlendState **state)',
+        'HRESULT GetBackingStore(UINT index, D3D10_BLEND_DESC *desc)',
+    ]) },
+    [VARIABLE_KIND.DEPTH_STENCIL]: { iid: IID.ID3D10EffectDepthStencilVariable, slots: slotsOf([
+        'HRESULT GetDepthStencilState(UINT index, ID3D10DepthStencilState **state)',
+        'HRESULT GetBackingStore(UINT index, D3D10_DEPTH_STENCIL_DESC *desc)',
+    ]) },
+    [VARIABLE_KIND.RASTERIZER]: { iid: IID.ID3D10EffectRasterizerVariable, slots: slotsOf([
+        'HRESULT GetRasterizerState(UINT index, ID3D10RasterizerState **state)',
+        'HRESULT GetBackingStore(UINT index, D3D10_RASTERIZER_DESC *desc)',
+    ]) },
+    [VARIABLE_KIND.SAMPLER]: { iid: IID.ID3D10EffectSamplerVariable, slots: slotsOf([
+        'HRESULT GetSampler(UINT index, ID3D10SamplerState **state)',
+        'HRESULT GetBackingStore(UINT index, D3D10_SAMPLER_DESC *desc)',
+    ]) },
 });
 
 /** Which As* asks for which kind. */
@@ -166,10 +266,11 @@ const AS = Object.freeze({
 export function createEffectSeam(context){
     const { publisher, fields, memory, allocate, free, report, constantString, readCString,
         handBack, writeObjects, readDwords, children, writeStateDesc } = context;
+    const { pointerSize } = memory.guest;
 
     /**
      * @param {string} id
-     * @param {[string, number][]} slots
+     * @param {readonly [string, number, string][]} slots
      * @param {Record<string, (target: any, args: number[]) => number | void>} implemented
      * @param {boolean} [bare]
      */
@@ -205,7 +306,7 @@ export function createEffectSeam(context){
     };
 
     /** A name the program passed, or null for a null pointer. @param {number} address */
-    const nameArgument = address=>((address >>> 0) === 0 ? null : readCString(address >>> 0));
+    const nameArgument = address=>(address === 0 ? null : readCString(address));
 
     /** @param {number} value */
     const bool = value=>(value ? 1 : 0);
@@ -215,23 +316,27 @@ export function createEffectSeam(context){
      *
      * @param {any} object
      * @param {number} out
-     * @param {[string, 'u32' | 'pointer' | 'f32' | 'f32x4'][]} layout
+     * @param {[string, 'u32' | 'pointer' | 'size' | 'f32' | 'f32x4'][]} layout
      */
     const writeDesc = (object, out, layout)=>{
         /** @type {{ desc?: Record<string, any> }} */
         const held = {};
-        const hr = object.GetDesc((out >>> 0) === 0 ? null : held);
+        const hr = object.GetDesc(out === 0 ? null : held);
         if (hr !== S_OK || !held.desc)
         {
             return hr;
         }
         const desc = held.desc;
-        let at = out >>> 0;
+        let at = out;
         for (const [field, kind] of layout)
         {
-            if (kind === 'pointer')
+            // A pointer and a SIZE_T lie at the process's width, on it.
+            if (kind === 'pointer' || kind === 'size')
             {
-                fields.writeU32(at, pointerOf(object.owner, desc[field]));
+                at = out + Math.ceil((at - out) / pointerSize) * pointerSize;
+                memory.guest.setPtr(at, kind === 'size' ? desc[field] ?? 0
+                    : pointerOf(object.owner, desc[field]));
+                at += pointerSize - 4;
             }
             else if (kind === 'f32x4')
             {
@@ -341,7 +446,7 @@ export function createEffectSeam(context){
             {
                 return E_FAIL;
             }
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return E_INVALIDARG;
             }
@@ -349,7 +454,7 @@ export function createEffectSeam(context){
             const room = storage
                 ? Math.max(0, storage.bytes.length - storage.at - (offset >>> 0))
                 : 0;
-            return variable.SetRawValue(new GuestSpan(memory.guest, wholeAddress(data),
+            return variable.SetRawValue(new GuestSpan(memory.guest, data,
                 Math.min(count >>> 0, room)), offset >>> 0);
         },
         /** @param {any} variable @param {number[]} args */
@@ -359,11 +464,11 @@ export function createEffectSeam(context){
             {
                 return E_FAIL;
             }
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return E_INVALIDARG;
             }
-            memory.writeMemory(wholeAddress(data), bytes);
+            memory.writeMemory(data, bytes);
             return S_OK;
         },
     };
@@ -396,7 +501,7 @@ export function createEffectSeam(context){
         : variable.shape.slots?.length ?? 0);
 
     /** @param {number} pointer */
-    const objectOf = pointer=>((pointer >>> 0) === 0
+    const objectOf = pointer=>(pointer === 0
         ? null
         : publisher.objectAt(pointer) ?? null);
 
@@ -420,7 +525,7 @@ export function createEffectSeam(context){
      * @param {number} at @param {number} first @param {number} count
      */
     const setNumbers = (variable, given, at, first, count)=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return E_INVALIDARG;
         }
@@ -436,14 +541,14 @@ export function createEffectSeam(context){
      * @param {number} at @param {number} first @param {number} count
      */
     const getNumbers = (variable, given, at, first, count)=>{
-        if ((at >>> 0) === 0)
+        if (at === 0)
         {
             return E_INVALIDARG;
         }
         const write = writer(given);
         variable.GetValues(given, first, bounded(variable, count)).forEach((
             /** @type {number} */ value,
-            /** @type {number} */ index)=>write((at >>> 0) + index * 4, value));
+            /** @type {number} */ index)=>write(at + index * 4, value));
         return S_OK;
     };
 
@@ -488,13 +593,13 @@ export function createEffectSeam(context){
     const matrixMethods = transposed=>{
         const name = transposed ? 'MatrixTranspose' : 'Matrix';
         /** @param {any} variable @param {number} at @param {number} first @param {number} count */
-        const set = (variable, at, first, count)=>((at >>> 0) === 0
+        const set = (variable, at, first, count)=>(at === 0
             ? E_INVALIDARG
             : variable.SetMatrices(readDwords(at, bounded(variable, count) * 16), first,
                 bounded(variable, count), transposed));
         /** @param {any} variable @param {number} at @param {number} first @param {number} count */
         const get = (variable, at, first, count)=>{
-            if ((at >>> 0) === 0)
+            if (at === 0)
             {
                 return E_INVALIDARG;
             }
@@ -503,7 +608,7 @@ export function createEffectSeam(context){
             dwords.forEach((dword, index)=>{
                 if (dword !== undefined)
                 {
-                    fields.writeU32(wholeAddress(at) + index * 4, dword);
+                    fields.writeU32(at + index * 4, dword);
                 }
             });
             return S_OK;
@@ -531,19 +636,20 @@ export function createEffectSeam(context){
         return {
             [`Set${name}`]: valid((variable, [view])=>variable.SetViews([objectOf(view)], 0)),
             [`Get${name}`]: valid((variable, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 writeObjects(out, variable.GetViews(0, 1), interfaces, id);
                 return S_OK;
             }),
-            [`Set${name}Array`]: valid((variable, [at, offset, count])=>((at >>> 0) === 0
+            [`Set${name}Array`]: valid((variable, [at, offset, count])=>(at === 0
                 ? E_INVALIDARG
-                : variable.SetViews(readDwords(at, bounded(variable, count)).map(objectOf),
-                    offset >>> 0))),
+                : variable.SetViews(Array.from({ length: bounded(variable, count) },
+                    (_, index)=>objectOf(memory.guest.ptr(at + index * pointerSize))),
+                offset >>> 0))),
             [`Get${name}Array`]: valid((variable, [at, offset, count])=>{
-                if ((at >>> 0) === 0)
+                if (at === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -567,9 +673,9 @@ export function createEffectSeam(context){
             return D3DERR_INVALIDCALL;
         }
         report(`${verb}TextureBuffer: an effect's texture buffer has no view here`);
-        if (verb === 'Get' && (out >>> 0) !== 0)
+        if (verb === 'Get' && out !== 0)
         {
-            fields.writeU32(out, 0);
+            memory.guest.setPtr(out, 0);
         }
         return E_NOTIMPL;
     });
@@ -580,7 +686,7 @@ export function createEffectSeam(context){
      */
     const shaderGetter = stage=>valid((variable, [index, out])=>{
         const { hr, shader } = variable.GetShader(stage, index >>> 0);
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             shader?.release?.();
             return hr === S_OK ? E_INVALIDARG : hr;
@@ -601,14 +707,15 @@ export function createEffectSeam(context){
         /** @type {{ entry?: import('../d3d10/reflection.js').ReflectedParameter }} */
         const held = {};
         const hr = variable.GetSignatureElement(which, index >>> 0, element >>> 0,
-            (out >>> 0) === 0 ? null : held);
+            out === 0 ? null : held);
         const entry = held.entry;
         if (hr === S_OK && entry)
         {
-            [pointerOf(variable.owner, { at: entry.nameAt }), entry.index, entry.register,
-                entry.systemValue, entry.componentType,
-                entry.mask | (entry.readWriteMask << 8)]
-                .forEach((value, position)=>fields.writeU32(out + position * 4, value >>> 0));
+            fields.writeStruct(out, PARAMETER_DESC.at(pointerSize), {
+                SemanticName: pointerOf(variable.owner, { at: entry.nameAt }),
+                SemanticIndex: entry.index, Register: entry.register,
+                SystemValueType: entry.systemValue, ComponentType: entry.componentType,
+                Masks: entry.mask | (entry.readWriteMask << 8) });
         }
         return hr;
     });
@@ -625,7 +732,7 @@ export function createEffectSeam(context){
         return {
             [getter]: valid((variable, [index, out])=>{
                 const { hr, state } = variable.GetState(index >>> 0);
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     state?.release?.();
                     return hr === S_OK ? E_INVALIDARG : hr;
@@ -636,10 +743,10 @@ export function createEffectSeam(context){
             GetBackingStore: valid((variable, [index, out])=>{
                 /** @type {{ desc?: any }} */
                 const held = {};
-                const hr = variable.GetBackingStore(index >>> 0, (out >>> 0) === 0 ? null : held);
+                const hr = variable.GetBackingStore(index >>> 0, out === 0 ? null : held);
                 if (hr === S_OK && held.desc)
                 {
-                    writeStateDesc[kind](held.desc, out >>> 0);
+                    writeStateDesc[kind](held.desc, out);
                 }
                 return hr;
             }),
@@ -661,21 +768,22 @@ export function createEffectSeam(context){
         [VARIABLE_KIND.MATRIX]: { ...matrixMethods(false), ...matrixMethods(true) },
         [VARIABLE_KIND.STRING]: {
             GetString: valid((variable, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                fields.writeU32(out, pointerOf(variable.owner, variable.GetStrings(0, 1)[0]));
+                memory.guest.setPtr(out,
+                    pointerOf(variable.owner, variable.GetStrings(0, 1)[0]));
                 return S_OK;
             }),
             GetStringArray: valid((variable, [at, offset, count])=>{
-                if ((at >>> 0) === 0)
+                if (at === 0)
                 {
                     return E_INVALIDARG;
                 }
                 variable.GetStrings(offset >>> 0, bounded(variable, count)).forEach((
                     /** @type {any} */ text,
-                    /** @type {number} */ index)=>fields.writeU32(wholeAddress(at) + index * 4,
+                    /** @type {number} */ index)=>memory.guest.setPtr(at + index * pointerSize,
                     pointerOf(variable.owner, text)));
                 return S_OK;
             }),
@@ -692,7 +800,7 @@ export function createEffectSeam(context){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -707,16 +815,18 @@ export function createEffectSeam(context){
             GetShaderDesc: valid((variable, [index, out])=>{
                 /** @type {{ desc?: Record<string, any> }} */
                 const held = {};
-                const hr = variable.GetShaderDesc(index >>> 0, (out >>> 0) === 0 ? null : held);
+                const hr = variable.GetShaderDesc(index >>> 0, out === 0 ? null : held);
                 const desc = held.desc;
                 if (hr === S_OK && desc)
                 {
-                    [pointerOf(variable.owner, desc.InputSignature), bool(desc.IsInline),
-                        pointerOf(variable.owner, desc.Bytecode), desc.BytecodeLength,
-                        pointerOf(variable.owner, desc.SODecl), desc.NumInputSignatureEntries,
-                        desc.NumOutputSignatureEntries]
-                        .forEach((value, position)=>fields.writeU32(out + position * 4,
-                            value >>> 0));
+                    fields.writeStruct(out, EFFECT_SHADER_DESC.at(pointerSize), {
+                        InputSignature: pointerOf(variable.owner, desc.InputSignature),
+                        IsInline: bool(desc.IsInline),
+                        Bytecode: pointerOf(variable.owner, desc.Bytecode),
+                        BytecodeLength: desc.BytecodeLength,
+                        SODecl: pointerOf(variable.owner, desc.SODecl),
+                        NumInputSignatureEntries: desc.NumInputSignatureEntries,
+                        NumOutputSignatureEntries: desc.NumOutputSignatureEntries });
                 }
                 return hr;
             }),
@@ -742,14 +852,14 @@ export function createEffectSeam(context){
      * @param {any} object @param {number[]} args
      */
     const computeMask = (object, [maskAt])=>{
-        if ((maskAt >>> 0) === 0)
+        if (maskAt === 0)
         {
             return object.ComputeStateBlockMask(null);
         }
         // The mask is changed, then written back through the write path: one copy.
-        const mask = memory.guest.snapshot(wholeAddress(maskAt), STATE_BLOCK_MASK_SIZE);
+        const mask = memory.guest.snapshot(maskAt, STATE_BLOCK_MASK_SIZE);
         const hr = object.ComputeStateBlockMask(mask);
-        memory.writeMemory(wholeAddress(maskAt), mask);
+        memory.writeMemory(maskAt, mask);
         return hr;
     };
 
@@ -759,11 +869,11 @@ export function createEffectSeam(context){
         const write = (pass, [out])=>{
             /** @type {{ desc?: { variable: any, index: number } }} */
             const held = {};
-            const hr = pass.GetShaderDesc(state, (out >>> 0) === 0 ? null : held);
+            const hr = pass.GetShaderDesc(state, out === 0 ? null : held);
             if (hr === S_OK && held.desc)
             {
-                fields.writeU32(out, publishVariable(held.desc.variable));
-                fields.writeU32(out + 4, held.desc.index >>> 0);
+                memory.guest.setPtr(out, publishVariable(held.desc.variable));
+                fields.writeU32(out + pointerSize, held.desc.index >>> 0);
             }
             return hr;
         };
@@ -776,7 +886,7 @@ export function createEffectSeam(context){
         /** @param {any} pass @param {number[]} args */
         GetDesc: (pass, [out])=>writeDesc(pass, out, [['Name', 'pointer'],
             ['Annotations', 'u32'], ['IAInputSignature', 'pointer'],
-            ['IAInputSignatureSize', 'u32'], ['StencilRef', 'u32'], ['SampleMask', 'u32'],
+            ['IAInputSignatureSize', 'size'], ['StencilRef', 'u32'], ['SampleMask', 'u32'],
             ['BlendFactor', 'f32x4']]),
         GetVertexShaderDesc: shaderDesc(PASS_STATE.VERTEX_SHADER),
         GetGeometryShaderDesc: shaderDesc(PASS_STATE.GEOMETRY_SHADER),
@@ -875,7 +985,9 @@ export function createEffectSeam(context){
     // A pool is its effect: one object, one count, AsEffect the same object
     // as ID3D10Effect, no reference taken. An effect that is no pool answers
     // a query for ID3D10EffectPool with its own pointer, as Windows does.
-    const poolDescriptor = describe(IID.ID3D10EffectPool, [['AsEffect', 0]], {
+    const poolDescriptor = describe(IID.ID3D10EffectPool, slotsOf([
+        'ID3D10Effect *AsEffect(void)',
+    ]), {
         /** @param {any} effect */
         AsEffect: effect=>publisher.publish(effect, poolInterfaces, IID.ID3D10Effect),
     }, false);
@@ -914,9 +1026,9 @@ export function createEffectSeam(context){
      */
     const made = (data, size, devicePointer, out, child, poolPointer, isPool = false)=>{
         const clear = ()=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
-                fields.writeU32(out, 0);
+                memory.guest.setPtr(out, 0);
             }
         };
         const device = publisher.objectAt(devicePointer);
@@ -925,7 +1037,7 @@ export function createEffectSeam(context){
             clear();
             return D3DERR_INVALIDCALL;
         }
-        if ((data >>> 0) === 0 || (size >>> 0) === 0 || (out >>> 0) === 0)
+        if (data === 0 || (size >>> 0) === 0 || out === 0)
         {
             clear();
             return E_INVALIDARG;

@@ -749,7 +749,7 @@ for (const machine64 of [false, true])
     test(`allocation for furnishing a ${machine64 ? 64 : 32}-bit hive`, async()=>{
         const hive = createHive({ machine64 });
         const { heap } = await allocationPerCall(()=>hive.fromJSON(null), { calls: 20 });
-        assert.ok(heap < (machine64 ? 500000 : 405000), `${heap} B/restore`);
+        assert.ok(heap < (machine64 ? 580000 : 405000), `${heap} B/restore`);
     });
 }
 

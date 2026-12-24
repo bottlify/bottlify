@@ -441,16 +441,17 @@ export function createFileTable({ sharing = createSharing() } = {}){
 
         /**
          * @param {FileHandle} handle @param {Uint8Array} bytes
+         * @param {boolean} [urgent]  as the page file's `write`
          * @returns {number} bytes written
          */
-        write(handle, bytes){
+        write(handle, bytes, urgent = false){
             live(handle);
             if (!handle.access.write)
             {
                 throw fsError(ErrorCode.ACCESS_DENIED,
                     `"${handle.path}" was not opened for writing`);
             }
-            handle.tree.write(handle.components, handle.position, bytes);
+            handle.tree.write(handle.components, handle.position, bytes, urgent);
             handle.position += bytes.length;
             return bytes.length;
         },

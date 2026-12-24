@@ -23,9 +23,8 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deflateSync } from 'node:zlib';
 import { connect } from '../../lib/connect.mjs';
-import { crc32 } from '../../../modules/core/src/system/hash.js';
+import { toPng } from '../../lib/png.mjs';
 
 const argv = process.argv.slice(2);
 const outAt = argv.indexOf('--out');
@@ -47,32 +46,6 @@ const half = bits=>{
     }
     return exponent === 31 ? (fraction ? NaN : sign * Infinity)
         : sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
-};
-
-/** @param {number} width @param {number} height @param {Uint8Array} rgba */
-const png = (width, height, rgba)=>{
-    /** @param {string} type @param {Buffer} data */
-    const chunk = (type, data)=>{
-        const head = Buffer.alloc(8);
-        head.writeUInt32BE(data.length, 0);
-        head.write(type, 4, 'ascii');
-        const tail = Buffer.alloc(4);
-        tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
-        return Buffer.concat([head, data, tail]);
-    };
-    const header = Buffer.alloc(13);
-    header.writeUInt32BE(width, 0);
-    header.writeUInt32BE(height, 4);
-    header[8] = 8;
-    header[9] = 6;
-    const rows = Buffer.alloc((width * 4 + 1) * height);
-    for (let y = 0; y < height; y++)
-    {
-        Buffer.from(rgba.buffer, rgba.byteOffset + y * width * 4, width * 4)
-            .copy(rows, y * (width * 4 + 1) + 1);
-    }
-    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
 };
 
 /**
@@ -202,7 +175,7 @@ for (const id of ids)
         }
     }
     const file = join(out, `${id}.png`);
-    writeFileSync(file, png(width, height, rgba));
+    writeFileSync(file, toPng(width, height, rgba, { order: 'rgba', alpha: true }));
     const range = floating ? ` values ${low}..${high}` : '';
     const alphaNote = floating || opaque ? '' : ` alpha<1 in ${seeThrough} of ${texels} texels`;
     console.log(`${id}: ${width}x${height} ${format}${range}${alphaNote} -> ${file}${info}`);

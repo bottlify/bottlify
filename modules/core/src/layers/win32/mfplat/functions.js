@@ -72,7 +72,7 @@ export function createMfplatFunctions(host){
      * @param {number} out @param {any} object
      */
     const hand = (out, object)=>{
-        if ((out >>> 0) === 0)
+        if (wholeAddress(out) === 0)
         {
             object?.release();
             return E_POINTER;
@@ -113,7 +113,7 @@ export function createMfplatFunctions(host){
                 locks++;
                 return S_OK;
             } },
-        MFUnlockPlatform: { argBytes: 0, handler: ()=>{
+        MFUnlockPlatform: { sig: 'HRESULT MFUnlockPlatform(void)', handler: ()=>{
             locks--;
             return S_OK;
         } },
@@ -146,7 +146,7 @@ export function createMfplatFunctions(host){
                 return E_POINTER;
             }
             const made = objects.createEvent(type,
-                (extended >>> 0) === 0 ? GUID_NULL : guidAt(extended), status, value);
+                wholeAddress(extended) === 0 ? GUID_NULL : guidAt(extended), status, value);
             if (!made)
             {
                 return E_OUTOFMEMORY;
@@ -199,7 +199,7 @@ export function createMfplatFunctions(host){
         MFCalculateImageSize: { sig: 'HRESULT MFCalculateImageSize(REFGUID subtype, '
                                     + 'UINT32 width, UINT32 height, UINT32 *size)',
         handler: (/** @type {number[]} */ [subtype, width, height, out])=>{
-            if (wholeAddress(out) === 0 || (subtype >>> 0) === 0)
+            if (wholeAddress(out) === 0 || wholeAddress(subtype) === 0)
             {
                 return E_POINTER;
             }
@@ -403,7 +403,7 @@ export function createMfplatFunctions(host){
         MFLockWorkQueue: { sig: 'HRESULT MFLockWorkQueue(DWORD queue)',
             handler: (/** @type {number[]} */ [queue])=>
                 async.lockQueue(queue, 1) },
-        MFUnlockWorkQueue: { argBytes: 4, handler: (/** @type {number[]} */ [queue])=>
+        MFUnlockWorkQueue: { sig: 'HRESULT MFUnlockWorkQueue(DWORD queue)', handler: (/** @type {number[]} */ [queue])=>
             async.lockQueue(queue, -1) },
 
         /**

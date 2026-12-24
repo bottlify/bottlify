@@ -38,13 +38,14 @@ import { createComObject } from '../ole32/objects.js';
 import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 import { write } from '../../../system/layout.js';
-import { describe } from './describe.js';
+import { describe, handlersOf } from '../common/com-interface.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
 import { MEDIASUBTYPE } from './colorspace.js';
 import {
     CLSID_ASYNC_READER, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
-    IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS, VTABLE,
+    IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS,
+    MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -66,8 +67,6 @@ const VFW_E_MEDIA_TIME_NOT_SET = 0x80040251;
 
 const PINDIR_OUTPUT = 1;
 const PIN_NAME = 'Output';
-/** PIN_INFO and FILTER_INFO hold their names inline, this many wide characters. */
-const MAX_NAME = 128;
 
 const STATE_STOPPED = 0;
 
@@ -163,7 +162,7 @@ export function createStreaming(host){
      * @param {(at: number, value: number) => void} [set]
      */
     const answerOut = (address, value, set = guest.set32)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return E_POINTER;
         }
@@ -268,7 +267,7 @@ export function createStreaming(host){
         {
             return VFW_E_ALREADY_CONNECTED;
         }
-        if ((peer >>> 0) === 0)
+        if (peer === 0)
         {
             return E_POINTER;
         }
@@ -287,7 +286,7 @@ export function createStreaming(host){
             return VFW_E_NO_TRANSPORT;
         }
         await call(thread, peer, VTABLE.AddRef);
-        source.peer = peer >>> 0;
+        source.peer = peer;
         source.memInput = memInput;
         const notified = await call(thread, memInput, VTABLE.MemNotifyAllocator,
             [host.publish(source.allocator, IID_IMEM_ALLOCATOR), 0]);
@@ -458,7 +457,7 @@ export function createStreaming(host){
 
         /** ALLOCATOR_PROPERTIES: cBuffers, cbBuffer, cbAlign, cbPrefix. @param {Source} s @param {number} out */
         const properties = (s, out)=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -500,15 +499,16 @@ export function createStreaming(host){
                 return call(thread, s.peer, VTABLE.AddRef).then(()=>answerPointer(out, s.peer));
             },
             QueryPinInfo: (s, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 s.filter.addRef();
-                // PIN_INFO as a 32-bit process lays it out.
-                guest.set32s(out, [host.publish(s.filter, IID_IBASE_FILTER), PINDIR_OUTPUT]);
-                guest.fill(out + 8, 0, MAX_NAME * 2);
-                guest.writeWide(out + 8, PIN_NAME, MAX_NAME);
+                const info = PIN_INFO.at(guest.pointerSize);
+                guest.fill(out, 0, info.SIZE);
+                guest.setPtr(out + info.pFilter, host.publish(s.filter, IID_IBASE_FILTER));
+                guest.set32(out + info.dir, PINDIR_OUTPUT);
+                guest.writeWide(out + info.achName, PIN_NAME, MAX_NAME);
                 return S_OK;
             },
             QueryDirection: (s, [out])=>answerOut(out, PINDIR_OUTPUT),
@@ -525,7 +525,7 @@ export function createStreaming(host){
         /** @type {Record<string, (state: Source, args: number[]) => number>} */
         const filter = {
             GetClassID: (s, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -548,11 +548,11 @@ export function createStreaming(host){
             SetSyncSource: ()=>S_OK,
             GetSyncSource: (s, [out])=>answerPointer(out, 0),
             FindPin: (s, [id, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                if ((id >>> 0) === 0 || guest.wstr(id, MAX_NAME * 2) !== PIN_NAME)
+                if (id === 0 || guest.wstr(id, MAX_NAME * 2) !== PIN_NAME)
                 {
                     answerPointer(out, 0);
                     return VFW_E_NOT_FOUND;
@@ -561,7 +561,7 @@ export function createStreaming(host){
                 return answerPointer(out, host.publish(s.pin, IID_IPIN));
             },
             QueryFilterInfo: (s, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -574,8 +574,10 @@ export function createStreaming(host){
         source.filter = createComObject(CLSID_ASYNC_READER, {
             state: source,
             interfaces: [
-                describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1), filter),
-                describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS, filter),
+                describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1),
+                    handlersOf(IMEDIA_FILTER_SLOTS.slice(0, 1), filter)),
+                describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
+                    handlersOf(IMEDIA_FILTER_SLOTS, filter)),
                 describe(IID_IBASE_FILTER, IBASE_FILTER_SLOTS, filter),
             ],
         });

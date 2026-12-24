@@ -23,7 +23,7 @@ import {
 } from './seam.js';
 import { DSBSTATUS_PLAYING, DSBPLAY_LOOPING, DSBLOCK_ENTIREBUFFER } from './buffers.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, partsOf, shapeOf } from '../../../system/signature.js';
 
 const DSERR_INVALIDPARAM = 0x80070057 | 0;
 const DSERR_CONTROLUNAVAIL = 0x8878001e | 0;
@@ -252,29 +252,21 @@ function createBuffer(f, spec = {}){
     return f.memory.u32(out);
 }
 
-test('every declared slot counts `this` in its argument size', ()=>{
-    for (const [name, slots] of [
-        ['IDirectSound', IDIRECTSOUND_SLOTS],
-        ['IDirectSound8', IDIRECTSOUND8_SLOTS],
-        ['IDirectSoundBuffer', IDIRECTSOUNDBUFFER_SLOTS],
-    ])
-    {
-        for (const [method, args] of /** @type {[string, number][]} */ (slots))
-        {
-            const declared = describe('{00000000-0000-0000-0000-000000000000}',
-                [[method, args]]).methods[0];
-            assert.equal(argBytesOf(declared, { method: true }), 4 + args * 4,
-                `${name}::${method}`);
-            assert.equal(argBytesOf(declared, { method: true }) % 4, 0);
-        }
-    }
+const nameOf = (/** @type {string} */ sig)=>partsOf(sig).name;
+
+test('every slot pops what dsound.h declares, `this` counted', ()=>{
+    const bytes = (/** @type {readonly string[]} */ slots)=>slots.map(sig=>
+        argBytesOf({ sig }, { method: true }));
+    assert.deepEqual(bytes(IDIRECTSOUND8_SLOTS), [16, 8, 12, 12, 4, 8, 8, 8, 8]);
+    assert.deepEqual(bytes(IDIRECTSOUNDBUFFER8_SLOTS), [8, 12, 16, 8, 8, 8, 8, 12, 32, 16, 8, 8, 8,
+        8, 8, 4, 20, 4, 16, 16, 20]);
 });
 
 test('IDirectSoundBuffer8 keeps IDirectSoundBuffer\'s slots in the same places', ()=>{
     // A method that moves is a call into a different function, and nothing
     // reports it -- so the shared prefix is the whole safety property here.
-    const base = IDIRECTSOUNDBUFFER_SLOTS.map(([name])=>name);
-    const eight = IDIRECTSOUNDBUFFER8_SLOTS.map(([name])=>name);
+    const base = IDIRECTSOUNDBUFFER_SLOTS.map(nameOf);
+    const eight = IDIRECTSOUNDBUFFER8_SLOTS.map(nameOf);
     assert.deepEqual(eight.slice(0, base.length), base);
     assert.deepEqual(eight.slice(base.length),
         ['SetFX', 'AcquireResources', 'GetObjectInPath']);
@@ -295,7 +287,7 @@ test('every slot is present, including the ones nothing implements', ()=>{
     const names = f.bridge.methodsOf(buffer).slice(3).map((/** @type {any} */ m)=>m.name);
     // A secondary buffer is reached through IDirectSoundBuffer8's table,
     // which begins with IDirectSoundBuffer's.
-    assert.deepEqual(names, IDIRECTSOUNDBUFFER8_SLOTS.map(([name])=>name));
+    assert.deepEqual(names, IDIRECTSOUNDBUFFER8_SLOTS.map(nameOf));
     assert.equal(f.bridge.recordAt(buffer).object.interfaceFor(IID_IDirectSoundBuffer).sharedWith,
         IID_IDirectSoundBuffer8, 'one pointer for both');
     // Initialize is declared and unimplemented; leaving it out would shift
@@ -400,8 +392,8 @@ test('IDirectSound8 is IDirectSound with one slot more', ()=>{
 test('IDirectSound8 has its twelfth slot, VerifyCertification, and answers it', ()=>{
     // dsound.h declares it after Initialize. A table that ends one short has a
     // program that calls it jump through whatever word follows the table.
-    assert.deepEqual(IDIRECTSOUND8_SLOTS.map(([name])=>name),
-        [...IDIRECTSOUND_SLOTS.map(([name])=>name), 'VerifyCertification']);
+    assert.deepEqual(IDIRECTSOUND8_SLOTS.map(nameOf),
+        [...IDIRECTSOUND_SLOTS.map(nameOf), 'VerifyCertification']);
 
     const f = fixture();
     const out = 0x1000;
@@ -637,6 +629,19 @@ test('GetCurrentPosition writes both cursors, and the write cursor leads', ()=>{
     const write = 0x1904;
     assert.equal(f.bridge.call(buffer, 'GetCurrentPosition', [play, write]), DS_OK);
     assert.ok(f.memory.u32(write) > f.memory.u32(play));
+});
+
+test('the report has the last calls in order, each with what it was asked and answered', ()=>{
+    const f = createRoot();
+    const buffer = createBuffer(f, { bytes: 88200 });
+    f.bridge.call(buffer, 'Lock', [400, 1000, 0x1900, 0x1904, 0x1908, 0x190c, 0]);
+    f.bridge.call(buffer, 'Unlock', [f.memory.u32(0x1900), 1000, 0, 0]);
+    f.bridge.call(buffer, 'GetCurrentPosition', [0x1900, 0x1904]);
+    const [lock, unlock, position] = f.dsound.diagnostics().events.slice(-3);
+    assert.match(lock, /^b\d+ Lock off=400 bytes=1000$/);
+    assert.match(unlock, /^b\d+ Unlock$/);
+    assert.equal(position.replace(/^b\d+ /, ''),
+        `GetPos p=${f.memory.u32(0x1900)} w=${f.memory.u32(0x1904)} st=0`);
 });
 
 test('GetCurrentPosition accepts a null for either cursor', ()=>{
@@ -1422,9 +1427,9 @@ function guestMachine({ answers = [], pointerSize = 4 } = {}){
     };
 }
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly string[]} slots @param {string} name */
 const slotOf = (slots, name)=>{
-    const index = slots.findIndex(([entry])=>entry === name);
+    const index = slots.findIndex(sig=>nameOf(sig) === name);
     assert.ok(index >= 0, `${name} is a slot`);
     return 3 + index;
 };
@@ -2067,16 +2072,17 @@ test('the 3D setters name their float arguments, which a 64-bit caller passes in
     const placed = createBuffer(f, { flags: 0x10, channels: 1 });
     /** @param {number} pointer @param {string} id @param {string} name */
     const floatsOf = (pointer, id, name)=>f.bridge.recordAt(pointer).object.interfaceFor(id)
-        .methods.find((/** @type {any} */ method)=>method.name === name).floats;
+        .methods.filter((/** @type {any} */ method)=>method.name === name)
+        .map((/** @type {any} */ method)=>shapeOf(method, { method: true }).floats)[0];
     const xyz = { 1: 'f32', 2: 'f32', 3: 'f32' };
     assert.deepEqual(floatsOf(primary, IID_IDirectSound3DListener, 'SetPosition'), xyz);
     assert.deepEqual(floatsOf(primary, IID_IDirectSound3DListener, 'SetDistanceFactor'),
         { 1: 'f32' });
-    assert.deepEqual(Object.keys(floatsOf(primary, IID_IDirectSound3DListener,
-        'SetOrientation')), ['1', '2', '3', '4', '5', '6']);
+    // Three of the six: the rest are on the stack, where a float is its dword.
+    assert.deepEqual(floatsOf(primary, IID_IDirectSound3DListener, 'SetOrientation'), xyz);
     assert.deepEqual(floatsOf(placed, IID_IDirectSound3DBuffer, 'SetVelocity'), xyz);
     assert.deepEqual(floatsOf(placed, IID_IDirectSound3DBuffer, 'SetMinDistance'), { 1: 'f32' });
-    assert.equal(floatsOf(placed, IID_IDirectSound3DBuffer, 'SetConeAngles'), undefined);
+    assert.deepEqual(floatsOf(placed, IID_IDirectSound3DBuffer, 'SetConeAngles'), {});
 });
 
 /** dsconf.h's private class, its property set and DSPROPERTY_DIRECTSOUNDDEVICE ids. */

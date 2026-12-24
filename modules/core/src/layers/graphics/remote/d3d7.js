@@ -26,7 +26,7 @@
 
 import { createDirect3D7 } from '../d3d7/device.js';
 import { D3D_OK, DDERR_NOTFOUND } from '../d3d7/constants.js';
-import { DDCKEY_SRCBLT, DDSCAPS_ZBUFFER } from '../ddraw/constants.js';
+import { DDCKEY_SRCBLT, DDSCAPS_TEXTURE, DDSCAPS_ZBUFFER } from '../ddraw/constants.js';
 import { createRecording, playedInPlace } from './replay.js';
 
 /** The calls whose answer only the renderer has. */
@@ -70,6 +70,8 @@ export function direct3D7Root(ddraw, services, surfaces = null){
  *     mip levels
  * @property {number | null} colorKey  the source blit key's low colour
  * @property {any} depth  the depth buffer attached, a surface already described
+ * @property {{ top: any, level: number } | null} within  the texture it is a level of,
+ *     already described
  */
 
 /**
@@ -113,12 +115,38 @@ export function createStandIns(){
         level.bytesPerPixel = described.bytesPerPixel;
         level.uniqueness = described.uniqueness;
     };
-    const level = ()=>({
+    /** A stand-in, of a surface or of a level of one. @returns {any} */
+    const made = ()=>({
         buffer: 0, width: 0, height: 0, pitch: 0, bytesPerPixel: 0, uniqueness: 0,
         /** @type {any} */
         mipNext: null,
+        /** @type {any} */
+        mipAbove: null,
         uniquenessValue(){
             return this.uniqueness;
+        },
+        caps: 0,
+        pixelFormat: {},
+        /** @type {object | null} */
+        palette: null,
+        mipMapCount: 1,
+        /** @type {number | null} */
+        colorKey: null,
+        /** @type {any} */
+        depth: null,
+        destroyed: false,
+        addRef: ()=>1,
+        release: ()=>1,
+        /** @param {number} which */
+        getColorKey(which){
+            return which === DDCKEY_SRCBLT && this.colorKey !== null
+                ? { hr: D3D_OK, key: { low: this.colorKey, high: this.colorKey } }
+                : { hr: DDERR_NOTFOUND, key: null };
+        },
+        getAttachedSurface(){
+            return this.depth
+                ? { hr: D3D_OK, surface: this.depth }
+                : { hr: DDERR_NOTFOUND, surface: null };
         },
     });
     /** @param {any} surface @param {SurfaceDescription} description */
@@ -136,8 +164,11 @@ export function createStandIns(){
         description.levels.forEach((described, index)=>{
             if (index > 0)
             {
-                at.mipNext ??= level();
+                at.mipNext ??= Object.assign(made(), { mipAbove: at });
                 at = at.mipNext;
+                // As its texture's are, until it is described for itself.
+                at.caps = surface.caps;
+                at.pixelFormat = surface.pixelFormat;
             }
             setLevel(at, described);
         });
@@ -145,34 +176,12 @@ export function createStandIns(){
     return {
         /** @param {SurfaceDescription} description */
         describe(description){
-            const surface = {
-                ...level(),
-                width: 0,
-                height: 0,
-                caps: 0,
-                pixelFormat: {},
-                /** @type {object | null} */
-                palette: null,
-                mipMapCount: 1,
-                /** @type {number | null} */
-                colorKey: null,
-                /** @type {any} */
-                depth: null,
-                destroyed: false,
-                addRef: ()=>1,
-                release: ()=>1,
-                /** @param {number} which */
-                getColorKey(which){
-                    return which === DDCKEY_SRCBLT && this.colorKey !== null
-                        ? { hr: D3D_OK, key: { low: this.colorKey, high: this.colorKey } }
-                        : { hr: DDERR_NOTFOUND, key: null };
-                },
-                getAttachedSurface(){
-                    return this.depth
-                        ? { hr: D3D_OK, surface: this.depth }
-                        : { hr: DDERR_NOTFOUND, surface: null };
-                },
-            };
+            const { within } = description;
+            let surface = within ? within.top : made();
+            for (let above = within?.level ?? 0; above > 0; above--)
+            {
+                surface = surface.mipNext;
+            }
             apply(surface, description);
             return surface;
         },
@@ -203,8 +212,12 @@ export function recordedDirect3D7(ddraw, services, transport){
     const seen = Object.create(ddraw);
     seen.allocateStorage = (/** @type {number} */ bytes)=>{
         const address = ddraw.allocateStorage(bytes);
-        recording?.allocated(address, Math.max(bytes, 1));
+        recording?.allocated(address, bytes);
         return address;
+    };
+    seen.freeStorage = (/** @type {number} */ address)=>{
+        recording?.freed(address);
+        ddraw.freeStorage(address);
     };
     const root = direct3D7Root(seen, { guest });
     recording = createRecording({
@@ -222,7 +235,7 @@ export function recordedDirect3D7(ddraw, services, transport){
     const ship = (address, length)=>{
         if (length > 0)
         {
-            live.read(address >>> 0, length);
+            live.read(address, length);
         }
     };
 
@@ -263,6 +276,18 @@ export function recordedDirect3D7(ddraw, services, transport){
         return `${key}|d${number}`;
     };
 
+    /** The texture a surface is a level of. @param {any} surface */
+    const withinOf = surface=>{
+        let top = surface;
+        let level = 0;
+        while (top.mipAbove)
+        {
+            top = top.mipAbove;
+            level++;
+        }
+        return level > 0 ? { top, level } : null;
+    };
+
     /** @param {any} surface @param {any} depth @returns {SurfaceDescription} */
     const describe = (surface, depth)=>({
         width: surface.width,
@@ -276,6 +301,7 @@ export function recordedDirect3D7(ddraw, services, transport){
             uniqueness: level.uniquenessValue() })),
         colorKey: surface.getColorKey(DDCKEY_SRCBLT).key?.low ?? null,
         depth,
+        within: withinOf(surface),
     });
 
     /**
@@ -289,6 +315,11 @@ export function recordedDirect3D7(ddraw, services, transport){
         if (depth)
         {
             ensure(depth);
+        }
+        const within = withinOf(surface);
+        if (within)
+        {
+            ensure(within.top);
         }
         const key = keyOf(surface, depth);
         const last = known.get(surface);
@@ -339,8 +370,14 @@ export function recordedDirect3D7(ddraw, services, transport){
      * @param {{ target: any, claimed: Set<number> }} state
      */
     const syncTarget = (proxy, state)=>{
-        ensure(state.target);
-        const buffer = state.target.buffer >>> 0;
+        const { target } = state;
+        ensure(target);
+        // A texture drawn into is one the played side has the program's bytes of first.
+        if ((target.caps & DDSCAPS_TEXTURE) !== 0)
+        {
+            shipTexture(withinOf(target)?.top ?? target);
+        }
+        const buffer = state.target.buffer;
         if (presenter && !state.claimed.has(buffer))
         {
             state.claimed.add(buffer);
@@ -355,7 +392,7 @@ export function recordedDirect3D7(ddraw, services, transport){
     const drawingInto = surface=>{
         for (const device of devices)
         {
-            if (device.claimed.has(surface.buffer >>> 0))
+            if (device.claimed.has(surface.buffer))
             {
                 return device;
             }
@@ -509,13 +546,13 @@ export function recordedDirect3D7(ddraw, services, transport){
 
     return {
         enumDevices: ()=>recorded.enumDevices(),
-        /** @param {string} deviceId @param {any} surface */
-        createDevice(deviceId, surface){
+        /** @param {string} deviceId @param {any} surface @param {{ legacy?: boolean }} [how] */
+        createDevice(deviceId, surface, how = {}){
             if (surface)
             {
                 ensure(surface);
             }
-            const made = recorded.createDevice(deviceId, surface);
+            const made = recorded.createDevice(deviceId, surface, how);
             return made.device ? { hr: made.hr, device: deviceOf(made.device, surface) } : made;
         },
         /**
@@ -560,7 +597,8 @@ export function playedDirect3D7(services){
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
+        tookIn: memory.tookIn,
         presenter: undefined,
     }, createStandIns()), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower });
+        borrower: services.borrower, takesIn: true });
 }

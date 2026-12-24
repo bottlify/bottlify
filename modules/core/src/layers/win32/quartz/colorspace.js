@@ -344,8 +344,10 @@ export function writeConverted(host, data, length, buffer, from, to){
             for (let row = 0; row < out.length; row += to.stride)
             {
                 const y = (offset + row) / to.stride;
-                const line = from.topDown === to.topDown ? y : to.height - 1 - y;
-                if (line >= from.height)
+                // The picture's row, from its top: of two heights the tops are one.
+                const picture = to.topDown ? y : to.height - 1 - y;
+                const line = from.topDown ? picture : from.height - 1 - picture;
+                if (picture >= from.height)
                 {
                     continue;
                 }
@@ -487,9 +489,22 @@ export function createColorSpaceConverter(base, host, passThru){
         // A sample with a start alone reads its stop as one past it (GetTime's
         // answer), and the output carries both.
         const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};
-        return base.deliver(out, { length: to.stride * to.height,
-            write: address=>writeConverted(host, data, length, address, from, to),
-            ...times, sync, discontinuity, media }, true);
+        let into = to;
+        /** @type {import('./filter.js').Outgoing} */
+        const outgoing = { length: to.stride * to.height,
+            write: address=>writeConverted(host, data, length, address, from, into),
+            retype: type=>{
+                const layout = layoutOf(type);
+                if (!layout || layout.kind === '8')
+                {
+                    return VFW_E_TYPE_NOT_ACCEPTED;
+                }
+                into = stateOf(pin.filter).to = layout;
+                outgoing.length = layout.stride * layout.height;
+                return S_OK;
+            },
+            ...times, sync, discontinuity, media };
+        return base.deliver(out, outgoing, true);
     };
 
     const define = base.defineFilter({

@@ -19,17 +19,22 @@
  * page's going away ends leaves it all the same.
  */
 
-import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
-import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
+import { NO_FACTS } from './region-facts.js';
+import { formRegion, formationOf, formedWith } from '../region.js';
+import { stopKinds } from './block-profile.js';
+import { formFirst } from './first-form.js';
+import { ownSpan } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
+import { Cut, cutWorth } from './cut-module.js';
+import { same } from './stored-functions.js';
+import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
-import { usedAt, usedSlot } from './layout.js';
 
 /** @typedef {import('./state.js').Lookup} Lookup */
+/** Null: none to be had. @typedef {import('./summary.js').RegionSummary | null} MaybeSummary */
 /** @typedef {import('./state.js').Forming} Forming */
 
 /**
@@ -38,57 +43,8 @@ import { usedAt, usedSlot } from './layout.js';
  */
 const BLOCKS_EVERY_MS = 3000;
 
-/** A batch module a lookup did not take (`takesBatch`): its regions are made again. */
-const LEFT = new Uint8Array(0);
-
-/**
- * The regions of a batch module: its functions exported as `r<index>` (`emitBatch`),
- * read off the export section of its bytes, or off a compiled module.
- *
- * @param {Uint8Array | WebAssembly.Module} module
- */
-export function regionsIn(module){
-    if (module instanceof WebAssembly.Module)
-    {
-        return WebAssembly.Module.exports(module).filter(one=>one.kind === 'function'
-            && /^r\d+$/.test(one.name)).length;
-    }
-    let at = 8;
-    const leb = ()=>{
-        let value = 0;
-        for (let shift = 0; ; shift += 7)
-        {
-            const byte = module[at++];
-            value += (byte & 0x7f) * 2 ** shift;
-            if (byte < 0x80)
-            {
-                return value;
-            }
-        }
-    };
-    while (at < module.length)
-    {
-        const id = module[at++];
-        const size = leb();
-        const end = at + size;
-        if (id === 7)
-        {
-            let regions = 0;
-            for (let count = leb(); count > 0; count--)
-            {
-                const length = leb();
-                const name = String.fromCharCode(...module.subarray(at, at + length));
-                at += length;
-                const kind = module[at++];
-                leb();
-                regions += kind === 0 && /^r\d+$/.test(name) ? 1 : 0;
-            }
-            return regions;
-        }
-        at = end;
-    }
-    return 0;
-}
+/** No bytes of a module's own: a record's that names its batch's. */
+const NO_MODULE = new Uint8Array(0);
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -185,7 +141,7 @@ export function createStore(state){
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
-     *     copies?: boolean, summaryText?: string }} one
+     *     copies?: boolean, summary?: import('./summary.js').RegionSummary | null }} one
      * @returns {import('./cache.js').RegionShape}
      */
     const shapeOf = one=>({ hash: one.region.hash,
@@ -213,15 +169,27 @@ export function createStore(state){
     const storedOf = record=>({
         region: { entry: record.entry, hash: record.hash, stops: record.stops,
             bases: record.bases },
-        summaryText: record.summaryText,
+        summary: record.summary,
         entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
         floats: record.floats, checked: record.checked, copies: record.copies,
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
         loose: record.loose, wrapped: record.wrapped, flat: record.flat,
         targets: record.targets, anyTop: record.anyTop, byHash: record.byHash });
-    /** @param {unknown} a @param {unknown} b @returns {boolean} */
-    const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
-        && a.length === b.length && a.every((value, i)=>same(value, b[i]));
+    /** Whether a running region's summary is read from its record in the store, which every
+     * executor reads in place, rather than kept beside it on the heap. */
+    const summaryStored = ()=>typeof storeHere()?.readCurrent === 'function';
+    /**
+     * A running region's summary: its own, else its record's. Null where the store has no
+     * record of the region now, or one of other bytes; a promise where it is fetched.
+     *
+     * @param {ReturnType<typeof storedOf>} one
+     * @returns {MaybeSummary | Promise<MaybeSummary>}
+     */
+    const summaryKept = one=>one.summary ?? storeHere()?.readCurrent?.(storeKey(one),
+        (/** @type {Uint8Array} */ bytes)=>{
+            const shape = unpackRegion(bytes, cacheVersion)?.shape;
+            return shape?.hash === one.region.hash ? shape.summary ?? null : null;
+        }) ?? null;
     /**
      * Whether a record's shape is of the code a running region is: its bytes and what it
      * was formed and compiled with.
@@ -230,14 +198,14 @@ export function createStore(state){
     const sameCode = (shape, one)=>{
         const code = /** @type {Record<string, unknown>} */ (codeShapeOf(one));
         const theirs = /** @type {Record<string, unknown>} */ ({ ...shape, hash: undefined,
-            moved: undefined, summary: undefined, summaryText: undefined });
+            moved: undefined, summary: undefined });
         return shape.hash === one.region.hash
             && Object.keys(theirs).every(name=>same(theirs[name], code[name]))
             && Object.keys(code).every(name=>name in theirs);
     };
     /**
      * The running regions whose records name a module another executor relinked of the
-     * same code, to move there as a store hit takes its module (`takesBatch`), and the
+     * same code, to move there as a store hit takes its module (`takeModule`), and the
      * rest: the executors then hold one copy of the bytes, one compiled module in V8.
      *
      * @param {import('./state.js').RegionRecord[]} records  running, none relinked here
@@ -275,38 +243,29 @@ export function createStore(state){
         for (const [key, ones] of byModule)
         {
             const instance = batchInstances.get(key) ?? null;
-            const bytes = instance !== null ? undefined
-                : await Promise.resolve(storedModule(store, key, ones.length)).catch(()=>null)
-                    ?? null;
-            if (bytes === null || bytes === LEFT)
+            const taken = instance !== null ? undefined : await Promise.resolve(storedModule(
+                store, key, ones.map(({ cached })=>cached))).catch(()=>null) ?? null;
+            if (taken === null)
             {
                 left.push(...ones.map(({ record })=>record));
                 continue;
             }
             for (const { record, cached } of ones)
             {
-                waiting.push({ one: record, built: cached, instance, source: key, bytes,
+                waiting.push({ one: record, built: cached, instance,
+                    source: taken instanceof Cut ? taken : key,
+                    bytes: taken instanceof Cut ? taken.bytes : taken,
                     relink: { store: null, key } });
             }
         }
         return { waiting, left };
     };
     /** A region's summary as its record's shape holds it: the formed region's, or
-     * the one a running region's record kept (`RegionRecord.summaryText`).
-     * @param {{ region: any, entryTop: number,
-     *     summaryText?: string }} one */
-    const summed = one=>{
-        if (settings.summaries === false)
-        {
-            return {};
-        }
-        if (one.summaryText !== undefined)
-        {
-            return { summaryText: one.summaryText };
-        }
-        const summary = summaryOf(one.region, one.entryTop);
-        return summary === null ? {} : { summaryText: textOfSummary(summary) };
-    };
+     * the one a running region's record kept (`RegionRecord.summary`).
+     * @param {{ region: any, entryTop: number, summary?: MaybeSummary }} one  null: none to be
+     *     had */
+    const summed = one=>(settings.summaries === false || one.summary === null ? {}
+        : { summary: one.summary ?? summaryOf(one.region, one.entryTop) });
     /**
      * A region formed at `eip` as a record, job or shape says it was (`formedWith`).
      *
@@ -338,21 +297,17 @@ export function createStore(state){
         return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
     };
     const liveBase = formHere.mode?.bits === 64 ? registerBase : undefined;
-    /**
-     * The blocks' spans of the region with an entry at an address and top, or null.
-     * @param {number} address @param {number} top
-     */
-    const holderAt = (address, top)=>{
-        const index = rt.entries.entryOf(address, top);
-        return index < 0 ? null : rt.recordOf.get(index)?.spans ?? null;
-    };
     /** Whether the interpreters have jumped to an address (`seenWith`); null where no host
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
     let seen = null;
+    /** @type {{ at: number, mask: number } | null} */
+    let seenPlace = null;
     /** A profiling run's regions formed with stops of code that never ran: the span of
-     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js).
-     * @type {{ entry: number, from: number, to: number, stops: Set<number> }[]} */
+     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js), what lies
+     * past each and which lie in the function's span before it was stopped (`stopRows`).
+     * @type {{ entry: number, from: number, to: number, stops: Map<number, string>,
+     *     own: Set<number> }[]} */
     const unrunHulls = [];
     /** A profiling run's block starts past those stops, as forming at each reaches them
      * before the region that stopped (`formedPast`). @type {Set<number>} */
@@ -366,39 +321,38 @@ export function createStore(state){
      * @returns {import('../region.js').Region}
      */
     const formNew = (eip, entryTop, shared)=>{
-        const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const region = formAt(eip, seam === undefined ? {} : { stops: [seam] }, shared, liveBase);
-        counts.formedBlocks += region.blocks.length;
-        for (const block of region.blocks)
-        {
-            if (block.start !== eip && holderAt(block.start, entryTop) !== null)
-            {
-                counts.formedHeld++;
-            }
-        }
-        // A stop can break a loop or leave room under the caps for another path.
-        // Judge copies on the blocks forming actually takes.
-        const unrun = seen === null ? [] : unrunStops(region, seen);
-        const reachable = unrun.length === 0 ? region : formAt(eip, {
-            stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
-            bases: region.bases }, shared);
-        if (reachable !== region)
-        {
-            releaseBlocks(region);
-        }
-        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt);
+        /** @type {ReturnType<typeof stopKinds> | null} */
+        let stoppedAt = null;
+        let whole = [0, 0];
+        const { region: stopped, unrun, held } = formFirst({
+            form: (told, first)=>formAt(eip, told, shared, first ? liveBase : undefined),
+            seen,
+            running: settings.translateOnce === false ? null
+                : { holderAt: entries.holderAt, holds: rt.facts.holds },
+            note(region, stops){
+                counts.formedBlocks += region.blocks.length;
+                for (const block of region.blocks)
+                {
+                    if (block.start !== eip
+                        && entries.holderAt(block.start, entryTop) !== NO_FACTS)
+                    {
+                        counts.formedHeld++;
+                    }
+                }
+                if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && stops.length > 0)
+                {
+                    stoppedAt = stopKinds(region, stops);
+                    whole = ownSpan(region);
+                }
+            },
+        }, entryTop, rt.seamStops.get(keyOf(eip, entryTop)));
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
-        const stopped = held.length === 0 ? reachable : formAt(eip, {
-            stops: [...held, ...reachable.stops ?? []], bases: region.bases }, shared);
-        if (stopped !== reachable)
-        {
-            releaseBlocks(reachable);
-        }
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
         {
             const [from, to] = ownSpan(stopped);
-            unrunHulls.push({ entry: eip, from, to, stops: new Set(unrun) });
+            unrunHulls.push({ entry: eip, from, to, stops: stoppedAt,
+                own: new Set(unrun.filter(at=>at >= whole[0] && at < whole[1])) });
             // The code each stop leads to before it comes back into the region: what a
             // region formed there would hold.
             for (const stop of unrun)
@@ -479,7 +433,7 @@ export function createStore(state){
      */
     const regionOfRecord = (record, eip)=>{
         const summary = settings.summaries === false || record === null ? undefined
-            : summaryOfShape(record.shape);
+            : record.shape.summary;
         if (record === null || summary === undefined)
         {
             return null;
@@ -620,6 +574,15 @@ export function createStore(state){
         ? null : (settings.store ?? null));
     /** @type {ReturnType<typeof setInterval> | null} */
     let sending = null;
+    /** Set at the runtime's end, after which nothing starts the interval. */
+    let ended = false;
+    const stopSending = ()=>{
+        if (sending !== null)
+        {
+            clearInterval(sending);
+            sending = null;
+        }
+    };
     /** The read of `storedBlocks`, which a flush waits for before it writes them back. */
     const blocksRead = (async()=>{
         const store = storeHere();
@@ -682,8 +645,7 @@ export function createStore(state){
             const owner = keyOf(record.entry, record.entryTop);
             for (const slot of record.slots)
             {
-                const { eip, top } = entries.at(slot);
-                const block = keyOf(eip, top);
+                const block = keyOf(entries.eipOf(slot), entries.topOf(slot));
                 if (storedBlocks?.get(block) !== owner)
                 {
                     ours.set(block, owner);
@@ -705,13 +667,15 @@ export function createStore(state){
         return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
     };
     /**
-     * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends.
+     * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock
+     * at the flush alone: what a timer put in a full cache, another body went for.
      * ponytail: walks every published region each time (a WeakSet check apiece); a list of
      * the regions published since, if a run of hundreds of thousands shows it.
      * @param {any} store
      */
     function startSending(store){
-        if (store === null || typeof store.append !== 'function' || sending !== null)
+        if (store === null || typeof store.append !== 'function' || sending !== null || ended
+            || settings.clock === 'virtual')
         {
             return;
         }
@@ -760,21 +724,30 @@ export function createStore(state){
     };
 
     /** What asks a translator to digest and pack the module it answers with, where it is to be
-     * stored. @param {any} store */
-    const storeVersionFor = store=>(store === null ? {} : { storeVersion: cacheVersion });
+     * stored, and to frame it for the run's store. @param {any} store */
+    const storeVersionFor = store=>(store === null ? {}
+        : { storeVersion: cacheVersion, frames: store.lent === true });
 
     /**
-     * Puts a batch's module in the store, as the translation worker digested
-     * and packed it where it did, and answers the key it is kept under. One
+     * Puts a batch's module in the store, as the translation worker digested, packed
+     * and framed it where it did, and answers the key it is kept under. One
      * made here, a relink's too, is packed in the room before it, not copied.
+     * The store reads it where it was made (`batch-rooms.js`).
      *
      * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
      * @returns {string}
      */
     const storeModule = (store, batch)=>{
         const key = moduleKey(namespace, batch.module, batch.digest);
-        store.put(key, batch.packed ?? packRegion({ module: batch.module, labels: [], cut: [],
-            entryTop: 0, instructions: 0 }, cacheVersion, true)).catch(()=>{});
+        const { module, packed, framed } = batch;
+        const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
+            instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined).catch(()=>{});
+        rt.batchRooms.readUntil(module, put);
+        if (framed)
+        {
+            // Often in another range than the module.
+            rt.batchRooms.readUntil(framed, put);
+        }
         return key;
     };
 
@@ -786,25 +759,21 @@ export function createStore(state){
      *
      * @param {any} one  a formed region
      * @param {import('./cache.js').CachedRegion | null} cached
-     * @param {Uint8Array | WebAssembly.Module | null} [moduleBytes]  compiled
+     * @param {import('./state.js').StoredModule | Cut | null} [moduleBytes]  compiled
      *     already where a runtime sharing the store compiled it
      */
     const settle = (one, cached, moduleBytes)=>{
         one.cached = cached;
-        if (cached !== null && moduleBytes === LEFT)
-        {
-            // Its batch mostly unwanted here (`takesBatch`): made again, alone.
-            one.cached = null;
-            counts.cacheMisses++;
-            trace('missed', one);
-            return;
-        }
         if (cached === null)
         {
             if (one.storedOther !== true)
             {
                 counts.missNoRecord++;
             }
+        }
+        else if (moduleBytes instanceof Cut)
+        {
+            one.cut = moduleBytes;
         }
         else if (moduleBytes !== undefined)
         {
@@ -859,26 +828,25 @@ export function createStore(state){
     };
 
     /**
-     * Whether a batch module no instance of which runs here is taken for the regions
-     * of it this step wants: unless they are under half of its regions and the rest
-     * are more than `leaveBatchBytes` of wasm. One taken for a single region held all
-     * of them - Doom 3's third executor 50 MB of modules for 180 regions; the rest
-     * are made again here, alone. A small batch is taken whole: leaving it saves
-     * little, and a region made again is a module made again.
-     *
-     * @param {Uint8Array | WebAssembly.Module | null} module
-     * @param {number} wanted  this step's regions naming it
+     * What was cut out of each stored batch, by its module's key: the cuts and their regions,
+     * what they cost the process, the batch's wasm, and whether it was taken whole since.
+     * @type {Map<string, { cuts: number, regions: number, spent: number, bytes: number,
+     *     whole: boolean }>}
      */
-    const takesBatch = (module, wanted)=>{
-        if (module === null)
+    const cutFrom = new Map();
+    /** Those batches together. */
+    const cutBatches = ()=>{
+        const said = { batches: 0, bytes: 0, cuts: 0, regions: 0, spent: 0, whole: 0 };
+        for (const one of cutFrom.values())
         {
-            return true;
+            said.batches++;
+            said.bytes += one.bytes;
+            said.cuts += one.cuts;
+            said.regions += one.regions;
+            said.spent += one.spent;
+            said.whole += one.whole ? 1 : 0;
         }
-        const count = regionsIn(module);
-        const bytes = module instanceof WebAssembly.Module
-            ? rt.compiledBytes.get(module) ?? Infinity : module.length;
-        return wanted * 2 >= count
-            || bytes * (count - wanted) / Math.max(1, count) <= settings.leaveBatchBytes;
+        return said;
     };
 
     /**
@@ -897,25 +865,87 @@ export function createStore(state){
      * @param {Uint8Array | null} bytes */
     const moduleIn = bytes=>(bytes === null
         ? null : unpackRegion(bytes, cacheVersion)?.module ?? null);
+    /** What the cuts of a batch have cost with one more module (`cutWorth`). @param {string} key */
+    const spentOn = key=>(cutFrom.get(key)?.spent ?? 0) + settings.moduleBytes;
+    /** A cut of so many regions was taken, or the batch whole (`cut` null).
+     * @param {string} key @param {number} count @param {number | null} cut  its bytes
+     * @param {number} bytes  the batch's */
+    const noteCut = (key, count, cut, bytes)=>{
+        const before = cutFrom.get(key);
+        if (cut !== null)
+        {
+            cutFrom.set(key, { cuts: (before?.cuts ?? 0) + 1,
+                regions: (before?.regions ?? 0) + count, spent: spentOn(key) + cut,
+                bytes, whole: false });
+        }
+        else if (before !== undefined)
+        {
+            before.whole = true;
+        }
+    };
     /**
-     * What a step takes of a batch module naming `wanted` of its regions: null for none,
-     * LEFT where it leaves it (`takesBatch`), else what `keep` makes of it.
-     *
+     * What a step takes of a stored batch no instance of which runs here: its regions cut out
+     * (`cutWorth`), or all of it.
      * @template {Uint8Array | WebAssembly.Module} M
-     * @param {M | null} module @param {number} wanted
+     * @param {string} key @param {M | null} module  compiled: on this thread already, and taken
+     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
      * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
+     * @returns {import('./state.js').StoredModule | Cut | null}  null for no module
      */
-    const takeModule = (module, wanted, keep = kept=>kept)=>{
-        if (module === null)
+    const takeModule = (key, module, wanted, keep = kept=>kept)=>{
+        if (module === null || module instanceof WebAssembly.Module)
         {
-            return null;
+            return module && keep(module);
         }
-        if (!takesBatch(module, wanted))
-        {
-            counts.foreignBatchesLeft++;
-            return LEFT;
-        }
-        return keep(module);
+        const names = namesOf(wanted);
+        const cut = cutWorth(module, names, spentOn(key));
+        noteCut(key, names.size, cut?.length ?? null, module.length);
+        return cut === null ? keep(module) : new Cut(cut);
+    };
+    /** @param {(import('./cache.js').CachedRegion | null)[]} wanted */
+    const namesOf = wanted=>new Set(wanted.map(one=>one?.exportName ?? 'r0'));
+    /**
+     * A stored batch's regions made a module by a translator, which reads the store itself: on
+     * this thread inflating a module and cutting it was a third of a stored region's cost. The
+     * record is brought into memory first where it is on the disk; what a translator cannot do
+     * is done here as without one (`storedModule`).
+     *
+     * @param {any} store @param {string} key
+     * @param {(import('./cache.js').CachedRegion | null)[]} wanted
+     */
+    const madeApart = (store, key, wanted)=>{
+        const names = namesOf(wanted);
+        const ask = ()=>rt.makeStored(store, { name: store.nameOf(key), names: [...names],
+            spent: spentOn(key) });
+        /** @type {import('./state.js').Compiling} */
+        const making = { length: 0, ahead: true, start: async()=>{
+            let made = await ask();
+            if (made === null && await store.warm(key))
+            {
+                made = await ask();
+            }
+            if (made === null)
+            {
+                const here = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>
+                    takeModule(key, moduleIn(record), wanted, bytes=>bytes.slice()));
+                if (here === null)
+                {
+                    throw new Error('the store let the module go before it was compiled');
+                }
+                cut.key = here instanceof Cut ? undefined : key;
+                const bytes = here instanceof Cut ? here.bytes : here;
+                making.length = bytes.length;
+                making.ahead = false;
+                return WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
+            }
+            store.touch?.(key);
+            noteCut(key, names.size, made.cut ? made.length : null, made.bytes);
+            cut.key = made.cut ? undefined : key;
+            making.length = made.length;
+            return made.module;
+        } };
+        const cut = new Cut(making);
+        return cut;
     };
     /**
      * A batch module compiled from its record inside the store's read (`withRecord`),
@@ -958,27 +988,32 @@ export function createStore(state){
      * A batch module the store holds, as a step takes it (`takeModule`): compiled in the
      * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
      *
-     * @param {any} store @param {string} key @param {number} wanted
+     * @param {any} store @param {string} key
+     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
      *     [bytes]
-     * @returns {import('./state.js').StoredModule | null | undefined
-     *     | Promise<import('./state.js').StoredModule | null>}
+     * @returns {import('./state.js').StoredModule | Cut | null | undefined
+     *     | Promise<import('./state.js').StoredModule | Cut | null>}
      */
     const storedModule = (store, key, wanted, bytes = name=>store.get(name))=>{
         const compiled = sharedModule(key);
         if (compiled !== undefined)
         {
-            return takeModule(compiled, wanted);
+            return takeModule(key, compiled, wanted);
+        }
+        if (rt.holding() && rt.makesStored(store))
+        {
+            return madeApart(store, key, wanted);
         }
         if (typeof store.withRecord === 'function')
         {
             return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
-                moduleIn(record), wanted, module=>compileStored(store, key, module)));
+                key, moduleIn(record), wanted, module=>compileStored(store, key, module)));
         }
         const answer = bytes(key);
         return answer instanceof Promise
-            ? answer.then(got=>takeModule(moduleIn(got), wanted))
-            : answer === undefined ? undefined : takeModule(moduleIn(answer), wanted);
+            ? answer.then(got=>takeModule(key, moduleIn(got), wanted))
+            : answer === undefined ? undefined : takeModule(key, moduleIn(answer), wanted);
     };
     // Current region records name their modules by key. Decode them inside
     // the Cellar read. An older record with inline wasm needs an owned read
@@ -993,7 +1028,7 @@ export function createStore(state){
             {
                 return lent ? inline : cached;
             }
-            cached.module = LEFT;
+            cached.module = NO_MODULE;
         }
         return cached;
     };
@@ -1006,7 +1041,7 @@ export function createStore(state){
         const cached = unpackRegion(answer, cacheVersion);
         if (cached && !cached.module.length)
         {
-            cached.module = LEFT;
+            cached.module = NO_MODULE;
         }
         return cached;
     };
@@ -1203,6 +1238,35 @@ export function createStore(state){
         return null;
     };
 
+    /** A region made that no record was found of, where there is a store. @param {any} store */
+    const missedInStore = store=>{
+        if (store !== null)
+        {
+            counts.missNoRecord++;
+            counts.cacheMisses++;
+        }
+    };
+    /** Whether the store says at once that it holds a record of a region at an address, at its
+     * top or any. @param {any} store @param {number} eip @param {number} entryTop */
+    const recordThere = (store, eip, entryTop)=>typeof store?.getNow === 'function'
+        && [false, true].some(anyTop=>!!store.getNow(candidateKey(eip, entryTop, anyTop)));
+    /** Whether the store has said it holds no record of a candidate, at its top or any: one it
+     * has not in memory it may hold. @param {Forming} step @param {any} store
+     * @param {number} eip @param {number} entryTop */
+    const recordMissing = (step, store, eip, entryTop)=>{
+        if (store === null)
+        {
+            return true;
+        }
+        const missing = (/** @type {boolean} */ anyTop)=>{
+            const key = candidateKey(eip, entryTop, anyTop);
+            const answer = step.known?.get(key);
+            return (answer !== undefined || typeof store.getNow !== 'function' ? answer
+                : store.getNow(key)) === null;
+        };
+        return missing(false) && missing(true);
+    };
+
     /**
      * A batch's lookups answered at once, where the store can answer without
      * a turn of the event loop (`getNow`: a directory store in a worker reads
@@ -1294,7 +1358,7 @@ export function createStore(state){
                 any = true;
                 const key = lookup.wanted[lookup.modules.size];
                 const module = storedModule(store, key,
-                    lookup.cached.filter(cached=>cached?.moduleKey === key).length, one);
+                    lookup.cached.filter(cached=>cached?.moduleKey === key), one);
                 if (module === undefined || module instanceof Promise)
                 {
                     return 'later';
@@ -1330,10 +1394,9 @@ export function createStore(state){
         // and forgotten at once it was translated again at every start).
         if (store !== null && typeof store.forget === 'function')
         {
-            const used = usedAt(layout);
             for (const [key, entry] of takenHere)
             {
-                if (view().getUint8(used + usedSlot(entry)) === 0)
+                if (!rt.entered.ever(entry))
                 {
                     store.forget(key);
                     counts.forgotten++;
@@ -1343,11 +1406,7 @@ export function createStore(state){
         takenHere.clear();
         // The map's read starts the interval when it ends: stopped after it, not before.
         await blocksRead;
-        if (sending !== null)
-        {
-            clearInterval(sending);
-            sending = null;
-        }
+        stopSending();
         // This run's blocks not yet in the map, and every process of the run appends its own:
         // a tool's runtime started before the program's appends no map it read.
         if (store !== null && typeof store.append === 'function')
@@ -1367,9 +1426,9 @@ export function createStore(state){
      */
     const lookUpLater = (formed, store, answered, known)=>{
         // A batch module is read once for every record naming it.
-        /** @type {Map<string, Promise<import('./state.js').StoredModule | null>>} */
+        /** @type {Map<string, Promise<import('./state.js').StoredModule | Cut | null>>} */
         const modules = new Map();
-        /** @param {string} key @param {number} wanted */
+        /** @param {string} key @param {(import('./cache.js').CachedRegion | null)[]} wanted */
         const moduleOf = (key, wanted)=>{
             let pending = modules.get(key);
             if (pending === undefined)
@@ -1397,15 +1456,6 @@ export function createStore(state){
             return accepted(one, record, other === null ? null : await got(other));
         };
         Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>{
-            /** How many of the batch's records each module holds. @type {Map<string, number>} */
-            const inModule = new Map();
-            for (const record of records)
-            {
-                if (record?.moduleKey !== undefined)
-                {
-                    inModule.set(record.moduleKey, (inModule.get(record.moduleKey) ?? 0) + 1);
-                }
-            }
             return Promise.all(formed.map(async(one, at)=>{
                 try
                 {
@@ -1413,7 +1463,8 @@ export function createStore(state){
                     const batchKey = moduleWanted(cached);
                     // Its batch's module, unless this run instantiated it already.
                     settle(one, cached, batchKey === undefined ? undefined
-                        : await moduleOf(batchKey, inModule.get(batchKey) ?? 0));
+                        : await moduleOf(batchKey,
+                            records.filter(record=>record?.moduleKey === batchKey)));
                 }
                 catch {
                     settle(one, null);
@@ -1427,15 +1478,22 @@ export function createStore(state){
         besideKey,
         shapeOf,
         storedOf,
+        summaryKept,
+        summaryStored,
+        cutBatches,
         relinkedElsewhere,
         formAt,
         formNew,
         unrunHulls,
         pastStops,
         get seen(){ return seen; },
-        /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
-        seenWith(at){
+        get seenPlace(){ return seenPlace; },
+        /** @param {(address: number) => boolean} at  whether the interpreters jumped there
+         * @param {{ at: number, mask: number } | null} [place]  the marks it reads, where they
+         *     lie in the run's memory (`Around.seen`) */
+        seenWith(at, place = null){
             seen = at;
+            seenPlace = place;
         },
         accepted,
         storeHere,
@@ -1447,9 +1505,17 @@ export function createStore(state){
         prefetch,
         askBefore,
         recordBefore,
+        recordMissing,
+        recordThere,
+        missedInStore,
         regionOfRecord,
         lookUpOn,
         lookUpLater,
         flushStore,
+        /** The runtime ends, flushed or not: it sends no more blocks. */
+        endStore(){
+            ended = true;
+            stopSending();
+        },
     };
 }

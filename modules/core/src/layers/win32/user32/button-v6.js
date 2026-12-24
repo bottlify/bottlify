@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, messageWord } from '../common/pointers.js';
 
 /**
  * The messages only Common Controls 6's button answers (BCM_*): its image
@@ -161,7 +161,7 @@ export function createButtonV6(env){
         {
             return 1;
         }
-        const at = info >>> 0;
+        const at = info;
         const mask = guest.u32(at);
         const split = six.split;
         if ((mask & BCSIF_GLYPH) !== 0)
@@ -200,7 +200,7 @@ export function createButtonV6(env){
         {
             return 0;
         }
-        const at = info >>> 0;
+        const at = info;
         const mask = guest.u32(at);
         if ((mask & (BCSIF_GLYPH | BCSIF_IMAGE)) !== 0)
         {
@@ -294,12 +294,12 @@ export function createButtonV6(env){
         const client = env.clientSize(record);
         /** @param {number} cx @param {number} cy */
         const answer = (cx, cy)=>{
-            guest.set32s(out >>> 0, [cx, cy]);
+            guest.set32s(out, [cx, cy]);
             return 1;
         };
         if (LINK_KINDS.has(kind))
         {
-            const size = linkSize(record, state, guest.i32(out >>> 0));
+            const size = linkSize(record, state, guest.i32(out));
             return answer(size.cx, size.cy);
         }
         const title = record.title ?? '';
@@ -349,7 +349,7 @@ export function createButtonV6(env){
     };
 
     /** @param {number} at @returns {number[]} */
-    const rectAt = at=>[0, 4, 8, 12].map(offset=>guest.i32((at >>> 0) + offset));
+    const rectAt = at=>[0, 4, 8, 12].map(offset=>guest.i32(at + offset));
 
     /** @param {number} code @returns {0} */
     const fail = code=>{
@@ -374,12 +374,12 @@ export function createButtonV6(env){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
-        const room = guest.u32(size >>> 0);
+        const room = guest.u32(size);
         const needed = six.note.length + 1;
-        guest.writeWide(buffer >>> 0, six.note, room);
+        guest.writeWide(buffer, six.note, room);
         if (room < needed)
         {
-            guest.set32(size >>> 0, needed);
+            guest.set32(size, needed);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
         env.setLastError?.(NO_ERROR);
@@ -391,7 +391,8 @@ export function createButtonV6(env){
      * button's.
      *
      * @param {any} record @param {any} state
-     * @param {{ message: number, wParam: number, lParam: number }} message
+     * @param {{ message: number, wParam: number, lParam: number,
+     *     wide?: import('../common/pointers.js').WideParams }} message
      * @returns {number | undefined}
      */
     const answer = (record, state, message)=>{
@@ -401,7 +402,7 @@ export function createButtonV6(env){
         }
         const six = sixOf(state);
         const kind = record.style & BS_TYPEMASK;
-        const { wParam, lParam } = message;
+        const [wParam, lParam] = [messageWord(message), messageAddress(message)];
         switch (message.message){
             case BCM_GETIDEALSIZE:
                 return idealSize(record, state, lParam);
@@ -410,7 +411,7 @@ export function createButtonV6(env){
                 {
                     return 0;
                 }
-                const at = lParam >>> 0;
+                const at = lParam;
                 six.imageList = { himl: guest.ptr(at), margin: rectAt(at + LIST_MARGIN),
                     align: guest.u32(at + LIST_ALIGN) };
                 return 1;
@@ -420,7 +421,7 @@ export function createButtonV6(env){
                 {
                     return 0;
                 }
-                const at = lParam >>> 0;
+                const at = lParam;
                 guest.setPtr(at, six.imageList.himl);
                 guest.set32s(at + LIST_MARGIN, six.imageList.margin);
                 guest.set32(at + LIST_ALIGN, six.imageList.align);
@@ -438,7 +439,7 @@ export function createButtonV6(env){
                 {
                     return 0;
                 }
-                guest.set32s(lParam >>> 0, six.textMargin);
+                guest.set32s(lParam, six.textMargin);
                 return 1;
             case BCM_SETSPLITINFO:
                 return setSplit(six, lParam);
@@ -454,7 +455,7 @@ export function createButtonV6(env){
                 {
                     return fail(ERROR_NOT_SUPPORTED);
                 }
-                six.note = lParam === 0 ? '' : guest.wstr(wholeAddress(lParam), 0x20000);
+                six.note = lParam === 0 ? '' : guest.wstr(lParam, 0x20000);
                 env.setLastError?.(NO_ERROR);
                 return 1;
             case BCM_GETNOTELENGTH:

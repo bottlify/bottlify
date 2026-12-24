@@ -24,18 +24,21 @@ const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>
 
 /**
  * @param {string} name @param {Record<string, unknown>} cpu
- * @returns {Promise<{ code: number, guest: any, callers: any }>}
+ * @param {boolean} [flat]  its memory in one run, in a bottle that has the places for it
+ * @returns {Promise<{ code: number, guest: any, callers: any, oneRun: boolean }>}
  */
-async function run(name, cpu){
+async function run(name, cpu, flat = false){
     const app = await createApp({ cpu,
         executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
             import.meta.url))),
-        commandLine: `"C:\\${name}.exe"`, memorySize: 512 * MiB });
+        commandLine: `"C:\\${name}.exe"`, ...flat ? { memorySize: 1024 * MiB,
+            cork: { config: { flatSpace: true } } } : { memorySize: 512 * MiB } });
     try
     {
         const code = await app.run({ timeoutMs: 60000 });
         const found = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         return { code, guest: found?.metrics?.guestMemory,
+            oneRun: found?.metrics?.cork?.oneRun,
             callers: found?.metrics?.cork?.frameBacking?.callers };
     }
     finally
@@ -44,17 +47,21 @@ async function run(name, cpu){
     }
 }
 
-for (const name of ['hello', 'threads', 'crtdata'])
+for (const [name, flat] of /** @type {[string, boolean][]} */ (['hello', 'threads', 'crtdata']
+    .flatMap(one=>[[one, false], [one, true]])))
 {
-    test(`${name}.exe in a space larger than its RAM holds the frames it is given`, async()=>{
-        const spaced = await run(name, {});
+    test(`${name}.exe in a space larger than its RAM holds the frames it is given`
+        + `${flat ? ', in one run' : ''}`, async()=>{
+        const spaced = await run(name, {}, flat);
         assert.equal(spaced.code, 0);
+        assert.equal(spaced.oneRun, flat);
         assert.ok(spaced.callers.engine[0] > 0);
         assert.ok(spaced.callers.startup[0] > 0);
-        // The frames given, the process's tables and the run's cache (all pages of the
-        // one memory), not the RAM's 512 MiB.
-        assert.ok(spaced.guest.held >= spaced.guest.given && spaced.guest.held < 128 * MiB,
-            `the frames given, the tables and the cache, not the RAM: ${spaced.guest.held}`);
+        // The memory is as long as what is given out of it - the frames, the process's tables,
+        // the run's cache - or, in one run, as the highest frame's place, what lies between
+        // no one's: not the RAM.
+        assert.ok(spaced.guest.held >= spaced.guest.given
+            && spaced.guest.held < (flat ? 512 : 128) * MiB, `${spaced.guest.held} bytes long`);
         // Stacks are backed in full. Even threads.exe fits below 6 MiB when the
         // engine code (4 MiB) and startup (1 MiB) spans back only allocated blocks.
         assert.ok(spaced.guest.given > 0 && spaced.guest.given < 6 * MiB,

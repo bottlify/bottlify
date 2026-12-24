@@ -23,7 +23,7 @@
 
 import { STATUS } from './status.js';
 import { createRefusals } from '../common/refusal.js';
-import { TEB } from '../kernel32/teb.js';
+import { blockLayouts } from '../kernel32/teb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -104,6 +104,7 @@ const VARIADIC_SLOTS = 32;
  */
 export function createDebugFunctions(host){
     const { guest } = host;
+    const { teb: TEB } = blockLayouts(guest.pointerSize);
     const refuse = createRefusals({ divergence: host.divergence });
     const why = 'no debugger can attach to this process';
 
@@ -121,8 +122,8 @@ export function createDebugFunctions(host){
         {
             return [];
         }
-        return Array.from({ length: VARIADIC_SLOTS }, (_, at)=>guest.u32(wholeAddress(list)
-            + at * 4));
+        return Array.from({ length: VARIADIC_SLOTS }, (_, at)=>guest.ptr(wholeAddress(list)
+            + at * guest.pointerSize));
     };
 
     /** @type {Record<string, any>} */
@@ -248,7 +249,7 @@ export function createDebugFunctions(host){
                 {
                     return detached;
                 }
-                return guest.u32(teb + TEB.DEBUG_OBJECT);
+                return guest.ptr(teb + TEB.DEBUG_OBJECT);
             },
         },
 
@@ -263,7 +264,7 @@ export function createDebugFunctions(host){
                 }
                 else
                 {
-                    guest.set32(teb + TEB.DEBUG_OBJECT, handle);
+                    guest.setPtr(teb + TEB.DEBUG_OBJECT, handle);
                 }
                 return 0;
             },

@@ -13,20 +13,28 @@
  * given back when the outermost scope closes.
  */
 
-/** Tables start on 8 bytes, so an f64 table lies aligned whatever came before it. */
-const ALIGN = 8;
+/** Where a table may start: coarse, so another region's tables fall on places whose views
+ * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
+const ALIGN = 128;
 
 // A view can serve the same span again after its scope closes. Bound the
 // number of headers independently of the range size and drop them with it.
+const VIEWS = 1024;
 /** @type {(Int32Array | undefined)[]} */
-const views = new Array(1024);
+const words = new Array(VIEWS);
+/** @type {(Uint8Array | undefined)[]} */
+const bytes8 = new Array(VIEWS / 4);
+/** @type {(Float64Array | undefined)[]} */
+const doubles = new Array(VIEWS / 4);
 
 /**
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
  * @typedef {(bytesNeeded: number) => Range} Grow
  * @typedef {(offset: number) => void} Give
  * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
- *     give: (at: number) => void }} WorkspaceRun
+ *     give: (at: number) => void,
+ *     pages: Pick<import('@bottlify/cellar').Pages,
+ *         'free' | 'takeRun' | 'give' | 'demand' | 'run'> }} WorkspaceRun
  */
 
 /** @type {ArrayBufferLike | null} */
@@ -85,7 +93,8 @@ export function placeWorkspace(at, offset, bytes, grow, give){
     {
         return;
     }
-    if (offset % ALIGN !== 0 || bytes <= 0 || offset + bytes > at.byteLength)
+    // An f64 table lies on its eight bytes wherever a table may start.
+    if (offset % 8 !== 0 || bytes <= 0 || offset + bytes > at.byteLength)
     {
         throw new RangeError(`workspace: ${bytes} bytes at ${offset} do not lie in the memory`);
     }
@@ -107,7 +116,7 @@ export function releaseWorkspace(){
     fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
-    views.fill(undefined);
+    dropViews();
     buffer = null;
     growRange = null;
     giveRange = null;
@@ -214,6 +223,15 @@ export function workspaceMost(){
 }
 
 /**
+ * The bytes of this thread's workspace where it cannot grow, a worker's at most: what a
+ * table that may stop short is bounded by, whatever else the workspace holds by then.
+ * @returns {number}
+ */
+export function workspaceBound(){
+    return fixed ? Math.min(WORKER_WORKSPACE_BYTES, size) : WORKER_WORKSPACE_BYTES;
+}
+
+/**
  * Leave half a worker range for emission. If a speculative analysis runs
  * out, discard both ends of its allocation and use the ordinary checks.
  * @template T
@@ -283,7 +301,7 @@ function take(bytes, lasting = false){
     spent += used + size - top;
     high = Math.max(high, spent + whole);
     epoch++;
-    views.fill(undefined);
+    dropViews();
     buffer = range.buffer;
     base = range.offset;
     size = range.bytes;
@@ -292,21 +310,41 @@ function take(bytes, lasting = false){
     return base + (lasting ? top : 0);
 }
 
+/** The views of a range this thread has left. */
+function dropViews(){
+    words.fill(undefined);
+    bytes8.fill(undefined);
+    doubles.fill(undefined);
+}
+
+/** Where a kept view of `length` elements at `at` lies among `kept` (a power of two).
+ * @param {number} at @param {number} length @param {number} kept */
+const slotOf = (at, length, kept)=>((at - base) / ALIGN + length * 31) & (kept - 1);
+
 /** @param {number} at @param {number} length */
 function wordsAt(at, length){
-    const slot = ((at - base) / ALIGN + length * 31) & (views.length - 1);
-    let view = views[slot];
+    const slot = slotOf(at, length, words.length);
+    let view = words[slot];
     if (view === undefined || view.byteOffset !== at || view.length !== length)
     {
         view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-        views[slot] = view;
+        words[slot] = view;
     }
     return view;
 }
 
 /** @param {number} length @returns {Int32Array} */
 export function i32Table(length){
-    return wordsAt(take(length * 4), length).fill(0);
+    return i32Room(length).fill(0);
+}
+
+/**
+ * A table holding what the last one there left, for what is written before it is read: one
+ * sized for the longest region is zeroed whole for each short one otherwise.
+ * @param {number} length @returns {Int32Array}
+ */
+export function i32Room(length){
+    return wordsAt(take(length * 4), length);
 }
 
 /**
@@ -316,6 +354,39 @@ export function i32Table(length){
  */
 export function lastingI32Table(length){
     return wordsAt(take(length * 4, true), length);
+}
+
+/** The words of a chunk of `LastingWords`. */
+const CHUNK = 256;
+
+/**
+ * Words that grow until the translation ends, a chunk at a time: a table that doubled left
+ * each one it outgrew in the workspace, more than the last held.
+ */
+export class LastingWords {
+    /** @type {Int32Array[]} */
+    chunks = [];
+    /** The words there is room for. */
+    room = 0;
+
+    /** Room for the words before `end`, what is added not zeroed. @param {number} end */
+    reserve(end){
+        while (this.room < end)
+        {
+            this.chunks.push(lastingI32Table(CHUNK));
+            this.room += CHUNK;
+        }
+    }
+
+    /** @param {number} at @returns {number} */
+    get(at){
+        return this.chunks[at >>> 8][at & CHUNK - 1];
+    }
+
+    /** @param {number} at @param {number} value */
+    set(at, value){
+        this.chunks[at >>> 8][at & CHUNK - 1] = value;
+    }
 }
 
 /** @param {number} length @returns {Uint32Array} */
@@ -335,18 +406,40 @@ export function u16Table(length){
 /** @param {number} length @returns {Uint8Array} */
 export function u8Table(length){
     const at = take(length);
-    const view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
+    const slot = slotOf(at, length, bytes8.length);
+    let view = bytes8[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    {
+        view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+        bytes8[slot] = view;
+    }
+    return view.fill(0);
+}
+
+/** @param {number} at @param {number} length */
+function doublesAt(at, length){
+    const slot = slotOf(at, length, doubles.length);
+    let view = doubles[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    {
+        view = new Float64Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+        doubles[slot] = view;
+    }
     return view;
 }
 
 /** @param {number} length @returns {Float64Array} */
 export function f64Table(length){
-    const at = take(length * 8);
-    const view = new Float64Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
-    return view;
+    return f64Room(length).fill(0);
 }
+
+/** `i32Room` of doubles. @param {number} length @returns {Float64Array} */
+export function f64Room(length){
+    return doublesAt(take(length * 8), length);
+}
+
+/** The doubles in a table of words just taken. @param {Int32Array} table */
+export const doublesOver = table=>doublesAt(table.byteOffset, table.length / 2);
 
 /**
  * The bytes a thread's workspace starts with: the most one translation took on the

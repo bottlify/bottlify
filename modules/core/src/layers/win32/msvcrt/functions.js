@@ -221,6 +221,8 @@ const seededCode = (made, long, argBytes, handler)=>({
  *           guest code over the runtime's heap (`heap.js`).
  * @property {() => number} [heapHandle]  The runtime's heap.
  * @property {(bytes: number) => number} [allocateCode]
+ * @property {<T>(part: string, place: () => T) => T} [sharedPart]  Runs what places code every
+ *           C runtime shares in a part of the engine's span of its own.
  * @property {() => number} [systemTimeMs]  Guest wall clock, milliseconds.
  * @property {() => number} [now]           Guest running time, milliseconds.
  * @property {any} [files]                  The volume, for the path functions.
@@ -1590,7 +1592,7 @@ export function createMsvcrtFunctions(host){
                 ...host.currentThread ? { currentThread: host.currentThread } : {},
                 ...(host.guestHeap && host.heapHandle && host.allocateCode
                     ? { guestHeap: host.guestHeap, heapHandle: host.heapHandle,
-                        allocateCode: host.allocateCode }
+                        allocateCode: host.allocateCode, sharedPart: host.sharedPart }
                     : {}),
             })
             : {}),

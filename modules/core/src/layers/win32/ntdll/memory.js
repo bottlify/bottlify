@@ -34,7 +34,6 @@ const MEMORY_BASIC_INFORMATION = 0;
  */
 const MEMORY_MAPPED_FILENAME_INFORMATION = 2;
 /** A 32-bit UNICODE_STRING: two USHORT lengths and a pointer. */
-const UNICODE_STRING_SIZE = 8;
 /** The longest name read back, in characters: a path past it is cut, and said. */
 const NAME_ROOM = 1024;
 
@@ -119,6 +118,8 @@ export function createMemoryFunctions(host){
     /** Where a region's MEMORY_BASIC_INFORMATION is read into, once given. */
     let scratch = 0;
 
+    /** A UNICODE_STRING, which a name's characters follow. */
+    const HEAD = 2 * guest.pointerSize;
     let nameScratch = 0;
     /**
      * MemoryMappedFilenameInformation at an address: the name of the file
@@ -149,7 +150,7 @@ export function createMemoryFunctions(host){
                         NAME_ROOM - 1} characters is cut`);
                 }
                 const characters = (count >>> 0) * 2;
-                const needed = UNICODE_STRING_SIZE + characters + 2;
+                const needed = HEAD + characters + 2;
                 if ((returned >>> 0) !== 0)
                 {
                     guest.setPtr(wholeAddress(returned), needed);
@@ -161,9 +162,9 @@ export function createMemoryFunctions(host){
                 const out = wholeAddress(buffer);
                 guest.set16(out, characters);
                 guest.set16(out + 2, characters + 2);
-                guest.set32(out + 4, out + UNICODE_STRING_SIZE);
-                guest.copy(out + UNICODE_STRING_SIZE, at, characters);
-                guest.set16(out + UNICODE_STRING_SIZE + characters, 0);
+                guest.setPtr(out + guest.pointerSize, out + HEAD);
+                guest.copy(out + HEAD, at, characters);
+                guest.set16(out + HEAD + characters, 0);
                 return STATUS.SUCCESS;
             });
     };
@@ -251,7 +252,7 @@ export function createMemoryFunctions(host){
      * @param {number} start @param {number} end
      */
     const report = (baseOut, sizeOut, start, end)=>{
-        const first = (start & ~(PAGE - 1)) >>> 0;
+        const first = start - start % PAGE;
         const last = Math.ceil(end / PAGE) * PAGE;
         guest.setPtr(wholeAddress(baseOut), first);
         guest.setPtr(wholeAddress(sizeOut), last - first);
@@ -263,15 +264,16 @@ export function createMemoryFunctions(host){
                 + 'ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect)',
             /** @param {number[]} args */
             handler: ([process, baseOut, , sizeOut, type, protect])=>{
-                const asked = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const asked = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 return settled(kernel32.VirtualAllocEx.handler(
                     [process, asked, size, type, protect]), (got, error)=>{
-                    if ((got >>> 0) === 0)
+                    const at = wholeAddress(got);
+                    if (at === 0)
                     {
                         return failure(error, STATUS_CONFLICTING_ADDRESSES);
                     }
-                    report(baseOut, sizeOut, got >>> 0, (asked === 0 ? got >>> 0 : asked) + size);
+                    report(baseOut, sizeOut, at, (asked === 0 ? at : asked) + size);
                     return STATUS.SUCCESS;
                 });
             },
@@ -293,15 +295,16 @@ export function createMemoryFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                const asked = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const asked = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 return settled(kernel32.VirtualAlloc2.handler(
                     [process, asked, size, type, protect, list, count]), (got, error)=>{
-                    if ((got >>> 0) === 0)
+                    const at = wholeAddress(got);
+                    if (at === 0)
                     {
                         return failure(error, STATUS_CONFLICTING_ADDRESSES);
                     }
-                    report(baseOut, sizeOut, got >>> 0, (asked === 0 ? got >>> 0 : asked) + size);
+                    report(baseOut, sizeOut, at, (asked === 0 ? at : asked) + size);
                     return STATUS.SUCCESS;
                 });
             },
@@ -318,8 +321,8 @@ export function createMemoryFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                const base = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const base = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 /** @param {number} at @param {number} bytes @param {number} extent */
                 const free = (at, bytes, extent)=>settled(
                     kernel32.VirtualFreeEx.handler([process, at, bytes, type]),
@@ -342,7 +345,7 @@ export function createMemoryFunctions(host){
                 // part of one splits it: what is left either side is an
                 // allocation of its own (Wine's ntdll virtual.c
                 // test_NtFreeVirtualMemory).
-                const page = (base & ~(PAGE - 1)) >>> 0;
+                const page = base - base % PAGE;
                 const release = (type & MEM_RELEASE) !== 0;
                 const to = Math.ceil((base + size) / PAGE) * PAGE;
                 return after(allocationOf(process, page), whole=>{
@@ -394,8 +397,8 @@ export function createMemoryFunctions(host){
                 + 'PULONG OldAccessProtection)',
             /** @param {number[]} args */
             handler: ([process, baseOut, sizeOut, protect, old])=>{
-                const base = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const base = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 return settled(kernel32.VirtualProtectEx.handler(
                     [process, base, size, protect, old]), (changed, error)=>{
                     if (!changed)
@@ -447,6 +450,7 @@ export function createMemoryFunctions(host){
          * far as both sides' pages allow, STATUS_PARTIAL_COPY short of all.
          */
         NtReadVirtualMemory: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtReadVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
                 + 'PVOID Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesRead)',
             /** @param {number[]} args */
@@ -458,6 +462,7 @@ export function createMemoryFunctions(host){
          * WriteProcessMemory nothing is made writable for it.
          */
         NtWriteVirtualMemory: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtWriteVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
                 + 'const void *Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesWritten)',
             /** @param {number[]} args */
@@ -482,6 +487,7 @@ export function createMemoryFunctions(host){
          *     rather than its (UINT)-1.
          */
         ...(kernel32.GetWriteWatch ? { NtGetWriteWatch: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtGetWriteWatch(HANDLE ProcessHandle, ULONG Flags, PVOID BaseAddress, '
                 + 'SIZE_T RegionSize, PVOID *UserAddressArray, '
                 + 'PULONG_PTR EntriesInUserAddressArray, PULONG Granularity)',
@@ -498,6 +504,7 @@ export function createMemoryFunctions(host){
         } } : {}),
 
         ...(kernel32.ResetWriteWatch ? { NtResetWriteWatch: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtResetWriteWatch(HANDLE ProcessHandle, PVOID BaseAddress, '
                 + 'SIZE_T RegionSize)',
             /** @param {number[]} args */

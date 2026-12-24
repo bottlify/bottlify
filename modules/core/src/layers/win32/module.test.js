@@ -26,6 +26,8 @@ import { accessorsOver } from './common/guest.fixture.js';
 import { trackedRun } from '../../system/byte-range.fixture.js';
 import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { addressKey } from './wsock32/sockaddr.js';
+import { createBrought } from './brought.fixture.js';
+import { CLSID_FILTER_GRAPH } from './quartz/interfaces.js';
 import { win32Module } from './module.js';
 import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
@@ -86,7 +88,7 @@ function stubHost(){
                 /** @param {number} handle */
                 typeOf: handle=>opened.get(handle)?.type ?? null,
             },
-            clock: { virtualTime: ()=>0 },
+            timeNow: ()=>0, clock: { virtualTime: ()=>0 },
             currentThread: ()=>null,
             exitThread: ()=>{},
             setEvent: ()=>{},
@@ -122,8 +124,38 @@ function stubHost(){
     });
 }
 
+test('a process without a filter graph never samples the film clock', async t=>{
+    const api = await win32Module.create({}, stubHost());
+    t.after(()=>win32Module.dispose());
+    let samples = 0;
+    const now = ()=>++samples + 0.125;
+    api.videoTick?.(now());
+    assert.equal(samples, 0);
+    await api.com().bring(CLSID_FILTER_GRAPH);
+    assert.equal(api.videoTick?.(now()), null, 'the graph has no frame to show');
+    assert.equal(samples, 1);
+});
+
+test('the system libraries allocate from the same heap the guest can inspect and free', async()=>{
+    const api = await createBrought({ arena: { base: 0x100000, size: 0x1000000 } }, stubHost());
+    try
+    {
+        const dll = api.libraries()['KERNEL32.dll'];
+        const heap = dll.GetProcessHeap.handler([]);
+        const block = api.processHeapAllocate(79);
+        assert.ok(block);
+        assert.equal(dll.HeapSize.handler([heap, 0, block]), 79);
+        assert.equal(dll.HeapFree.handler([heap, 0, block]), 1);
+        assert.equal(api.processHeapAllocate(2 ** 32 + 79), 0);
+    }
+    finally
+    {
+        await win32Module.dispose();
+    }
+});
+
 test('a configured screen reaches the libraries that answer for one', async()=>{
-    const api = await win32Module.create({ screen: SCREEN }, stubHost());
+    const api = await createBrought({ screen: SCREEN }, stubHost());
     const user32 = api.libraries()['USER32.dll'];
     const gdi32 = api.libraries()['GDI32.dll'];
 
@@ -144,7 +176,7 @@ test('WINMM\'s ordinal 2 is PlaySoundA, as winmm.spec numbers it', async()=>{
     // Exported by number and without a name on Windows; a program importing it
     // that way bound to timeBeginPeriod, which pops four bytes rather than
     // twelve.
-    const api = await win32Module.create({ screen: SCREEN }, stubHost());
+    const api = await createBrought({ screen: SCREEN }, stubHost());
     assert.equal(api.ordinals()['WINMM.dll'][2], 'PlaySoundA');
     assert.equal(argBytesOf(api.libraries()['WINMM.dll'].PlaySoundA), 12);
     await win32Module.dispose();
@@ -154,7 +186,7 @@ test('cabinet.dll\'s numbered exports are its FCI and FDI entries, every one of 
     async()=>{
         // A setup engine imports FDICreate, FDICopy and FDIDestroy as #20, #22
         // and #23 and nothing else; an unresolved number ends it before its UI.
-        const api = await win32Module.create({ screen: SCREEN }, stubHost());
+        const api = await createBrought({ screen: SCREEN }, stubHost());
         const ordinals = api.ordinals()['CABINET.dll'];
         assert.deepEqual([20, 22, 23].map(number=>ordinals[number]),
             ['FDICreate', 'FDICopy', 'FDIDestroy']);
@@ -166,7 +198,7 @@ test('cabinet.dll\'s numbered exports are its FCI and FDI entries, every one of 
 test('dsetup is a library here, so an autorun that loads it by name finds DirectX', async()=>{
     // An autorun that cannot load it reads the installed DirectX as none and
     // refuses to install, whatever the registry says.
-    const api = await win32Module.create({ screen: SCREEN }, stubHost());
+    const api = await createBrought({ screen: SCREEN }, stubHost());
     const dsetup = api.libraries()['DSETUP.dll'];
     assert.ok(dsetup, 'in the table of libraries the loader synthesises');
     assert.deepEqual(['DirectXSetupA', 'DirectXSetupGetVersion']
@@ -179,7 +211,7 @@ test('a DC taken through user32 is one GDI answers for', async()=>{
     // hands out: GetDeviceCaps on what came back. Both libraries live in
     // this module, so user32 hands out GDI's context rather than a null one
     // whose caps read as zero.
-    const api = await win32Module.create({ screen: SCREEN }, stubHost());
+    const api = await createBrought({ screen: SCREEN }, stubHost());
     const user32 = api.libraries()['USER32.dll'];
     const gdi32 = api.libraries()['GDI32.dll'];
 
@@ -198,7 +230,7 @@ test('a DC taken through user32 is one GDI answers for', async()=>{
 test('unattended, a message box answers its default button', async()=>{
     /** @type {string[]} */
     const said = [];
-    const api = await win32Module.create({
+    const api = await createBrought({
         unattended: true,
         divergence: (/** @type {string} */ name, /** @type {string} */ detail)=>
             said.push(`${name}: ${detail}`),
@@ -214,7 +246,7 @@ test('unattended, a message box answers its default button', async()=>{
 test('unattended, a message box is put to the answerer, and its choice is the answer', async()=>{
     /** @type {any[]} */
     const asked = [];
-    const api = await win32Module.create({
+    const api = await createBrought({
         unattended: true,
         answer: (/** @type {any} */ dialog)=>{
             asked.push(dialog);
@@ -230,7 +262,7 @@ test('unattended, a message box is put to the answerer, and its choice is the an
 });
 
 test('no configured screen leaves both libraries on the same fallback', async()=>{
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const user32 = api.libraries()['USER32.dll'];
     const gdi32 = api.libraries()['GDI32.dll'];
     const dc = gdi32.GetDC.handler([0]);
@@ -246,7 +278,7 @@ test('the C runtime family is cdecl and every other library is stdcall', async()
     // return: the C runtime's caller cleans up, a Win32 library's callee
     // does. The list is by name, because the question is asked about
     // libraries this build does not have as much as the ones it does.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
 
     for (const library of ['msvcrt.dll', 'MSVCRT.dll', 'msvcr71.dll', 'msvcr80d.dll',
         'msvcp60.dll', 'crtdll.dll', 'ucrtbase.dll'])
@@ -266,7 +298,7 @@ test('the runtime\'s _sleep is Sleep, wired to kernel32', async()=>{
     // The runtime exports _sleep only once its thread seam can sleep; left
     // unwired it is an import bound to the missing-import stub, and a loop
     // that sleeps between polls spins.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const sleep = api.libraries()['msvcrt.dll']._sleep;
     assert.ok(sleep, 'exported');
     assert.equal(sleep.convention, 'cdecl');
@@ -280,7 +312,7 @@ test('the KnownDLLs are the ones Windows never searches beside the program', asy
     // The system libraries are in it; every library a title is likely to have
     // brought -- the D3DX runtimes, Direct3D, DirectInput, common controls,
     // version -- is not, so a file of that name beside the program wins.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const known = new Set(api.knownDlls()
         .map((/** @type {string} */ name)=>name.toLowerCase()));
 
@@ -302,7 +334,7 @@ test('the KnownDLLs are the ones Windows never searches beside the program', asy
 test('DirectX\'s setup library is answered here even where the program brought its own', async()=>{
     // A disc's dsetup.dll installs XP's DirectX over the system's and asks for
     // a restart a game's installer stops at; the table answers it is in place.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     assert.deepEqual(api.runtimes(),
         ['DSETUP.dll', 'MSVCR80.dll', 'libcef.dll', 'steamclient.dll']);
     assert.ok('DSETUP.dll' in api.libraries(), 'with a table');
@@ -328,7 +360,7 @@ test('the D3DX helpers are the redistributables, and Windows\' own libraries are
     // A bottle carries what an installation put in system32 except the
     // libraries the engine synthesises as Windows' own; these are the ones a
     // setup installs, whose table is only the fallback.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const redistributable = api.redistributables();
     assert.equal(redistributable.length, 33);
     assert.ok(redistributable.includes('d3dx9_24.dll') && redistributable.includes('d3dx9_43.dll'));
@@ -349,7 +381,7 @@ test('shfolder is the shell folder call under the name a program linked against'
     // The library Windows ships with exactly two exports, both forwarders.
     // A program that imported SHGetFolderPathA from it has to get shell32's
     // implementation, not a missing import and not a second copy.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const libraries = /** @type {Record<string, any>} */ (api.libraries());
 
     assert.ok(libraries['SHFOLDER.dll'], 'shfolder.dll is a library this build has');
@@ -364,7 +396,7 @@ test('shfolder is the shell folder call under the name a program linked against'
 test('advapi32 walks the time zones with kernel32\'s one entry', async()=>{
     // Windows exports EnumDynamicTimeZoneInformation from advapi32; Wine's
     // kernel32:time imports it from there and stopped on a missing import.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const libraries = /** @type {Record<string, any>} */ (api.libraries());
     assert.ok(libraries['KERNEL32.dll'].EnumDynamicTimeZoneInformation);
     assert.equal(libraries['ADVAPI32.dll'].EnumDynamicTimeZoneInformation,
@@ -375,7 +407,7 @@ test('msimg32 is gdi32\'s blending under the name a program linked against', asy
     // Windows' msimg32 forwards its drawing exports to gdi32: a program that
     // imported AlphaBlend from it gets gdi32's implementation, not a missing
     // library and not a second copy.
-    const api = await win32Module.create({}, stubHost());
+    const api = await createBrought({}, stubHost());
     const libraries = /** @type {Record<string, any>} */ (api.libraries());
 
     for (const [name, target] of [['AlphaBlend', 'GdiAlphaBlend'],
@@ -410,7 +442,7 @@ test('comctl32\'s _TrackMouseEvent is user32\'s TrackMouseEvent', async()=>{
         ...memoryLayerAnswers,
         ...accessorsOver(bytes),
     };
-    const api = await win32Module.create({}, /** @type {any} */ ({
+    const api = await createBrought({}, /** @type {any} */ ({
         ...host,
         requireApi: (/** @type {string} */ name)=>(name === 'memory'
             ? memory : host.requireApi(name)),
@@ -475,7 +507,7 @@ test('the configured Windows is the one every library answers with', async()=>{
     const machine = hostWithMemory();
     /** @type {Record<string, number>} */
     const registers = {};
-    const api = await win32Module.create({
+    const api = await createBrought({
         windows: 'win7',
         registers: {
             read: ()=>0,
@@ -531,7 +563,7 @@ test('the kernel\'s processors are the ones every library counts, and one mask i
         const kernel = { ...machine.host.requireApi('kernel'), processors: ()=>4,
             processorOf: (/** @type {any} */ thread)=>(thread === self ? 2 : 0),
             threads: ()=>[self, other], currentThread: ()=>self };
-        const api = await win32Module.create({}, { ...machine.host,
+        const api = await createBrought({}, { ...machine.host,
             requireApi: (/** @type {string} */ name)=>(name === 'kernel'
                 ? kernel : machine.host.requireApi(name)) });
         const libraries = /** @type {Record<string, any>} */ (api.libraries());
@@ -565,7 +597,7 @@ test('the kernel\'s processors are the ones every library counts, and one mask i
 
 test('the C runtime\'s copy of the environment starts as the process\'s', async()=>{
     const machine = hostWithMemory();
-    const api = await win32Module.create({ arena: { base: 0x1000, size: 0x1000 } }, machine.host);
+    const api = await createBrought({ arena: { base: 0x1000, size: 0x1000 } }, machine.host);
     const libraries = /** @type {Record<string, any>} */ (api.libraries());
     const kernel32 = libraries['KERNEL32.dll'];
     const name = machine.put(0x300, 'APPDATA');
@@ -578,7 +610,7 @@ test('the C runtime\'s copy of the environment starts as the process\'s', async(
 
 test('a program Windows 10 knows nothing of is told 6.2, and the machine stays 10', async()=>{
     const machine = hostWithMemory();
-    const api = await win32Module.create({
+    const api = await createBrought({
         windows: 'win10',
         compatibility: { supportedOS: [], imageVersion: { major: 4, minor: 0 } },
     }, machine.host);
@@ -662,7 +694,7 @@ for (const [refusal, backs, charges] of /** @type {[string, boolean, boolean][]}
                     charged -= bytes;
                 },
             };
-            const api = await win32Module.create({ arena: { base: 0x1000000, size: 0x8000000 } },
+            const api = await createBrought({ arena: { base: 0x1000000, size: 0x8000000 } },
                 /** @type {any} */ ({
                     ...host,
                     requireApi: (/** @type {string} */ name)=>(name === 'memory'
@@ -691,7 +723,7 @@ test('a configured name provider preserves a probe that will not open a handle',
             return true;
         },
     };
-    const api = await win32Module.create({ steam: { apps: [] },
+    const api = await createBrought({ steam: { apps: [] },
         system: { objects, namedObjects: new Map(), registry: null } }, host);
     t.after(()=>win32Module.dispose());
     const library = api.libraries()['KERNEL32.dll'];
@@ -707,7 +739,7 @@ test('Win32 owns unread loopback data until the process leaves its network', asy
     const run = await trackedRun();
     const network = createLoopbackAdapter();
     const { host, view, put } = hostWithMemory();
-    const api = await win32Module.create({ run, network }, host);
+    const api = await createBrought({ run, network }, host);
     const key = addressKey(false, { host: 0x7f000001, port: 6112 });
     try
     {
@@ -734,7 +766,7 @@ test('Win32 owns unread loopback data until the process leaves its network', asy
 
 test('Win32 disposal leaves pending AcceptEx and WSARecv memory untouched', async()=>{
     const { host, view, bytes } = hostWithMemory();
-    const api = await win32Module.create({ network: createLoopbackAdapter() }, host);
+    const api = await createBrought({ network: createLoopbackAdapter() }, host);
     const ws = api.libraries()['WS2_32.dll'];
     const ms = api.libraries()['MSWSOCK.dll'];
     const accept = 0x300;

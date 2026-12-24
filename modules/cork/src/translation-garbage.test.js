@@ -9,12 +9,14 @@
  * forms and emits thousands of regions, and what each leaves behind is collected on the
  * thread that runs the program or on the translator's. Measured on the benchmark's own
  * images, the 32-bit and the 64-bit build, every function a direct call names formed
- * from its entry, with V8's sampling heap profiler (`tools/fixtures/allocation.mjs`);
- * each bound sits above what the stage makes now with room for the sampler, and below
- * what it made before its records were shared or reused. Decoding: an instruction's
+ * from its entry, by what the heap grew and its collections freed
+ * (`tools/fixtures/allocation.mjs`); each bound sits a little above what the stage makes
+ * now, and below what it made before its records were shared or reused. Decoding: an instruction's
  * record, its operands and prefixes; forming: the regions, sharing what forming found
  * (`formShared`) as a batch's regions do; emitting: their functions, in batches as a
- * translator worker emits them.
+ * translator worker emits them; relinking: what a worker makes of a job, its region
+ * formed into the worker's own records and emitted; scouting: what the thread that runs
+ * the program forms, without records, to know a region by.
  */
 
 import { test } from 'node:test';
@@ -22,24 +24,24 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { allocationPerCall, bytesPerCall, heapPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { decode, MODE_64 } from './decode/decoder.js';
-import { formRegion, formShared } from './region.js';
-import { emitBatch } from './runtime/emit-built.js';
+import { formRegion, formShared, REGION_BLOCKS, releaseBlocks } from './region.js';
+import { emitBatch, relinkBatch, relinkJob } from './runtime/emit-built.js';
 import { ownLayout } from './runtime/layout.js';
 
 const BASE = 0x400000;
+const IMAGE_BYTES = 0x40000;
 /** Features fixed rather than probed, as the emitted-bytes test fixes them. */
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 /** A translator worker's batch, at most (`translators.js`), and the regions emitted. */
 const BATCH = 32;
 const EMITTED = 4 * BATCH;
 /**
- * What each stage may make an instruction, by image. Emitting pays for the frame
- * table's and the stack's checks on every access (MMU, ~1.8x the code a region):
- * 7150 and 6370 measured, the bounds above them by the spread.
+ * What each stage may make an instruction, by image: the most of a dozen runs, three at a
+ * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, form: 700, emit: 7600 },
-    x64: { decode: 260, form: 800, emit: 6800 },
+    x87: { decode: 260, form: 395, emit: 310, relink: 310, scout: 80 },
+    x64: { decode: 265, form: 405, emit: 365, relink: 340, scout: 85 },
 };
 
 /**
@@ -52,7 +54,7 @@ function imageOf(variant){
     const file = readFileSync(new URL(`../bench/bin/bench-${variant}.exe`, import.meta.url));
     const header = file.readUInt32LE(0x3c);
     const sections = file.readUInt16LE(header + 6);
-    const image = new Uint8Array(0x40000);
+    const image = new Uint8Array(IMAGE_BYTES);
     let text = [0, 0];
     for (let at = header + 24 + file.readUInt16LE(header + 20), i = 0; i < sections;
         i++, at += 40)
@@ -86,16 +88,12 @@ function imageOf(variant){
     const mode = wide ? MODE_64 : undefined;
     const regions = [...entries].sort((a, b)=>a - b)
         .map(entry=>formRegion(read, entry, { translatable, mode }));
-    let instructions = 0;
-    for (const { blocks } of regions)
-    {
-        for (const block of blocks)
-        {
-            instructions += block.instructions.length;
-        }
-    }
-    return { read, translatable, mode, wide, regions, instructions };
+    return { read, translatable, mode, wide, regions, instructions: countOf(regions) };
 }
+
+/** @param {import('./region.js').Region[]} regions */
+const countOf = regions=>regions.reduce((sum, { blocks })=>sum
+    + blocks.reduce((more, { instructions })=>more + instructions.length, 0), 0);
 
 for (const variant of /** @type {const} */ (['x87', 'x64']))
 {
@@ -144,14 +142,7 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
             // hundred functions of every kind the image has.
         const emitted = regions.slice(0, EMITTED);
         const batches = Math.ceil(emitted.length / BATCH);
-        let made = 0;
-        for (const { blocks } of emitted)
-        {
-            for (const block of blocks)
-            {
-                made += block.instructions.length;
-            }
-        }
+        const made = countOf(emitted);
         let next = 0;
         // The heap alone: a batch collects garbage within itself, so no call of
         // it runs clear of a collection and its buffers cannot be read here -
@@ -165,6 +156,46 @@ for (const variant of /** @type {const} */ (['x87', 'x64']))
         const perEmitted = bytes * batches / made;
         t.diagnostic(`${perEmitted.toFixed(0)} bytes an instruction`);
         assert.ok(perEmitted < bound.emit, `${perEmitted.toFixed(0)} bytes an instruction`);
+    });
+
+    test(`relinking the ${variant} image's regions makes at most ${bound.relink} bytes an `
+        + 'instruction', async t=>{
+        const layout = ownLayout({ ramSize: 64 << 20,
+            ...wide ? { ramBase: 0, bits: 64 } : {} });
+        /** @type {[number, Uint8Array][]} */
+        const pages = Array.from({ length: IMAGE_BYTES / 4096 }, (_, i)=>[(BASE >>> 12) + i,
+            Uint8Array.from({ length: 4096 }, (__, k)=>read(BASE + i * 4096 + k))]);
+        const jobs = regions.map(region=>relinkJob(region,
+            { entryTop: 0, checked: true, copies: false }, {}));
+        const form = { maxBlocks: REGION_BLOCKS, mode };
+        const batches = Math.floor(jobs.length / BATCH);
+        let next = 0;
+        // As the emitting above, a batch collects garbage within itself.
+        const bytes = await heapPerCall(()=>{
+            const { results } = relinkBatch({ jobs: jobs.slice(next * BATCH, (next + 1) * BATCH),
+                pages, form }, layout, FEATURES,
+            { hash: true, trapPort: 0xb077, resume: true, callReturn: true });
+            assert.ok(results.every(({ ok })=>ok));
+            next = next + 1 === batches ? 0 : next + 1;
+        }, { calls: batches });
+        const perRelinked = bytes * batches / countOf(regions.slice(0, batches * BATCH));
+        t.diagnostic(`${perRelinked.toFixed(0)} bytes an instruction`);
+        assert.ok(perRelinked < bound.relink, `${perRelinked.toFixed(0)} bytes an instruction`);
+    });
+
+    test(`scouting the ${variant} image's regions makes at most ${bound.scout} bytes an `
+        + 'instruction', async t=>{
+        let next = 0;
+        let shared = formShared();
+        const bytes = await bytesPerCall(()=>{
+            shared = next === 0 ? formShared() : shared;
+            releaseBlocks(formRegion(read, regions[next].entry, { translatable, mode, shared,
+                records: false }));
+            next = next + 1 === regions.length ? 0 : next + 1;
+        }, { calls: regions.length });
+        t.diagnostic(`${perInstruction(bytes).toFixed(0)} bytes an instruction`);
+        assert.ok(perInstruction(bytes) < bound.scout,
+            `${perInstruction(bytes).toFixed(0)} bytes an instruction`);
     });
 
     test(`emitting one of the ${variant} image's regions makes no buffer but its module`,

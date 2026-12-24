@@ -9,7 +9,8 @@ import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
 import { createSharedViews } from './shared-views.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, recordingGuest, splitGuestOver } from '../common/guest.fixture.js';
+import { longCall } from '../common/long-call.fixture.js';
+import { guestOver, recordingGuest, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createMappingFunctions, imageRefusal, imageSections } from './mapping.js';
 import { writeImageInformation } from './section-information.js';
 import { mapImage } from '../../loader/internal/image.js';
@@ -18,7 +19,7 @@ import { imageWriteCopy, protectionWithin, sectionRights, viewProtection }
     from './view-rights.js';
 import { createNamedObjects } from './named-objects.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
-import { readIntoBy } from './vfs.js';
+import { readIntoBy, writeAt } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -36,8 +37,21 @@ const FILE_MAP_READ = 0x0004;
  *   the tests that are about named mappings. Every other test passes nothing
  *   and every pointer reads as the empty name, which is no name at all.
  */
+/** A volume whose files are the program's own and all here. @type {any} */
+const hereAlready = {
+    placeOf: ()=>null,
+    /** @param {(files: any) => any} action */
+    whenHere(action){
+        return action({ readInto: this.readInto.bind(this),
+            write: (/** @type {any} */ node, /** @type {number} */ offset,
+                /** @type {Uint8Array} */ data)=>writeAt(this, node, offset, data),
+            makeRoom: ()=>false, sayFull: ()=>{} });
+    },
+};
+
 /** @param {Record<number, string>} [names] @param {Record<string, any>} [extra] */
 function setup(names = {}, extra = {}){
+    const { files: given, ...others } = extra;
     const bytes = new Uint8Array(0x100000);
     /** Where a view was placed by address, so a second one there is refused. */
     const placed = new Set();
@@ -81,6 +95,7 @@ function setup(names = {}, extra = {}){
             placed.add(address);
             return true;
         },
+        mapFile: ()=>false, back: ()=>true, own: ()=>{},
         release: address=>void placed.delete(address),
         zero: (address, length)=>void bytes.fill(0, address, address + length),
         handles: {
@@ -106,6 +121,7 @@ function setup(names = {}, extra = {}){
             errorsFor.push([thread, code]);
         },
         files: {
+            ...hereAlready,
             /**
              * Through `read` as it is when called: a test may put another in its place.
              *
@@ -144,7 +160,7 @@ function setup(names = {}, extra = {}){
                 holds--;
             },
         },
-        ...extra,
+        ...others, ...given ? { files: { ...hereAlready, ...given } } : {},
     });
 
     const fileHandle = nextHandle;
@@ -222,6 +238,93 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
 
     assert.equal(fns.FlushViewOfFile.handler([view, 0]), 0, 'unmapped, there is nothing to flush');
     assert.equal(errors.at(-1), 87);
+});
+
+// Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
+// every byte lies within the section. What a refusal answers is Wine's tests' to say:
+// ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte
+// longer than its section (STATUS_INVALID_VIEW_SIZE), and ntdll:error has both as Win32 errors.
+test('a view starts on a granule of its file and ends within it', ()=>{
+    const { fns, bytes, errors, file, fileHandle } = setup();
+    file.data = new Uint8Array(0x20010);
+    const mapping = fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, 0, 0, 0]);
+    const map = (/** @type {number[]} */ ...at)=>{
+        errors.length = 0;
+        const view = fns.MapViewOfFile.handler([mapping, FILE_MAP_READ, ...at]);
+        return view === 0 ? errors.at(-1) : 'mapped';
+    };
+    assert.equal(map(0, 0x10000, 0x10010), 'mapped', 'to the last byte');
+    assert.equal(map(0, 0x20000, 0), 'mapped', 'the rest of it');
+    assert.equal(map(0, 0x1000, 0x1000), 1132, 'ERROR_MAPPED_ALIGNMENT');
+    assert.equal(map(0, 0x10000, 0x10011), 5, 'a byte past: ERROR_ACCESS_DENIED');
+    assert.equal(map(0, 0x30000, 0), 5, 'nothing there');
+    assert.equal(map(1, 0, 0x1000), 5, 'past 4 GiB, and the file is not');
+    // The native call says the same in its own words, and maps nothing.
+    const { NtMapViewOfSection } = fns.CreateFileMappingW.natives;
+    const native = (/** @type {number} */ offset, /** @type {number} */ size)=>{
+        const at = new DataView(bytes.buffer);
+        at.setUint32(0x100, 0, true);
+        at.setUint32(0x108, offset, true);
+        at.setUint32(0x10c, 0, true);
+        at.setUint32(0x110, size, true);
+        return Number(NtMapViewOfSection.handler([mapping, 0xffffffff, 0x100, 0, 0, 0x108,
+            0x110, 2, 0, PAGE_READONLY])) >>> 0;
+    };
+    assert.equal(native(0x1000, 0x1000), 0xc0000220, 'STATUS_MAPPED_ALIGNMENT');
+    assert.equal(native(0x10000, 0x10011), 0xc000001f, 'STATUS_INVALID_VIEW_SIZE');
+    assert.equal(native(0x10000, 0x10010), 0);
+});
+
+testAtWidths('the native section calls read and write handles, addresses and sizes at the'
+    + ' pointer\'s width', width=>{
+    const memory = recordingGuest({ pointerSize: width,
+        names: { 0x900: 'Local\\Survey' } });
+    const output = new Uint8Array(0x100000);
+    memory.use(output);
+    const { fns, fileHandle } = setup({}, { guest: memory.guest, pointerSize: width });
+    const { NtCreateSection, NtMapViewOfSection, NtOpenSection } = fns.CreateFileMappingW.natives;
+    const at = new DataView(output.buffer);
+    const wide = width === 8;
+    /** @param {number} where */
+    const word = where=>(wide ? at.getBigUint64(where, true) : BigInt(at.getUint32(where, true)));
+    const [HANDLE, BASE, SIZE] = [0x200, 0x220, 0x240];
+    // Past a field of the narrow width, what a 32-bit program keeps there stays.
+    output.fill(0xcc, HANDLE, HANDLE + 0x60);
+    assert.equal(NtCreateSection.handler(
+        [HANDLE, 0, 0, 0, PAGE_READONLY, SEC_COMMIT, fileHandle]), 0);
+    const section = Number(word(HANDLE));
+    /** @param {number} size @param {number} high  the dword past a size's low one */
+    const map = (size, high)=>{
+        output.fill(0xcc, BASE, SIZE + 0x20);
+        output.fill(0, BASE, BASE + width);
+        at.setUint32(SIZE, size, true);
+        at.setUint32(SIZE + 4, high, true);
+        return Number(NtMapViewOfSection.handler([section, CURRENT_PROCESS, BASE, 0, 0, 0, SIZE,
+            1, 0, PAGE_READONLY])) >>> 0;
+    };
+    // 4 GiB and 6 bytes of an 8-byte file: only a 32-bit program's next dword may hold the 1.
+    assert.equal(map(6, 1), wide ? 0xc000001f : 0, 'the size is a SIZE_T');
+    assert.equal(map(6, 0), 0);
+    const view = Number(word(BASE));
+    assert.deepEqual([...output.slice(view, view + 6)], [1, 2, 3, 4, 5, 6]);
+    assert.equal(word(SIZE), 0x1000n, 'and written back as one');
+    assert.deepEqual([output[HANDLE + width], output[BASE + width]], [0xcc, 0xcc],
+        'nothing past them');
+
+    // OBJECT_ATTRIBUTES and its UNICODE_STRING, laid out at the width too.
+    assert.notEqual(fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, 0x900]), 0);
+    const [OBJECT, NAME, TEXT] = [0x400, 0x440, 0x460];
+    const path = '\\BaseNamedObjects\\Survey';
+    output.set(new Uint8Array(Buffer.from(path, 'utf16le')), TEXT);
+    at.setUint16(NAME, path.length * 2, true);
+    at.setUint16(NAME + 2, path.length * 2, true);
+    at.setUint32(NAME + width, TEXT, true);
+    at.setUint32(OBJECT, 6 * width, true);
+    at.setUint32(OBJECT + 2 * width, NAME, true);
+    output.fill(0xcc, HANDLE, HANDLE + 0x10);
+    assert.equal(NtOpenSection.handler([HANDLE, 4, OBJECT]), 0);
+    assert.ok(word(HANDLE) !== 0n && word(HANDLE) < 0x10000n, 'a handle, whole');
 });
 
 test('MapViewOfFileEx puts a view where it is asked, on a granule, unless that is taken', ()=>{
@@ -423,18 +526,23 @@ test('OpenFileMapping finds a named mapping, and says why when it cannot', ()=>{
     assert.equal(argBytesOf(fns.OpenFileMappingW), 12);
 });
 
-test('a section in the global namespace is not the program\'s to make, not being elevated', ()=>{
-    // SeCreateGlobalPrivilege, which a program started the usual way does not
-    // hold (Wine's dinput hid.c skips its driver tests on this answer).
+test('a section in the global namespace is made with SeCreateGlobalPrivilege enabled', ()=>{
+    // Microsoft's CreateFileMapping: creating one asks for the privilege, opening does not.
     const GLOBAL = 0x900;
     const LOCAL = 0x940;
-    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' });
+    let privilege = 'held';
+    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' },
+        { globalPrivilege: ()=>privilege });
+    const make = (/** @type {number} */ name)=>fns.CreateFileMappingW.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, name]);
     errors.length = 0;
-    assert.equal(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, GLOBAL]), 0);
+    assert.equal(make(GLOBAL), 0);
     assert.deepEqual(errors, [5], 'ERROR_ACCESS_DENIED');
-    assert.notEqual(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, LOCAL]), 0);
+    assert.notEqual(make(LOCAL), 0);
+    privilege = 'enabled';
+    assert.notEqual(make(GLOBAL), 0);
+    privilege = 'held';
+    assert.notEqual(make(GLOBAL), 0, 'one that is there is opened');
 });
 
 const SEC_FILE = 0x800000;
@@ -912,6 +1020,51 @@ test('an image information is read from the headers in its mapping, as from its 
     assert.equal(view.getUint16(32, true), 0x014c, 'Machine');
 });
 
+test('a section says of its image what the file\'s headers do, however few SizeOfHeaders counts',
+    ()=>{
+        // Wine's kernel32:loader maps files whose SizeOfHeaders ends inside their headers.
+        /** @param {number | null} counted */
+        const informationOf = counted=>{
+            const { fns, bytes, file, fileHandle } = setup();
+            file.data = imageAt(0x79720000);
+            if (counted !== null)
+            {
+                const pe = dword(file.data, 0x3c);
+                new DataView(file.data.buffer, file.data.byteOffset)
+                    .setUint32(pe + 24 + 60, counted, true);
+            }
+            const section = fns.CreateFileMappingA.handler(
+                [fileHandle, 0, PAGE_READONLY | SEC_IMAGE, 0, 0, 0]);
+            assert.notEqual(section, 0);
+            assert.equal(fns.CreateFileMappingW.natives.NtQuerySection.handler(
+                [section, 1, 0x300, 48, 0]), 0);
+            return bytes.slice(0x300, 0x300 + 48);
+        };
+        const whole = informationOf(null);
+        for (const counted of [0, 0x20, 0x40, 0x80, 0xa0])
+        {
+            assert.deepEqual(informationOf(counted), whole, `SizeOfHeaders ${counted}`);
+        }
+    });
+
+test('a program\'s own image is described where its headers count fewer bytes than they are', ()=>{
+    const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0x90] });
+    const laid = mapImage(file);
+    const mappedAt = 0x400000;
+    const guest = splitGuestOver(laid.bytes.slice(), 4, [], 0, mappedAt);
+    const described = (/** @type {number} */ sizeOfHeaders)=>{
+        const into = new Uint8Array(48);
+        const target = guestOver(into);
+        writeImageInformation(Object.assign(Object.create(guest), { set32: target.set32,
+            setPtr: target.setPtr }), 0,
+        { mappedAt, size: file.length, image: { ...laid.image, sizeOfHeaders } });
+        return into;
+    };
+    const whole = described(laid.image.sizeOfHeaders);
+    assert.notDeepEqual(whole, new Uint8Array(48));
+    assert.deepEqual(described(0x20), whole);
+});
+
 test('process image queries read live PE and CLR fields across frames before writing', ()=>{
     const file = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ()=>[0x90] });
     const laid = mapImage(file);
@@ -1325,6 +1478,19 @@ test('invalid images and failed cold reads return section reservations', async()
     run.close();
 });
 
+test('a 64-bit view of more than 4 GiB of a small section is refused, not mapped short',
+    async()=>{
+        const memory = recordingGuest({ pointerSize: 8 });
+        memory.use(new Uint8Array(0x20000));
+        const { fns, fileHandle } = setup({}, { guest: memory.guest, pointerSize: 8 });
+        const mapping = fns.CreateFileMappingA.handler(
+            [fileHandle, 0, PAGE_READONLY, 0, 0x2000, 0]);
+        assert.equal(await longCall(fns.MapViewOfFile,
+            [mapping, FILE_MAP_READ, 0, 0, 2 ** 32 + 0x1000]), 0n);
+        assert.equal(await longCall(fns.MapViewOfFileEx,
+            [mapping, FILE_MAP_READ, 0, 0, 2 ** 32 + 0x1000, 0]), 0n);
+    });
+
 test('NtQuerySection uses the caller width for the record and SIZE_T even for a PE32 file', ()=>{
     const memory = recordingGuest({ pointerSize: 8 });
     const output = new Uint8Array(0x2000).fill(0xcc);
@@ -1492,3 +1658,10 @@ test('a refused flush or unmap keeps the writable view held for a retry', ()=>{
     assert.equal(holds, before - 1);
     assert.equal(file.data[1], 0x99);
 });
+
+for (const name of ['mapFile', 'back', 'own'])
+{
+    test(`a system without ${name} is not built, rather than one that reads every view whole`, ()=>{
+        assert.throws(()=>setup({}, { [name]: undefined }), { message: new RegExp(`no ${name}`) });
+    });
+}

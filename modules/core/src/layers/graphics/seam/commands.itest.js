@@ -31,6 +31,7 @@ import {
 } from './routines/getters.js';
 import { lockCode } from './routines/locks.js';
 import { COMMANDS, commandSlot, runCommands } from '../d3d9/commands.js';
+import { viewOf } from '../internal/guest-span.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 
 const PROGRAM = 0x8000;
@@ -248,6 +249,9 @@ test('a command routine writes the call into the ring and leaves the rest to the
         read(BLOCK + SHADOW.LEFT_CHECKS)], [1, 1, 6], 'held, full, and arguments refused');
 });
 
+/** The bytes of a part a draw is handed. @param {any} part @returns {Uint8Array} */
+const bytesOf = part=>/** @type {Uint8Array} */ (viewOf(part));
+
 test('a draw from the program\'s memory copies the vertices its primitives span', ()=>{
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
@@ -310,11 +314,11 @@ test('a draw from the program\'s memory copies the vertices its primitives span'
     const made = [];
     const device = {
         /**
-         * @param {number} type @param {number} count @param {Uint8Array} data
+         * @param {number} type @param {number} count @param {any} data  a part
          * @param {number} stride
          */
-        DrawPrimitiveUP: (type, count, data, stride)=>made.push([type, count, [...data], stride])
-            && 0,
+        DrawPrimitiveUP: (type, count, data, stride)=>made.push([type, count,
+            [...bytesOf(data)], stride]) && 0,
     };
     assert.equal(runCommands(device, host.readPhysical(RING, head()).slice(), [], ()=>{
         assert.fail('nothing refused');
@@ -425,12 +429,12 @@ test('an indexed draw from the program\'s memory copies its indices and the vert
         const device = {
             /**
              * @param {number} type @param {number} min @param {number} count
-             * @param {number} primitives @param {Uint8Array} indexed @param {number} format
-             * @param {Uint8Array} data @param {number} stride
+             * @param {number} primitives @param {any} indexed @param {number} format
+             * @param {any} data  a part @param {number} stride
              */
             DrawIndexedPrimitiveUP: (type, min, count, primitives, indexed, format, data, stride)=>
-                made.push([type, min, count, primitives, [...indexed], format, [...data], stride])
-                && 0,
+                made.push([type, min, count, primitives, [...bytesOf(indexed)], format,
+                    [...bytesOf(data)], stride]) && 0,
         };
         assert.equal(runCommands(device, host.readPhysical(RING, head()).slice(), [], ()=>{
             assert.fail('nothing refused');

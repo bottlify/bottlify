@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf, shapeOf,
+    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
+    returnsPointer, shapeOf, slotsOf,
 } from './signature.js';
 
 test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
@@ -34,6 +35,18 @@ test('the address places count each wide parameter before them as the stack has 
     assert.deepEqual(pointersOf('REFERENCE_TIME a, LPVOID p, GUID g, void *q'), [2, 7]);
 });
 
+test('a routine of the program\'s is an address, however its type is named', ()=>{
+    for (const type of ['WNDPROC', 'FONTENUMPROCA', 'LOCALE_ENUMPROCEX', 'DATEFMT_ENUMPROCEXEX',
+        'WAITORTIMERCALLBACK', 'RTL_WAITORTIMERCALLBACKFUNC', 'ACMDRIVERENUMCB', '_onexit_t',
+        'terminate_function', 'PAPCFUNC'])
+    {
+        assert.deepEqual(pointersOf(`DWORD flags, ${type} routine`, { addresses: true }), [1],
+            type);
+    }
+    assert.deepEqual(pointersOf('HWND window, BLENDFUNCTION blend', { addresses: true }), []);
+    assert.equal(returnsPointer('_onexit_t'), true);
+});
+
 test('a signature comment is read in its parts, its line breaks and their stars out', ()=>{
     assert.deepEqual(partsOf('BOOL BitBlt(HDC hdc, int x,\n *             int y)'),
         { result: 'BOOL', name: 'BitBlt', params: 'HDC hdc, int x,              int y' });
@@ -56,15 +69,30 @@ test('a signature declares the call of a function: bytes, wide arguments, addres
     assert.equal(declarationOf('int printf(const char *fmt, ...)').argBytes, 4);
 });
 
+test('a pointer-sized integer is taken by its sign, and a size is none of these', ()=>{
+    const call = declarationOf('LRESULT Tell(HWND hwnd, WPARAM w, LPARAM l, SIZE_T bytes, '
+        + 'DWORD_PTR *out, LONGLONG at, UINT_PTR id, INT_PTR n, LPVOID p)');
+    assert.deepEqual(call.numbers, { 1: 'uptr', 2: 'iptr', 7: 'uptr', 8: 'iptr' });
+    assert.deepEqual([call.sizes, call.addresses], [[3], [4, 9]]);
+    assert.deepEqual(declarationOf('HRESULT Put(LONG_PTR n)', { method: true }).numbers,
+        { 1: 'iptr' });
+});
+
 test('a method has its interface pointer first: on the stack it is a dword of argBytes', ()=>{
     const method = declarationOf('HRESULT Seek(LARGE_INTEGER move, DWORD origin,'
         + ' ULARGE_INTEGER *pos)', { method: true });
     assert.equal(argBytesOf(method), 4 * (1 + 2 + 1 + 1));
     assert.deepEqual(method.quadwords, [1]);
-    assert.deepEqual(method.addresses, [], 'the COM layer places addresses');
+    assert.deepEqual(method.addresses, [0, 4], 'this and the pointer out');
     const thiscall = declarationOf('void Set(double d, int n)', { thiscall: true });
     assert.equal(argBytesOf(thiscall), 12, 'this is in ECX');
     assert.deepEqual(thiscall.floats, { 1: 'f64' });
+});
+
+test('an interface\'s slots are its methods\' names, dwords and signatures, in order', ()=>{
+    const sigs = ['HRESULT Clear(DWORD count, const D3DRECT *rects, float z)', 'UINT Count(void)'];
+    assert.deepEqual(slotsOf(sigs), [['Clear', 3, sigs[0]], ['Count', 0, sigs[1]]]);
+    assert.throws(()=>slotsOf(['Clear']), /not a signature/);
 });
 
 test('a spec names a field beside its sig, and that is its own', ()=>{

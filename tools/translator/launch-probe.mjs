@@ -44,6 +44,7 @@ import { modeOf } from '../run/play/modes.js';
 import { relayFromArgv, rootsFromArgv } from '../lib/relay-option.mjs';
 import { bundleDir, hostFiles, number, option, options } from '../lib/common.mjs';
 import { cpuProfiler } from '../lib/thread-profile.mjs';
+import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 
 /** @param {string[]} argv */
@@ -569,7 +570,7 @@ async function main(){
 
     const placement = placementOf({ ...manifest, entry: wanted });
     const store = translationStore === null ? null
-        : await createDirectoryTranslationStore(diskDirectory(translationStore), id);
+        : await createDirectoryTranslationStore(diskDirectory(translationStore), id, recordFrames);
     if (store !== null)
     {
         console.log(`  translation store: ${translationStore}`);

@@ -29,10 +29,12 @@
  *   to open it.
  */
 
+import { MENU_HEIGHT, frameOf } from './frame.js';
+import { layOutBar as layOutItems, paintBar } from './menu-bar.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
 import { guestFields } from '../../../system/port.js';
-import { ddbToBgra, dibToBgra } from './cursors.js';
+import { ddbToBgra, iconImage } from './cursors.js';
 import {
     bitsFromPicture, blankBits, maskFromPixels, maskStride, pictureFromBits, scaleBits,
 } from './icon-bits.js';
@@ -40,7 +42,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { readText, writeText } from './unicode.js';
 import { charactersOf } from '../common/scan-windows.js';
 import { wholeAddress } from '../common/pointers.js';
-import { ICONINFO } from './structs.js';
+import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
 import { signed } from '../../../system/signature.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
@@ -60,6 +62,23 @@ const RT_ACCELERATOR = 9;
 /** A resource name is an integer below this and a pointer to a string above. */
 const MAX_INTEGER_RESOURCE = 0x10000;
 const MAX_RESOURCE_NAME = 256;
+
+/** DrawText's flags for an item of the bar. */
+const DT_CENTER = 0x0001;
+const DT_VCENTER = 0x0004;
+const DT_SINGLELINE = 0x0020;
+
+/**
+ * What a resource is looked up by: the id an address below 64 KiB is, or the name it points at.
+ *
+ * @param {{ guest: import('../common/guest.js').Guest }} host
+ * @param {number} name @param {boolean} wide
+ * @returns {number | string}
+ */
+export const resourceKey = (host, name, wide)=>{
+    const raw = wholeAddress(name);
+    return raw < MAX_INTEGER_RESOURCE ? raw : readText(host, raw, wide, MAX_RESOURCE_NAME);
+};
 
 /**
  * A cursor or icon as LoadCursor, LoadIcon and LoadImage hand one out.
@@ -81,20 +100,21 @@ const MAX_RESOURCE_NAME = 256;
  * @param {number} instance
  * @param {number} name    An integer id or a pointer to a name.
  * @param {boolean} [wide] Whether a name is a wide string.
+ * @param {{ width: number, height: number } | null} [size]  LoadImage's, where it gives one.
  */
-export function loadResourceObject(host, kind, type, instance, name, wide = false){
+export function loadResourceObject(host, kind, type, instance, name, wide = false, size = null){
     const module = wholeAddress(instance);
     const raw = wholeAddress(name);
     if (module === 0)
     {
         return raw < MAX_INTEGER_RESOURCE ? raw : 0;
     }
-    const key = raw < MAX_INTEGER_RESOURCE ? raw : readText(host, raw, wide, MAX_RESOURCE_NAME);
+    const key = resourceKey(host, raw, wide);
     if (!host.findResource?.(module, type, key))
     {
         return 0;
     }
-    return host.handles.open(kind, { instance: module, name: key });
+    return host.handles.open(kind, { instance: module, name: key, ...size });
 }
 
 /** How a menu item is addressed: by its command id, or by where it sits. */
@@ -159,24 +179,6 @@ const SYSTEM_MENU_ITEMS = Object.freeze([
     { id: 0xf060, text: '&Close\tAlt+F4' },
 ]);
 
-/** MENUITEMINFOA, whose cbSize says which of the two versions was compiled. */
-const MENUITEMINFO = Object.freeze({
-    cbSize: 0,
-    fMask: 4,
-    fType: 8,
-    fState: 12,
-    wID: 16,
-    hSubMenu: 20,
-    hbmpChecked: 24,
-    hbmpUnchecked: 28,
-    dwItemData: 32,
-    dwTypeData: 36,
-    cch: 40,
-    hbmpItem: 44,
-    /** Before hbmpItem existed; a program compiled against either is served. */
-    SIZE_LEGACY: 44,
-    SIZE: 48,
-});
 
 /** Which members of a MENUITEMINFO the caller filled in, or wants back. */
 const MIIM_STATE = 0x0001;
@@ -545,10 +547,11 @@ const parseMenuTemplate = (bytes, bounded = true)=>{
  * draws, else black of its size.
  *
  * @param {any} object
+ * @param {import('./cursors.js').CursorPicture | null} [picture]  Its handle's, decoded.
  * @returns {import('./icon-bits.js').IconBits}
  */
-const iconBits = object=>object.bits
-    ?? (object.picture?.bgra ? bitsFromPicture(object.picture)
+const iconBits = (object, picture = object.picture)=>object.bits
+    ?? (picture?.bgra ? bitsFromPicture(picture)
         : blankBits(object.width ?? 32, object.height ?? 32));
 
 class IconPlanes extends ByteRange {
@@ -603,10 +606,30 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        Where a window's menu bar lies: its client area's top-left on the
  *        screen, which the bar sits just above, the bar's width and height.
  *        Absent, a menu bar has no place and its items no rectangles.
+ * @param {(menus: { load: (instance: number, key: number | string) => number,
+ *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
+ *         at: { left: number, top: number }, toolkit: any) => void,
+ *     menuOf: (handle: number) => any, submenuOf: (item: any) => any,
+ *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout })
+ *         => void} [options.menus]
+ *        Handed what the window manager asks of menus: one loaded out of a module, for a
+ *        window made with its class's, and a window's bar measured and drawn.
+ * @param {(handle: number, flags: number, x: number, y: number, hwnd: number)
+ *     => number | Promise<number>} [options.trackPopup]  TrackPopupMenu.
+ * @param {() => void} [options.endMenu]
+ * @param {(menu: any) => import('./menu-track.js').Level | null} [options.openPopup]
+ *        Where a popup menu is on the screen, while it is.
+ * @param {(record: any, change?: () => void) => number | Promise<number>} [options.barChanged]
+ *        Draws a window's bar anew after `change`, the window told where it takes other room.
+ * @param {(handle: number) => import('./cursors.js').CursorPicture | null} [options.pictureOf]
+ *        What an icon or cursor handle draws, one out of a module's resources decoded.
  */
 export function createObjectFunctions(options){
-    const { host, live, clipboardService, menuChanged, send, menuBar } = options;
+    const { host, live, clipboardService, menuChanged, barChanged, trackPopup, openPopup, send,
+        menuBar, pictureOf }
+        = options;
     const { guest } = host;
+    const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
     /**
      * GetIconInfo needs the original mask and unmasked colour. The displayed
      * picture can outlive all handles when SetSystemCursor consumes one.
@@ -1016,22 +1039,8 @@ export function createObjectFunctions(options){
     /** @param {number} handle @returns {any | null} */
     const menuOf = handle=>menus.get(handle >>> 0) ?? null;
 
-    /**
-     * A popup menu shown and waited on until the person using it chooses.
-     * There is nobody to choose, so it is dismissed without a selection --
-     * zero, which every caller already handles because dismissing a menu is
-     * ordinary, and which TPM_RETURNCMD reads as "no command". A handle that
-     * is no menu is refused with its reason.
-     *
-     * @param {number} handle
-     */
-    const trackPopup = handle=>{
-        if (!menuOf(handle))
-        {
-            host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
-        }
-        return 0;
-    };
+    /** The menu an item opens. One destroyed while the item holds it still opens from there. */
+    const submenuOf = (/** @type {any} */ item)=>item.held ?? menuOf(item.submenu);
 
     /**
      * GetMenuDefaultItem, following a default popup down at most as deep
@@ -1117,24 +1126,24 @@ export function createObjectFunctions(options){
      * @returns {any | null}
      */
     const readItemInfo = (address, wide)=>{
-        const declared = guest.u32(address + MENUITEMINFO.cbSize);
-        if (declared !== MENUITEMINFO.SIZE && declared !== MENUITEMINFO.SIZE_LEGACY)
+        const declared = ITEM.get(address, 'cbSize');
+        if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
         {
             return null;
         }
-        const mask = guest.u32(address + MENUITEMINFO.fMask);
+        const mask = ITEM.get(address, 'fMask');
         if ((mask & MIIM_TYPE) !== 0 && (mask & (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP)) !== 0)
         {
             return null;
         }
-        const type = guest.u32(address + MENUITEMINFO.fType);
+        const type = ITEM.get(address, 'fType');
         // MFT_BITMAP is MIIM_TYPE's way of naming a bitmap; the newer
         // members name it with MIIM_BITMAP and refuse the type bit.
         if ((mask & MIIM_FTYPE) !== 0 && (type & MF_BITMAP) !== 0)
         {
             return null;
         }
-        const typeData = guest.u32(address + MENUITEMINFO.dwTypeData);
+        const typeData = ITEM.get(address, 'dwTypeData');
         const notText = (mask & MIIM_TYPE) !== 0 && !isStringType(type);
         /** @type {string | null} null when the mask gives no text */
         let text = null;
@@ -1147,19 +1156,19 @@ export function createObjectFunctions(options){
         return {
             mask,
             type,
-            state: guest.u32(address + MENUITEMINFO.fState),
-            id: guest.u32(address + MENUITEMINFO.wID),
-            submenu: guest.u32(address + MENUITEMINFO.hSubMenu),
-            data: guest.u32(address + MENUITEMINFO.dwItemData),
+            state: ITEM.get(address, 'fState'),
+            id: ITEM.get(address, 'wID'),
+            submenu: ITEM.get(address, 'hSubMenu'),
+            data: ITEM.get(address, 'dwItemData'),
             text,
             noText,
             // What dwTypeData held in place of text, which MIIM_TYPE hands
             // back: a bitmap item's handle.
             typeData: notText && (type & MF_BITMAP) !== 0 ? typeData : 0,
             // hbmpItem, which a structure of the older size does not have.
-            bitmap: declared === MENUITEMINFO.SIZE ? guest.u32(address + MENUITEMINFO.hbmpItem) : 0,
-            checked: guest.u32(address + MENUITEMINFO.hbmpChecked),
-            unchecked: guest.u32(address + MENUITEMINFO.hbmpUnchecked),
+            bitmap: declared === ITEM.SIZE ? ITEM.get(address, 'hbmpItem') : 0,
+            checked: ITEM.get(address, 'hbmpChecked'),
+            unchecked: ITEM.get(address, 'hbmpUnchecked'),
         };
     };
 
@@ -1230,15 +1239,11 @@ export function createObjectFunctions(options){
      * CreateMenu keeps. Null answers zero rather than guessing at a menu a
      * program would then act on commands from.
      *
-     * @param {number} instance @param {number} name @param {boolean} wide
+     * @param {number} instance @param {number | string} key  Its id or its name.
      * @returns {number} the loaded menu's handle, or zero
      */
-    const loadMenu = (instance, name, wide)=>{
+    const loadMenu = (instance, key)=>{
         const module = wholeAddress(instance);
-        const raw = wholeAddress(name);
-        const key = raw < MAX_INTEGER_RESOURCE
-            ? raw
-            : (wide ? guest.wstr(raw, MAX_CLIPBOARD_TEXT) : guest.cstr(raw, MAX_RESOURCE_NAME));
         const found = /** @type {{ rva: number, size: number } | null} */ (
             host.findResource?.(module, RT_MENU, key) ?? null);
         const base = host.moduleBase?.(module) ?? 0;
@@ -1247,7 +1252,7 @@ export function createObjectFunctions(options){
             return 0;
         }
         const parsed = parseMenuTemplate(
-            guestFields(guest, (base + found.rva) >>> 0, found.size));
+            guestFields(guest, base + found.rva, found.size));
         return parsed === null ? 0 : materializeMenu(parsed.items, false, parsed.help);
     };
 
@@ -1344,34 +1349,61 @@ export function createObjectFunctions(options){
         });
 
     /**
-     * Lays a window's menu bar out, one row from the left: each item as wide
-     * as its text in the menu font and a margin either side, a bitmap item
-     * a square of the bar's height, a separator nothing. The rectangles are
-     * relative to the client area's top-left, the bar above it, and kept
-     * with the menu until it changes.
+     * Lays a window's menu bar out for what its menu holds now, kept with the menu until it
+     * changes.
      *
      * @param {any} record @param {any} menu
      */
     const layOutBar = (record, menu)=>{
-        const bar = menuBar?.(record);
-        if (!bar)
-        {
-            return null;
-        }
-        const MARGIN = 8;
-        let x = 0;
-        const rects = menu.items.map((/** @type {any} */ item)=>{
-            const text = String(item.text ?? '').replace(/&(.)/g, '$1').split('\t')[0];
-            const width = (item.type & MFT_SEPARATOR) !== 0 ? 0
-                : (item.bitmap ?? 0) !== 0 || (item.type & MF_BITMAP) !== 0 ? bar.height
-                    : (host.draw?.measure(0, text).width ?? text.length * 8) + 2 * MARGIN;
-            const rect = { left: x, top: -bar.height, right: x + width, bottom: -1 };
-            x += width;
-            return rect;
-        });
-        menu.barLayout = { inputs: layoutInputs(menu), width: bar.width, rects };
+        const width = record.width - 2 * frameOf(record.style, record.exStyle).edge;
+        menu.barLayout = { inputs: layoutInputs(menu), ...layOutItems(menu.items, width,
+            text=>host.draw?.measure(0, text).width ?? text.length * 8) };
         return menu.barLayout;
     };
+
+    /**
+     * How tall a window's bar is. It stands as last laid out for the window's width: items that
+     * change move nothing until DrawMenuBar, as on Windows.
+     *
+     * @param {any} record
+     */
+    const barHeight = record=>{
+        const { width, menu } = record;
+        if (record.bar?.menu !== menu || record.bar.width !== width)
+        {
+            const items = menuOf(menu);
+            record.bar = { menu, width, height: items ? layOutBar(record, items).height
+                : MENU_HEIGHT };
+        }
+        return record.bar.height;
+    };
+
+    /**
+     * Draws a window's bar into its frame.
+     *
+     * @param {any} record @param {number} hdc @param {{ left: number, top: number }} at
+     * @param {any} toolkit  The system controls' drawing.
+     */
+    const drawBar = (record, hdc, at, toolkit)=>{
+        const menu = menuOf(record.menu);
+        const { draw } = host;
+        if (!menu || !draw)
+        {
+            return;
+        }
+        paintBar({ color: toolkit.color,
+            fill: (rect, color)=>draw.fill(hdc, rect, color),
+            label: (text, rect, color)=>toolkit.drawText(hdc, text, rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE, color),
+            bitmap: (bitmap, rect)=>draw.bitmap(hdc, rect.left, rect.top, bitmap,
+                rect.right - rect.left, rect.bottom - rect.top),
+        }, menu.items.map((/** @type {any} */ item, /** @type {number} */ index)=>(
+            index === record.barSelected ? { ...item, state: (item.state ?? 0) | MF_HILITE }
+                : item)),
+        layOutBar(record, menu), at);
+    };
+
+    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar });
 
     /**
      * A bar's layout as it stands, or null where none was made or the menu
@@ -1560,12 +1592,12 @@ export function createObjectFunctions(options){
             {
                 return 0;
             }
-            const declared = guest.u32(info + MENUITEMINFO.cbSize);
-            if (declared !== MENUITEMINFO.SIZE && declared !== MENUITEMINFO.SIZE_LEGACY)
+            const declared = ITEM.get(info, 'cbSize');
+            if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
             {
                 return 0;
             }
-            const mask = guest.u32(info + MENUITEMINFO.fMask);
+            const mask = ITEM.get(info, 'fMask');
             if ((mask & MIIM_TYPE) !== 0
                 && (mask & (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP)) !== 0)
             {
@@ -1579,25 +1611,25 @@ export function createObjectFunctions(options){
             const bitmapped = (mask & MIIM_TYPE) !== 0 && (held.bitmap ?? 0) > HBMMENU_LAST;
             const type = (isStringType(held.type) && held.noText === true
                 ? held.type | MFT_SEPARATOR : held.type) | (bitmapped ? MF_BITMAP : 0);
-            /** @type {[number, number, number][]} */
+            /** @type {[number, string, number][]} */
             const members = [
-                [MIIM_TYPE | MIIM_FTYPE, MENUITEMINFO.fType, type],
-                [MIIM_STATE, MENUITEMINFO.fState, held.state],
-                [MIIM_ID, MENUITEMINFO.wID, held.id],
-                [MIIM_SUBMENU, MENUITEMINFO.hSubMenu, held.submenu],
-                [MIIM_DATA, MENUITEMINFO.dwItemData, held.data],
-                [MIIM_CHECKMARKS, MENUITEMINFO.hbmpChecked, held.checked ?? 0],
-                [MIIM_CHECKMARKS, MENUITEMINFO.hbmpUnchecked, held.unchecked ?? 0],
+                [MIIM_TYPE | MIIM_FTYPE, 'fType', type],
+                [MIIM_STATE, 'fState', held.state],
+                [MIIM_ID, 'wID', held.id],
+                [MIIM_SUBMENU, 'hSubMenu', held.submenu],
+                [MIIM_DATA, 'dwItemData', held.data],
+                [MIIM_CHECKMARKS, 'hbmpChecked', held.checked ?? 0],
+                [MIIM_CHECKMARKS, 'hbmpUnchecked', held.unchecked ?? 0],
             ];
-            if (declared === MENUITEMINFO.SIZE)
+            if (declared === ITEM.SIZE)
             {
-                members.push([MIIM_BITMAP, MENUITEMINFO.hbmpItem, held.bitmap ?? 0]);
+                members.push([MIIM_BITMAP, 'hbmpItem', held.bitmap ?? 0]);
             }
-            for (const [bit, offset, value] of members)
+            for (const [bit, name, value] of members)
             {
                 if ((mask & bit) !== 0)
                 {
-                    guest.set32s(info + offset, [value]);
+                    ITEM.put(info, { [name]: value });
                 }
             }
             const length = held.noText === true ? 0 : held.text.length;
@@ -1606,22 +1638,21 @@ export function createObjectFunctions(options){
                 // dwTypeData is not a buffer for an item that is no string:
                 // a bitmap item's is its handle, any other's nothing, and
                 // cch is the length of what text the item has.
-                guest.set32s(info + MENUITEMINFO.dwTypeData,
-                    [bitmapped ? held.bitmap : held.typeData ?? 0]);
-                guest.set32s(info + MENUITEMINFO.cch, [length]);
+                ITEM.put(info, { dwTypeData: bitmapped ? held.bitmap : held.typeData ?? 0,
+                    cch: length });
             }
             else if ((mask & (MIIM_STRING | MIIM_TYPE)) !== 0)
             {
                 // cch is the buffer's size going in and the length coming
                 // out, and dwTypeData being null means the caller is asking
                 // for that length rather than for the text.
-                const buffer = guest.u32(info + MENUITEMINFO.dwTypeData);
-                const room = guest.u32(info + MENUITEMINFO.cch);
+                const buffer = ITEM.get(info, 'dwTypeData');
+                const room = ITEM.get(info, 'cch');
                 const text = held.noText === true ? '' : held.text;
                 const written = buffer === 0
                     ? text.length
                     : writeText(host, buffer, text, room, wide);
-                guest.set32s(info + MENUITEMINFO.cch, [written]);
+                ITEM.put(info, { cch: written });
             }
             return 1;
         },
@@ -1663,6 +1694,10 @@ export function createObjectFunctions(options){
                 {
                     held[name] = described[name];
                 }
+            }
+            if ((described.mask & MIIM_SUBMENU) !== 0)
+            {
+                held.held = null;
             }
             if (described.text !== null)
             {
@@ -1777,12 +1812,13 @@ export function createObjectFunctions(options){
         {
             return 0;
         }
-        const message = guest.u32(wholeAddress(msg) + 4);
+        const { MSG } = userLayouts(guest.pointerSize);
+        const message = guest.u32(wholeAddress(msg) + MSG.message);
         if (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN)
         {
             return 0;
         }
-        const key = guest.u32(wholeAddress(msg) + 8) & 0xffff;
+        const key = guest.u32(wholeAddress(msg) + MSG.wParam) & 0xffff;
         const match = record.entries.find((/** @type {any} */ entry)=>
             entry.key === key
             && (entry.flags & FVIRTKEY) !== 0
@@ -1845,22 +1881,17 @@ export function createObjectFunctions(options){
             return 0;
         }
         const view = guestFields(guest, at + skip, Math.min(length, 0x100000) - skip);
-        const png = view.getUint32(0, true) === 0x474e5089;
-        const decoded = png ? null : dibToBgra(view);
-        /** @param {number} i PNG IHDR fields are big-endian. */
-        const dimension = i=>((view.getUint8(i) << 24) | (view.getUint8(i + 1) << 16)
-            | (view.getUint8(i + 2) << 8) | view.getUint8(i + 3)) >>> 0;
-        const width = decoded?.width ?? (png ? dimension(16) : 0);
-        const height = decoded?.height ?? (png ? dimension(20) : 0);
-        if (width <= 0 || height <= 0)
+        const decoded = iconImage(view);
+        if (!decoded)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
+        const { width, height, bgra } = decoded;
         const hotSpot = icon ? { x: width >> 1, y: height >> 1 }
             : { x: guest.u16(at), y: guest.u16(at + 2) };
-        const picture = decoded ? { width, height, hotSpot, bgra: decoded.bgra } : null;
-        return host.handles.open(icon ? 'icon' : 'cursor', { hotSpot, width, height, picture });
+        return host.handles.open(icon ? 'icon' : 'cursor', { hotSpot, width, height,
+            picture: { width, height, hotSpot, bgra } });
     };
 
     /**
@@ -1973,14 +2004,14 @@ export function createObjectFunctions(options){
         LoadMenuA: {
             sig: 'HMENU LoadMenuA(HINSTANCE hInstance, LPCSTR lpMenuName)',
             /** @param {number[]} args */
-            handler: ([instance, name])=>loadMenu(instance, name, false),
+            handler: ([instance, name])=>loadMenu(instance, resourceKey(host, name, false)),
         },
 
         /** The same menu, named in wide text. */
         LoadMenuW: {
             sig: 'HMENU LoadMenuW(HINSTANCE, LPCWSTR)',
             /** @param {number[]} args */
-            handler: ([instance, name])=>loadMenu(instance, name, true),
+            handler: ([instance, name])=>loadMenu(instance, resourceKey(host, name, true)),
         },
 
         /**
@@ -2003,11 +2034,22 @@ export function createObjectFunctions(options){
                 const destroy = each=>{
                     menus.delete(each.handle);
                     host.handles.close(each.handle);
+                    for (const holder of menus.values())
+                    {
+                        for (const item of holder.items)
+                        {
+                            if (item.submenu === each.handle && !item.held)
+                            {
+                                item.held = each;
+                            }
+                        }
+                    }
                     for (const item of each.items)
                     {
                         const child = menuOf(item.submenu);
                         if (child)
                         {
+                            item.held = child;
                             destroy(child);
                         }
                     }
@@ -2351,20 +2393,11 @@ export function createObjectFunctions(options){
                 }
                 const previous = record.menu;
                 record.menu = menu >>> 0;
-                const bar = menuOf(menu);
-                if (bar)
-                {
-                    layOutBar(record, bar);
-                }
                 return menuChanged?.(record, previous) ?? 1;
             },
         },
 
-        /**
-         * The bar laid out again for what its menu now holds. Nothing draws
-         * a menu bar here yet; its layout is what GetMenuItemRect and
-         * GetMenuBarInfo answer from.
-         */
+        /** The bar laid out for what its menu holds now, and drawn. */
         DrawMenuBar: {
             sig: 'BOOL DrawMenuBar(HWND hWnd)',
             /** @param {number[]} args */
@@ -2374,20 +2407,17 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                const bar = menuOf(record.menu);
-                if (bar)
-                {
-                    layOutBar(record, bar);
-                }
-                return 1;
+                return menuOf(record.menu) && barChanged ? barChanged(record, ()=>{
+                    record.bar = null;
+                }) : 1;
             },
         },
 
         /**
          * Where an item is on the screen. An item of the window's menu bar is
          * laid out now, the bar recomputed for what it holds; an item of a
-         * popup has the rectangle its last showing gave it - none, for one
-         * never shown - offset by the window's client area.
+         * popup open now is where its window shows it, whichever window is
+         * named; of one not open, an empty rectangle at the client area.
          */
         GetMenuItemRect: {
             sig: 'BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)',
@@ -2398,13 +2428,22 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
+                const shown = openPopup?.(menu);
+                const placed = shown?.layout.rects[item >>> 0];
+                if (placed)
+                {
+                    guest.set32s(out, [placed.left + shown.x, placed.top + shown.y,
+                        placed.right + shown.x, placed.bottom + shown.y]);
+                    return 1;
+                }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
                 const layout = record && (record.menu >>> 0) === (handle >>> 0)
                     ? layOutBar(record, menu) : null;
                 const rect = layout?.rects[item >>> 0] ?? { left: 0, top: 0, right: 0, bottom: 0 };
-                guest.set32s(out, [rect.left + origin.x, rect.top + origin.y,
-                    rect.right + origin.x, rect.bottom + origin.y]);
+                const top = origin.y - (layout?.height ?? 0);
+                guest.set32s(out, [rect.left + origin.x, rect.top + top,
+                    rect.right + origin.x, rect.bottom + top]);
                 return 1;
             },
         },
@@ -2424,7 +2463,6 @@ export function createObjectFunctions(options){
             handler: ([hwnd, object, item, out])=>{
                 const OBJID_MENU = -3;
                 const OBJID_CLIENT = -4;
-                const MENUBARINFO_SIZE = 32;
                 const record = live(hwnd);
                 if (!record)
                 {
@@ -2441,7 +2479,7 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                if (wholeAddress(out) === 0 || guest.u32(out) !== MENUBARINFO_SIZE)
+                if (wholeAddress(out) === 0 || BAR.get(wholeAddress(out), 'cbSize') !== BAR.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -2456,74 +2494,72 @@ export function createObjectFunctions(options){
                 let rect = null;
                 if (layout && (item | 0) === 0 && layout.rects.length > 0)
                 {
-                    rect = { left: 0, top: layout.rects[0].top, right: layout.width,
-                        bottom: layout.rects[0].bottom };
+                    rect = { left: 0, top: 0, right: layout.width, bottom: layout.height - 1 };
                 }
                 else if (layout && (item | 0) > 0)
                 {
                     rect = layout.rects[(item | 0) - 1];
                 }
-                guest.set32s(out + 4, rect
-                    ? [rect.left + origin.x, rect.top + origin.y, rect.right + origin.x,
-                        rect.bottom + origin.y]
+                const top = origin.y - (layout?.height ?? 0);
+                guest.set32s(wholeAddress(out) + BAR.at.rcBar, rect
+                    ? [rect.left + origin.x, rect.top + top, rect.right + origin.x,
+                        rect.bottom + top]
                     : [0, 0, 0, 0]);
-                guest.set32s(out + 20, [record.menu >>> 0, 0, 0]);
+                BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
                 return 1;
             },
         },
 
         /**
-         * The item of a window's menu bar under a point on the screen, by
-         * its last layout; -1 for none.
+         * The item of an open popup, or of a window's menu bar by its last
+         * layout, under a point on the screen; -1 for none.
          */
         MenuItemFromPoint: {
             sig: 'int MenuItemFromPoint(HWND hWnd, HMENU hMenu, POINT ptScreen)',
             /** @param {number[]} args */
             handler: ([hwnd, handle, x, y])=>{
                 const menu = menuOf(handle);
+                const shown = menu ? openPopup?.(menu) : null;
                 const record = live(hwnd);
-                const layout = menu ? currentLayout(menu) : null;
-                const origin = record ? menuBar?.(record) : null;
+                const layout = shown?.layout ?? (menu ? currentLayout(menu) : null);
+                const origin = shown ?? (record ? menuBar?.(record) : null);
                 if (!layout || !origin)
                 {
                     return -1;
                 }
+                const top = shown ? shown.y : origin.y - layout.height;
                 return layout.rects.findIndex((/** @type {any} */ rect)=>
                     (x | 0) >= rect.left + origin.x && (x | 0) < rect.right + origin.x
-                    && (y | 0) >= rect.top + origin.y && (y | 0) <= rect.bottom + origin.y);
+                    && (y | 0) >= rect.top + top && (y | 0) < rect.bottom + top);
             },
         },
 
-        /**
-         * A popup menu is shown and waited on until the person using it chooses.
-         * There is nobody to choose, so this reports that the menu was dismissed
-         * without a selection -- which is zero, and which every caller already
-         * handles because dismissing a menu is ordinary.
-         */
+        /** A popup menu shown until a person chooses from it (`menu-track.js`). */
         TrackPopupMenu: {
             sig: 'BOOL TrackPopupMenu(HMENU hMenu, UINT uFlags, int x, int y, int nReserved, '
                 + 'HWND hWnd, const RECT *prcRect)',
             /** @param {number[]} args */
-            handler: ([handle])=>trackPopup(handle),
+            handler: ([handle, flags, x, y, , hwnd])=>trackPopup?.(handle, flags >>> 0, x | 0,
+                y | 0, hwnd) ?? 0,
         },
 
-        /**
-         * TrackPopupMenu with an area to keep clear of instead of the
-         * reserved argument: the same menu, dismissed the same way.
-         */
+        /** The same menu; the area to keep clear of (`lptpm`) is not looked at. */
         TrackPopupMenuEx: {
             sig: 'BOOL TrackPopupMenuEx(HMENU hMenu, UINT uFlags, int x, int y, HWND hwnd, '
                 + 'LPTPMPARAMS lptpm)',
             /** @param {number[]} args */
-            handler: ([handle])=>trackPopup(handle),
+            handler: ([handle, flags, x, y, hwnd])=>trackPopup?.(handle, flags >>> 0, x | 0,
+                y | 0, hwnd) ?? 0,
         },
 
-        /**
-         * Ends the menu the thread is tracking. A popup menu here is dismissed
-         * as soon as it is tracked (`TrackPopupMenu`), so none is ever open to
-         * end, and the call succeeds as it does on Windows when none is.
-         */
-        EndMenu: { sig: 'BOOL EndMenu(void)', handler: ()=>1 },
+        /** Ends the menu being tracked; nothing with none, which succeeds too. */
+        EndMenu: {
+            sig: 'BOOL EndMenu(void)',
+            handler: ()=>{
+                options.endMenu?.();
+                return 1;
+            },
+        },
 
         /**
          * One item of a menu is its default, drawn bold and chosen by a
@@ -2654,7 +2690,8 @@ export function createObjectFunctions(options){
         HiliteMenuItem: {
             sig: 'BOOL HiliteMenuItem(HWND hWnd, HMENU hMenu, UINT uIDHiliteItem, UINT uHilite)',
             /** @param {number[]} args */
-            handler: ([, handle, id, flags])=>{
+            handler: ([hwnd, handle, id, flags])=>{
+                const record = live(hwnd);
                 const menu = menuOf(handle);
                 const found = menu ? findItem(menu, id, flags) : null;
                 if (!found)
@@ -2664,7 +2701,7 @@ export function createObjectFunctions(options){
                 const item = found.menu.items[found.at];
                 item.state = (flags & MF_HILITE) !== 0
                     ? item.state | MF_HILITE : item.state & ~MF_HILITE;
-                return 1;
+                return record && record.menu === menu.handle ? barChanged?.(record) ?? 1 : 1;
             },
         },
 
@@ -3067,9 +3104,8 @@ export function createObjectFunctions(options){
          * entry, read now: a BITMAPINFOHEADER image, after a cursor's two
          * WORDs of hot spot. The version must lie in 0x00020000..0x00030000,
          * as the call documents; no bits, or a version outside it, is NULL.
-         * A PNG-compressed entry has its size from its header and no picture,
-         * the form the page cannot draw. The picture keeps the image's own
-         * size rather than being stretched to the size desired.
+         * The picture keeps the image's own size rather than being stretched
+         * to the size desired.
          */
         CreateIconFromResourceEx: {
             sig: 'HICON CreateIconFromResourceEx(PBYTE presbits, DWORD dwResSize, BOOL fIcon, '
@@ -3261,13 +3297,14 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                const width = (cx | 0) > 0 ? cx | 0 : object.width ?? 32;
-                const height = (cy | 0) > 0 ? cy | 0 : object.height ?? 32;
+                const own = iconBits(object, pictureOf?.(handle >>> 0));
+                const width = (cx | 0) > 0 ? cx | 0 : own.width;
+                const height = (cy | 0) > 0 ? cy | 0 : own.height;
                 /** @type {any} */
                 const copied = { ...object };
-                if (width !== object.width || height !== object.height)
+                if (width !== own.width || height !== own.height)
                 {
-                    const bits = scaleBits(iconBits(object), width, height);
+                    const bits = scaleBits(own, width, height);
                     const hotSpot = kind === 'icon' ? { x: width >> 1, y: height >> 1 }
                         : object.hotSpot ?? { x: 0, y: 0 };
                     Object.assign(copied, { width, height, hotSpot, bits,
@@ -3312,7 +3349,7 @@ export function createObjectFunctions(options){
                 const hotSpot = object.hotSpot ?? (icon
                     ? { x: (object.width ?? 32) >> 1, y: (object.height ?? 32) >> 1 }
                     : { x: 0, y: 0 });
-                const bits = iconBits(object);
+                const bits = iconBits(object, pictureOf?.(handle >>> 0));
                 const maskBitmap = host.bitmapFromBits?.(bits.width,
                     bits.maskHeight ?? (bits.colour ? bits.height : bits.height * 2), 1,
                     bits.mask) ?? 0;
@@ -3534,7 +3571,7 @@ export function createObjectFunctions(options){
 
 /** The layouts a test asserts against, so a change to one is visible. */
 export const OBJECT_LAYOUT = Object.freeze({
-    MENUITEMINFO,
+    MENUITEMINFO: MENUITEMINFO.at(4),
     SCROLLINFO,
     ACCEL_SIZE,
     SB_HORZ,

@@ -18,7 +18,7 @@
  */
 
 import { fileBytes, parsePe, rvaToFileOffset, viewAt } from '../../loader/internal/pe.js';
-import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from './functions.js';
+import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from './names.js';
 
 /** IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR. */
 const DIR_COM_DESCRIPTOR = 14;

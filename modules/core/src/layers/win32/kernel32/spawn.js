@@ -33,14 +33,16 @@
  *   `game.exe` find an entry stored as `Game.exe`.
  */
 
-import { guestFields } from '../../../system/port.js';
 import { SYSTEM_DIRECTORY, systemProgramAt } from '../programs/table.js';
-import { STARTUPINFO, readStartupInfo } from './startup-info.js';
+import { STARTF_USESTDHANDLES, processInformationLayout, readStartupInfo,
+    startupInfoExLayout } from './startup-info.js';
+import { struct } from '../../../system/layout.js';
 import { childThread } from './cross-process.js';
 import { createProcessMemory } from './process-memory.js';
 import { debuggeeFor } from './debug-events.js';
 import { grantedAccess } from './access.js';
-import { createProcessTarget } from './process-target.js';
+import { createProcessTarget, PROCESS_CREATE_PROCESS, PROCESS_QUERY_LIMITED_INFORMATION }
+    from './process-target.js';
 import { INTERACTIVE_SESSION } from './teb.js';
 import { dropUnclaimed } from './pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
@@ -61,7 +63,7 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_BAD_LENGTH = 24;
 const ERROR_NOT_SUPPORTED = 50;
 const ERROR_GEN_FAILURE = 31;
-const ERROR_OBJECT_NAME_EXISTS = 5010;
+const ERROR_OBJECT_NAME_EXISTS = 698;
 /** QueryFullProcessImageName's one flag: the path in the object manager's terms. */
 const PROCESS_NAME_NATIVE = 1;
 /** CreateProcess's flag saying the environment block is UTF-16. */
@@ -118,9 +120,12 @@ export function writeThroughProtection(memory, address, source, length = 0, move
     return true;
 }
 
-/** A PROC_THREAD_ATTRIBUTE_LIST's header and each attribute after it, in bytes. */
-const ATTRIBUTE_LIST_HEADER = 20;
-const ATTRIBUTE_ENTRY = 12;
+/** A PROC_THREAD_ATTRIBUTE_LIST's header, and each attribute after it. */
+const attributeListLayout = struct([['MASK', 'u32'], ['ROOM', 'u32'], ['COUNT', 'u32'],
+    [null, 'u32'], ['UNKNOWN', 'ptr']]);
+const attributeLayout = struct([['ATTRIBUTE', 'ptr'], ['LENGTH', 'ptr'], ['VALUE', 'ptr']]);
+/** The attribute that names the process a child is made as a child of. */
+const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = 0x20000;
 /** The attribute that names the handles a child inherits, and none else. */
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x20002;
 /** The jobs a child is made in besides those it inherits (Windows 10 on). */
@@ -128,22 +133,22 @@ const PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x2000d;
 /** CreateProcess's flag: the STARTUPINFO is a STARTUPINFOEX, its attribute list behind it. */
 const EXTENDED_STARTUPINFO_PRESENT = 0x80000;
 /**
- * The attributes a list takes, each with the sizes its value may have: the
+ * The attributes a list takes, each with whether its value may have a size: the
  * parent process and a pseudo-console are a handle, a handle or job list
  * whole handles, the ideal processor a PROCESSOR_NUMBER, group affinity a
- * GROUP_AFFINITY, a mitigation policy a DWORD or a DWORD64, the machine type
- * a USHORT.
+ * GROUP_AFFINITY (its mask as wide as a pointer), a mitigation policy a DWORD
+ * or a DWORD64, the machine type a USHORT.
  *
- * @type {Map<number, (size: number) => boolean>}
+ * @type {Map<number, (size: number, width: number) => boolean>}
  */
 const ATTRIBUTE_SIZES = new Map([
-    [0x00020000, size=>size === 4],
-    [0x00020002, size=>size % 4 === 0],
+    [0x00020000, (size, width)=>size === width],
+    [PROC_THREAD_ATTRIBUTE_HANDLE_LIST, (size, width)=>size % width === 0],
     [0x00030005, size=>size === 4],
-    [0x00030003, size=>size === 12],
+    [0x00030003, (size, width)=>size === width + 8],
     [0x00020007, size=>size === 4 || size === 8],
-    [0x0002000d, size=>size % 4 === 0],
-    [0x00020016, size=>size === 4],
+    [PROC_THREAD_ATTRIBUTE_JOB_LIST, (size, width)=>size % width === 0],
+    [0x00020016, (size, width)=>size === width],
     [0x00020019, size=>size === 2],
 ]);
 
@@ -151,18 +156,6 @@ const ATTRIBUTE_SIZES = new Map([
 const CREATE_SUSPENDED = 0x00000004;
 /** A child that asks to leave the jobs its parent is in, where they allow it. */
 const CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
-
-/** STARTUPINFO's dwFlags bit that says its three handles are the child's own. */
-const STARTF_USESTDHANDLES = 0x00000100;
-/**
- * Where dwFlags, hStdOutput and hStdError sit in STARTUPINFOA and W alike;
- * in a 64-bit process, whose three strings and four handles are eight bytes.
- */
-const STARTUP = Object.freeze({ flags: 44, input: 56, output: 60, error: 64 });
-const STARTUP64 = Object.freeze({ flags: 60, input: 80, output: 88, error: 96 });
-
-/** The pseudo-handle for the running process; -1 on every Windows. */
-const CURRENT_PROCESS = 0xffffffff;
 
 /**
  * WinExec answers above 31 on success, and with an error code below it on
@@ -178,12 +171,6 @@ const WINEXEC_SUCCESS = 33;
 const WHOLE_NAME = 32767;
 /** And a command line, which Windows caps at the same place. */
 const MAX_COMMAND_LINE = 32768;
-
-/** PROCESS_INFORMATION, and in a 64-bit process, whose two handles are eight bytes. */
-const PROCESS_INFORMATION = Object.freeze({ process: 0, thread: 4, processId: 8, threadId: 12,
-    SIZE: 16 });
-const PROCESS_INFORMATION64 = Object.freeze({ process: 0, thread: 8, processId: 16,
-    threadId: 20, SIZE: 24 });
 
 /** @param {string} path */
 const isQualified = path=>/^[A-Za-z]:[\\/]/.test(path) || /^[\\/]/.test(path);
@@ -528,8 +515,6 @@ export function createSpawner(host){
  *           (`writeThroughProtection`); false when not all of it is mapped.
  * @property {import('./process-memory.js').PageState} [pageState]  VirtualQuery's
  *           answer for a page, which a copy between processes goes through.
- * @property {number} [pointerSize]  8 in a 64-bit process, whose STARTUPINFO and
- *           PROCESS_INFORMATION hold eight-byte handles; absent, 4.
  */
 
 /**
@@ -539,20 +524,11 @@ export function createSpawnFunctions(host){
     const { guest } = host;
     const { kernel } = host;
     const record = (host.spawner ?? createSpawner(host)).launch;
-    const STARTUP_ = host.pointerSize === 8 ? STARTUP64 : STARTUP;
-    const INFORMATION = host.pointerSize === 8 ? PROCESS_INFORMATION64 : PROCESS_INFORMATION;
-
-    /** @param {number} handle @returns {any} */
-    const processOf = handle=>{
-        try
-        {
-            return kernel.handles.resolve(handle >>> 0, 'process');
-        }
-        catch (e){
-            void e;
-            return null;
-        }
-    };
+    const width = guest.pointerSize;
+    const STARTUP = startupInfoExLayout.at(width);
+    const INFORMATION = processInformationLayout.at(width);
+    const LIST = attributeListLayout.at(width);
+    const ENTRY = attributeLayout.at(width);
 
     /** The process a handle names, if it carries the right asked. */
     const processTarget = createProcessTarget({ kernel,
@@ -561,7 +537,7 @@ export function createSpawnFunctions(host){
     /** Reading and writing a process's memory, this one or a child's. */
     const processMemory = createProcessMemory({
         guest,
-        pointerSize: host.pointerSize,
+        pointerSize: width,
         ...host.patchMemory ? { patchMemory: host.patchMemory } : {},
         // Without VirtualQuery's answers every mapped page is taken as
         // writable: a read of one that is not there still finds that out.
@@ -606,12 +582,20 @@ export function createSpawnFunctions(host){
     };
 
     /**
-     * The image a process handle names: this process's, or a child's.
+     * The image a process handle names, this process's or a child's, for either
+     * query right; null with the last error set.
      *
      * @param {number} handle @returns {string | null}
      */
-    const imagePathOf = handle=>((handle >>> 0) === CURRENT_PROCESS ? host.imagePath()
-        : processOf(handle)?.imagePath ?? null);
+    const imagePathOf = handle=>{
+        const target = processTarget(handle, PROCESS_QUERY_LIMITED_INFORMATION);
+        if ('error' in target)
+        {
+            host.setLastError(target.error);
+            return null;
+        }
+        return 'here' in target ? host.imagePath() : target.child.imagePath;
+    };
 
     /**
      * GetProcessImageFileName in either width.
@@ -625,7 +609,6 @@ export function createSpawnFunctions(host){
             const named = imagePathOf(handle);
             if (named === null)
             {
-                host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
             const path = host.nativePath?.(named) ?? null;
@@ -662,7 +645,6 @@ export function createSpawnFunctions(host){
             const named = imagePathOf(handle);
             if (named === null)
             {
-                host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
             if ((flags >>> 0) & ~PROCESS_NAME_NATIVE)
@@ -742,18 +724,15 @@ export function createSpawnFunctions(host){
      *     duplicates: { handle: number, type: string, object: any }[] }}
      */
     const standardChosen = (startup, inherit)=>{
-        const named = startup !== 0
-            && (guest.u32(startup + STARTUP_.flags) & STARTF_USESTDHANDLES) !== 0;
-        if (named)
+        const info = startup === 0 ? null : readStartupInfo(guest, startup, ()=>'', null);
+        if (info !== null && (info.flags & STARTF_USESTDHANDLES) !== 0)
         {
             if (!inherit)
             {
                 return { standardHandles: NO_STANDARD, duplicates: [] };
             }
-            return { duplicates: [], standardHandles: {
-                input: guest.u32(startup + STARTUP_.input) >>> 0,
-                output: guest.u32(startup + STARTUP_.output) >>> 0,
-                error: guest.u32(startup + STARTUP_.error) >>> 0 } };
+            return { duplicates: [], standardHandles: { input: info.stdInput,
+                output: info.stdOutput, error: info.stdError } };
         }
         if (!host.standardHandle)
         {
@@ -813,7 +792,7 @@ export function createSpawnFunctions(host){
 
     /**
      * The handles a STARTUPINFOEX's attribute list gives an attribute of
-     * handles (a handle list, a job list), null where it names none.
+     * handles (a parent, a handle list, a job list), null where it names none.
      *
      * @param {number} startup @param {number} flags @param {number} attribute
      * @returns {number[] | null}
@@ -823,20 +802,20 @@ export function createSpawnFunctions(host){
         {
             return null;
         }
-        const list = guest.u32(startup + STARTUPINFO.SIZE);
+        const list = guest.ptr(startup + STARTUP.ATTRIBUTES);
         if (list === 0)
         {
             return null;
         }
-        const used = guest.u32(list + 8);
+        const used = guest.u32(list + LIST.COUNT);
         for (let at = 0; at < used; at++)
         {
-            const entry = list + ATTRIBUTE_LIST_HEADER + at * ATTRIBUTE_ENTRY;
-            if (guest.u32(entry) === attribute)
+            const entry = list + LIST.SIZE + at * ENTRY.SIZE;
+            if (guest.u32(entry + ENTRY.ATTRIBUTE) === attribute)
             {
-                const value = guest.u32(entry + 8);
-                return Array.from({ length: guest.u32(entry + 4) >>> 2 },
-                    (_, index)=>guest.u32(value + index * 4));
+                const value = guest.ptr(entry + ENTRY.VALUE);
+                return Array.from({ length: Math.floor(guest.u32(entry + ENTRY.LENGTH) / width) },
+                    (_, index)=>guest.u32(value + index * width));
             }
         }
         return null;
@@ -898,7 +877,7 @@ export function createSpawnFunctions(host){
             return 0;
         }
         // The jobs it is to be made in: each must be a job (ERROR_INVALID_HANDLE).
-        const listedHandles = attributeHandles(startup >>> 0, flags,
+        const listedHandles = attributeHandles(wholeAddress(startup), flags,
             PROC_THREAD_ATTRIBUTE_JOB_LIST);
         const jobList = listedHandles ? host.jobsListed?.(listedHandles) ?? null : [];
         if (jobList === null)
@@ -906,22 +885,39 @@ export function createSpawnFunctions(host){
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
         }
-        const standard = standardOf(startup >>> 0, inherit, flags >>> 0);
+        // The parent its list names in this process's place: a process handle
+        // with PROCESS_CREATE_PROCESS.
+        const parentNamed = attributeHandles(wholeAddress(startup), flags,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS);
+        const parent = parentNamed ? processTarget(parentNamed[0] ?? 0, PROCESS_CREATE_PROCESS)
+            : null;
+        if (parent && 'error' in parent)
+        {
+            host.setLastError(parent.error);
+            return 0;
+        }
+        const otherParent = parent && 'child' in parent ? parent.child : null;
+        if (otherParent && inherit)
+        {
+            host.divergence?.('CreateProcess',
+                'a child of another process than its creator inherits none of its handles');
+        }
+        const standard = standardOf(wholeAddress(startup), inherit, flags >>> 0);
         // Console duplicates are only handed on when inheritance is off.
-        const inheritedHandles = inherit && host.inheritedHandles
-            ? host.inheritedHandles(handleList(startup >>> 0, flags)) : standard.duplicates;
+        const inheritedHandles = otherParent && inherit ? [] : inherit && host.inheritedHandles
+            ? host.inheritedHandles(handleList(wholeAddress(startup), flags)) : standard.duplicates;
         const made = record(named ?? '', line, flags, directory, {
             ...standard.standardHandles ? { standardHandles: standard.standardHandles } : {},
             ...standard.consoleHandles ? { consoleHandles: standard.consoleHandles } : {},
             // What the child's GetStartupInfo answers: values, since the child
             // may be built on another thread from what crosses to it.
-            startup: (startup >>> 0) === 0 ? null : readStartupInfo(
-                guestFields(guest, wholeAddress(startup), STARTUPINFO.SIZE),
+            startup: wholeAddress(startup) === 0 ? null : readStartupInfo(
+                guest, wholeAddress(startup),
                 address=>(wide ? guest.wstr(address, WHOLE_NAME * 2)
                     : guest.cstr(address, WHOLE_NAME)),
                 host.startup?.()?.desktop ?? null),
-            // The process that started it, which its own snapshot names.
-            parentId: (host.processId ?? 0) >>> 0,
+            // Its parent, which its own snapshot names.
+            parentId: (otherParent ? otherParent.id : host.processId ?? 0) >>> 0,
             // The block asked for, or this process's variables as they are now.
             environment: (environment >>> 0) === 0 ? host.environment?.() ?? null
                 : environmentBlock(environment >>> 0, (flags & CREATE_UNICODE_ENVIRONMENT) !== 0),
@@ -953,10 +949,10 @@ export function createSpawnFunctions(host){
         }
         if ((information >>> 0) !== 0)
         {
-            guest.set32(wholeAddress(information) + INFORMATION.process, made.handle);
-            guest.set32(wholeAddress(information) + INFORMATION.thread, made.threadHandle);
-            guest.set32(wholeAddress(information) + INFORMATION.processId, made.id);
-            guest.set32(wholeAddress(information) + INFORMATION.threadId, made.threadId);
+            guest.setPtr(wholeAddress(information) + INFORMATION.PROCESS, made.handle);
+            guest.setPtr(wholeAddress(information) + INFORMATION.THREAD, made.threadHandle);
+            guest.set32(wholeAddress(information) + INFORMATION.PROCESS_ID, made.id);
+            guest.set32(wholeAddress(information) + INFORMATION.THREAD_ID, made.threadId);
         }
         host.setLastError(ERROR_SUCCESS);
         return 1;
@@ -1078,18 +1074,18 @@ export function createSpawnFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const needed = ATTRIBUTE_LIST_HEADER + (count >>> 0) * ATTRIBUTE_ENTRY;
-                const room = guest.u32(wholeAddress(size));
-                guest.set32(wholeAddress(size), needed);
+                const needed = LIST.SIZE + (count >>> 0) * ENTRY.SIZE;
+                const room = guest.ptr(wholeAddress(size));
+                guest.setPtr(wholeAddress(size), needed);
                 if (wholeAddress(list) === 0 || room < needed)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.set32(wholeAddress(list), 0);
-                guest.set32(wholeAddress(list) + 4, count >>> 0);
-                guest.set32(wholeAddress(list) + 8, 0);
-                guest.set32(wholeAddress(list) + 16, 0);
+                guest.set32(wholeAddress(list) + LIST.MASK, 0);
+                guest.set32(wholeAddress(list) + LIST.ROOM, count >>> 0);
+                guest.set32(wholeAddress(list) + LIST.COUNT, 0);
+                guest.setPtr(wholeAddress(list) + LIST.UNKNOWN, 0);
                 return 1;
             },
         },
@@ -1112,31 +1108,31 @@ export function createSpawnFunctions(host){
                     host.setLastError(ERROR_NOT_SUPPORTED);
                     return 0;
                 }
-                if (!fits(length))
+                if (!fits(length, width))
                 {
                     host.setLastError(ERROR_BAD_LENGTH);
                     return 0;
                 }
                 const at = wholeAddress(list);
-                const mask = guest.u32(at);
+                const mask = guest.u32(at + LIST.MASK);
                 const bit = (1 << (wanted & 0xffff)) >>> 0;
                 if ((mask & bit) !== 0)
                 {
                     host.setLastError(ERROR_OBJECT_NAME_EXISTS);
                     return 0;
                 }
-                const count = guest.u32(at + 8);
-                if (count >= guest.u32(at + 4))
+                const count = guest.u32(at + LIST.COUNT);
+                if (count >= guest.u32(at + LIST.ROOM))
                 {
                     host.setLastError(ERROR_GEN_FAILURE);
                     return 0;
                 }
-                const entry = at + ATTRIBUTE_LIST_HEADER + count * ATTRIBUTE_ENTRY;
-                guest.set32(entry, wanted);
-                guest.set32(entry + 4, length);
-                guest.set32(entry + 8, wholeAddress(value));
-                guest.set32(at + 8, count + 1);
-                guest.set32(at, (mask | bit) >>> 0);
+                const entry = at + LIST.SIZE + count * ENTRY.SIZE;
+                guest.setPtr(entry + ENTRY.ATTRIBUTE, wanted);
+                guest.setPtr(entry + ENTRY.LENGTH, length);
+                guest.setPtr(entry + ENTRY.VALUE, wholeAddress(value));
+                guest.set32(at + LIST.COUNT, count + 1);
+                guest.set32(at + LIST.MASK, (mask | bit) >>> 0);
                 return 1;
             },
         },

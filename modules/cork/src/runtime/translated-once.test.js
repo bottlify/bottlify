@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
 import { formRegion } from '../region.js';
 import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
+import { NO_FACTS } from './region-facts.js';
 import { stopsOf, unrunStops } from './translated-once.js';
 
 const MAIN = 0x1000;
@@ -177,9 +178,9 @@ for (const loops of [true, false])
         bytes[62] = 0xc3;
         const region = formRegion(at=>bytes[at], 0);
         assert.equal(region.blocks.length, 32);
-        const holder = ()=>null;
+        const holder = ()=>NO_FACTS;
         const seen = ()=>true;
-        const analyze = loops ? ()=>stopsOf(region, 0, holder) : ()=>unrunStops(region, seen);
+        const analyze = loops ? ()=>stopsOf(region, 0, holder, seen) : ()=>unrunStops(region, seen);
         assert.deepEqual(analyze(), []);
         const { heap } = await allocationPerCall(analyze, { calls: 160 });
         assert.ok(heap < (loops ? 6000 : 3000), `${heap} B/region`);

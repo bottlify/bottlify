@@ -19,7 +19,7 @@
  * value.
  *
  * What the operation cannot do here it does not start: a span reaching a
- * closed page, translated code itself or past RAM, a copy of `memcpy` whose
+ * closed page, a frame away or translated code itself, a copy of `memcpy` whose
  * source and destination overlap, an address past 4 GiB, a size past
  * `CRT_LIMIT`. Then the block leaves before the call with nothing written, and
  * the call is made as it was: the function's own body, wherever it runs, does
@@ -29,22 +29,23 @@
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
-import { MADE, belowFourGiB } from './memory.js';
+import { MADE, belowFourGiB, fixedEnd, inFrame, placedAddress, takeFrame, takeFrames }
+    from './memory.js';
 import { registerLocal } from './width.js';
-import { atState, deltaType, pageFlagsAt } from './bases.js';
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { atState, pageFlagsAt } from './bases.js';
+import { STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../decode/decoder.js').Instruction} Instruction */
 
 /**
  * The most bytes one operation copies, fills or reads: past it the call is
- * made as it was. The budget is charged a unit for every 16 bytes, as a `rep`
- * is (`bulkString`), and a run of this many is a few milliseconds of a slice.
+ * made as it was. The budget is charged a unit for every 16 bytes, about what they
+ * take: a run of this many is a few milliseconds of a slice.
  */
 const CRT_LIMIT = 16 << 20;
 
-/** The budget's unit, in bytes, as `bulkString` charges it. */
+/** The budget's unit, in bytes. */
 const UNIT_SHIFT = 4;
 
 const RAX = 0;
@@ -86,7 +87,7 @@ function crtCall(e, instruction){
         if (isLong(e))
         {
             b.load('i64', { guest: true, offset: e.layout.ramBase })
-                .i64const(BigInt(/** @type {number} */ (instruction.crtTarget))).op(I64.ne);
+                .i64const(/** @type {number} */ (instruction.crtTarget)).op(I64.ne);
         }
         else
         {
@@ -129,11 +130,10 @@ function crtCall(e, instruction){
         {
             b.i32const(0).localSet(Local.addr);
             argument(e, 0, Local.t0);
-            length(e, Local.t0);
+            walk(e, [Local.t0], -1, ()=>byteAt(e, Local.t0).op(I32.eqz).brIf(1));
             leaveUnless(e, instruction);
-            b.localGet(Local.t1).localSet(Local.t2);
             charge(e);
-            b.localGet(Local.t1);
+            b.localGet(Local.t2);
             if (isLong(e))
             {
                 b.op(I64.extendU);
@@ -179,7 +179,8 @@ function crtCall(e, instruction){
             {
                 return false;
             }
-            flagSet(e, instruction.crtWord);
+            // The runtime's flag not 0: else the function's own other way.
+            testGlobal(e, instruction.crtWord, 'i32', ()=>b.i32const(0).op(I32.ne));
             leaveUnless(e, instruction);
             return true;
         case 'chkstk64':
@@ -295,7 +296,7 @@ function helper32(e, instruction){
         b.if(EMPTY);
         b.i32const(-1).localSet(Local.addr);
         b.end();
-        span(e, Local.t0, PageFlag.INACCESSIBLE);
+        span(e, Local.t0, e.context.shut);
         leaveUnless(e, instruction);
         b.localGet(Local.t0).localSet(esp);
         // eax: the call's return address, as the helper leaves it.
@@ -317,156 +318,167 @@ function helper32(e, instruction){
  */
 function chkstk64(e, instruction){
     const { b } = e;
-    const flags = pageFlagsAt(e.layout);
     const rsp = registerLocal(e, ESP);
     const rax = registerLocal(e, RAX);
-    b.i32const(0).localSet(Local.addr);
-    // The limit's address, in RAM and its quadword in an open page.
+    b.i32const(-1).localSet(Local.addr);
+    // The limit's address, its quadword below 4 GiB and on one page.
     atState(e.context, b).load('i64', { offset: /** @type {number} */ (e.layout.gsBase) })
-        .i64const(0x10n).op(I64.add).localTee(Local.t64)
-        .i64const(BigInt(Math.min(e.layout.ramSize, 2 ** 32) - 8)).op(I64.gtU);
+        .i64const(0x10n).op(I64.add).localTee(Local.t64).i64const(32n).op(I64.shrU).op(I64.eqz)
+        .localGet(Local.t64).op(I64.wrap).localTee(Local.t0)
+        .i32const(4095).op(I32.and).i32const(4096 - 8).op(I32.leU).op(I32.and);
     b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
-    b.else();
-    for (const delta of [0n, 7n])
-    {
-        b.localGet(Local.t64).i64const(delta).op(I64.add).i64const(12n).op(I64.shrU).op(I64.wrap)
-            .loadAt('i32_8u', flags).i32const(PageFlag.INACCESSIBLE).op(I32.and)
-            .localGet(Local.addr).op(I32.or).localSet(Local.addr);
-    }
-    b.localGet(Local.addr);
-    b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
-    b.else();
-    // rsp - rax, or 0 where rax is past rsp, below the limit: to grow.
-    b.i64const(0n).localGet(rsp).localGet(rax).op(I64.sub)
-        .localGet(rax).localGet(rsp).op(I64.gtU).select();
-    b.localGet(Local.t64).op(I64.wrap).load('i64', { guest: true, offset: e.layout.ramBase });
-    b.op(I64.ltU);
-    b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
-    b.end();
-    b.end();
+    // rsp - rax, or 0 where rax is past rsp, not below the limit: nothing to grow.
+    testWord(e, 'i64', ()=>b.localSet(Local.t64)
+        .i64const(0n).localGet(rsp).localGet(rax).op(I64.sub)
+        .localGet(rax).localGet(rsp).op(I64.gtU).select().localGet(Local.t64).op(I64.geU));
     b.end();
     leaveUnless(e, instruction);
     return true;
 }
 
-/** The third argument, a size, into t2; past `CRT_LIMIT` the call is made as it was. @param {E} e */
-function sizeArgument(e){
+/**
+ * `Local.addr` 0 where the word at the guest address in t0 lies in an open page, its frame
+ * not away, and passes `test`, which is given it on the stack.
+ *
+ * @param {E} e @param {'i32' | 'i64'} type @param {() => void} test
+ */
+function testWord(e, type, test){
     const { b } = e;
-    argument(e, 2, Local.t2);
-    b.localGet(Local.t2).i32const(CRT_LIMIT).op(I32.gtU);
+    closedAt(e, Local.t0);
+    b.op(I32.eqz);
     b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
+    inFrame(e, Local.t0, ()=>b.localGet(Local.t0)
+        .load(type, { guest: true, offset: e.layout.ramBase }));
+    test();
+    b.if(EMPTY);
+    b.i32const(0).localSet(Local.addr);
+    b.end();
     b.end();
 }
 
 /**
- * Pushes 1 where the byte at the guest address in `local` (`walkers`) is past
- * RAM or in a closed page.
+ * `testWord` for the word the runtime set at `address` (`crtWord`): `Local.addr` -1 where it
+ * fails, or the word is not on one page.
+ *
+ * @param {E} e @param {number} address @param {'i32' | 'i64'} type @param {() => void} test
+ */
+function testGlobal(e, address, type, test){
+    const { b } = e;
+    b.i32const(-1).localSet(Local.addr);
+    const bytes = type === 'i64' ? 8 : 4;
+    if (address + bytes <= fixedEnd(e) && (address & 0xfff) <= 4096 - bytes)
+    {
+        b.i32const(address | 0).localSet(Local.t0);
+        testWord(e, type, test);
+    }
+}
+
+/**
+ * The third argument, a size, into a local of its own; past `CRT_LIMIT` the call is made as
+ * it was.
+ * @param {E} e @param {Instruction} instruction
+ */
+function sizeArgument(e, instruction){
+    const { b } = e;
+    const size = e.lazyLocal(ValType.i32, 'crtSize');
+    argument(e, 2, size);
+    b.localGet(size).i32const(CRT_LIMIT).op(I32.gtU);
+    b.if(EMPTY);
+    b.i32const(-1).localSet(Local.addr);
+    b.end();
+    leaveUnless(e, instruction);
+    return size;
+}
+
+/**
+ * Takes the frame of the guest address in `local` (`takeFrame`) and pushes whether it is
+ * away or the address's page closed, as every page past the RAM's end is.
  * @param {E} e @param {number} local
  */
 function closedAt(e, local){
     const { b } = e;
-    b.localGet(local);
-    pastRam(e, 'geU');
     b.localGet(local).i32const(12).op(I32.shrU);
     b.loadAt('i32_8u', pageFlagsAt(e.layout))
-        .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
+        .i32const(e.context.shut).op(I32.and);
+    takeFrame(e, local);
+    b.op(I32.or);
 }
 
 /**
- * Pushes 1 at the first byte and at each page's of the bytes at `locals`
- * (`walkers`), the t2-th of them: where the pages are to be tested again.
- * @param {E} e @param {number[]} locals
+ * The bytes at `pointers` taken one after another from the first, t2 counting them: `each`
+ * is emitted to look at one and branches out (1) where they end, as `size` of them do (a
+ * local, or -1). Each page is tested as the bytes reach it (`closedAt`): `Local.addr` -1 at
+ * a closed one, or past `CRT_LIMIT`.
+ *
+ * @param {E} e @param {number[]} pointers @param {number} size @param {() => void} each
  */
-function pageStart(e, locals){
+function walk(e, pointers, size, each){
     const { b } = e;
-    b.localGet(Local.t2).op(I32.eqz);
-    for (const local of locals)
+    b.i32const(0).localSet(Local.t2);
+    b.block(EMPTY);
+    b.loop(EMPTY);
+    if (size >= 0)
     {
-        b.localGet(local);
-        b.i32const(0xfff).op(I32.and).op(I32.eqz).op(I32.or);
+        b.localGet(Local.t2).localGet(size).op(I32.eq).brIf(1);
     }
+    b.localGet(Local.t2).op(I32.eqz);
+    for (const pointer of pointers)
+    {
+        b.localGet(pointer).i32const(0xfff).op(I32.and).op(I32.eqz).op(I32.or);
+    }
+    b.if(EMPTY);
+    b.localGet(Local.t2).i32const(CRT_LIMIT).op(I32.geU);
+    for (const pointer of pointers)
+    {
+        closedAt(e, pointer);
+        b.op(I32.or);
+    }
+    b.if(EMPTY);
+    b.i32const(-1).localSet(Local.addr);
+    b.br(3);
+    b.end();
+    b.end();
+    each();
+    for (const pointer of pointers)
+    {
+        b.localGet(pointer).i32const(1).op(I32.add).localSet(pointer);
+    }
+    b.localGet(Local.t2).i32const(1).op(I32.add).localSet(Local.t2);
+    b.br(0);
+    b.end();
+    b.end();
 }
 
-/** The guest's byte at the address in `local` (`walkers`). @param {E} e @param {number} local */
-function byteAt(e, local){
-    return e.b.localGet(local).load('i32_8u', { guest: true, offset: e.layout.ramBase });
-}
-
-/** The pointer in `local` (`walkers`) one byte on. @param {E} e @param {number} local */
-function stepOn(e, local){
-    e.b.localGet(local).i32const(1).op(I32.add).localSet(local);
-}
+/** The guest's byte at the address in `local`, its frame taken (`walk`). @param {E} e @param {number} local */
+const byteAt = (e, local)=>inFrame(e, local, ()=>e.b.localGet(local)
+    .load('i32_8u', { guest: true, offset: e.layout.ramBase }));
 
 /**
  * memcmp and strcmp: the bytes at the two pointers compared up to the first
- * that differ -- or, for memcmp, t2 of them, for strcmp to the first zero --
- * the answer -1, 0 or 1 by the first pair's unsigned order. memcmp's spans
- * are tested whole before; strcmp's pages as the bytes reach them, the call
- * made as it was past `CRT_LIMIT` or at a closed page.
+ * that differ -- or, for memcmp, as many as its size, for strcmp to the first
+ * zero -- the answer -1, 0 or 1 by the first pair's unsigned order.
  *
  * @param {E} e @param {Instruction} instruction @param {string} operation
  */
 function compare(e, instruction, operation){
     const { b } = e;
-    const strings = operation === 'strcmp';
     const one = Local.t0, two = Local.t1;
     b.i32const(0).localSet(Local.addr);
     argument(e, 0, one);
     argument(e, 1, two);
-    if (strings)
-    {
-        b.i32const(0).localSet(Local.t2);
-    }
-    else
-    {
-        sizeArgument(e);
-        span(e, one, PageFlag.INACCESSIBLE);
-        span(e, two, PageFlag.INACCESSIBLE);
-        leaveUnless(e, instruction);
-        charge(e);
-    }
+    const size = operation === 'strcmp' ? -1 : sizeArgument(e, instruction);
     // pflags: the first pair's difference; count: the first pointer's byte.
     b.i32const(0).localSet(Local.pflags);
-    b.block(EMPTY);
-    b.loop(EMPTY);
-    if (strings)
-    {
-        pageStart(e, [one, two]);
-        b.if(EMPTY);
-        closedAt(e, one);
-        closedAt(e, two);
-        b.op(I32.or).localGet(Local.t2).i32const(CRT_LIMIT).op(I32.geU).op(I32.or);
-        b.if(EMPTY);
-        b.i32const(-1).localSet(Local.addr);
-        b.br(3);
-        b.end();
-        b.end();
-    }
-    else
-    {
-        b.localGet(Local.t2).op(I32.eqz).brIf(1);
-    }
-    byteAt(e, one).localTee(Local.count);
-    byteAt(e, two).op(I32.sub).localTee(Local.pflags).brIf(1);
-    if (strings)
-    {
-        b.localGet(Local.count).op(I32.eqz).brIf(1);
-    }
-    stepOn(e, one);
-    stepOn(e, two);
-    b.localGet(Local.t2).i32const(strings ? 1 : -1).op(I32.add).localSet(Local.t2);
-    b.br(0);
-    b.end();
-    b.end();
-    if (strings)
-    {
-        leaveUnless(e, instruction);
-        charge(e);
-    }
+    walk(e, [one, two], size, ()=>{
+        byteAt(e, one).localTee(Local.count);
+        byteAt(e, two).op(I32.sub).localTee(Local.pflags).brIf(1);
+        if (size < 0)
+        {
+            b.localGet(Local.count).op(I32.eqz).brIf(1);
+        }
+    });
+    leaveUnless(e, instruction);
+    charge(e);
     // The sign: 1, 0 or -1, an int (rax's high half zero).
     b.localGet(Local.pflags).i32const(0).op(I32.gtS)
         .localGet(Local.pflags).i32const(0).op(I32.ltS).op(I32.sub);
@@ -479,16 +491,13 @@ function compare(e, instruction, operation){
 
 /**
  * memchr and strchr: the first byte from the pointer that is the argument's
- * low byte -- among t2 of them (memchr, its span tested whole before), or up
- * to and with the string's zero (strchr, the pages tested as the bytes reach
- * them, the call made as it was past `CRT_LIMIT` or at a closed page) -- its
- * address the answer, else 0.
+ * low byte -- among as many as its size (memchr), or up to and with the
+ * string's zero (strchr) -- its address the answer, else 0.
  *
  * @param {E} e @param {Instruction} instruction @param {string} operation
  */
 function find(e, instruction, operation){
     const { b } = e;
-    const string = operation === 'strchr';
     const at = Local.t0;
     b.i32const(0).localSet(Local.addr);
     argument(e, 0, at);
@@ -502,53 +511,19 @@ function find(e, instruction, operation){
         argument(e, 1, Local.t1);
     }
     b.localGet(Local.t1).i32const(0xff).op(I32.and).localSet(Local.t1);
-    if (string)
-    {
-        b.i32const(0).localSet(Local.t2);
-    }
-    else
-    {
-        sizeArgument(e);
-        span(e, at, PageFlag.INACCESSIBLE);
-        leaveUnless(e, instruction);
-        charge(e);
-    }
+    const size = operation === 'strchr' ? -1 : sizeArgument(e, instruction);
     // pflags: 1 where found.
     b.i32const(0).localSet(Local.pflags);
-    b.block(EMPTY);
-    b.loop(EMPTY);
-    if (string)
-    {
-        pageStart(e, [at]);
-        b.if(EMPTY);
-        closedAt(e, at);
-        b.localGet(Local.t2).i32const(CRT_LIMIT).op(I32.geU).op(I32.or);
-        b.if(EMPTY);
-        b.i32const(-1).localSet(Local.addr);
-        b.br(3);
-        b.end();
-        b.end();
-    }
-    else
-    {
-        b.localGet(Local.t2).op(I32.eqz).brIf(1);
-    }
-    byteAt(e, at).localTee(Local.count).localGet(Local.t1).op(I32.eq)
-        .localTee(Local.pflags).brIf(1);
-    if (string)
-    {
-        b.localGet(Local.count).op(I32.eqz).brIf(1);
-    }
-    stepOn(e, at);
-    b.localGet(Local.t2).i32const(string ? 1 : -1).op(I32.add).localSet(Local.t2);
-    b.br(0);
-    b.end();
-    b.end();
-    if (string)
-    {
-        leaveUnless(e, instruction);
-        charge(e);
-    }
+    walk(e, [at], size, ()=>{
+        byteAt(e, at).localTee(Local.count).localGet(Local.t1).op(I32.eq)
+            .localTee(Local.pflags).brIf(1);
+        if (size < 0)
+        {
+            b.localGet(Local.count).op(I32.eqz).brIf(1);
+        }
+    });
+    leaveUnless(e, instruction);
+    charge(e);
     b.localGet(at).i32const(0).localGet(Local.pflags).select().localSet(at);
     result(e, at);
 }
@@ -630,12 +605,12 @@ function spans(e, operation, dst, src){
     }
     if (operation !== 'memset')
     {
-        span(e, src, PageFlag.INACCESSIBLE);
+        span(e, src, e.context.shut);
         frameRun(e, src);
     }
     frameRun(e, dst);
     b.i32const(0).localSet(Local.pflags);
-    span(e, dst, PageFlag.INACCESSIBLE, true);
+    span(e, dst, e.context.shut, true);
     // The destination's pages held code or a watch: tested to the granule.
     b.localGet(Local.addr).i32const(-1).op(I32.ne)
         .localGet(Local.pflags).i32const(STORE_FLAGS).op(I32.and).i32const(0).op(I32.ne)
@@ -652,7 +627,7 @@ function spans(e, operation, dst, src){
 
 /**
  * `[pointer, pointer + t2)`'s pages tested for `bits`, unless `Local.addr` is
- * already -1, which it is set to when one has any or the span leaves RAM. A
+ * already -1, which it is set to when one has any or the span leaves 4 GiB. A
  * span of no bytes is plain: nothing is done with it. With
  * `collect`, every page's flags are or'd into `Local.pflags`.
  *
@@ -661,7 +636,6 @@ function spans(e, operation, dst, src){
 function span(e, pointer, bits, collect = false){
     const { b } = e;
     const table = pageFlagsAt(e.layout);
-    const { ramSize } = e.layout;
     /** The page of the pointer, or of the span's last byte. @param {boolean} last */
     const page = last=>{
         b.localGet(pointer);
@@ -674,15 +648,10 @@ function span(e, pointer, bits, collect = false){
     b.localGet(Local.addr).i32const(-1).op(I32.ne)
         .localGet(Local.t2).i32const(0).op(I32.ne).op(I32.and);
     b.if(EMPTY);
-    // In RAM: pointer <=u ramSize and t2 <=u ramSize - pointer.
-    b.localGet(pointer);
-    pastRam(e, 'gtU');
-    b.localGet(Local.t2);
-    // Over the whole 4 GiB the constant is 0 and the difference the bytes left
-    // above the pointer, as any other RAM's - but for a pointer of 0, whose
-    // span of any length is then taken for one past RAM and left to the function.
-    b.i32const(ramSize).localGet(pointer).op(I32.sub).op(I32.gtU)
-        .op(I32.or);
+    // Not past 4 GiB: t2 - 1 <=u what is left above the pointer. A page past the RAM's end
+    // is a closed one.
+    b.localGet(Local.t2).i32const(1).op(I32.sub).i32const(-1).localGet(pointer).op(I32.sub)
+        .op(I32.gtU);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.else();
@@ -707,50 +676,6 @@ function span(e, pointer, bits, collect = false){
     b.localGet(Local.addr).i32const(1).op(I32.add).localSet(Local.addr);
     b.br(0);
     b.end();
-    b.end();
-    b.end();
-    b.end();
-}
-
-/**
- * The length of the string at `string` into t1, its bytes read up to the
- * first zero; `Local.addr` -1 where a page it reaches is inaccessible or past
- * RAM, or it runs past `CRT_LIMIT`.
- *
- * @param {E} e @param {number} string
- */
-function length(e, string){
-    const { b } = e;
-    const table = pageFlagsAt(e.layout);
-    const { ramBase } = e.layout;
-    const at = Local.t2;
-    b.i32const(0).localSet(Local.t1);
-    b.localGet(Local.addr).i32const(-1).op(I32.ne);
-    b.if(EMPTY);
-    b.block(EMPTY);
-    b.loop(EMPTY);
-    // The byte's address, t1 past the string's.
-    b.localGet(string).localGet(Local.t1).op(I32.add).localSet(at);
-    // At the string's first byte and at each page's: the page tested.
-    b.localGet(Local.t1).i32const(0).op(I32.eq)
-        .localGet(at);
-    b.i32const(0xfff).op(I32.and).i32const(0).op(I32.eq).op(I32.or);
-    b.if(EMPTY);
-    b.localGet(at);
-    pastRam(e, 'geU');
-    b.localGet(Local.t1).i32const(CRT_LIMIT).op(I32.geU).op(I32.or)
-        .localGet(at).i32const(12).op(I32.shrU);
-    b.loadAt('i32_8u', table)
-        .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
-    b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
-    b.br(3);
-    b.end();
-    b.end();
-    b.localGet(at).load('i32_8u', { guest: true, offset: ramBase });
-    b.op(I32.eqz).brIf(1);
-    b.localGet(Local.t1).i32const(1).op(I32.add).localSet(Local.t1);
-    b.br(0);
     b.end();
     b.end();
     b.end();
@@ -783,28 +708,14 @@ function sqrtArgument(e){
 function cookie(e, instruction, address){
     const { b } = e;
     const long = isLong(e);
-    const bytes = long ? 8 : 4;
     const value = registerLocal(e, RCX);
-    if (address + bytes > e.layout.ramSize || (address % 4096) > 4096 - bytes)
-    {
-        b.i32const(-1).localSet(Local.addr);
-        leaveUnless(e, instruction);
-        return;
-    }
-    b.i32const(-1).localSet(Local.addr);
-    b.i32const(Math.floor(address / 4096)).loadAt('i32_8u', pageFlagsAt(e.layout))
-        .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.eqz);
-    b.if(EMPTY);
-    b.i32const(address).load(long ? 'i64' : 'i32', { guest: true, offset: e.layout.ramBase });
-    b.localGet(value).op(long ? I64.eq : I32.eq);
-    if (long)
-    {
-        b.localGet(value).i64const(48n).op(I64.shrU).op(I64.eqz).op(I32.and);
-    }
-    b.if(EMPTY);
-    b.i32const(0).localSet(Local.addr);
-    b.end();
-    b.end();
+    testGlobal(e, address, long ? 'i64' : 'i32', ()=>{
+        b.localGet(value).op(long ? I64.eq : I32.eq);
+        if (long)
+        {
+            b.localGet(value).i64const(48n).op(I64.shrU).op(I64.eqz).op(I32.and);
+        }
+    });
     leaveUnless(e, instruction);
     if (long)
     {
@@ -903,33 +814,6 @@ function hostResult(e, operation){
 }
 
 /**
- * The runtime's flag at `address` (`crtWord`) read: `Local.addr` -1 where it is
- * 0, or its page is closed or past RAM -- the function's own other way.
- *
- * @param {E} e @param {number} address
- */
-function flagSet(e, address){
-    const { b } = e;
-    const page = address >>> 12;
-    if (address + 4 > e.layout.ramSize || (address & 0xfff) > 0xffc)
-    {
-        b.i32const(-1).localSet(Local.addr);
-        return;
-    }
-    b.i32const(0).localSet(Local.addr);
-    b.i32const(page).loadAt('i32_8u', pageFlagsAt(e.layout))
-        .i32const(PageFlag.INACCESSIBLE).op(I32.and);
-    b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
-    b.else();
-    b.i32const(address).load('i32', { guest: true, offset: e.layout.ramBase }).op(I32.eqz);
-    b.if(EMPTY);
-    b.i32const(-1).localSet(Local.addr);
-    b.end();
-    b.end();
-}
-
-/**
  * floor's and ceil's argument tested: a finite number, or `Local.addr` -1 --
  * an infinity or a NaN is the function's own to answer (`_handle_qnan1`).
  * The `body` after this rounds it with SSE4.1's `roundsd`, which is exact.
@@ -973,80 +857,30 @@ function leaveIf(e, instruction){
 }
 
 /**
- * The memory's address of the guest address in `local`, its frame's delta added.
+ * The memory's address of the guest address in `local`, its frame taken (`frameRun`).
  * @param {E} e @param {number} local
  */
 function guestAddress(e, local){
     e.b.localGet(local);
-    if (e.frames !== null)
-    {
-        // Its frame's place (`roadmap/mmu.md`): the span lies in one run of frames
-        // (`frameRun`).
-        e.b.lookUpFrame(e.frames, 0);
-    }
-    if (e.layout.ramBase !== 0)
-    {
-        e.b.i32const(e.layout.ramBase).op(I32.add);
-    }
+    inFrame(e, local, ()=>placedAddress(e));
 }
 
 /**
  * `[pointer, pointer + t2)` left to the call as it was (`Local.addr` -1) unless
- * its frames lie one after another in the RAM, each with the first's delta: a
+ * its frames lie one after another in the RAM, none of them away (`takeFrames`): a
  * fill or a copy of it is one run of the memory.
  *
  * @param {E} e @param {number} pointer
  */
 function frameRun(e, pointer){
-    const frames = e.frames;
-    if (frames === null)
-    {
-        return;
-    }
     const { b } = e;
-    const at = e.lazyLocal(ValType.i32, 'runAt');
-    const end = e.lazyLocal(ValType.i32, 'runEnd');
-    // Each entry whole, a memory64's 8 bytes (`deltaType`).
-    const wide = e.layout.entryBytes === 8;
-    const delta = e.lazyLocal(deltaType(e.layout), 'runDelta');
-    b.localGet(Local.t2).i32const(0).op(I32.ne);
+    b.localGet(Local.t2);
     b.if(EMPTY);
-    b.localGet(pointer).i32const(16).op(I32.shrU).localTee(at)
-        .i32const(wide ? 3 : 2).op(I32.shl).loadAt(wide ? 'i64' : 'i32', frames.at)
-        .localSet(delta);
-    b.localGet(pointer).localGet(Local.t2).op(I32.add).i32const(1).op(I32.sub)
-        .i32const(16).op(I32.shrU).localSet(end);
-    b.block(EMPTY);
-    b.loop(EMPTY);
-    b.localGet(at).localGet(end).op(I32.geU).brIf(1);
-    b.localGet(at).i32const(1).op(I32.add).localTee(at).i32const(wide ? 3 : 2).op(I32.shl)
-        .loadAt(wide ? 'i64' : 'i32', frames.at).localGet(delta)
-        .op(wide ? I64.ne : I32.ne);
+    takeFrames(e, pointer, Local.t2);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
-    b.br(2);
-    b.end();
-    b.br(0);
     b.end();
     b.end();
-    b.end();
-}
-
-/**
- * Whether the guest address on the stack is past RAM's end (`gtU`) or at it and
- * past (`geU`). A 32-bit address is never either over a RAM of the whole 4 GiB,
- * whose end is no 32-bit number: compared with it as a constant - 0 - every
- * address was past RAM, and each call the dictionary knew left for the function.
- *
- * @param {E} e @param {'geU' | 'gtU'} op
- */
-function pastRam(e, op){
-    if (e.layout.ramSize >= 2 ** 32)
-    {
-        e.b.drop().i32const(0);
-        return;
-    }
-    e.b.i32const(e.layout.ramSize).op(I32[op]);
 }
 
 /** The budget charged a unit for every 16 bytes of t2, a begun one whole. @param {E} e */

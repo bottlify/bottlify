@@ -28,13 +28,12 @@ test('an answer whose record lies in its module\'s buffer hands that buffer over
     const module = new ModuleBuilder().toBytes(RECORD_ROOM);
     const packed = packRegion({ module, labels: [], cut: [], entryTop: 0, instructions: 0 },
         undefined, true);
-    const kept = new Uint8Array(16);
-    const transfer = transferOf({ module, packed }, [{ bytes: kept }]);
-    assert.deepEqual(transfer, [module.buffer, kept.buffer]);
+    const transfer = transferOf({ module, packed });
+    assert.deepEqual(transfer, [module.buffer]);
     const { port1, port2 } = new MessageChannel();
     try
     {
-        port1.postMessage({ module, packed, kept }, transfer);
+        port1.postMessage({ module, packed }, transfer);
     }
     finally
     {

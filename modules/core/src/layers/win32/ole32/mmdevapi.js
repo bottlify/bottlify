@@ -32,11 +32,13 @@ import { createComObject } from './objects.js';
 
 /** IMMDevice::Activate's answer for an IAudioClient where the endpoint has no device. */
 const AUDCLNT_E_DEVICE_INVALIDATED = 0x88890004 | 0;
-import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, createAudioClients }
+import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, IID_IAUDIO_SESSION_MANAGER2,
+    createAudioClients }
     from './audio-client.js';
 import { SOUND_DEVICE_GUID } from '../devices.js';
 import { IID_IUNKNOWN } from './objects.js';
 import { parseGuid } from '../../../system/guid.js';
+import { VARIANT } from '../common/variant.js';
 import { IID_IAUDIO_ENDPOINT_VOLUME, createEndpointVolume } from './endpoint-volume.js';
 
 export const CLSID_MMDEVICE_ENUMERATOR = '{BCDE0395-E52F-467C-8E3D-C4579291692E}';
@@ -88,7 +90,6 @@ const DEVICE_STATE_ACTIVE = 0x1;
 const ROLES = 3;
 
 /** PROPVARIANT's types written here. */
-const VT_EMPTY = 0;
 const VT_UI4 = 19;
 const VT_LPWSTR = 31;
 const VT_BLOB = 65;
@@ -175,11 +176,7 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} heap
  *     The task allocator's memory.
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose pointers and
- *     PROPVARIANT are wider
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {{ major: number }} [windows]  The Windows the machine says it is:
- *     MMDevAPI came with Vista, and an XP has no such class to make
  * @property {() => number} [now]  The guest's clock, in milliseconds, which a stream plays
  *     against where nothing is listening.
  * @property {() => any} [output]  The machine's mixer, when anything is listening.
@@ -200,19 +197,11 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
 
 /**
  * @param {MmDevApiHost} host
- * @returns {{ streams: () => any[] } | undefined}  the WASAPI streams' account, where
- *     there is an endpoint
+ * @returns {{ streams: () => any[] }}  the WASAPI streams' account
  */
 export function registerMmDevApiClasses(host){
-    // On an XP CoCreateInstance answers REGDB_E_CLASSNOTREG, and a program
-    // that would play to an endpoint plays through DirectSound instead, as
-    // it does on Windows XP.
-    if (host.windows !== undefined && host.windows.major < 6)
-    {
-        return;
-    }
-    const pointerSize = host.pointerSize ?? 4;
     const { guest } = host;
+    const PV = VARIANT.at(guest.pointerSize);
     /** A string in task memory, its terminator after it; 0 when none is left. @param {string} text */
     const taskString = text=>{
         const at = host.heap.allocate(text.length * 2 + 2);
@@ -266,14 +255,11 @@ export function registerMmDevApiClasses(host){
     const readKey = at=>`${guest.guid(at)} ${guest.u32(at + 16)}`;
 
     /**
-     * A PROPVARIANT written: its type, and at 8 its value -- a number, a pointer to
-     * task memory, or a BLOB's size and pointer (the pointer on its own boundary).
+     * A PROPVARIANT written: a number, a string in task memory, or a BLOB there.
      *
      * @param {number} out @param {string} key
      */
     const writeProperty = (out, key)=>{
-        const variant = new Uint8Array(pointerSize === 8 ? 24 : 16);
-        const view = new DataView(variant.buffer);
         const text = key === KEYS.FRIENDLY_NAME ? `${SPEAKERS.name} (${SPEAKERS.adapter})`
             : key === KEYS.DEVICE_DESC ? SPEAKERS.name
                 : key === KEYS.INTERFACE_FRIENDLY_NAME ? SPEAKERS.adapter
@@ -286,13 +272,15 @@ export function registerMmDevApiClasses(host){
             {
                 return E_OUTOFMEMORY;
             }
-            view.setUint16(0, VT_LPWSTR, true);
-            view.setUint32(8, at, true);
+            guest.fill(out, 0, PV.SIZE);
+            guest.set16(out, VT_LPWSTR);
+            guest.setPtr(out + PV.pvRecord, at);
         }
         else if (key === KEYS.FORM_FACTOR)
         {
-            view.setUint16(0, VT_UI4, true);
-            view.setUint32(8, 1, true);
+            guest.fill(out, 0, PV.SIZE);
+            guest.set16(out, VT_UI4);
+            guest.set32(out + PV.value, 1);
         }
         else if (key === KEYS.DEVICE_FORMAT)
         {
@@ -303,16 +291,16 @@ export function registerMmDevApiClasses(host){
                 return E_OUTOFMEMORY;
             }
             guest.setBytes(at, format);
-            view.setUint16(0, VT_BLOB, true);
-            view.setUint32(8, format.length, true);
-            view.setUint32(8 + pointerSize, at, true);
+            guest.fill(out, 0, PV.SIZE);
+            guest.set16(out, VT_BLOB);
+            guest.set32(out + PV.cElems, format.length);
+            guest.setPtr(out + PV.pElems, at);
         }
         else
         {
             // A property the endpoint does not have: VT_EMPTY, and S_OK, as Windows.
-            view.setUint16(0, VT_EMPTY, true);
+            guest.fill(out, 0, PV.SIZE);
         }
-        guest.setBytes(out, variant);
         return S_OK;
     };
 
@@ -322,7 +310,7 @@ export function registerMmDevApiClasses(host){
         methods: [
             { sig: 'HRESULT GetCount(DWORD *cProps)',
                 name: 'GetCount', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -332,7 +320,7 @@ export function registerMmDevApiClasses(host){
             /** The keys GetValue answers, in order. */
             { sig: 'HRESULT GetAt(DWORD iProp, PROPERTYKEY *pkey)',
                 name: 'GetAt', invoke: (_, [index, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -350,7 +338,7 @@ export function registerMmDevApiClasses(host){
                 } },
             { sig: 'HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)',
                 name: 'GetValue', invoke: (_, [key, out])=>{
-                    if ((key >>> 0) === 0 || (out >>> 0) === 0)
+                    if (key === 0 || out === 0)
                     {
                         return E_POINTER;
                     }
@@ -369,7 +357,7 @@ export function registerMmDevApiClasses(host){
             { sig: 'HRESULT Activate(REFIID iid, DWORD dwClsCtx, PROPVARIANT *pActivationParams, '
                   + 'void **ppInterface)',
             name: 'Activate', invoke: (_, [iid, , , out])=>{
-                if ((iid >>> 0) === 0 || (out >>> 0) === 0)
+                if (iid === 0 || out === 0)
                 {
                     return E_POINTER;
                 }
@@ -380,9 +368,9 @@ export function registerMmDevApiClasses(host){
                     return host.openOutput?.() === null ? AUDCLNT_E_DEVICE_INVALIDATED
                         : audioClients.activate(out);
                 }
-                if (wanted === IID_IAUDIO_SESSION_MANAGER)
+                if (wanted === IID_IAUDIO_SESSION_MANAGER || wanted === IID_IAUDIO_SESSION_MANAGER2)
                 {
-                    return audioClients.manager(out);
+                    return audioClients.manager(wanted, out);
                 }
                 if (wanted === IID_IAUDIO_ENDPOINT_VOLUME)
                 {
@@ -403,21 +391,22 @@ export function registerMmDevApiClasses(host){
              * an access past STGM_READWRITE is refused with the out pointer
              * left as it was, as Windows leaves it.
              */
-            { name: 'OpenPropertyStore', argBytes: 12, invoke: (_, [access, out])=>{
-                if ((access >>> 0) > STGM_READWRITE)
-                {
-                    return E_INVALIDARG;
-                }
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                return handOut([propertyStore], IID_IPROPERTY_STORE, null, out);
-            } },
+            { sig: 'HRESULT OpenPropertyStore(DWORD stgmAccess, IPropertyStore **ppProperties)',
+                name: 'OpenPropertyStore', invoke: (_, [access, out])=>{
+                    if ((access >>> 0) > STGM_READWRITE)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    if (out === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    return handOut([propertyStore], IID_IPROPERTY_STORE, null, out);
+                } },
             /** In task memory, the caller's to free. */
             { sig: 'HRESULT GetId(LPWSTR *ppstrId)',
                 name: 'GetId', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -431,7 +420,7 @@ export function registerMmDevApiClasses(host){
                 } },
             { sig: 'HRESULT GetState(DWORD *pdwState)',
                 name: 'GetState', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -444,7 +433,7 @@ export function registerMmDevApiClasses(host){
         methods: [
             { sig: 'HRESULT GetDataFlow(EDataFlow *pDataFlow)',
                 name: 'GetDataFlow', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -473,7 +462,7 @@ export function registerMmDevApiClasses(host){
         {
             return hr;
         }
-        const object = guest.u32(out);
+        const object = guest.ptr(out);
         const guid = host.heap.allocate(16);
         if (guid === 0)
         {
@@ -500,7 +489,7 @@ export function registerMmDevApiClasses(host){
         methods: [
             { sig: 'HRESULT GetCount(UINT *pcDevices)',
                 name: 'GetCount', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -509,7 +498,7 @@ export function registerMmDevApiClasses(host){
                 } },
             { sig: 'HRESULT Item(UINT nDevice, IMMDevice **ppDevice)',
                 name: 'Item', invoke: (object, [index, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -539,7 +528,7 @@ export function registerMmDevApiClasses(host){
                     { sig: 'HRESULT EnumAudioEndpoints(EDataFlow dataFlow, DWORD dwStateMask, '
                           + 'IMMDeviceCollection **ppDevices)',
                     name: 'EnumAudioEndpoints', invoke: (_, [flow, mask, out])=>{
-                        if ((out >>> 0) === 0)
+                        if (out === 0)
                         {
                             return E_POINTER;
                         }
@@ -555,7 +544,7 @@ export function registerMmDevApiClasses(host){
                     { sig: 'HRESULT GetDefaultAudioEndpoint(EDataFlow dataFlow, ERole role, '
                           + 'IMMDevice **ppEndpoint)',
                     name: 'GetDefaultAudioEndpoint', invoke: (_, [flow, role, out])=>{
-                        if ((out >>> 0) === 0)
+                        if (out === 0)
                         {
                             return E_POINTER;
                         }
@@ -568,7 +557,7 @@ export function registerMmDevApiClasses(host){
                     } },
                     { sig: 'HRESULT GetDevice(LPCWSTR pwstrId, IMMDevice **ppDevice)',
                         name: 'GetDevice', invoke: (_, [id, out])=>{
-                            if ((id >>> 0) === 0 || (out >>> 0) === 0)
+                            if (id === 0 || out === 0)
                             {
                                 return E_POINTER;
                             }
@@ -582,24 +571,25 @@ export function registerMmDevApiClasses(host){
                             }
                             return ENDPOINT_ID.test(asked) ? E_NOTFOUND : E_INVALIDARG;
                         } },
-                    { sig: 'HRESULT RegisterEndpointNotificationCallback(IMMNotificationClient *)',
-                        name: 'RegisterEndpointNotificationCallback', invoke: (_, [client])=>{
-                            if ((client >>> 0) === 0)
-                            {
-                                return E_POINTER;
-                            }
-                            // No endpoint ever comes or goes here: nothing is sent.
-                            clients.push(client >>> 0);
-                            return S_OK;
-                        } },
-                    { sig: 'HRESULT Unregis'
-                        + 'terEndpointNotificationCallback(IMMNotificationClient *)',
-                    name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
-                        if ((client >>> 0) === 0)
+                    { sig: 'HRESULT RegisterEndpointNotificationCallback('
+                        + 'IMMNotificationClient *pClient)',
+                    name: 'RegisterEndpointNotificationCallback', invoke: (_, [client])=>{
+                        if (client === 0)
                         {
                             return E_POINTER;
                         }
-                        const at = clients.indexOf(client >>> 0);
+                        // No endpoint ever comes or goes here: nothing is sent.
+                        clients.push(client);
+                        return S_OK;
+                    } },
+                    { sig: 'HRESULT Unregis'
+                        + 'terEndpointNotificationCallback(IMMNotificationClient *pClient)',
+                    name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
+                        if (client === 0)
+                        {
+                            return E_POINTER;
+                        }
+                        const at = clients.indexOf(client);
                         if (at < 0)
                         {
                             return E_NOTFOUND;

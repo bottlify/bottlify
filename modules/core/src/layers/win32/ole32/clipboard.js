@@ -309,7 +309,8 @@ export function createClipboardFunctions(env){
                 id: IID_IDATAOBJECT,
                 methods: [
                     {
-                        name: 'GetData', argBytes: 12,
+                        sig: 'HRESULT GetData(FORMATETC *pformatetcIn, STGMEDIUM *pmedium)',
+                        name: 'GetData',
                         invoke: async(_self, [format, medium])=>{
                             if (format === 0 || medium === 0)
                             {
@@ -326,11 +327,11 @@ export function createClipboardFunctions(env){
                                 // CF_RIFF, TYMED_FILE), and otherwise as it did.
                                 const hr = (await env.callMethod(source_, SLOT.DATA_GET,
                                     [format, medium], thread)) | 0;
-                                const offered = hr < 0 ? checkMedium(wholeAddress(format)).hr
+                                const offered = hr < 0 ? checkMedium(format).hr
                                     : S_OK;
                                 return offered < 0 ? offered : hr;
                             }
-                            const { hr, wanted } = checkMedium(wholeAddress(format));
+                            const { hr, wanted } = checkMedium(format);
                             if (hr < 0)
                             {
                                 return hr;
@@ -351,7 +352,8 @@ export function createClipboardFunctions(env){
                         },
                     },
                     {
-                        name: 'GetDataHere', argBytes: 12,
+                        sig: 'HRESULT GetDataHere(FORMATETC *pformatetc, STGMEDIUM *pmedium)',
+                        name: 'GetDataHere',
                         invoke: async(_self, [format, medium])=>{
                             if (format === 0 || medium === 0)
                             {
@@ -364,7 +366,7 @@ export function createClipboardFunctions(env){
                                 return (await env.callMethod(source_, SLOT.DATA_GET_HERE,
                                     [format, medium], thread)) | 0;
                             }
-                            const { hr, wanted } = checkMedium(wholeAddress(format));
+                            const { hr, wanted } = checkMedium(format);
                             if (hr < 0)
                             {
                                 return hr;
@@ -394,12 +396,15 @@ export function createClipboardFunctions(env){
                         },
                     },
                     {
-                        name: 'QueryGetData', argBytes: 8,
+                        sig: 'HRESULT QueryGetData(FORMATETC *pformatetc)',
+                        name: 'QueryGetData',
                         invoke: (_self, [format])=>(format === 0 ? E_INVALIDARG
-                            : check(wholeAddress(format)).hr),
+                            : check(format).hr),
                     },
                     {
-                        name: 'GetCanonicalFormatEtc', argBytes: 12,
+                        sig: 'HRESULT GetCanonicalFormatEtc(FORMATETC *pformatectIn, FORMATETC '
+                            + '*pformatetcOut)',
+                        name: 'GetCanonicalFormatEtc',
                         invoke: (_self, [format, out])=>{
                             if (format === 0 || out === 0)
                             {
@@ -410,9 +415,13 @@ export function createClipboardFunctions(env){
                             return DATA_S_SAMEFORMATETC;
                         },
                     },
-                    { name: 'SetData', argBytes: 16, invoke: ()=>E_NOTIMPL },
+                    { sig: 'HRESULT SetData(FORMATETC *pformatetc, STGMEDIUM *pmedium, BOOL '
+                            + 'fRelease)',
+                    name: 'SetData', invoke: ()=>E_NOTIMPL },
                     {
-                        name: 'EnumFormatEtc', argBytes: 12,
+                        sig: 'HRESULT EnumFormatEtc(DWORD dwDirection, IEnumFORMATETC '
+                            + '**ppenumFormatEtc)',
+                        name: 'EnumFormatEtc',
                         invoke: (_self, [direction, out])=>{
                             if (out === 0)
                             {
@@ -430,12 +439,16 @@ export function createClipboardFunctions(env){
                                     util.writeFormat(at, item);
                                     return true;
                                 },
-                            }, wholeAddress(out));
+                            }, out);
                         },
                     },
-                    { name: 'DAdvise', argBytes: 20, invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
-                    { name: 'DUnadvise', argBytes: 8, invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
-                    { name: 'EnumDAdvise', argBytes: 8, invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
+                    { sig: 'HRESULT DAdvise(FORMATETC *pformatetc, DWORD advf, IAdviseSink '
+                            + '*pAdvSink, DWORD *pdwConnection)',
+                    name: 'DAdvise', invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
+                    { sig: 'HRESULT DUnadvise(DWORD dwConnection)',
+                        name: 'DUnadvise', invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
+                    { sig: 'HRESULT EnumDAdvise(IEnumSTATDATA **ppenumAdvise)',
+                        name: 'EnumDAdvise', invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
                 ],
             }],
             // The source is let go of inside the last Release, waited for.

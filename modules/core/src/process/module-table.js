@@ -19,7 +19,8 @@ import { wholeAddress } from '../system/address.js';
  * A module record as the table needs it: the rest is the caller's.
  *
  * @typedef {{ name: string, base: number, size?: number, path?: string,
- *     fromFile?: boolean, loaded?: boolean, place?: () => void }} ModuleRecord
+ *     fromFile?: boolean, loaded?: boolean, place?: () => void,
+ *     bring?: () => Promise<void> | null }} ModuleRecord
  */
 
 /**
@@ -183,6 +184,33 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
         answersPath: (name, module, only = undefined)=>!/[\\/]/.test(name)
             || !module?.fromFile || !module.path
             || placesNamed(name, only).includes(pathKey(module.path)),
+        /**
+         * Has the code of a module and of what is loaded with it brought, for
+         * who may wait to load it; null where nothing is to wait for.
+         *
+         * @param {M | null | undefined} module
+         * @returns {Promise<void> | null}
+         */
+        bring(module){
+            if (!module || module.loaded !== false)
+            {
+                return null;
+            }
+            const all = new Set([module]);
+            for (const each of all)
+            {
+                for (const imported of importsOf?.(each) ?? [])
+                {
+                    const known = byName.get(imported);
+                    if (known && known.loaded === false)
+                    {
+                        all.add(known);
+                    }
+                }
+            }
+            const coming = [...all].map(each=>each.bring?.() ?? null).filter(Boolean);
+            return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
+        },
         /**
          * Marks a module the process has loaded, with what it brings in, for
          * everything that answers only about loaded modules: GetModuleHandle

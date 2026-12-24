@@ -145,6 +145,8 @@ async function run(seed, where, { shared = false } = {}){
     }
     one.release();
     const figures = rooms.figures();
+    // The rooms kept for a next hold go with the holder.
+    rooms.releaseAll();
     const released = await owner?.close();
     runCache?.close();
     // An arena's first hold is its own; every one past those is a generation grown.

@@ -6,7 +6,7 @@
 
 /**
  * The run loop pumps the sound before it yields to the host and otherwise at
- * most once a millisecond (`SOUND_PUMP_MS` in `app.js`), not once a turn: a
+ * most once a millisecond (`SOUND_PUMP_MS` in `process/run-waits.js`), not once a turn: a
  * program that keeps the loop turning tens of thousands of times a second
  * spent a pump on every turn, all of them with nothing to do.
  */

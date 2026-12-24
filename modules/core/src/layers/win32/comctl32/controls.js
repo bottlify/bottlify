@@ -35,6 +35,9 @@ import { MONTHCAL_CLASS, MONTHCAL_ATOM, createMonthCalProcedure } from './monthc
 import { COMBOBOXEX_CLASS, COMBOBOXEX_ATOM, createComboBoxExProcedure } from './comboex.js';
 import { DATETIMEPICK_CLASS, DATETIMEPICK_ATOM, createDateTimePickProcedure } from './datetime.js';
 
+/** A class with this style is told a double click; one without hears a second press. */
+const CS_DBLCLKS = 0x0008;
+
 /** The face colour's brush, as a class's background names it: the index plus one. */
 const FACE_BACKGROUND = 15 + 1;
 
@@ -51,11 +54,12 @@ const FACE_BACKGROUND = 15 + 1;
  *     setBkMode?: (hdc: number, mode: number) => number }
  *     & import('./monthcal.js').CalendarSources} [resources]
  *     A module's bitmap resources, which a toolbar takes its images from,
- *     comctl32's subclassing, which an up-down control hooks its buddy with,
+ *     comctl32's subclassing, which an up-down control hooks its buddy with
+ *     and a tree view a label's edit,
  *     gdi32's SetBkMode, which a list view paints its items under, and the
  *     local clock and the user's locale a month calendar and a date and time
  *     picker read.
- * @returns {{ name: string, procedure: any, atom: number,
+ * @returns {{ name: string, procedure: any, atom: number, style?: number,
  *     windowExtra?: number, background?: number }[]}
  */
 export function createCommonControls(host, toolkit, images, resources){
@@ -68,7 +72,8 @@ export function createCommonControls(host, toolkit, images, resources){
         {
             name: TREEVIEW_CLASS,
             atom: TREEVIEW_ATOM,
-            procedure: createTreeViewProcedure(host, toolkit),
+            procedure: createTreeViewProcedure(host, toolkit, resources?.subclassing),
+            style: CS_DBLCLKS,
         },
         {
             name: TAB_CLASS,
@@ -85,6 +90,7 @@ export function createCommonControls(host, toolkit, images, resources){
             name: STATUSBAR_CLASS,
             atom: STATUSBAR_ATOM,
             procedure: createStatusBarProcedure(host, toolkit),
+            style: CS_DBLCLKS,
             background: FACE_BACKGROUND,
         },
         {
@@ -111,6 +117,7 @@ export function createCommonControls(host, toolkit, images, resources){
             name: LISTVIEW_CLASS,
             atom: LISTVIEW_ATOM,
             procedure: createListViewProcedure(host, toolkit, resources?.setBkMode),
+            style: CS_DBLCLKS,
         },
         {
             name: REBAR_CLASS,

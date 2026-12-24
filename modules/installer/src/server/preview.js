@@ -101,13 +101,16 @@ const CODES = HUFFMAN.map(({ dc, ac })=>({ dc: codesOf(dc), ac: codesOf(ac) }));
 
 /** The DCT's basis: BASIS[u * 8 + x] = C(u) / 2 * cos((2x + 1) u pi / 16). */
 const BASIS = new Float64Array(64);
-for (let u = 0; u < 8; u++)
-{
-    for (let x = 0; x < 8; x++)
+function fillBasis(){
+    for (let u = 0; u < 8; u++)
     {
-        BASIS[u * 8 + x] = (u === 0 ? Math.SQRT1_2 : 1) / 2 * Math.cos((2 * x + 1) * u * Math.PI / 16);
+        for (let x = 0; x < 8; x++)
+        {
+            BASIS[u * 8 + x] = (u === 0 ? Math.SQRT1_2 : 1) / 2 * Math.cos((2 * x + 1) * u * Math.PI / 16);
+        }
     }
 }
+fillBasis();
 
 /**
  * @typedef {Object} Plane

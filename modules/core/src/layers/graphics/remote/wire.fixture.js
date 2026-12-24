@@ -8,7 +8,7 @@
 
 import { KIND, openRingIn, openRingOut } from './ring.js';
 import { ownRings } from './ring-fixtures.js';
-import { OP, eachLend } from './wire.js';
+import { OP, allocationAt, eachLend } from './wire.js';
 
 /**
  * Materialize only the call's descriptors during playback. A batch can
@@ -16,15 +16,17 @@ import { OP, eachLend } from './wire.js';
  * @param {import('./wire.js').ReadCall} call
  */
 export function callFields(call){
-    const { lent, lentAt, lentCount, ...rest } = call;
-    if (lentCount && (!lent || lentAt < 0))
+    const { batch, allocAt, allocCount, lentAt, lentCount, ...rest } = call;
+    if (lentCount && (!batch || lentAt < 0))
     {
         throw new Error('call has no readable lend descriptors');
     }
     /** @type {{ address: number, length: number, slot: number }[]} */
     const ranges = [];
     eachLend(call, (slot, address, length)=>ranges.push({ address, length, slot }));
-    return { ...rest, lent: lentCount === 0 && call.op !== OP.LENT ? undefined : ranges };
+    const allocs = allocAt ? Array.from({ length: allocCount }, (_, i)=>allocationAt(call, i))
+        : undefined;
+    return { ...rest, allocs, lent: lentCount === 0 && call.op !== OP.LENT ? undefined : ranges };
 }
 
 /**

@@ -25,8 +25,9 @@
  * states Wine's tables leave out go where their Direct3D 9 counterparts do.
  */
 
+import { copyLight } from './state-values.js';
 import { D3DRS, D3DSBT } from './constants.js';
-import { IDENTITY } from './render.js';
+import { IDENTITY } from './matrix.js';
 
 /** The render states a pixel block holds, by name. */
 const PIXEL_RENDER_STATES = Object.freeze([
@@ -66,7 +67,7 @@ const VERTEX_STATES = statesNamed(VERTEX_RENDER_STATES);
 /**
  * The device's own shapes, which this file only copies.
  *
- * @typedef {Record<string, any>} Light
+ * @typedef {import('./state-values.js').Light} Light
  * @typedef {Record<string, any>} Material
  */
 
@@ -264,7 +265,7 @@ export function captureBlock(block, view){
     {
         const held = view.lights.get(index);
         block.lights.set(index, held
-            ? { light: { ...held.light }, enabled: held.enabled }
+            ? { light: copyLight(held.light), enabled: held.enabled }
             : {});
     }
     for (const index of block.streams.keys())
@@ -287,7 +288,7 @@ export function captureBlock(block, view){
     }
     if (block.material !== undefined)
     {
-        block.material = { ...view.material };
+        block.material = view.material;
     }
     if (block.viewport !== undefined)
     {
@@ -345,7 +346,7 @@ export function applyBlock(block, view){
         }
         const current = view.lights.get(index);
         view.lights.set(index, {
-            light: { ...(held.light ?? current?.light ?? view.defaultLight()) },
+            light: copyLight(held.light ?? current?.light ?? view.defaultLight()),
             enabled: held.enabled ?? current?.enabled ?? false,
         });
     }
@@ -368,7 +369,7 @@ export function applyBlock(block, view){
     }
     if (block.material !== undefined)
     {
-        view.material = { ...block.material };
+        view.material = block.material;
     }
     if (block.viewport !== undefined)
     {

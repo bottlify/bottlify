@@ -15,7 +15,8 @@
  * is read, as Windows' LZ state holds one buffer of it.
  */
 
-import { HEADER_SIZE, expandFile, expandedName, readHeader } from './expand.js';
+import { HEADER_SIZE, expanded, expandedName, readHeader } from './expand.js';
+import { pourFile } from '../common/pour-file.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { NO_ROOM, readNamed, withFile } from '../kernel32/vfs.js';
 
@@ -97,22 +98,11 @@ export function createLzFunctions(host){
         {
             return LZERROR_WRITE >>> 0;
         }
-        /** @param {number | null} count */
-        const answer = count=>(count ?? LZERROR_WRITE) >>> 0;
-        let count;
-        try
-        {
-            count = expandFile(files, input, size, output);
-        }
-        finally
-        {
-            if (!(count instanceof Promise))
-            {
-                files.close(output);
-            }
-        }
-        return count instanceof Promise ? count.then(answer).finally(()=>files.close(output))
-            : answer(count);
+        /** @param {import('../common/pour-file.js').Poured<number>} poured */
+        const answer = ({ written, error, read })=>(error !== 0 ? LZERROR_WRITE
+            : read === size ? written : LZERROR_READ) >>> 0;
+        const poured = pourFile(files, output, expanded(files, input, size));
+        return poured instanceof Promise ? poured.then(answer) : answer(poured);
     }) ?? LZERROR_READ >>> 0;
 
     /** @param {number} address @param {string} path */

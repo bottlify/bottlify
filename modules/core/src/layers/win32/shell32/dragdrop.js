@@ -16,31 +16,25 @@
  * drag itself is OLE's DoDragDrop, not this object's.
  */
 
-const S_OK = 0;
+import { accepting } from '../common/com-interface.js';
 
 export const CLSID_DRAG_DROP_HELPER = '{4657278A-411B-11D2-839A-00C04FD918D0}';
 const IID_IDROP_TARGET_HELPER = '{4657278B-411B-11D2-839A-00C04FD918D0}';
 const IID_IDRAG_SOURCE_HELPER = '{DE5BF786-477A-11D2-839D-00C04FD918D0}';
 const IID_IDRAG_SOURCE_HELPER2 = '{83E07D0D-0C5F-4163-BF1A-60B274051E40}';
 
-/**
- * Methods in vtable order, by the argument words each takes after `this`.
- *
- * @param {[name: string, words: number][]} slots
- * @returns {import('../ole32/objects.js').ComMethod[]}
- */
-const accepting = slots=>slots.map(([name, words])=>({
-    name, argBytes: 4 + words * 4, invoke: ()=>S_OK,
-}));
-
-/** IDropTargetHelper: DragEnter(hwnd, data, ppt, effect), DragLeave, DragOver, Drop, Show. */
-const DROP_TARGET = Object.freeze(accepting([['DragEnter', 4], ['DragLeave', 0],
-    ['DragOver', 2], ['Drop', 3], ['Show', 1]]));
-/** IDragSourceHelper: InitializeFromBitmap(image, data), InitializeFromWindow(hwnd, ppt, data). */
-const DRAG_SOURCE = Object.freeze(accepting([['InitializeFromBitmap', 2],
-    ['InitializeFromWindow', 3]]));
-/** IDragSourceHelper2: IDragSourceHelper's, then SetFlags(flags). */
-const DRAG_SOURCE2 = Object.freeze([...DRAG_SOURCE, ...accepting([['SetFlags', 1]])]);
+const DROP_TARGET = Object.freeze([
+    'HRESULT DragEnter(HWND hwndTarget, IDataObject *pDataObject, POINT *ppt, DWORD dwEffect)',
+    'HRESULT DragLeave(void)',
+    'HRESULT DragOver(POINT *ppt, DWORD dwEffect)',
+    'HRESULT Drop(IDataObject *pDataObject, POINT *ppt, DWORD dwEffect)',
+    'HRESULT Show(BOOL fShow)',
+]);
+const DRAG_SOURCE = Object.freeze([
+    'HRESULT InitializeFromBitmap(LPSHDRAGIMAGE pshdi, IDataObject *pDataObject)',
+    'HRESULT InitializeFromWindow(HWND hwnd, POINT *ppt, IDataObject *pDataObject)',
+]);
+const DRAG_SOURCE2 = Object.freeze([...DRAG_SOURCE, 'HRESULT SetFlags(DWORD dwFlags)']);
 
 /**
  * Puts the helper where CoCreateInstance will find it.
@@ -50,9 +44,9 @@ const DRAG_SOURCE2 = Object.freeze([...DRAG_SOURCE, ...accepting([['SetFlags', 1
 export function registerDragDropHelperClass(registry){
     registry.registerClass(CLSID_DRAG_DROP_HELPER, ()=>({
         interfaces: [
-            { id: IID_IDROP_TARGET_HELPER, methods: [...DROP_TARGET] },
-            { id: IID_IDRAG_SOURCE_HELPER, methods: [...DRAG_SOURCE] },
-            { id: IID_IDRAG_SOURCE_HELPER2, methods: [...DRAG_SOURCE2] },
+            accepting(IID_IDROP_TARGET_HELPER, DROP_TARGET),
+            accepting(IID_IDRAG_SOURCE_HELPER, DRAG_SOURCE),
+            accepting(IID_IDRAG_SOURCE_HELPER2, DRAG_SOURCE2),
         ],
     }));
 }

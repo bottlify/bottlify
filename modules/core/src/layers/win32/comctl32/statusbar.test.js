@@ -11,12 +11,13 @@ import * as surfaces from '../../graphics/gdi/surface.js';
 import { createScreen } from '../../graphics/gdi/screen.js';
 import { setupBars as setupWith, OUT, TEXT } from './bars.fixture.js';
 import {
-    STATUSBAR_CLASS, CCS_NORESIZE, CCS_TOP, SBT_POPOUT, SBT_NOBORDERS, SB_SIMPLEID,
+    STATUSBAR_CLASS, SBT_POPOUT, SBT_NOBORDERS, SB_SIMPLEID,
     SB_SETPARTS, SB_GETPARTS, SB_GETRECT, SB_GETBORDERS, SB_SETTEXTA, SB_SETTEXTW,
     SB_GETTEXTA, SB_GETTEXTW, SB_GETTEXTLENGTHA, SB_SIMPLE, SB_ISSIMPLE, SB_SETMINHEIGHT,
     SBT_OWNERDRAW, NM_CLICK, NM_RCLICK, NM_DBLCLK, NM_RDBLCLK,
 } from './statusbar.js';
 
+import { CCS_NORESIZE, CCS_TOP } from './placement.js';
 /** The fixture over the graphics layer's drawing engine. */
 const setupBars = ()=>setupWith({ createGdiDrawing, createScreen, ...surfaces });
 

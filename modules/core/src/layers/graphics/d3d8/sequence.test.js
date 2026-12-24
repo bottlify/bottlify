@@ -5,16 +5,9 @@
  */
 
 /**
- * Recorded commands, held whole: a run of lit, indexed draws whose world,
- * view, lights, material, texture, render states and viewport change between
- * them, as a program's frame changes them, and every call the renderer made on
- * the recording GPU for it -- each uniform block's bytes, each pipeline's
- * descriptor and shader, each binding and draw -- with the lighting tallies a
- * frame's diagnostics report, reduced to one digest per frame.
- *
- * The digests were taken from the renderer before the work that keeps a
- * frame's preparation, key and matrices out of the heap: what that work may
- * change is what a draw costs, never what it asks of the GPU.
+ * The recording GPU sees every binding and draw of these lit draws,
+ * including the shader and uniform bytes. Each digest covers one frame's
+ * calls in order and its lighting tallies.
  */
 
 import { test } from 'node:test';

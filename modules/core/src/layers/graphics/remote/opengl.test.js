@@ -17,6 +17,7 @@ import { playedOpengl, recordedOpengl } from './opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
+import { plain } from './plain.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -30,46 +31,6 @@ function doubleBits(value){
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, value, true);
     return [view.getUint32(0, true), view.getUint32(4, true)];
-}
-
-/**
- * A value as the GPU was asked it, comparable across two runs: the device's
- * objects by their ids, their bytes as numbers.
- *
- * @param {any} value @param {number} [depth]
- * @returns {any}
- */
-function plain(value, depth = 0){
-    if (value === null || typeof value !== 'object')
-    {
-        return value;
-    }
-    if (ArrayBuffer.isView(value))
-    {
-        return [...new Uint8Array(value.buffer, value.byteOffset, value.byteLength)].join(',');
-    }
-    if (typeof value.id === 'string' && typeof value.kind === 'string' && depth > 0)
-    {
-        return value.id;
-    }
-    if (depth > 6)
-    {
-        return '...';
-    }
-    if (Array.isArray(value))
-    {
-        return value.map(item=>plain(item, depth + 1));
-    }
-    /** @type {Record<string, any>} */
-    const out = {};
-    for (const key of Object.keys(value).sort())
-    {
-        if (typeof value[key] !== 'function')
-        {
-            out[key] = plain(value[key], depth + 1);
-        }
-    }
-    return out;
 }
 
 /**
@@ -92,7 +53,7 @@ async function framesThrough(remote){
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 0x20000;
-    /** Every swap's replay, as the renderer queued it. @type {PromiseLike<unknown>[]} */
+    /** Every swap's replay, as the renderer queued it. @type {(PromiseLike<unknown> | null)[]} */
     const queued = [];
     const opengl = createOpengl({
         run: glRun,
@@ -105,15 +66,12 @@ async function framesThrough(remote){
         } },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: descriptor=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         frameQueued: settled=>{
-            if (settled)
-            {
-                queued.push(settled);
-            }
+            // An immediate replay is on the queue already.
+            queued.push(settled ?? null);
             return null;
         },
         remote: remote && remote(shared),
@@ -221,14 +179,17 @@ async function framesThrough(remote){
         gl('glVertex2f', floatBits(8), floatBits(16));
         gl('glEnd');
 
-        await gl('wglSwapBuffers', current.hdc);
+        assert.equal(await gl('wglSwapBuffers', current.hdc), 1);
         // A renderer elsewhere queues the frame once the swap reaches it.
         while (queued.length <= frame)
         {
             await new Promise(resolve=>setTimeout(resolve, 0));
         }
         await queued[frame];
-        frames.push(JSON.stringify(plain(gpu.calls)));
+        // Where in the caller's own memory a write's bytes lay is not asked of the GPU: a
+        // played side hands them where the program's memory holds them.
+        frames.push(JSON.stringify(plain(gpu.calls.map(call=>(call.op === 'writeBuffer'
+            ? { ...call, dataOffset: 0 } : call)))));
         gpu.reset();
 
         shared.writing(0x1000, 0x10);
@@ -294,7 +255,6 @@ async function readThrough(remote){
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
@@ -352,7 +312,6 @@ async function queryThrough(remote){
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
@@ -434,7 +393,6 @@ async function texelsThrough(remote){
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
@@ -542,3 +500,34 @@ test('OpenGL frames whose calls cross a root\'s rings draw as the contexts thems
         }
     }
 });
+
+test('a batch that filled a recording is given back once it is sent, and where sending failed',
+    async()=>{
+        for (const settle of ['resolve', 'reject'])
+        {
+            /** @type {Record<string, (value?: any) => void>} */
+            const how = {};
+            let sent = /** @type {Promise<void> | null} */ (new Promise((resolve, reject)=>{
+                Object.assign(how, { resolve, reject });
+            }));
+            const { borrower } = await sharedGuest();
+            const played = playedOpengl(()=>({ filled: ()=>{
+                const now = sent;
+                sent = null;
+                return now;
+            } }), /** @type {any} */ ({ borrower, writeBack: ()=>{} }));
+            let given = 0;
+            const spent = ()=>played.spent(new ArrayBuffer(8), ()=>{
+                given++;
+            });
+            spent();
+            assert.equal(given, 0, 'the ring waits');
+            how[settle](new Error('lost'));
+            await new Promise(resolve=>{
+                setImmediate(resolve);
+            });
+            assert.equal(given, 1, `${settle}: the ring reads on`);
+            spent();
+            assert.equal(given, 2, 'and the next batch waits for nothing');
+        }
+    });

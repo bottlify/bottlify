@@ -181,12 +181,13 @@ const pixelAt = (surface, x, y)=>
  * queue rather than out of what the test wrote.
  *
  * @param {ReturnType<typeof harness>} h @param {any} command
+ * @param {Uint8Array} [bytes]  what the draw's buffer holds from its offset: by default what
+ *     one write to the queue put there, through the first vertex and not from it, since the
+ *     draw names its start as an index into the buffer, where an offset stream ends up
  */
-function queuedTriangle(h, command){
-    // Through the first vertex, not from it: the draw names its start as an
-    // index into the buffer, which is where an offset stream ends up.
-    const bytes = queuedBytes(
-        h.gpu, command.vertices, (command.first + command.count) * TRIANGLE_STRIDE);
+function queuedTriangle(h, command, bytes = queuedBytes(
+    h.gpu, command.vertices, (command.first + command.count) * TRIANGLE_STRIDE))
+{
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const points = [];
     for (let index = 0; index < command.count; index++)
@@ -609,8 +610,14 @@ test('a draw in a run of the command ring reads what another thread wrote after 
     const draws = h.device.diagnostics().lastFrame.filter(
         (/** @type {any} */ command)=>command.kind === 'draw');
     assert.equal(draws.length, 2);
-    assert.deepEqual(queuedTriangle(h, draws[1]).map(point=>[point.x, point.y]), moved,
+    // Each from its own copy of the buffer, the second's carried from the first's on the GPU.
+    const drawn = (/** @type {any} */ command)=>queuedTriangle(h, command,
+        command.vertices.gpu.bytes.subarray(command.vertices.offset))
+        .map(point=>[point.x, point.y]);
+    assert.deepEqual(drawn(draws[1]), moved,
         'the second draw reads the triangle as written after the first draw read it');
+    assert.deepEqual(drawn(draws[0]).slice(3), [[1, 1], [2, 1], [1, 2]],
+        'and the first as it was');
     created.buffer.release();
 });
 
@@ -2313,4 +2320,39 @@ test('a plain surface a stretch draws from is taken up from where its bytes lie'
         .find((/** @type {any} */ call)=>call.size?.width === 4 && call.size?.height === 4);
     assert.ok(upload, 'its texels went up');
     assert.deepEqual(h.gpu.errors, []);
+});
+
+test('a report says what the textures take of the program\'s memory, by pool and by whether the'
+    + ' program can lock them', ()=>{
+    const { device } = harness();
+    /** @param {number} usage @param {number} pool @param {number} [levels] */
+    const texture = (usage, pool, levels = 1)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateTexture(64, 64, levels, usage, D3DFMT.A8R8G8B8, pool, out),
+            D3D_OK);
+        return out.texture;
+    };
+    const plain = texture(0, D3DPOOL.DEFAULT, 2);
+    const again = texture(0, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT);
+    texture(0, D3DPOOL.MANAGED);
+    texture(0, D3DPOOL.SYSTEMMEM);
+    /** @type {any} */
+    const cube = {};
+    assert.equal(device.CreateCubeTexture(16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, cube),
+        D3D_OK);
+    again.release();
+    const top = 64 * 64 * 4;
+    assert.deepEqual(device.diagnostics().textureStorage, {
+        'default, never locked': { count: 1, bytes: top + top / 4 },
+        'default, dynamic': { count: 1, bytes: top },
+        'default, drawn into': { count: 1, bytes: top },
+        managed: { count: 2, bytes: top + 6 * 16 * 16 * 4 },
+        system: { count: 1, bytes: top },
+    });
+    plain.release();
+    assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
+        { count: 0, bytes: 0 });
 });

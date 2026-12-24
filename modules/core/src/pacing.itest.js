@@ -104,6 +104,7 @@ for (const cores of [1, 2])
                         turns++;
                         return paced.yield(pending);
                     },
+                    resumed: paced.resumed,
                     wait: paced.wait,
                 },
             });

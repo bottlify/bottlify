@@ -25,11 +25,14 @@
  * offsets its buffered events carry are the ones its format gave.
  */
 
+import { createEnumerations } from '../../../system/enumerations.js';
 import { verifyGuestRange } from '../../../system/port.js';
-import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
+import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../bridge/com-seam.js';
 import { GUID_NULL, readGuid, parseGuid } from '../../../system/guid.js';
+import { wholeAddress } from '../../../system/address.js';
+import { GUID, struct } from '../../../system/layout.js';
 import {
-    createInputDevice, objectsOf, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
+    createInputDevice, objectsOf, EVENT, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
 } from './devices.js';
 
 export const DI_OK = 0;
@@ -66,9 +69,9 @@ const CLSID_DirectInput = '{25E609E0-B259-11CF-BFC7-444553540000}';
 const CLSID_DirectInput8 = '{25E609E4-B259-11CF-BFC7-444553540000}';
 const IID_IClassFactory = '{00000001-0000-0000-C000-000000000046}';
 /** IClassFactory, after IUnknown's three. */
-const ICLASSFACTORY_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateInstance', 3],
-    ['LockServer', 1],
+const ICLASSFACTORY_SLOTS = Object.freeze([
+    'HRESULT CreateInstance(IUnknown *pUnkOuter, REFIID riid, void **ppvObject)',
+    'HRESULT LockServer(BOOL fLock)',
 ]);
 /** ERROR_NOT_READY: an object no version was given to. */
 const DIERR_NOTINITIALIZED = 0x80070015 | 0;
@@ -232,7 +235,10 @@ const DIPROP = Object.freeze({
     LOGICALRANGE: 19, KEYNAME: 20, CPOINTS: 21, APPDATA: 22, SCANCODE: 23, VIDPID: 24,
     USERNAME: 25, TYPENAME: 26,
 });
-/** The structure each property is read through: DIPROPDWORD, DIPROPRANGE and so on. */
+/**
+ * The structure each property is read through: DIPROPDWORD, DIPROPRANGE and so on. Application
+ * data's, DIPROPPOINTER, is the one that ends in a pointer.
+ */
 const PROPERTY_SIZE = new Map([
     [DIPROP_BUFFERSIZE, 20], [DIPROP_AXISMODE, 20], [DIPROP.GRANULARITY, 20],
     [DIPROP.RANGE, 24], [DIPROP.DEADZONE, 20], [DIPROP.SATURATION, 20], [DIPROP.FFGAIN, 20],
@@ -240,12 +246,12 @@ const PROPERTY_SIZE = new Map([
     [DIPROP.CALIBRATION, 28], [DIPROP.GUIDANDPATH, 552], [DIPROP.INSTANCENAME, 536],
     [DIPROP.PRODUCTNAME, 536], [DIPROP.JOYSTICKID, 20], [DIPROP.GETPORTDISPLAYNAME, 536],
     [DIPROP.PHYSICALRANGE, 24], [DIPROP.LOGICALRANGE, 24], [DIPROP.KEYNAME, 536],
-    [DIPROP.CPOINTS, 84], [DIPROP.APPDATA, 20], [DIPROP.SCANCODE, 20], [DIPROP.VIDPID, 20],
+    [DIPROP.CPOINTS, 84], [DIPROP.SCANCODE, 20], [DIPROP.VIDPID, 20],
     [DIPROP.USERNAME, 536], [DIPROP.TYPENAME, 536],
 ]);
 const DIPROPHEADER_SIZE = 16;
 /** The uAppData of an event whose object has none. */
-const NO_APP_DATA = 0xffffffff;
+const NO_APP_DATA = -1n;
 const DIPROPRANGE_NOMIN = 0x80000000 | 0;
 const DIPROPRANGE_NOMAX = 0x7fffffff;
 const DIPROPAXISMODE_ABS = 0;
@@ -423,18 +429,20 @@ const DIOBJECTDATAFORMAT_LONG = Object.freeze({ pguid: 0x0, dwOfs: 0x8, dwType: 
 const DIDFT_AXIS = 0x03;
 const DIDFT_POV = 0x10;
 /**
- * DIACTIONFORMAT and DIACTION, the action map a program describes its
- * controls with: the two widths differ only in the format's trailing name.
+ * DIACTIONFORMAT and DIACTION, the action map a program describes its controls with, as dinput.h
+ * declares them: the A and W formats differ only in the trailing name.
+ *
+ * @param {'u8' | 'u16'} unit  a character of that name
  */
-const DIACTIONFORMAT = Object.freeze({
-    dwSize: 0x00, dwActionSize: 0x04, dwNumActions: 0x0c, rgoAction: 0x10, guidActionMap: 0x14,
-    dwBufferSize: 0x28,
-    SIZE_A: 0x148, SIZE_W: 0x24c,
-});
-const DIACTION = Object.freeze({
-    uAppData: 0x00, dwSemantic: 0x04, dwFlags: 0x08, guidInstance: 0x10, dwObjID: 0x20,
-    dwHow: 0x24, SIZE: 40,
-});
+const actionFormat = unit=>struct([['dwSize', 'u32'], ['dwActionSize', 'u32'],
+    ['dwDataSize', 'u32'], ['dwNumActions', 'u32'], ['rgoAction', 'ptr'], ['guidActionMap', GUID],
+    ['dwGenre', 'u32'], ['dwBufferSize', 'u32'], ['lAxisMin', 'i32'], ['lAxisMax', 'i32'],
+    ['hInstString', 'ptr'], ['ftTimeStamp', 'u32', 2], ['dwCRC', 'u32'],
+    ['tszActionMap', unit, 260]]);
+const DIACTIONFORMATA = actionFormat('u8');
+const DIACTIONFORMATW = actionFormat('u16');
+const DIACTION = struct([['uAppData', 'ptr'], ['dwSemantic', 'u32'], ['dwFlags', 'u32'],
+    ['lptszActionName', 'ptr'], ['guidInstance', GUID], ['dwObjID', 'u32'], ['dwHow', 'u32']]);
 /** DIA_*: the program's own word on an action. */
 const DIA_APPMAPPED = 0x02;
 const DIA_APPNOMAP = 0x04;
@@ -543,7 +551,7 @@ function readFormat(guest, guidAt, format, objects, refused = ()=>{}){
 
 /**
  * @param {string} id
- * @param {[string, number][]} slots
+ * @param {readonly string[]} slots  the methods' signatures, after IUnknown's three
  * @param {Record<string, (target: any, args: number[], descriptor: any) => any>} [implemented]
  * @param {{ wide?: boolean, legacy?: boolean, sharedWith?: string, identity?: boolean }} [options]
  *     `wide` for a W interface, `legacy` for one of the pre-8 generations.
@@ -564,35 +572,33 @@ export function describe(id, slots, implemented = {}, options = {}){
         /** @type {{ name: string, argBytes?: number, sig?: string, invoke?: (target: any, args: number[]) => any }[]} */
         methods: [],
     };
-    descriptor.methods = slots.map(([name, args])=>{
-        const invoke = implemented[name];
-        return {
-            name,
-            argBytes: 4 + args * 4,
-            invoke: invoke && ((/** @type {any} */ target, /** @type {number[]} */ given)=>
-                invoke(target, given, descriptor)),
-        };
-    });
+    descriptor.methods = methodsBy(id, slots, implemented).map(({ sig, name, method })=>({
+        sig, name,
+        invoke: method && ((/** @type {any} */ target, /** @type {number[]} */ given)=>
+            method(target, given, descriptor)),
+    }));
     return descriptor;
 }
 
 /** IDirectInput, after IUnknown's three. */
-export const IDIRECTINPUT_SLOTS = /** @type {[string, number][]} */ ([
-    ['CreateDevice', 3],
-    ['EnumDevices', 4],
-    ['GetDeviceStatus', 1],
-    ['RunControlPanel', 2],
-    ['Initialize', 2],
+export const IDIRECTINPUT_SLOTS = Object.freeze([
+    'HRESULT CreateDevice(REFGUID rguid, LPDIRECTINPUTDEVICE *lplpDirectInputDevice, LPUNKNOWN '
+        + 'pUnkOuter)',
+    'HRESULT EnumDevices(DWORD dwDevType, LPDIENUMDEVICESCALLBACK lpCallback, LPVOID pvRef, '
+        + 'DWORD dwFlags)',
+    'HRESULT GetDeviceStatus(REFGUID rguidInstance)',
+    'HRESULT RunControlPanel(HWND hwndOwner, DWORD dwFlags)',
+    'HRESULT Initialize(HINSTANCE hinst, DWORD dwVersion)',
 ]);
 
 /** IDirectInput2 appends one; IDirectInput7 another. */
-const IDIRECTINPUT2_SLOTS = /** @type {[string, number][]} */ ([
+const IDIRECTINPUT2_SLOTS = Object.freeze([
     ...IDIRECTINPUT_SLOTS,
-    ['FindDevice', 3],
+    'HRESULT FindDevice(REFGUID rguidClass, LPCTSTR ptszName, LPGUID pguidInstance)',
 ]);
-export const IDIRECTINPUT7_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTINPUT7_SLOTS = Object.freeze([
     ...IDIRECTINPUT2_SLOTS,
-    ['CreateDeviceEx', 4],
+    'HRESULT CreateDeviceEx(REFGUID rguid, REFIID riid, LPVOID *ppvObj, LPUNKNOWN pUnkOuter)',
 ]);
 
 /**
@@ -601,65 +607,88 @@ export const IDIRECTINPUT7_SLOTS = /** @type {[string, number][]} */ ([
  * CreateDeviceEx. Deriving one from the other would put ConfigureDevices in
  * CreateDeviceEx's slot.
  */
-export const IDIRECTINPUT8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTINPUT8_SLOTS = Object.freeze([
     ...IDIRECTINPUT_SLOTS,
-    ['FindDevice', 3],
-    ['EnumDevicesBySemantics', 5],
-    ['ConfigureDevices', 4],
+    'HRESULT FindDevice(REFGUID rguidClass, LPCTSTR ptszName, LPGUID pguidInstance)',
+    'HRESULT EnumDevicesBySemantics(LPCTSTR ptszUserName, LPDIACTIONFORMAT lpdiActionFormat, '
+        + 'LPDIENUMDEVICESBYSEMANTICSCB lpCallback, LPVOID pvRef, DWORD dwFlags)',
+    'HRESULT ConfigureDevices(LPDICONFIGUREDEVICESCALLBACK lpdiCallback, '
+        + 'LPDICONFIGUREDEVICESPARAMS lpdiCDParams, DWORD dwFlags, LPVOID pvRefData)',
 ]);
 
 /** IDirectInputJoyConfig8, after IUnknown's three. */
-const IDIRECTINPUTJOYCONFIG8_SLOTS = /** @type {[string, number][]} */ ([
-    ['Acquire', 0], ['Unacquire', 0], ['SetCooperativeLevel', 2], ['SendNotify', 0],
-    ['EnumTypes', 2], ['GetTypeInfo', 3], ['SetTypeInfo', 4], ['DeleteType', 1],
-    ['GetConfig', 3], ['SetConfig', 3], ['DeleteConfig', 1], ['GetUserValues', 2],
-    ['SetUserValues', 1], ['AddNewHardware', 2], ['OpenTypeKey', 3], ['OpenAppStatusKey', 1],
+export const IDIRECTINPUTJOYCONFIG8_SLOTS = Object.freeze([
+    'HRESULT Acquire(void)',
+    'HRESULT Unacquire(void)',
+    'HRESULT SetCooperativeLevel(HWND hwnd, DWORD dwFlags)',
+    'HRESULT SendNotify(void)',
+    'HRESULT EnumTypes(LPDIJOYTYPECALLBACK lpCallback, LPVOID pvRef)',
+    'HRESULT GetTypeInfo(LPCWSTR pwszTypeName, LPDIJOYTYPEINFO pjti, DWORD dwFlags)',
+    'HRESULT SetTypeInfo(LPCWSTR pwszTypeName, LPCDIJOYTYPEINFO pjti, DWORD dwFlags, LPWSTR '
+        + 'pwszNewTypeName)',
+    'HRESULT DeleteType(LPCWSTR pwszTypeName)',
+    'HRESULT GetConfig(UINT uiJoy, LPDIJOYCONFIG pjc, DWORD dwFlags)',
+    'HRESULT SetConfig(UINT uiJoy, LPCDIJOYCONFIG pjc, DWORD dwFlags)',
+    'HRESULT DeleteConfig(UINT uiJoy)',
+    'HRESULT GetUserValues(LPDIJOYUSERVALUES pjuv, DWORD dwFlags)',
+    'HRESULT SetUserValues(LPCDIJOYUSERVALUES pjuv, DWORD dwFlags)',
+    'HRESULT AddNewHardware(HWND hwndOwner, REFGUID rguidClass)',
+    'HRESULT OpenTypeKey(LPCWSTR pwszTypeName, DWORD regsam, PHKEY phk)',
+    'HRESULT OpenAppStatusKey(PHKEY phk)',
 ]);
 
 /** IDirectInputDevice, after IUnknown's three. */
-export const IDIRECTINPUTDEVICE_SLOTS = /** @type {[string, number][]} */ ([
-    ['GetCapabilities', 1],
-    ['EnumObjects', 3],
-    ['GetProperty', 2],
-    ['SetProperty', 2],
-    ['Acquire', 0],
-    ['Unacquire', 0],
-    ['GetDeviceState', 2],
-    ['GetDeviceData', 4],
-    ['SetDataFormat', 1],
-    ['SetEventNotification', 1],
-    ['SetCooperativeLevel', 2],
-    ['GetObjectInfo', 3],
-    ['GetDeviceInfo', 1],
-    ['RunControlPanel', 2],
-    ['Initialize', 3],
+export const IDIRECTINPUTDEVICE_SLOTS = Object.freeze([
+    'HRESULT GetCapabilities(LPDIDEVCAPS lpDIDevCaps)',
+    'HRESULT EnumObjects(LPDIENUMDEVICEOBJECTSCALLBACK lpCallback, LPVOID pvRef, DWORD '
+        + 'dwFlags)',
+    'HRESULT GetProperty(REFGUID rguidProp, LPDIPROPHEADER pdiph)',
+    'HRESULT SetProperty(REFGUID rguidProp, LPCDIPROPHEADER pdiph)',
+    'HRESULT Acquire(void)',
+    'HRESULT Unacquire(void)',
+    'HRESULT GetDeviceState(DWORD cbData, LPVOID lpvData)',
+    'HRESULT GetDeviceData(DWORD cbObjectData, LPDIDEVICEOBJECTDATA rgdod, LPDWORD pdwInOut, '
+        + 'DWORD dwFlags)',
+    'HRESULT SetDataFormat(LPCDIDATAFORMAT lpdf)',
+    'HRESULT SetEventNotification(HANDLE hEvent)',
+    'HRESULT SetCooperativeLevel(HWND hwnd, DWORD dwFlags)',
+    'HRESULT GetObjectInfo(LPDIDEVICEOBJECTINSTANCE pdidoi, DWORD dwObj, DWORD dwHow)',
+    'HRESULT GetDeviceInfo(LPDIDEVICEINSTANCE pdidi)',
+    'HRESULT RunControlPanel(HWND hwndOwner, DWORD dwFlags)',
+    'HRESULT Initialize(HINSTANCE hinst, DWORD dwVersion, REFGUID rguid)',
 ]);
 
 /** IDirectInputDevice2 adds force feedback and Poll. */
-export const IDIRECTINPUTDEVICE2_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTINPUTDEVICE2_SLOTS = Object.freeze([
     ...IDIRECTINPUTDEVICE_SLOTS,
-    ['CreateEffect', 4],
-    ['EnumEffects', 3],
-    ['GetEffectInfo', 2],
-    ['GetForceFeedbackState', 1],
-    ['SendForceFeedbackCommand', 1],
-    ['EnumCreatedEffectObjects', 3],
-    ['Escape', 1],
-    ['Poll', 0],
-    ['SendDeviceData', 4],
+    'HRESULT CreateEffect(REFGUID rguid, LPCDIEFFECT lpeff, LPDIRECTINPUTEFFECT *ppdeff, '
+        + 'LPUNKNOWN punkOuter)',
+    'HRESULT EnumEffects(LPDIENUMEFFECTSCALLBACK lpCallback, LPVOID pvRef, DWORD dwEffType)',
+    'HRESULT GetEffectInfo(LPDIEFFECTINFO pdei, REFGUID rguid)',
+    'HRESULT GetForceFeedbackState(LPDWORD pdwOut)',
+    'HRESULT SendForceFeedbackCommand(DWORD dwFlags)',
+    'HRESULT EnumCreatedEffectObjects(LPDIENUMCREATEDEFFECTOBJECTSCALLBACK lpCallback, LPVOID '
+        + 'pvRef, DWORD fl)',
+    'HRESULT Escape(LPDIEFFESCAPE pesc)',
+    'HRESULT Poll(void)',
+    'HRESULT SendDeviceData(DWORD cbObjectData, LPCDIDEVICEOBJECTDATA rgdod, LPDWORD pdwInOut, '
+        + 'DWORD fl)',
 ]);
 
-export const IDIRECTINPUTDEVICE7_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTINPUTDEVICE7_SLOTS = Object.freeze([
     ...IDIRECTINPUTDEVICE2_SLOTS,
-    ['EnumEffectsInFile', 4],
-    ['WriteEffectToFile', 4],
+    'HRESULT EnumEffectsInFile(LPCTSTR lpszFileName, LPDIENUMEFFECTSINFILECALLBACK pec, LPVOID '
+        + 'pvRef, DWORD dwFlags)',
+    'HRESULT WriteEffectToFile(LPCTSTR lpszFileName, DWORD dwEntries, LPDIFILEEFFECT '
+        + 'rgDiFileEft, DWORD dwFlags)',
 ]);
 
-export const IDIRECTINPUTDEVICE8_SLOTS = /** @type {[string, number][]} */ ([
+export const IDIRECTINPUTDEVICE8_SLOTS = Object.freeze([
     ...IDIRECTINPUTDEVICE7_SLOTS,
-    ['BuildActionMap', 3],
-    ['SetActionMap', 3],
-    ['GetImageInfo', 1],
+    'HRESULT BuildActionMap(LPDIACTIONFORMAT lpdiaf, LPCTSTR lpszUserName, DWORD dwFlags)',
+    'HRESULT SetActionMap(LPDIACTIONFORMAT lpdiActionFormat, LPCTSTR lptszUserName, DWORD '
+        + 'dwFlags)',
+    'HRESULT GetImageInfo(LPDIDEVICEIMAGEINFOHEADER lpdiDevImageInfoHeader)',
 ]);
 
 /**
@@ -732,11 +761,11 @@ export function createDirectInput(
         throw new Error(`DirectInput: a ${pointerSize}-byte process was given a `
             + `${guest.pointerSize}-byte guest memory port`);
     }
+    // Everything before the name is at the same place in both.
+    const ACTION_FORMAT = DIACTIONFORMATA.at(pointerSize);
+    const ACTION = DIACTION.at(pointerSize);
     const publisher = createPublisher({ publishInterface });
-    // The arena a structure handed to a callback is written in. It answers
-    // zero when no heap was handed down, and the enumeration that needs one
-    // refuses before it ever asks.
-    const arena = allocate ?? (()=>0);
+    const listing = createEnumerations({ callGuest, currentThread: callerThread, allocate });
 
     /** @param {number} address */
     const guidAt = address=>readGuid(guest, address);
@@ -744,10 +773,30 @@ export function createDirectInput(
     /**
      * What each device's SetDataFormat, or SetActionMap, settled on.
      *
-     * @type {WeakMap<object, { dataSize: number, places: Map<number, number>,
-     *     appData?: Map<number, number>, relative?: boolean, centred?: number[] }>}
+     * @typedef {{ dataSize: number, places: Map<number, number>, appData?: Map<number, number>,
+     *     relative?: boolean, centred?: number[], layout?: StateLayout }} DeviceFormat
+     * @type {WeakMap<object, DeviceFormat>}
      */
     const formats = new WeakMap();
+    /**
+     * How a format's state is laid out: each object's own offset and its place, and the
+     * bytes the state is put together in - kept, as a game reads it every frame.
+     *
+     * @typedef {{ from: Int32Array, to: Int32Array, image: Uint8Array,
+     *     view: DataView }} StateLayout
+     * @param {DeviceFormat} format @param {number} size  the state's bytes
+     * @returns {StateLayout}
+     */
+    const layoutOf = (format, size)=>{
+        if (format.layout === undefined || format.layout.image.length !== size)
+        {
+            const image = new Uint8Array(size);
+            format.layout = { from: Int32Array.from(format.places.keys()),
+                to: Int32Array.from(format.places.values()), image,
+                view: new DataView(image.buffer) };
+        }
+        return format.layout;
+    };
     /**
      * Whose each device is, once a SetActionMap gave it to a user: the
      * device itself, by its instance GUID, whichever object of it the map
@@ -771,7 +820,7 @@ export function createDirectInput(
      * @param {any} device @param {number} header
      */
     const setAppData = (device, header)=>{
-        if (guest.u32(header) !== PROPERTY_SIZE.get(DIPROP.APPDATA)
+        if (guest.u32(header) !== DIPROPHEADER_SIZE + pointerSize
             || guest.u32(header + 4) !== DIPROPHEADER_SIZE)
         {
             return DIERR_INVALIDPARAM;
@@ -807,7 +856,7 @@ export function createDirectInput(
             return DIERR_NOTFOUND;
         }
         format.appData ??= new Map();
-        format.appData.set(place, guest.u32(header + DIPROPDWORD_DATA));
+        format.appData.set(place, guest.ptr(header + DIPROPDWORD_DATA));
         return DI_OK;
     };
     /** Each device's last Acquire answer, for the diagnostics. @type {WeakMap<object, number>} */
@@ -900,7 +949,7 @@ export function createDirectInput(
      * @param {number} pointer @param {boolean} wide
      */
     const readName = (pointer, wide)=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return '';
         }
@@ -929,14 +978,14 @@ export function createDirectInput(
      * @param {number} address @param {number} value
      */
     const answer32 = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
         }
     };
     /** An interface or any other pointer written out, whole. */
     const answerPtr = (/** @type {number} */ address, /** @type {number} */ value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.setPtr(address, value);
         }
@@ -972,7 +1021,7 @@ export function createDirectInput(
      * @returns {number} DI_OK, or why nothing was written.
      */
     const fillSized = (address, whole, sizes)=>{
-        if ((address >>> 0) === 0)
+        if (address === 0)
         {
             return E_POINTER;
         }
@@ -981,7 +1030,7 @@ export function createDirectInput(
         {
             return DIERR_INVALIDPARAM;
         }
-        guest.setBytes((address >>> 0) + 4, whole.subarray(4, size));
+        guest.setBytes(address + 4, whole.subarray(4, size));
         return DI_OK;
     };
 
@@ -1024,27 +1073,27 @@ export function createDirectInput(
      * @param {number} format
      */
     const readActions = format=>{
-        if ((format >>> 0) === 0)
+        if (format === 0)
         {
             return null;
         }
-        const size = guest.u32(format + DIACTIONFORMAT.dwSize);
-        const count = guest.u32(format + DIACTIONFORMAT.dwNumActions);
-        const array = guest.u32(format + DIACTIONFORMAT.rgoAction);
-        if ((size !== DIACTIONFORMAT.SIZE_A && size !== DIACTIONFORMAT.SIZE_W)
-            || guest.u32(format + DIACTIONFORMAT.dwActionSize) !== DIACTION.SIZE
+        const size = guest.u32(format + ACTION_FORMAT.dwSize);
+        const count = guest.u32(format + ACTION_FORMAT.dwNumActions);
+        const array = guest.ptr(format + ACTION_FORMAT.rgoAction);
+        if ((size !== ACTION_FORMAT.SIZE && size !== DIACTIONFORMATW.sizeOf(pointerSize))
+            || guest.u32(format + ACTION_FORMAT.dwActionSize) !== ACTION.SIZE
             || (count > 0 && array === 0))
         {
             divergence?.('DirectInput', `an action format of ${size} bytes, actions of`
-                + ` ${guest.u32(format + DIACTIONFORMAT.dwActionSize)}, ${count} at 0x${
+                + ` ${guest.u32(format + ACTION_FORMAT.dwActionSize)}, ${count} at 0x${
                     array.toString(16)} was refused`);
             return null;
         }
         return {
             count,
             /** @param {number} index */
-            at: index=>array + index * DIACTION.SIZE,
-            bufferSize: guest.u32(format + DIACTIONFORMAT.dwBufferSize),
+            at: index=>array + index * ACTION.SIZE,
+            bufferSize: guest.u32(format + ACTION_FORMAT.dwBufferSize),
         };
     };
 
@@ -1125,7 +1174,7 @@ export function createDirectInput(
          * held device cannot change it.
          */
         SetDataFormat(device, [format]){
-            if ((format >>> 0) === 0)
+            if (format === 0)
             {
                 return DIERR_INVALIDPARAM;
             }
@@ -1133,14 +1182,14 @@ export function createDirectInput(
             {
                 return DIERR_ACQUIRED;
             }
-            const read = readFormat(guest, guidAt, format >>> 0, objectsOf(device.kind),
+            const read = readFormat(guest, guidAt, format, objectsOf(device.kind),
                 why=>divergence?.('DirectInput', `SetDataFormat on the ${device.kind} was`
                     + ` refused: ${why}`));
             if (!read)
             {
                 return DIERR_INVALIDPARAM;
             }
-            const flags = guest.u32((format >>> 0) + 8);
+            const flags = guest.u32(format + 8);
             formats.set(device, {
                 ...read,
                 relative: (flags & DIDF_RELAXIS) !== 0,
@@ -1205,7 +1254,7 @@ export function createDirectInput(
 
         /** HRESULT SetProperty(REFGUID, LPCDIPROPHEADER) */
         SetProperty(device, [guid, header]){
-            if ((header >>> 0) === 0)
+            if (header === 0)
             {
                 return DIERR_INVALIDPARAM;
             }
@@ -1213,7 +1262,7 @@ export function createDirectInput(
             // packed into one by MAKEDIPROP, and only the latter reaches here.
             // The queue's size and the axis mode are settled while nobody
             // reads the device; a held one keeps what it was acquired with.
-            const property = guid >>> 0;
+            const property = guid;
             if ((property === DIPROP_BUFFERSIZE || property === DIPROP_AXISMODE)
                 && device.acquired)
             {
@@ -1221,19 +1270,19 @@ export function createDirectInput(
             }
             if (property === DIPROP_BUFFERSIZE)
             {
-                device.setBufferSize(guest.u32((header >>> 0) + DIPROPDWORD_DATA));
+                device.setBufferSize(guest.u32(header + DIPROPDWORD_DATA));
                 return DI_OK;
             }
             if (property === DIPROP_AXISMODE && device.kind === MOUSE)
             {
                 device.setAbsolute(
-                    guest.u32((header >>> 0) + DIPROPDWORD_DATA) === DIPROPAXISMODE_ABS);
+                    guest.u32(header + DIPROPDWORD_DATA) === DIPROPAXISMODE_ABS);
                 axisModeSet.add(device);
                 return DI_OK;
             }
             if (property === DIPROP.FFGAIN)
             {
-                const gain = guest.u32((header >>> 0) + DIPROPDWORD_DATA);
+                const gain = guest.u32(header + DIPROPDWORD_DATA);
                 if (gain > 10000)
                 {
                     return DIERR_INVALIDPARAM;
@@ -1243,7 +1292,7 @@ export function createDirectInput(
             }
             if (property === DIPROP.APPDATA)
             {
-                return setAppData(device, header >>> 0);
+                return setAppData(device, header);
             }
             // Ranges and dead zones: accepted and ignored. The device is
             // already unscaled, which is what every one of them would ask for.
@@ -1259,17 +1308,18 @@ export function createDirectInput(
          * these devices do not have is DIERR_UNSUPPORTED.
          */
         GetProperty(device, [guid, header]){
-            if ((header >>> 0) === 0)
+            if (header === 0)
             {
                 return DIERR_INVALIDPARAM;
             }
-            const property = guid >>> 0;
-            const expected = PROPERTY_SIZE.get(property);
+            const property = guid;
+            const expected = property === DIPROP.APPDATA ? DIPROPHEADER_SIZE + pointerSize
+                : PROPERTY_SIZE.get(property);
             if (expected === undefined)
             {
                 return DIERR_UNSUPPORTED;
             }
-            const at = header >>> 0;
+            const at = header;
             if (guest.u32(at) !== expected || guest.u32(at + 4) !== DIPROPHEADER_SIZE)
             {
                 return DIERR_INVALIDPARAM;
@@ -1382,7 +1432,7 @@ export function createDirectInput(
          * a bug, and filling 256 bytes would hide it behind a smashed stack.
          */
         GetDeviceState(device, [size, data]){
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return DIERR_INVALIDPARAM;
             }
@@ -1403,37 +1453,41 @@ export function createDirectInput(
             }
             // Each object the format asked for, where it asked: an axis a
             // long, a key or a button a byte. What it did not ask for is zero.
-            const bytes = new Uint8Array(wanted);
-            const view = new DataView(bytes.buffer);
+            const { from, to, image, view } = layoutOf(format, wanted);
+            image.fill(0);
             if (device.kind === KEYBOARD)
             {
                 const keys = device.keyboardState();
-                for (const [own, place] of format.places)
+                for (let index = 0; index < from.length; index++)
                 {
-                    bytes[place] = keys[own];
+                    image[to[index]] = keys[from[index]];
                 }
             }
             else
             {
                 const state = device.mouseState();
-                const axes = [state.x, state.y, state.wheel];
-                for (const [own, place] of format.places)
+                for (let index = 0; index < from.length; index++)
                 {
+                    const own = from[index];
                     if (own < DIMOUSE_OFS.BUTTON0)
                     {
-                        view.setInt32(place, axes[own / 4], true);
+                        view.setInt32(to[index], own === DIMOUSE_OFS.X ? state.x
+                            : own === DIMOUSE_OFS.Y ? state.y : state.wheel, true);
                     }
                     else
                     {
-                        bytes[place] = state.buttons[own - DIMOUSE_OFS.BUTTON0];
+                        image[to[index]] = state.buttons[own - DIMOUSE_OFS.BUTTON0];
                     }
                 }
             }
-            for (const place of format.centred ?? [])
+            if (format.centred !== undefined)
             {
-                view.setUint32(place, 0xffffffff, true);
+                for (let index = 0; index < format.centred.length; index++)
+                {
+                    view.setUint32(format.centred[index], 0xffffffff, true);
+                }
             }
-            guest.setBytes(data >>> 0, bytes);
+            guest.setBytes(data, image);
             return DI_OK;
         },
 
@@ -1446,8 +1500,11 @@ export function createDirectInput(
          * how a program flushes the buffer. DIGDD_PEEK leaves them where they
          * were.
          */
-        GetDeviceData(device, [size, array, count, flags]){
-            if ((count >>> 0) === 0)
+        GetDeviceData(device, args){
+            const entrySize = args[0] >>> 0;
+            const array = args[1];
+            const count = args[2];
+            if (count === 0)
             {
                 return DIERR_INVALIDPARAM;
             }
@@ -1458,7 +1515,6 @@ export function createDirectInput(
             {
                 return notHeld(device);
             }
-            const entrySize = size >>> 0;
             const withAppData = pointerSize === 8 ? DIDEVICEOBJECTDATA.SIZE_DX8_LONG
                 : DIDEVICEOBJECTDATA.SIZE_DX8;
             if (entrySize !== DIDEVICEOBJECTDATA.SIZE && entrySize !== withAppData)
@@ -1475,43 +1531,48 @@ export function createDirectInput(
             const asked = guest.u32(count);
             // A null array is still a read: what it would have received is
             // taken out of the buffer, which is how a program flushes it.
-            const peek = (flags & DIGDD_PEEK) !== 0;
-            const drained = device.drain(asked, peek);
-            const overflow = drained.overflow;
+            const peek = (args[3] & DIGDD_PEEK) !== 0;
+            const overflow = device.takeOverflow();
+            const taken = Math.min(asked, device.events.length());
             // An event carries its object's offset in the program's format,
             // and an object the format left out is not reported.
-            const places = formats.get(device)?.places;
-            const appData = formats.get(device)?.appData;
-            const events = places
-                ? drained.events.filter((/** @type {any} */ event)=>places.has(event.offset))
-                    .map((/** @type {any} */ event)=>({ ...event, offset: places.get(event.offset) }))
-                : drained.events;
-
-            if ((array >>> 0) !== 0)
+            const format = formats.get(device);
+            let told = 0;
+            for (let index = 0; index < taken; index++)
             {
-                const bytes = new Uint8Array(events.length * entrySize);
-                const view = new DataView(bytes.buffer);
-                events.forEach((/** @type {any} */ event, /** @type {number} */ index)=>{
-                    const at = index * entrySize;
-                    view.setUint32(at + DIDEVICEOBJECTDATA.dwOfs, event.offset, true);
-                    view.setInt32(at + DIDEVICEOBJECTDATA.dwData, event.data, true);
-                    view.setUint32(at + DIDEVICEOBJECTDATA.dwTimeStamp, event.time >>> 0, true);
-                    view.setUint32(at + DIDEVICEOBJECTDATA.dwSequence, event.sequence, true);
+                const own = device.events.read(index, EVENT.OFFSET);
+                const offset = format ? format.places.get(own) : own;
+                if (offset === undefined)
+                {
+                    continue;
+                }
+                if (array !== 0)
+                {
+                    const at = array + told * entrySize;
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwOfs, offset);
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwData,
+                        device.events.read(index, EVENT.DATA));
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwTimeStamp,
+                        device.events.read(index, EVENT.TIME));
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwSequence,
+                        device.events.read(index, EVENT.SEQUENCE));
                     if (entrySize === withAppData)
                     {
                         // -1 for an object no DIPROP_APPDATA or action
                         // named, as Windows reports it (Wine's device8.c).
-                        view.setUint32(at + DIDEVICEOBJECTDATA.uAppData,
-                            appData?.get(event.offset) ?? NO_APP_DATA, true);
+                        // A UINT_PTR of the program's own, eight bytes at 64 bits.
+                        guest.setIptr(at + DIDEVICEOBJECTDATA.uAppData,
+                            format?.appData?.get(offset) ?? NO_APP_DATA);
                     }
-                });
-                if (bytes.length > 0)
-                {
-                    guest.setBytes(array >>> 0, bytes);
                 }
+                told++;
+            }
+            if (!peek)
+            {
+                device.events.drop(taken);
             }
 
-            answer32(count, events.length);
+            answer32(count, told);
             // DirectInput 8 says so; earlier versions drop the oldest quietly.
             return overflow && device.version >= 0x0800 ? DI_BUFFEROVERFLOW : DI_OK;
         },
@@ -1541,10 +1602,10 @@ export function createDirectInput(
                 // action before is dropped with the mapping it had.
                 if ((flags & DIDBAM_INITIALIZE) !== 0)
                 {
-                    answer32(at + DIACTION.dwFlags, 0);
+                    answer32(at + ACTION.dwFlags, 0);
                 }
-                const actionFlags = guest.u32(at + DIACTION.dwFlags);
-                const holder = guidAt(at + DIACTION.guidInstance);
+                const actionFlags = guest.u32(at + ACTION.dwFlags);
+                const holder = guidAt(at + ACTION.guidInstance);
                 if ((actionFlags & DIA_APPNOMAP) !== 0)
                 {
                     continue;
@@ -1553,27 +1614,27 @@ export function createDirectInput(
                 {
                     if (holder === own)
                     {
-                        const named = objectNamed(device, guest.u32(at + DIACTION.dwObjID),
+                        const named = objectNamed(device, guest.u32(at + ACTION.dwObjID),
                             DIPH_BYID);
-                        answer32(at + DIACTION.dwHow,
+                        answer32(at + ACTION.dwHow,
                             typeof named === 'number' ? DIAH_ERROR : DIAH_APPREQUESTED);
                         mapped += typeof named === 'number' ? 0 : 1;
                     }
                     continue;
                 }
-                if (guest.u32(at + DIACTION.dwHow) !== DIAH_UNMAPPED && holder !== own
+                if (guest.u32(at + ACTION.dwHow) !== DIAH_UNMAPPED && holder !== own
                     && (flags & DIDBAM_INITIALIZE) === 0)
                 {
                     continue;
                 }
-                const object = objectForSemantic(device, guest.u32(at + DIACTION.dwSemantic));
+                const object = objectForSemantic(device, guest.u32(at + ACTION.dwSemantic));
                 if (!object)
                 {
                     continue;
                 }
-                guest.setBytes(at + DIACTION.guidInstance, ownBytes);
-                answer32(at + DIACTION.dwObjID, object.type);
-                answer32(at + DIACTION.dwHow, DIAH_DEFAULT);
+                guest.setBytes(at + ACTION.guidInstance, ownBytes);
+                answer32(at + ACTION.dwObjID, object.type);
+                answer32(at + ACTION.dwHow, DIAH_DEFAULT);
                 mapped++;
             }
             return mapped > 0 ? DI_OK : DI_NOEFFECT;
@@ -1605,19 +1666,19 @@ export function createDirectInput(
             for (let index = 0; index < actions.count; index++)
             {
                 const at = actions.at(index);
-                const how = guest.u32(at + DIACTION.dwHow);
+                const how = guest.u32(at + ACTION.dwHow);
                 if (how === DIAH_UNMAPPED || (how & DIAH_ERROR) !== 0
-                    || guidAt(at + DIACTION.guidInstance) !== own)
+                    || guidAt(at + ACTION.guidInstance) !== own)
                 {
                     continue;
                 }
-                const object = objectNamed(device, guest.u32(at + DIACTION.dwObjID), DIPH_BYID);
+                const object = objectNamed(device, guest.u32(at + ACTION.dwObjID), DIPH_BYID);
                 if (typeof object === 'number' || places.has(object.offset))
                 {
                     continue;
                 }
                 places.set(object.offset, index * 4);
-                appData.set(index * 4, guest.u32(at + DIACTION.uAppData));
+                appData.set(index * 4, guest.ptr(at + ACTION.uAppData));
             }
             const dataSize = actions.count * 4;
             formats.set(device, { dataSize, places, appData });
@@ -1643,7 +1704,7 @@ export function createDirectInput(
          * version makes it.
          */
         Initialize(device, [, version, guid]){
-            if ((guid >>> 0) === 0)
+            if (guid === 0)
             {
                 return E_POINTER;
             }
@@ -1664,7 +1725,7 @@ export function createDirectInput(
 
         /** HRESULT GetCapabilities(LPDIDEVCAPS) */
         GetCapabilities(device, [caps], descriptor){
-            const size = (caps >>> 0) === 0 ? 0 : guest.u32(caps + DIDEVCAPS.dwSize);
+            const size = caps === 0 ? 0 : guest.u32(caps + DIDEVCAPS.dwSize);
             if (size !== DIDEVCAPS.SIZE && size !== DIDEVCAPS.SIZE_DX3)
             {
                 return DIERR_INVALIDPARAM;
@@ -1717,7 +1778,7 @@ export function createDirectInput(
             const sizes = wide
                 ? [DIDEVICEOBJECTINSTANCE.SIZE_DX3_W, DIDEVICEOBJECTINSTANCE.SIZE_W]
                 : [DIDEVICEOBJECTINSTANCE.SIZE_DX3_A, DIDEVICEOBJECTINSTANCE.SIZE_A];
-            if ((info >>> 0) === 0)
+            if (info === 0)
             {
                 return E_POINTER;
             }
@@ -1745,39 +1806,19 @@ export function createDirectInput(
          * @returns {number | Promise<number>}
          */
         EnumObjects(device, [callback, context, flags], descriptor){
-            if ((callback >>> 0) === 0)
+            if (callback === 0)
             {
                 return DIERR_INVALIDPARAM;
-            }
-            const run = callGuest;
-            if (!run || allocate === undefined)
-            {
-                return DI_OK;
             }
             const types = flags & 0xff;
             const wanted = (flags & DIDFT_ATTRIBUTES) !== 0 ? [] : objectsOf(device.kind)
                 .filter(object=>types === 0 || (object.type & types) !== 0);
-            if (wanted.length === 0)
-            {
-                return DI_OK;
-            }
             const wide = descriptor?.wide === true;
-            const address = arena(wide ? DIDEVICEOBJECTINSTANCE.SIZE_W
-                : DIDEVICEOBJECTINSTANCE.SIZE_A);
-            // Named before the first await, for the reason `enumerate` gives.
-            const thread = callerThread?.();
-            return (async()=>{
-                for (const object of wanted)
-                {
-                    guest.setBytes(address, objectInstanceBytes(object, wide));
-                    const more = await run(callback >>> 0, [address, context >>> 0], thread);
-                    if ((more | 0) === DIENUM_STOP)
-                    {
-                        break;
-                    }
-                }
-                return DI_OK;
-            })();
+            return listing.run(callback, wide ? DIDEVICEOBJECTINSTANCE.SIZE_W
+                : DIDEVICEOBJECTINSTANCE.SIZE_A, wanted, (object, at)=>{
+                guest.setBytes(at, objectInstanceBytes(object, wide));
+                return [at, context];
+            });
         },
 
         /**
@@ -1801,17 +1842,23 @@ export function createDirectInput(
     // the roots: they are what GetCapabilities' device type and the string
     // structures are answered in.
     const deviceInterfaces = ()=>[
-        describe(IID_IDirectInputDeviceA, IDIRECTINPUTDEVICE_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDeviceA, IDIRECTINPUTDEVICE_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE_SLOTS, deviceMethods),
             { legacy: true }),
-        describe(IID_IDirectInputDeviceW, IDIRECTINPUTDEVICE_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDeviceW, IDIRECTINPUTDEVICE_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE_SLOTS, deviceMethods),
             { legacy: true, wide: true }),
-        describe(IID_IDirectInputDevice2A, IDIRECTINPUTDEVICE2_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice2A, IDIRECTINPUTDEVICE2_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, deviceMethods),
             { legacy: true }),
-        describe(IID_IDirectInputDevice2W, IDIRECTINPUTDEVICE2_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice2W, IDIRECTINPUTDEVICE2_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, deviceMethods),
             { legacy: true, wide: true }),
-        describe(IID_IDirectInputDevice7A, IDIRECTINPUTDEVICE7_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice7A, IDIRECTINPUTDEVICE7_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, deviceMethods),
             { legacy: true }),
-        describe(IID_IDirectInputDevice7W, IDIRECTINPUTDEVICE7_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice7W, IDIRECTINPUTDEVICE7_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, deviceMethods),
             { legacy: true, wide: true }),
         describe(IID_IDirectInputDevice8A, IDIRECTINPUTDEVICE8_SLOTS, deviceMethods),
         describe(IID_IDirectInputDevice8W, IDIRECTINPUTDEVICE8_SLOTS, deviceMethods,
@@ -1861,19 +1908,13 @@ export function createDirectInput(
     let enumerations = 0;
 
     /**
-     * One DIDEVICEINSTANCE, in the width the interface asked about, in memory
-     * of its own for a callback to be handed.
+     * One DIDEVICEINSTANCE, in the width the interface asked about.
      *
-     * @param {string} guid @param {number} devType
-     * @param {string} instanceName @param {string} productName
-     * @param {boolean} wide
+     * @param {number} at @param {string} guid @param {number} devType
+     * @param {string} name @param {string} product @param {boolean} wide
      */
-    const writeInstance = (guid, devType, instanceName, productName, wide)=>{
-        const bytes = deviceInstanceBytes(guid, devType, instanceName, productName, wide);
-        const address = arena(bytes.length);
-        guest.setBytes(address, bytes);
-        return address;
-    };
+    const writeInstance = (at, guid, devType, name, product, wide)=>
+        guest.setBytes(at, deviceInstanceBytes(guid, devType, name, product, wide));
 
     /**
      * Describes the attached devices to a program's own callback, as Windows
@@ -1892,22 +1933,13 @@ export function createDirectInput(
      * @returns {number | Promise<number>}
      */
     const enumerate = (type, callback, context, flags, wide, legacy, initialized = true)=>{
-        if ((callback >>> 0) === 0 || (flags & ~DIEDFL_KNOWN) !== 0 || !isDeviceKind(type))
+        if (callback === 0 || (flags & ~DIEDFL_KNOWN) !== 0 || !isDeviceKind(type))
         {
             return DIERR_INVALIDPARAM;
         }
         if (!initialized)
         {
             return DIERR_NOTINITIALIZED;
-        }
-        const run = callGuest;
-        if (!run || allocate === undefined)
-        {
-            // No route to guest code -- a test harness, or an engine assembled
-            // without a bridge or a heap. Saying nothing is better than
-            // reporting no devices, which a program reads as a machine with no
-            // keyboard at all.
-            return DI_OK;
         }
         const requested = type >>> 0;
         // A class is 0..4; anything above that names one device type, and the
@@ -1939,33 +1971,16 @@ export function createDirectInput(
         }
 
         enumerations++;
-        // Named once, before the loop's first await: after that, the thread
-        // the processor happens to be on is whoever else's turn the scheduler
-        // gave it, not the thread EnumDevices is answering for.
-        const thread = callerThread?.();
-        return (async()=>{
-            for (const offer of attached)
-            {
-                if (deviceType !== 0 && (offer.devType & 0xff) !== deviceType)
-                {
-                    continue;
-                }
-                // Nothing here can rumble, so a force-feedback request matches
-                // nothing: the guid a device would name its driver by is null.
-                if ((flags & DIEDFL_FORCEFEEDBACK) !== 0)
-                {
-                    continue;
-                }
-                const instance = writeInstance(
-                    offer.guid, offer.devType, offer.name, offer.product, wide);
-                const more = await run(callback >>> 0, [instance, context >>> 0], thread);
-                if ((more | 0) === DIENUM_STOP)
-                {
-                    break;
-                }
-            }
-            return DI_OK;
-        })();
+        // Nothing here can rumble, so a force-feedback request matches
+        // nothing: the guid a device would name its driver by is null.
+        const offers = (flags & DIEDFL_FORCEFEEDBACK) !== 0 ? [] : attached.filter(offer=>
+            deviceType === 0 || (offer.devType & 0xff) === deviceType);
+        return listing.run(callback, wide ? DIDEVICEINSTANCE.SIZE_W
+            : DIDEVICEINSTANCE.SIZE_A, offers, (offer, at)=>{
+            writeInstance(at, offer.guid, offer.devType, offer.name,
+                offer.product, wide);
+            return [at, context];
+        });
     };
 
     /** @type {Record<string, (target: any, args: number[], descriptor?: any) => any>} */
@@ -1983,11 +1998,11 @@ export function createDirectInput(
          * @param {{ wide?: boolean, legacy?: boolean }} [descriptor]
          */
         CreateDevice(root, [guid, out], descriptor){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            if ((guid >>> 0) === 0)
+            if (guid === 0)
             {
                 answerPtr(out, 0);
                 return E_POINTER;
@@ -2020,7 +2035,7 @@ export function createDirectInput(
          * given an IDirectInputDevice calls slot 20 of a table with fifteen.
          */
         CreateDeviceEx(root, [guid, iid, out]){
-            if ((out >>> 0) === 0 || (guid >>> 0) === 0 || (iid >>> 0) === 0)
+            if (out === 0 || guid === 0 || iid === 0)
             {
                 return DIERR_INVALIDPARAM;
             }
@@ -2081,19 +2096,18 @@ export function createDirectInput(
          */
         EnumDevicesBySemantics(root, [user, format, callback, context, flags], descriptor){
             const actions = readActions(format);
-            if (!actions || (callback >>> 0) === 0
-                || guidAt((format >>> 0) + DIACTIONFORMAT.guidActionMap) === GUID_NULL)
+            if (!actions || callback === 0
+                || guidAt(format + ACTION_FORMAT.guidActionMap) === GUID_NULL)
             {
                 return DIERR_INVALIDPARAM;
             }
-            const run = callGuest;
-            if (!run || allocate === undefined || (flags & DIEDBSFL_FORCEFEEDBACK) !== 0)
+            if ((flags & DIEDBSFL_FORCEFEEDBACK) !== 0)
             {
                 return DI_OK;
             }
             const wide = descriptor?.wide === true;
             const semantics = Array.from({ length: actions.count },
-                (_, index)=>guest.u32(actions.at(index) + DIACTION.dwSemantic));
+                (_, index)=>guest.u32(actions.at(index) + ACTION.dwSemantic));
             // Which devices, by whose they are (Wine's dinput.c
             // test_EnumDevicesBySemantics): a user's own are those a
             // SetActionMap gave that user -- any user's, when none is named --
@@ -2119,33 +2133,37 @@ export function createDirectInput(
                 { guid: GUID_SysMouse, kind: MOUSE, name: 'Mouse' },
             ]).filter(offer=>wanted(offer.guid));
             enumerations++;
-            const thread = callerThread?.();
-            return (async()=>{
+            // Each made as its turn comes, and let go of once the callback had it.
+            const attached = function*(){
                 for (const [index, offer] of offers.entries())
                 {
                     const device = /** @type {any} */ (deviceFor(offer.guid));
                     device.setVersion(root.version);
-                    const pointer = publisher.publish(device, deviceInterfaces(),
-                        wide ? IID_IDirectInputDevice8W : IID_IDirectInputDevice8A);
-                    const instance = writeInstance(offer.guid, devTypeOf(offer.kind, false),
-                        offer.name, offer.name, wide);
-                    const mapped = semantics.some(semantic=>objectForSemantic(device, semantic));
-                    const more = await run(callback >>> 0, [instance, pointer,
-                        mapped ? DIEDBS_MAPPEDPRI1 : 0, offers.length - 1 - index,
-                        context >>> 0], thread);
-                    device.release();
-                    if ((more | 0) === DIENUM_STOP)
+                    try
                     {
-                        break;
+                        yield { offer, device, left: offers.length - 1 - index };
+                    }
+                    finally
+                    {
+                        device.release();
                     }
                 }
-                return DI_OK;
-            })();
+            };
+            return listing.run(callback, wide ? DIDEVICEINSTANCE.SIZE_W
+                : DIDEVICEINSTANCE.SIZE_A, attached(),
+            ({ offer, device, left }, at)=>{
+                writeInstance(at, offer.guid,
+                    devTypeOf(offer.kind, false), offer.name, offer.name, wide);
+                const pointer = publisher.publish(device, deviceInterfaces(),
+                    wide ? IID_IDirectInputDevice8W : IID_IDirectInputDevice8A);
+                const mapped = semantics.some(semantic=>objectForSemantic(device, semantic));
+                return [at, pointer, mapped ? DIEDBS_MAPPEDPRI1 : 0, left, context];
+            });
         },
 
         /** HRESULT GetDeviceStatus(REFGUID) */
         GetDeviceStatus(root, [guid]){
-            if ((guid >>> 0) === 0)
+            if (guid === 0)
             {
                 return E_POINTER;
             }
@@ -2197,9 +2215,11 @@ export function createDirectInput(
     // A root before 8 is one object with two tables, the ANSI and the wide
     // IDirectInput7; each earlier generation's pointer is the same table, which
     // holds its methods first, and the wide one is the object's IUnknown.
-    const legacyA = describe(IID_IDirectInput7A, IDIRECTINPUT7_SLOTS, rootMethods,
+    const legacyA = describe(IID_IDirectInput7A, IDIRECTINPUT7_SLOTS,
+        handlersOf(IDIRECTINPUT7_SLOTS, rootMethods),
         { legacy: true });
-    const legacyW = describe(IID_IDirectInput7W, IDIRECTINPUT7_SLOTS, rootMethods,
+    const legacyW = describe(IID_IDirectInput7W, IDIRECTINPUT7_SLOTS,
+        handlersOf(IDIRECTINPUT7_SLOTS, rootMethods),
         { legacy: true, wide: true, identity: true });
     /** @param {string} id @param {any} table */
     const sameAs = (id, table)=>({ ...table, id, sharedWith: table.id, identity: false });
@@ -2208,8 +2228,10 @@ export function createDirectInput(
         sameAs(IID_IDirectInputW, legacyW), sameAs(IID_IDirectInput2W, legacyW), legacyW,
     ];
     const rootInterfaces8 = [
-        describe(IID_IDirectInput8A, IDIRECTINPUT8_SLOTS, rootMethods),
-        describe(IID_IDirectInput8W, IDIRECTINPUT8_SLOTS, rootMethods, { wide: true }),
+        describe(IID_IDirectInput8A, IDIRECTINPUT8_SLOTS,
+            handlersOf(IDIRECTINPUT8_SLOTS, rootMethods)),
+        describe(IID_IDirectInput8W, IDIRECTINPUT8_SLOTS,
+            handlersOf(IDIRECTINPUT8_SLOTS, rootMethods), { wide: true }),
     ];
     const isRootOf = (/** @type {string} */ id, /** @type {boolean} */ eight)=>
         (eight ? rootInterfaces8 : legacyRootInterfaces).some(entry=>entry.id === id);
@@ -2240,7 +2262,7 @@ export function createDirectInput(
      *        which takes its version from Initialize, so none is checked now.
      */
     const create = ({ instance, version, id, out, outer, eight, initialized = true })=>{
-        if ((out >>> 0) === 0)
+        if (wholeAddress(out) === 0)
         {
             return E_POINTER;
         }
@@ -2251,7 +2273,7 @@ export function createDirectInput(
         }
         // Asked to be part of another object, Windows makes nothing and
         // says so only through the pointer it leaves null.
-        if ((outer >>> 0) !== 0)
+        if (wholeAddress(outer) !== 0)
         {
             answerPtr(out, 0);
             return DI_OK;
@@ -2289,16 +2311,16 @@ export function createDirectInput(
     const factoryInterfaces = [describe(IID_IClassFactory, ICLASSFACTORY_SLOTS, {
         /** HRESULT CreateInstance(IUnknown *outer, REFIID, void **ppv) */
         CreateInstance(factory, [outer, iid, out]){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
             answerPtr(out, 0);
-            if ((outer >>> 0) !== 0)
+            if (outer !== 0)
             {
                 return CLASS_E_NOAGGREGATION;
             }
-            const asked = (iid >>> 0) === 0 ? '' : guidAt(iid);
+            const asked = iid === 0 ? '' : guidAt(iid);
             // IUnknown is the first interface of the object's generation.
             const id = asked === IID_IUNKNOWN
                 ? (factory.eight ? IID_IDirectInput8A : IID_IDirectInputA) : asked;
@@ -2317,19 +2339,19 @@ export function createDirectInput(
      * @param {boolean} eight
      */
     const classObject = (served, eight)=>({
-        argBytes: 12,
+        sig: 'HRESULT DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID *ppv)',
         /** @param {number[]} args */
         handler: ([clsid, iid, out])=>{
-            if ((out >>> 0) === 0)
+            if (wholeAddress(out) === 0)
             {
                 return E_POINTER;
             }
             answerPtr(out, 0);
-            if ((clsid >>> 0) === 0 || guidAt(clsid) !== served)
+            if (wholeAddress(clsid) === 0 || guidAt(clsid) !== served)
             {
                 return CLASS_E_CLASSNOTAVAILABLE;
             }
-            const wanted = (iid >>> 0) === 0 ? '' : guidAt(iid);
+            const wanted = wholeAddress(iid) === 0 ? '' : guidAt(iid);
             if (wanted !== IID_IClassFactory && wanted !== IID_IUNKNOWN)
             {
                 return DIERR_NOINTERFACE;
@@ -2444,7 +2466,7 @@ export function createDirectInput(
                         + 'LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, iid, out, outer])=>{
-                        const id = (iid >>> 0) === 0 ? '' : guidAt(iid);
+                        const id = wholeAddress(iid) === 0 ? '' : guidAt(iid);
                         return isRootOf(id, false)
                             ? create({ instance, version, id, out, outer, eight: false })
                             : DIERR_NOINTERFACE;
@@ -2458,8 +2480,8 @@ export function createDirectInput(
                     sig: 'HRESULT DirectInput8Create(HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN)',
                     /** @param {number[]} args */
                     handler: ([instance, version, iid, out, outer])=>create({
-                        instance, version, id: (iid >>> 0) === 0 ? '' : guidAt(iid), out, outer,
-                        eight: true,
+                        instance, version, id: wholeAddress(iid) === 0 ? '' : guidAt(iid), out,
+                        outer, eight: true,
                     }),
                 },
                 DllGetClassObject: classObject(CLSID_DirectInput8, true),

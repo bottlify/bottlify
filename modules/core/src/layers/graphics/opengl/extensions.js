@@ -52,7 +52,7 @@ const registryCommands = name=>(GL_EXTENSION_COMMANDS[name] ?? '').split(' ').fi
  * @param {string} name
  * @returns {string | undefined}
  */
-export const registryArguments = name=>GL_SIGNATURES[name]?.split(':')[1];
+const registryArguments = name=>GL_SIGNATURES[name]?.split(':')[1];
 
 /**
  * The stack words a command takes on a 32-bit caller's stack: a double and a

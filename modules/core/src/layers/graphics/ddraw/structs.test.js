@@ -258,8 +258,10 @@ test('the older descriptor of a depth buffer names its depth in the mip count\'s
     const fields = { flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 64, height: 64, pitch: 256,
         backBufferCount: 0, mipMapCount: 0, caps: 0x20000, caps2: 0, pixelFormat: depth };
     writeSurfaceDesc(memory.port, DESC, DDSURFACEDESC, fields);
-    assert.equal(memory.port.u32(DESC + DDSURFACEDESC.dwFlags),
-        DDSD_CAPS | DDSD_PIXELFORMAT | 0x40);
+    // Its flags name the depth and not the format, filled in all the same (Wine's dsurface
+    // zbufferbitdepth_test).
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC.dwFlags), DDSD_CAPS | 0x40);
+    assert.equal(memory.port.u32(DESC + DDSURFACEDESC.ddpfPixelFormat + 4), DDPF_ZBUFFER);
     assert.equal(memory.port.u32(DESC + DDSURFACEDESC.dwZBufferBitDepth), 32);
     writeSurfaceDesc(memory.port, DESC, DDSURFACEDESC2, fields);
     assert.equal(memory.port.u32(DESC + DDSURFACEDESC2.dwFlags), DDSD_CAPS | DDSD_PIXELFORMAT);

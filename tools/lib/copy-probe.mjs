@@ -12,6 +12,9 @@
  * a run has - is counted with its bytes under its caller. `set-in` is the other
  * way: bytes a buffer of our own held, written into shared memory. On only for
  * a run under observation (`game.mjs --copies`); the program sees nothing.
+ * `posted` is what a `postMessage` hands the browser to clone, by the message's `type` and
+ * its sender: the bytes of its values, not of what it transfers or shares, estimated by a
+ * walk of the message.
  *
  * With `allocations` (`game.mjs --allocations`) every buffer made is counted
  * too, wherever its bytes come from: an ArrayBuffer or a typed array of its
@@ -149,6 +152,39 @@ const probe = allocations=>`(()=>{
             watch(owner, 'bytes', false);
         }
         watch(globalThis.ReadableStreamDefaultReader, 'read', true);
+    }
+    // What a structured clone of value copies: 8 bytes a value and a name, a string's
+    // characters, a buffer whole, whichever part of it a view shows.
+    const cloned = (value, moved, met)=>{
+        if (typeof value === 'string') return value.length + 8;
+        if (value === null || typeof value !== 'object' || met.has(value)) return 8;
+        met.add(value);
+        const buffer = ArrayBuffer.isView(value) ? value.buffer : value;
+        if (shared(buffer) || moved.includes(value) || moved.includes(buffer)) return 8;
+        if (buffer instanceof Platform)
+        {
+            met.add(buffer);
+            return buffer.byteLength + 8;
+        }
+        let bytes = 8;
+        const entries = value instanceof Map ? [...value].flat()
+            : value instanceof Set ? [...value] : Object.values(value);
+        for (const one of entries) bytes += cloned(one, moved, met);
+        if (!Array.isArray(value)) for (const name of Object.keys(value)) bytes += name.length;
+        return bytes;
+    };
+    const Platform = ArrayBuffer;
+    for (const owner of [globalThis.MessagePort?.prototype, globalThis.Worker?.prototype,
+        globalThis.DedicatedWorkerGlobalScope ? globalThis : undefined])
+    {
+        const post = owner?.postMessage;
+        if (typeof post !== 'function') continue;
+        owner.postMessage = function copyProbePost(message, options){
+            const moved = Array.isArray(options) ? options : options?.transfer ?? [];
+            note('posted', cloned(message, moved, new Set()), undefined,
+                (message?.type ?? message?.kind ?? 'untyped') + ' ' + caller());
+            return post.apply(this, arguments);
+        };
     }
     const sharedSlice = Shared().prototype.slice;
     Shared().prototype.slice = function copyProbeBufferSlice(...args){

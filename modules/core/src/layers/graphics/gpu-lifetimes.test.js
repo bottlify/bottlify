@@ -17,6 +17,7 @@ import {
     PLACES, RESOURCES, modernDrawing, modernTarget, runOn, seeded,
 } from './gpu-programs.fixture.js';
 import { S_OK } from './d3d10/constants.js';
+import { takeRefusals } from './webgpu/internal/checked-device.js';
 
 /** @param {number} ms */
 const waited = ms=>new Promise(resolve=>setTimeout(resolve, ms));
@@ -78,6 +79,40 @@ for (const [apiName, programOf] of Object.entries(RESOURCES))
         });
     }
 }
+
+// On the engine thread the device goes with the process, and its waiting frames with it.
+test('two Direct3D 11 devices drawn on the graphics worker: a process that ends with a frame of one'
+    + ' waiting for its pipelines submits it whole, however many the other drew',
+{ timeout: 60_000 }, async t=>{
+    const { gpu, held, process, end } = await runOn(t, 'graphics worker', { pipelineDelayMs: 30 });
+    const { api, leave } = await process();
+    const root = api.create('d3d10', {});
+    const devices = [0, 1].map(()=>{
+        /** @type {any} */
+        const out = { wantDevice: true, wantContext: true };
+        assert.equal(root.CreateDevice11(null, 1, null, 0, [0xb000], out), S_OK);
+        return { ...out, drawing: modernDrawing(out.device) };
+    });
+    const [{ device, context, drawing }, late] = devices;
+    for (let frame = 0; frame < 6; frame++)
+    {
+        drawing.draw(context, {});
+        context.Flush();
+    }
+    await device.idle();
+    const draws = gpu.count('draw');
+    late.drawing.draw(late.context, {});
+    late.context.Flush();
+    // Played there, its pipelines not yet compiled.
+    await waited(10);
+    await leave();
+    await waited(60);
+    assert.equal(gpu.count('draw'), draws + 1, 'the last frame is drawn');
+    assert.deepEqual(takeRefusals(), []);
+    assert.deepEqual(gpu.errors, []);
+    await end();
+    assert.deepEqual(held.named(), [], 'left on the device');
+});
 
 for (const where of PLACES)
 {

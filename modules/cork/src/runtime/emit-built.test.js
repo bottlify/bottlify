@@ -13,33 +13,18 @@ import { enterRegion, mathImports } from '../emit/region.js';
 import { random } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { readAnswer, readRequest, writeAnswer, writeRequest } from './batch-record.js';
-import { emitBatch, relinkBatch, relinkPages } from './emit-built.js';
-import { keptEmitCache } from './kept.js';
+import { emitBatch, relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
     sharedLayout, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
 import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { RANGE_IMPORT } from '../wasm/encoder.js';
 
-const meter = await import('../../../../tools/bench/emit-probes.mjs');
-const { relink: measured } = await meter.probes();
-
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 const OPTIONS = { hash: true, place: true, trapPort: 0xb077, profileCalls: true };
 const FORM = { maxBlocks: 128, maxBytes: 8192, leafCalls: true };
 const BASE = 0x401000;
 const layout = ownLayout({ ramSize: 16 << 20, hashSlots: 1 << 16 });
-
-/** The functions kept over a space with room for all, as the run's cache keeps them. */
-const roomyCache = ()=>{
-    /** @type {Map<string, Uint8Array>} */
-    const bodies = new Map();
-    return keptEmitCache({
-        with: (name, read)=>(bodies.has(name) ? read(/** @type {Uint8Array} */ (bodies.get(name)))
-            : undefined),
-        put: (name, bytes)=>Boolean(bodies.set(name, bytes)),
-    });
-};
 
 /**
  * A relink of the regions at a benchmark program's first block starts, over a
@@ -86,118 +71,14 @@ function relinkOf(name, count){
     return { jobs, pages: [...pages], form: FORM };
 }
 
-test('a relink takes the functions a batch emitted before, the same bytes as emitting'
-    + ' them again', ()=>{
-    const relink = relinkOf('load-x87', 24);
-    const fresh = relinkBatch(relink, layout, FEATURES, OPTIONS);
-    const cache = roomyCache();
-    const first = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, 0);
-    assert.deepEqual(first.module, fresh.module);
-    // The same regions again, in another order and fewer of them: every one a hit.
-    const again = { ...relink, jobs: [...relink.jobs].reverse().slice(0, 20) };
-    const kept = relinkBatch(again, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, 20);
-    const emitted = relinkBatch(again, layout, FEATURES, OPTIONS);
-    assert.deepEqual(kept.module, emitted.module);
-    assert.deepEqual(kept.results, emitted.results);
-    // Emitted for other options, the function is another one.
-    const wide = relinkBatch(again, layout, FEATURES, { ...OPTIONS, wide: true }, cache);
-    assert.equal(cache.hits, 20);
-    assert.deepEqual(wide.module,
-        relinkBatch(again, layout, FEATURES, { ...OPTIONS, wide: true }).module);
-});
-
-test('a region with copies is taken again as its two functions, renumbered where they land,'
-    + ' the same bytes as emitting them again', ()=>{
-    const relink = relinkOf('sort-x87', 120);
-    const cache = roomyCache();
-    let groups = 0;
-    const keep = cache.keep;
-    cache.keep = (key, shape, kept)=>{
-        if (kept.functions.length > 1)
-        {
-            assert.equal(kept.body.length, kept.functions[0][3]);
-            assert.equal(kept.second?.length, kept.functions[1][3]);
-            groups++;
-        }
-        keep(key, shape, kept);
-    };
-    const few = { ...relink, jobs: relink.jobs.slice(0, 24) };
-    relinkBatch(few, layout, FEATURES, OPTIONS, cache);
-    assert.ok(groups >= 10, `${groups} regions with copies kept`);
-    // Their functions land first, in another order, and past a hundred others, where an
-    // index takes another number of bytes.
-    for (const jobs of [[...few.jobs].reverse(), [...relink.jobs.slice(24), ...few.jobs]])
-    {
-        const again = { ...relink, jobs };
-        const hits = cache.hits;
-        const kept = relinkBatch(again, layout, FEATURES, OPTIONS, cache);
-        assert.ok(cache.hits - hits >= few.jobs.length);
-        const emitted = relinkBatch(again, layout, FEATURES, OPTIONS);
-        assert.deepEqual(kept.module, emitted.module);
-        assert.deepEqual(kept.results, emitted.results);
-    }
-});
-
-test('a relink says of every region whether its function was taken from the run\'s cache,'
-    + ' and why not', ()=>{
-    const relink = relinkOf('sort-x87', 12);
-    const count = relink.jobs.length;
-    /** @param {string[]} how */
-    const only = how=>[...new Set(how)];
-    const cache = roomyCache();
-    const first = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    assert.deepEqual(only(first.keptHow), ['emitted: never emitted in this run']);
-    assert.ok(first.keptAs.every(as=>/^\S+ \S+$/.test(as)), first.keptAs.join());
-    const kept = first.keptAs;
-    assert.deepEqual(relinkBatch({ ...relink, kept }, layout, FEATURES, OPTIONS, cache).keptHow,
-        new Array(count).fill('taken'));
-    const wide = relinkBatch({ ...relink, kept }, layout, FEATURES, { ...OPTIONS, wide: true },
-        cache);
-    assert.deepEqual(only(wide.keptHow), ['emitted: context differs']);
-    const checked = { ...relink, kept, jobs: relink.jobs.map(job=>({ ...job, checked: true })) };
-    assert.deepEqual(only(relinkBatch(checked, layout, FEATURES, OPTIONS, cache).keptHow),
-        ['emitted: job differs']);
-    assert.deepEqual(only(relinkBatch({ ...relink, kept }, layout, FEATURES, OPTIONS,
-        roomyCache()).keptHow), ['emitted: gone from the run\'s cache']);
-    const bare = relinkBatch(relink, layout, FEATURES, OPTIONS);
-    assert.deepEqual(only(bare.keptAs), ['!no run cache']);
-    assert.deepEqual(only(bare.keptHow), ['emitted: no run cache']);
-    assert.deepEqual(only(relinkBatch({ ...relink, kept: bare.keptAs }, layout, FEATURES, OPTIONS,
-        roomyCache()).keptHow), ['emitted: not kept: no run cache']);
-    // A region whose bytes changed is answered so, and keeps where its function was.
-    const pages = relink.pages.map(([page, bytes])=>
-        /** @type {[number, Uint8Array]} */ ([page, bytes.slice()]));
-    pages[0][1][BASE & 0xfff] = 0x90;
-    const changed = relinkBatch({ ...relink, pages, kept }, layout, FEATURES, OPTIONS, cache);
-    assert.equal(changed.keptHow[0], 'emitted: changed');
-    assert.equal(changed.keptAs[0], kept[0]);
-});
-
-test('a job that asks the emitter for anything else takes no other job\'s function', ()=>{
-    const relink = relinkOf('game-x87', 6);
-    const cache = roomyCache();
-    relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    const checked = { ...relink, jobs: relink.jobs.map(job=>({ ...job, checked: true })) };
-    const kept = relinkBatch(checked, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, 0);
-    assert.deepEqual(kept.module, relinkBatch(checked, layout, FEATURES, OPTIONS).module);
-    relinkBatch(checked, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, relink.jobs.length);
-});
-
-test('a region whose bytes changed is formed again and answered changed, whatever the'
-    + ' cache holds', ()=>{
+test('a region whose bytes changed is formed again and answered changed', ()=>{
     const relink = relinkOf('crc-x87', 4);
-    const cache = roomyCache();
-    relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
     const pages = relink.pages.map(([page, bytes])=>
         /** @type {[number, Uint8Array]} */ ([page, bytes.slice()]));
     const [, first] = /** @type {[number, Uint8Array]} */ (pages[0]);
     // The entry's own first instruction, rewritten as a `nop`.
     first[BASE & 0xfff] = 0x90;
-    const changed = relinkBatch({ ...relink, pages }, layout, FEATURES, OPTIONS, cache);
+    const changed = relinkBatch({ ...relink, pages }, layout, FEATURES, OPTIONS);
     assert.deepEqual(changed.results[0], { ok: false, message: 'changed' });
     // Its arm of the module is left empty: every other job keeps its place, the one its
     // table index is taken from (the last region holds the entry's block too).
@@ -205,22 +86,6 @@ test('a region whose bytes changed is formed again and answered changed, whateve
         ['changed', 'r1', 'r2', 'changed']);
     const exported = WebAssembly.Module.exports(new WebAssembly.Module(changed.module.slice()));
     assert.ok(exported.some(({ name })=>name === 'arms'));
-});
-
-test('a batch of formed regions and a relink of the same share what was emitted', ()=>{
-    const relink = relinkOf('game-x87', 6);
-    const byPage = new Map(relink.pages);
-    const read = (/** @type {number} */ address)=>byPage.get(address >>> 12)?.[address & 0xfff]
-        ?? 0;
-    const translatable = (/** @type {number} */ address)=>byPage.has(address >>> 12);
-    const cache = roomyCache();
-    const jobs = relink.jobs.map(({ entry })=>({
-        region: formRegion(read, entry, { ...FORM, translatable }), entryTop: 0,
-    }));
-    emitBatch(jobs, layout, FEATURES, OPTIONS, cache);
-    const relinked = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, jobs.length);
-    assert.deepEqual(relinked.module, relinkBatch(relink, layout, FEATURES, OPTIONS).module);
 });
 
 test('a region formed through an import slot is formed the same on the worker', ()=>{
@@ -378,61 +243,30 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
 });
 
 // A process's translations are made for its range at 0, its instances given where it lies
-// (`placedLayout`): the layout, the bytes and the kept functions are the same wherever the
+// (`placedLayout`): the layout and the bytes are the same wherever the
 // run put the range. That every address of the range reads its place is the corpus's to
 // judge (`emit/corpus-placed.itest.js`).
-test('the translation of a process and its kept functions are the same wherever its range lies',
-    ()=>{
-        /** A process's layouts with its range at `stateAt`: one executor's, several's shared.
-         * @param {number} stateAt */
-        const layoutsAt = stateAt=>{
-            const options = { ramSize: 64 << 20, ramBase: 0, stateAt, hashSlots: 1 << 16 };
-            return [ownLayout(options), sharedLayout(ownLayout({ ...options, processors: 2 }))];
-        };
-        const elsewhere = layoutsAt(0x2350000);
-        const relink = relinkOf('load-x87', 24);
-        const again = { ...relink, jobs: [...relink.jobs].reverse().slice(0, 20) };
-        layoutsAt(0x1230000).forEach((process, k)=>{
-            const placed = placedLayout(process);
-            const there = placedLayout(elsewhere[k]);
-            assert.equal(placed.id, there.id, 'one layout');
-            const made = relinkBatch(relink, placed, FEATURES, OPTIONS).module;
-            assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(
-                /** @type {Uint8Array<ArrayBuffer>} */ (made)))
-                .find(one=>one.kind === 'global'),
-            { module: RANGE_IMPORT.module, name: RANGE_IMPORT.field, kind: 'global' },
-            'its first global where the range lies');
-            assert.deepEqual(relinkBatch(relink, there, FEATURES, OPTIONS).module, made);
-            const cache = roomyCache();
-            relinkBatch(relink, placed, FEATURES, OPTIONS, cache);
-            const kept = relinkBatch(again, there, FEATURES, OPTIONS, cache);
-            assert.equal(cache.hits, 20, 'kept where the range lay elsewhere');
-            assert.deepEqual(kept.module, relinkBatch(again, there, FEATURES, OPTIONS).module,
-                'kept as made');
-        });
-    });
-
-test('a function kept is read from the module being built, not copied for the cache', ()=>{
-    const relink = relinkOf('load-x87', 4);
-    /** @type {Uint8Array[]} */
-    const bodies = [];
-    const cache = roomyCache();
-    const keep = cache.keep;
-    cache.keep = (key, shape, kept)=>{
-        bodies.push(kept.body);
-        if (kept.functions.length === 2)
-        {
-            assert.ok(kept.second);
-            bodies.push(kept.second);
-        }
-        keep(key, shape, kept);
+test('the translation of a process is the same wherever its range lies', ()=>{
+    /** A process's layouts with its range at `stateAt`: one executor's, several's shared.
+     * @param {number} stateAt */
+    const layoutsAt = stateAt=>{
+        const options = { ramSize: 64 << 20, ramBase: 0, stateAt, hashSlots: 1 << 16 };
+        return [ownLayout(options), sharedLayout(ownLayout({ ...options, processors: 2 }))];
     };
-    relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    assert.ok(bodies.length > 0, 'functions kept');
-    for (const body of bodies)
-    {
-        assert.ok(body.buffer.byteLength > body.length, 'a view of the builder\'s buffer');
-    }
+    const elsewhere = layoutsAt(0x2350000);
+    const relink = relinkOf('load-x87', 24);
+    layoutsAt(0x1230000).forEach((process, k)=>{
+        const placed = placedLayout(process);
+        const there = placedLayout(elsewhere[k]);
+        assert.equal(placed.id, there.id, 'one layout');
+        const made = relinkBatch(relink, placed, FEATURES, OPTIONS).module;
+        assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(
+            /** @type {Uint8Array<ArrayBuffer>} */ (made)))
+            .find(one=>one.kind === 'global'),
+        { module: RANGE_IMPORT.module, name: RANGE_IMPORT.field, kind: 'global' },
+        'its first global where the range lies');
+        assert.deepEqual(relinkBatch(relink, there, FEATURES, OPTIONS).module, made);
+    });
 });
 
 test('a relink reads mapped code through the live tables even for a placed emission layout', ()=>{
@@ -460,114 +294,16 @@ test('a relink reads mapped code through the live tables even for a placed emiss
         assert.equal(direct.results[0].ok, true);
         assert.deepEqual(direct.module, copied.module);
     }
-    const cache = roomyCache();
-    const batch = { ...request, ram };
-    measured(batch, live, FEATURES, {}, cache);
-    const before = meter.formMs;
-    measured(batch, live, FEATURES, {}, cache);
-    assert.equal(meter.formMs, before);
-    bytes[pageFlagsAt(live) + page] = PageFlag.NO_EXECUTE;
-    const restricted = measured(batch, live, FEATURES, {}, cache);
-    assert.ok(meter.formMs > before);
-    assert.equal(cache.hits, 1);
-    assert.deepEqual(restricted.module, relinkBatch(batch, live, FEATURES).module);
     bytes[pageFlagsAt(live) + page] = PageFlag.INACCESSIBLE;
     markFrameClosed(table, empty, 3, true);
     const closed = relinkBatch({ ...request, ram }, placedLayout(live), FEATURES);
     assert.equal(closed.results[0].ok, false);
 });
 
-test('a cache hit reaches the builder during the loan, with no detached body copy', ()=>{
-    const relink = relinkOf('load-x87', 4);
-    /** @type {Map<string, Uint8Array>} */
-    const storage = new Map();
-    const cache = keptEmitCache({
-        with(name, read){
-            const bytes = storage.get(name);
-            if (!bytes)
-            {
-                return undefined;
-            }
-            bytes.slice = ()=>assert.fail('copied the cached function');
-            try
-            {
-                return read(bytes);
-            }
-            finally
-            {
-                bytes.fill(0);
-            }
-        },
-        put: (name, bytes)=>Boolean(storage.set(name, bytes)),
-    });
-    const first = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    assert.ok(storage.size > 0);
-    const next = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, relink.jobs.length);
-    assert.deepEqual(next.results, first.results);
-    assert.deepEqual(next.module, first.module);
-    assert.ok([...storage.values()].every(bytes=>bytes.every(byte=>byte === 0)));
-});
-
-test('verified kept functions need no forming on relink', ()=>{
-    const batch = relinkOf('load-x87', 20);
-    const cache = roomyCache();
-    const before = meter.formMs;
-    const first = measured(batch, layout, FEATURES, OPTIONS, cache);
-    const formed = meter.formMs;
-    assert.ok(formed > before);
-    const again = measured(batch, layout, FEATURES, OPTIONS, cache);
-    assert.equal(cache.hits, 20);
-    assert.deepEqual(again.module, first.module);
-    assert.equal(meter.formMs - formed, 0);
-});
-
-for (const change of ['byte', 'permission', 'stop', 'switch base', 'prediction', 'form', 'emit'])
-{
-    test(`a changed ${change} makes the relink form and emit again`, ()=>{
-        // A leaf inspected but left out by the block limit. Its bytes and permission
-        // matter to forming even though neither changes the caller's hash.
-        const page = BASE >>> 12;
-        const code = new Uint8Array(4096);
-        code.set([0xe8, 0xfb, 0x0f, 0, 0, 0xc3]);
-        const leaf = new Uint8Array(4096);
-        leaf.set([0xb8, 1, 0, 0, 0, 0xc3]);
-        const form = { ...FORM, maxBlocks: 1 };
-        const region = formRegion(at=>at < BASE + 4096 ? code[at - BASE] : leaf[at & 4095],
-            BASE, form);
-        assert.ok(region.reads?.has(page + 1) && !region.pages.has(page + 1));
-        /** @type {import('./emit-built.js').RelinkJob} */
-        const job = { entry: BASE, entryTop: 0, hash: region.hash, formable: [page, page + 1] };
-        /** @type {Parameters<typeof relinkBatch>[0]} */
-        const batch = { jobs: [job], pages: [[page, code], [page + 1, leaf]], form };
-        const cache = roomyCache();
-        assert.ok(measured(batch, layout, FEATURES, OPTIONS, cache).results[0].ok);
-        const options = { ...OPTIONS };
-        switch (change)
-        {
-            case 'byte': leaf[1]++; break;
-            case 'permission': job.formable = [page]; break;
-            case 'stop': job.stops = [BASE + 4096]; break;
-            case 'switch base': job.bases = [[1, BASE]]; break;
-            case 'prediction': job.targets = [[BASE, [BASE + 4096]]]; break;
-            case 'form': form.leafCalls = false; break;
-            case 'emit': options.profileCalls = false; break;
-        }
-        const before = meter.formMs;
-        const next = measured(batch, layout, FEATURES, options, cache);
-        assert.ok(meter.formMs > before);
-        const fresh = relinkBatch(batch, layout, FEATURES, options);
-        assert.ok(fresh.results[0].ok);
-        assert.deepEqual(next.results, fresh.results);
-        assert.deepEqual(next.module, fresh.module);
-        assert.equal(cache.hits, 0);
-        assert.ok(next.keptHow[0].startsWith('emitted:'));
-    });
-}
-
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    test(`seeded ${bits}-bit relinks execute alike with and without forming`, ()=>{
+    test(`seeded ${bits}-bit relinks execute alike from copied pages, in place and across a`
+        + ' worker', ()=>{
         const next = random(0xb077 + bits);
         const state = ownLayout({ bits, ramSize: 1 << 20 });
         const form = { ...FORM, mode: bits === 64 ? MODE_64 : undefined };
@@ -576,7 +312,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const data = 0x5000;
         const code = new Uint8Array(4096);
         const words = new Float64Array(256);
-        const cache = roomyCache();
         const pages = pagesFor(state, tablesSize(state));
         const memory = new WebAssembly.Memory({ initial: pages });
         const shared = new SharedArrayBuffer(memory.buffer.byteLength);
@@ -593,7 +328,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const instance = new WebAssembly.Instance(new WebAssembly.Module(built.module.slice()),
                 { env });
             const fn = /** @type {import('./entries.js').Entry['fn']} */ (instance.exports.r0);
-            const exit = enterRegion(fn, result.region.labels[0][1], 1000,
+            const exit = enterRegion(fn, result.region.labels[1], 1000,
                 new DataView(memory.buffer), state);
             assert.ok(bytes[state.ramBase + data] || bytes[state.ramBase + data + 1]);
             return { exit, memory: bytes.slice() };
@@ -618,25 +353,22 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const ram = relinkPages(shared, state, [page]);
             new Uint8Array(shared).set(code, state.ramBase + entry);
             const live = { jobs: [job], form, ram };
-            measured(i % 2 ? live : batch, state, FEATURES, {}, cache);
-            const before = meter.formMs;
-            const taken = measured(i % 2 ? batch : live, state, FEATURES, {}, cache);
+            const taken = relinkBatch(live, state, FEATURES);
             const request = structuredClone(writeRequest(words, i % 2 ? batch : live));
-            const replay = measured(readRequest(words, request, form), state, FEATURES, {}, cache);
-            const reply = readAnswer(words, structuredClone(writeAnswer(words, replay, [])));
-            assert.deepEqual(reply.batch.results, taken.results);
-            assert.deepEqual(reply.batch.module, taken.module);
-            assert.deepEqual(reply.batch.keptHow, taken.keptHow);
-            assert.equal(meter.formMs, before);
-            assert.deepEqual(taken.keptHow, ['taken']);
-            assert.deepEqual(taken.module, fresh.module);
-            assert.deepEqual(taken.results, fresh.results);
+            const across = relinkBatch(readRequest(words, request, form), state, FEATURES);
+            const reply = readAnswer(words, structuredClone(writeAnswer(words, across)));
+            for (const one of [taken, reply])
+            {
+                assert.deepEqual(one.module, fresh.module);
+                assert.deepEqual(one.results, fresh.results);
+            }
             assert.deepEqual(run(taken), run(fresh));
         }
     });
 }
 
-test('shared misses see the same bytes as copied pages across jobs and reused scratch', ()=>{
+test('regions formed in shared memory see the same bytes as copied pages across jobs and reused'
+    + ' scratch', ()=>{
     const memory = new Uint8Array(new SharedArrayBuffer(2 << 20));
     const pages = [0, 1, 17, 33];
     const next = random(413);
@@ -658,7 +390,7 @@ test('shared misses see the same bytes as copied pages across jobs and reused sc
         }
         const copied = relinkBatch({ jobs, form, pages: pages.map(page=>
             [page, memory.slice(page * 4096, (page + 1) * 4096)]) }, state, FEATURES, OPTIONS);
-        const shared = relinkBatch({ jobs, form, ram }, state, FEATURES, OPTIONS, roomyCache());
+        const shared = relinkBatch({ jobs, form, ram }, state, FEATURES, OPTIONS);
         assert.ok(shared.results.every(r=>r.ok));
         assert.deepEqual(shared.module, copied.module);
         assert.deepEqual(shared.results, copied.results);
@@ -678,20 +410,38 @@ test('shared misses see the same bytes as copied pages across jobs and reused sc
                     memory[entry] = 0xf4;
                 }
             },
-        }, roomyCache());
+        });
         assert.ok(mixed.results[0].ok && mixed.results[1].ok);
     }
 });
 
-test('a store with the watch off emits the same bytes and shares no watched function', ()=>{
+test('a store with the watch off emits the same bytes', ()=>{
     const code = [0x89, 0x07, 0xf4];
     const jobs = [{ region: formRegion(at=>code[at - BASE] ?? 0, BASE), entryTop: 0 }];
-    const cache = roomyCache();
-    const plain = emitBatch(jobs, layout, FEATURES, OPTIONS, cache);
-    const armed = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: true }, cache);
-    assert.equal(cache.hits, 0);
+    const plain = emitBatch(jobs, layout, FEATURES, OPTIONS);
+    const armed = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: true });
     assert.notDeepEqual(armed.module, plain.module);
-    const off = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: false }, cache);
-    assert.equal(cache.hits, 1);
+    const off = emitBatch(jobs, layout, FEATURES, { ...OPTIONS, watchWrites: false });
     assert.deepEqual(off.module, plain.module);
+});
+
+test('a batch says the options its functions were emitted under: alike for the same, across'
+    + ' batches and a relink, and another for each that changes the code', ()=>{
+    const region = formRegion(at=>[0x40, 0xf4][at - 0x1000] ?? 0xf4, 0x1000, {});
+    const state = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
+    /** @param {object} [options] @param {object} [given] */
+    const said = (options = {}, given = {})=>emitBatch([{ region, entryTop: 0 }], state,
+        { ...FEATURES, ...given }, { hash: true, ...options }).options;
+    const own = said();
+    assert.match(own, /^[0-9a-f]{16}$/);
+    assert.equal(said({ timings: true }), own, 'one that changes no code');
+    const { module, options } = relinkBatch({ jobs: [relinkJob(region, { entryTop: 0 }, {})],
+        form: { maxBlocks: 128 }, pages: [[1, Uint8Array.from({ length: 4096 },
+            (_, i)=>[0x40, 0xf4][i] ?? 0xf4)]] }, state, FEATURES, { hash: true });
+    assert.ok(module.length > 0);
+    assert.equal(options, own);
+    const others = [said({ looseStacks: true }), said({ checkReads: true }), said({ flat: true }),
+        said({ precise: true }), said({ atomic: true }), said({ hash: false }),
+        said({ leaveOut: ['x'] }), said({}, { tailCalls: false })];
+    assert.equal(new Set([own, ...others]).size, others.length + 1);
 });

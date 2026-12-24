@@ -73,7 +73,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
      * risen at once to a later one, eased down after.
      */
     let grain = 0;
-    const yieldNow = pacedYield({ macrotask: ()=>{
+    const paced = pacedYield({ macrotask: ()=>{
         counts.yields++;
         return macrotask();
     }, now, intervalMs, signalled });
@@ -90,14 +90,16 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
         },
         yield(pending){
             drain();
-            return yieldNow(pending);
+            return paced.yield(pending);
         },
+        resumed: paced.resumed,
         wait({ sleep: idle, deadlineMs, wakes }){
             // A short deadline may skip idle entirely. Sample before the first
             // pump so a ring during that pump still wakes the final spin.
             if (inbound.closed())
             {
                 counts.yields++;
+                paced.waited();
                 return macrotask();
             }
             const seen = idle && !wakes.length && machines <= 1 ? inbound.bell.seen() : null;
@@ -108,6 +110,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             if (!idle || signalled() || inbound.closed())
             {
                 counts.yields++;
+                paced.waited();
                 return macrotask();
             }
             // With another machine on the thread, or an answer due on the
@@ -125,7 +128,8 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
                 // starved by as much.
                 const limitMs = Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS);
                 counts.yields++;
-                return inbound.idleAsync(limitMs, waitingPost, wakes).then(()=>{});
+                paced.waited();
+                return inbound.idleAsync(limitMs, waitingPost, wakes);
             }
             const limit = Math.max(0, Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS));
             const started = now();

@@ -29,6 +29,7 @@
  */
 
 import { copyOnWrite, writtenCopy } from './view-rights.js';
+import { createFileViews } from './file-views.js';
 import { RoomRefused } from '@bottlify/cellar';
 import { createSectionStore } from '@bottlify/cellar/advanced';
 
@@ -91,6 +92,7 @@ function matching(source, page, start){
 /** @param {Parameters<typeof createSectionStore>[0]} run */
 export function createSharedViews(run){
     const store = createSectionStore(run);
+    const files = createFileViews();
     // Shared only for reading. Install a private index before the first merge.
     const emptyPages = store.index();
     /** Sections by the object a mapping is. @type {WeakMap<object, Map<number, SharedSection>>} */
@@ -865,6 +867,9 @@ export function createSharedViews(run){
     };
 
     return {
+        /** The views of files, which agree with their file at the same edges. */
+        files,
+
         /** @param {object} mapping @param {number} size @param {SharedView} view */
         attach(mapping, size, view){
             let frames = sections.get(mapping);
@@ -990,6 +995,7 @@ export function createSharedViews(run){
 
         /** A process's turn begins. @param {number} process */
         enter(process){
+            files.agree(process, false);
             for (const section of active)
             {
                 for (const view of section.views)
@@ -1011,6 +1017,7 @@ export function createSharedViews(run){
 
         /** A process's turn ends. @param {number} process */
         leave(process){
+            files.agree(process, true);
             drain();
             for (const section of active)
             {
@@ -1032,6 +1039,7 @@ export function createSharedViews(run){
          * @param {number} process
          */
         forget(process){
+            files.forget(process);
             forgetIn(single, process);
             forgetIn(active, process);
             drain();

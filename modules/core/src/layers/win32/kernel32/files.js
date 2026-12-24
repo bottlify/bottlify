@@ -42,18 +42,21 @@ import { mountPointsOf, onVolume } from './drives.js';
 import { MOUNT_MANAGER, mountManagerControl } from './mountmgr.js';
 import { isMailslotName } from './mailslots.js';
 import { isPipeName } from './pipes.js';
+import { readObjectAttributes, readObjectName } from './object-attributes.js';
 import { isNameInExpression, win32Expression } from './name-expression.js';
 import { fullPathName } from '../ntdll/paths.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
 import {
     FSCTL_DELETE_REPARSE_POINT, FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, namesDirectory, reparseRequest,
+    symbolicLinkBuffer,
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
 function appendOem(text, offset, part){
@@ -65,6 +68,12 @@ const ERROR_SUCCESS = 0;
 const ERROR_INVALID_FUNCTION = 1;
 const ERROR_MORE_DATA = 234;
 const ERROR_FILE_NOT_FOUND = 2;
+/** CreateSymbolicLink's flags: a link to a directory, and one an ordinary user may ask for. */
+const SYMBOLIC_LINK_FLAG_DIRECTORY = 0x1;
+const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x2;
+/** The major versions from which a symbolic link asks for a privilege, and the second flag is. */
+const VISTA = 6;
+const WINDOWS_10 = 10;
 /** What CreateSymbolicLink answers a user who may not make links. */
 const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -132,6 +141,9 @@ const INVALID_HANDLE_VALUE = 0xffffffff;
 const HANDLE_FLAG_INHERIT = 0x1;
 const INVALID_SET_FILE_POINTER = 0xffffffff;
 const INVALID_FILE_SIZE = 0xffffffff;
+/** FindFirstStreamW's one level of detail, and its WIN32_FIND_STREAM_DATA. */
+const FIND_STREAM_INFO_STANDARD = 0;
+const FIND_STREAM_DATA = struct([['STREAM_SIZE', 'i64'], ['NAME', 'u16', 296]]).at(4);
 const INVALID_FILE_ATTRIBUTES = 0xffffffff;
 
 /**
@@ -331,6 +343,22 @@ const TEMP_PATH = 'C:\\WINDOWS\\TEMP\\';
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
 const SYSTEM_DIRECTORY = 'C:\\WINDOWS\\system32';
 const PROGRAM_FILES = 'C:\\Program Files';
+
+/** @param {string} path @returns {string} the directory holding it */
+const parentOf = path=>{
+    const at = path.lastIndexOf('\\');
+    // "C:\FILE" -- the parent is the root, which keeps its separator.
+    return at < 0 ? '' : at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
+};
+
+/**
+ * Where SearchPath and OpenFile look for a bare name, in order.
+ *
+ * @param {string} imagePath  the program's own file
+ * @param {string} currentDirectory
+ */
+export const searchDirectories = (imagePath, currentDirectory)=>[parentOf(imagePath),
+    currentDirectory, SYSTEM_DIRECTORY, WINDOWS_DIRECTORY];
 
 /**
  * WIN32_FIND_DATAA, laid out the way the guest compiled it.
@@ -597,8 +625,12 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           read, the bytes handed to `put` with where in the range they go, valid
  *           only inside it: what a caller copies on (into guest memory) is read
  *           where it lies. The count the range had, or a promise of it.
- * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
- * @property {(node: any, offset: number, bytes: Uint8Array)
+ * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean) => number} write
+ *           `lent`: refused as a full disk, the caller lets go of the bytes and asks again.
+ * @property {(node: any) => boolean} [makeRoom]  Room made after a write refused as a full
+ *           disk, no guest memory borrowed: whether to ask again.
+ * @property {(node: any) => void} [sayFull]  Such a write refused for good.
+ * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean)
  *     => number | Promise<number>} [writeOrFetch]
  *           write, or a promise when the file must be copied up from blocks
  *           not resident yet -- see WriteFile.
@@ -675,6 +707,10 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(path: string, sd: number) => void} [recordFileSecurity]
  *           Keeps the SECURITY_ATTRIBUTES' descriptor CreateFile or CreateDirectory
  *           was given as the new object's security. A no-op when absent.
+ * @property {number} [windows]  The Windows' major version. Default: 5.
+ * @property {() => 'missing' | 'held' | 'enabled'} [linkPrivilege]
+ *           How the calling thread's token has SeCreateSymbolicLinkPrivilege.
+ *           Absent, it does not.
  * @property {(code: number) => void} setLastError
  * @property {(name: string) => string | undefined} [environmentVariable]
  *           The process's variable of that name, any case, as it stands now.
@@ -984,8 +1020,12 @@ export function withSystemLibraries(real, libraries, where = {}){
         },
         /** A stand-in has no section of its own: a mapping holds it. @param {any} node @param {any} kind */
         section: (node, kind)=>(opened.has(node) ? null : real.section?.(node, kind) ?? null),
-        /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
-        write: (node, offset, bytes)=>(opened.has(node) ? 0 : real.write(node, offset, bytes)),
+        /**
+         * @param {any} node @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [lent]
+         */
+        write: (node, offset, bytes, lent)=>(opened.has(node) ? 0
+            : real.write(node, offset, bytes, lent)),
         /** @param {any} node @param {number} size */
         truncate: (node, size)=>{
             if (!opened.has(node))
@@ -1119,7 +1159,8 @@ export function createFileFunctions(host){
     const store = (node, at, bytes, parks = true)=>{
         try
         {
-            return ((parks && files.writeOrFetch) || files.write).call(files, node, at, bytes);
+            return ((parks && files.writeOrFetch) || files.write)
+                .call(files, node, at, bytes, true);
         }
         catch (e){
             if (diskFull(e))
@@ -1148,6 +1189,8 @@ export function createFileFunctions(host){
         }
         let done = 0;
         let piece = 0;
+        /** Whether room was made for the piece at `done` already: once each. */
+        let asked = false;
         /**
          * A parked write consumes the current range before returning. Resume
          * at the next byte once it settles, borrowing fresh ranges then.
@@ -1177,8 +1220,17 @@ export function createFileFunctions(host){
                     /** @type {ReturnType<typeof store>} */ (0));
                 if (stored === DISK_FULL)
                 {
-                    return DISK_FULL;
+                    // Room is made with the program's bytes let go of: made while they are
+                    // borrowed, their own frame can be given away under the write.
+                    asked = !asked && files.makeRoom?.(node) === true;
+                    if (!asked)
+                    {
+                        files.sayFull?.(node);
+                        return DISK_FULL;
+                    }
+                    continue;
                 }
+                asked = false;
                 if (typeof stored !== 'number')
                 {
                     return /** @type {Promise<number>} */ (stored).then(wrote=>{
@@ -1236,8 +1288,8 @@ export function createFileFunctions(host){
         overlappedResult(guest.set32, layout, overlapped, ERROR_SUCCESS, transferred);
         if ((routine >>> 0) !== 0)
         {
-            host.queueApc?.(thread, routine >>> 0,
-                [ERROR_SUCCESS, transferred >>> 0, overlapped >>> 0]);
+            host.queueApc?.(thread, routine,
+                [ERROR_SUCCESS, transferred >>> 0, wholeAddress(overlapped)]);
         }
         return 1;
     };
@@ -1392,17 +1444,6 @@ export function createFileFunctions(host){
             return current.slice(0, 2) + path;
         }
         return current.endsWith('\\') ? current + path : current + '\\' + path;
-    };
-
-    /** @param {string} path @returns {string} the directory holding it */
-    const parentOf = path=>{
-        const at = path.lastIndexOf('\\');
-        if (at < 0)
-        {
-            return '';
-        }
-        // "C:\FILE" -- the parent is the root, which keeps its separator.
-        return at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
     };
 
     /**
@@ -1887,8 +1928,8 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_ACCESS_DENIED);
         }
-        // The file an image section maps is the program's: it stays.
-        if (files.mappedAs?.(path) === 'image')
+        // A file a section or a view maps stays, as its disposition set by a handle does.
+        if (files.mappedAs?.(path))
         {
             return fail(ERROR_ACCESS_DENIED);
         }
@@ -2164,7 +2205,9 @@ export function createFileFunctions(host){
         const given = input === 0 || inLength === 0 ? null
             : guest.snapshot(input, inLength);
         const answer = reparseRequest(/** @type {any} */ (files), path, code, given,
-            output !== 0, outLength, host);
+            output !== 0, outLength, { divergence: host.divergence,
+                linkRefused: (host.windows ?? 5) >= VISTA
+                    && host.linkPrivilege?.() !== 'enabled' });
         if (answer.output)
         {
             guest.setBytes(output, answer.output);
@@ -2200,12 +2243,55 @@ export function createFileFunctions(host){
     });
 
     /**
-     * The volume has no reparse points to make a link of; the caller is
-     * answered as a user without the privilege to create one is.
+     * BOOLEAN CreateSymbolicLink(LPCTSTR lpSymlinkFileName,
+     *     LPCTSTR lpTargetFileName, DWORD dwFlags)
+     *
+     * An empty file or directory made and given the link's reparse point; its
+     * target need not be there. A token that holds the privilege is enough,
+     * enabled or not: the call enables it for itself.
      */
-    const createSymbolicLink = bothForms(12, ([name], text)=>{
-        host.divergence?.('CreateSymbolicLink', `no symbolic links; ${text.path(name)} not made`);
-        return fail(ERROR_PRIVILEGE_NOT_HELD);
+    const createSymbolicLink = bothForms(12, ([name, target, flags], text)=>{
+        const directory = (flags & SYMBOLIC_LINK_FLAG_DIRECTORY) !== 0;
+        const written = text.raw(target);
+        // Before Windows 10 the second flag is none, and a program tries again without it.
+        const known = SYMBOLIC_LINK_FLAG_DIRECTORY | ((host.windows ?? 5) >= WINDOWS_10
+            ? SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE : 0);
+        if (written === '' || (flags & ~known) !== 0)
+        {
+            return fail(ERROR_INVALID_PARAMETER);
+        }
+        if ((host.linkPrivilege?.() ?? 'missing') === 'missing')
+        {
+            return fail(ERROR_PRIVILEGE_NOT_HELD);
+        }
+        const path = text.path(name);
+        if (wildcardName(path) || (!directory && /[\\/]$/.test(text.raw(name))))
+        {
+            return fail(ERROR_INVALID_NAME);
+        }
+        if (files.stat(path)?.exists || files.reparseOf?.(path))
+        {
+            return fail(ERROR_ALREADY_EXISTS);
+        }
+        const node = directory ? null
+            : files.open(path, { read: true, write: true, create: true, failIfExists: true });
+        if (directory ? !files.mkdir(path) : !node)
+        {
+            return fail(onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND);
+        }
+        if (node)
+        {
+            files.close(node);
+        }
+        const { status } = reparseRequest(/** @type {any} */ (files), path,
+            FSCTL_SET_REPARSE_POINT, symbolicLinkBuffer(written, fullPath), false, 0, host);
+        if (status !== STATUS.SUCCESS)
+        {
+            files.remove(path);
+            return fail(toDosError(status));
+        }
+        host.setLastError(ERROR_SUCCESS);
+        return 1;
     });
 
     /**
@@ -2549,11 +2635,27 @@ export function createFileFunctions(host){
             return copyFrom(from, parked);
         };
         /**
-         * @param {number} from @param {boolean} parked
+         * The chunk at `at` refused as a full disk, what it was read from let go of: copied
+         * again once, where room was made.
+         *
+         * @param {number} at @param {boolean} parked @param {boolean} asked
          * @returns {number | Promise<number>}
          */
-        const copyFrom = (from, parked)=>{
-            for (let at = from; at < entry.size; at += COPY_CHUNK)
+        const refused = (at, parked, asked)=>{
+            if (!asked && files.makeRoom?.(output) === true)
+            {
+                return copyFrom(at, parked, true);
+            }
+            files.sayFull?.(output);
+            return abort(true, parked, ERROR_DISK_FULL);
+        };
+        /**
+         * @param {number} from @param {boolean} parked
+         * @param {boolean} [asked]  room was made for the chunk at `from` already
+         * @returns {number | Promise<number>}
+         */
+        const copyFrom = (from, parked, asked = false)=>{
+            for (let at = from; at < entry.size; at += COPY_CHUNK, asked = false)
             {
                 const end = Math.min(at + COPY_CHUNK, entry.size);
                 // Each piece the source hands is written where it lies, with no
@@ -2568,7 +2670,7 @@ export function createFileFunctions(host){
                     return /** @type {Promise<number>} */ (reading).then(()=>{
                         if (full)
                         {
-                            return abort(true, true, ERROR_DISK_FULL);
+                            return refused(at, true, asked);
                         }
                         return after(told(end, CALLBACK_CHUNK_FINISHED), at + COPY_CHUNK, true);
                     }, ()=>{
@@ -2579,7 +2681,7 @@ export function createFileFunctions(host){
                 }
                 if (full)
                 {
-                    return abort(true, parked, ERROR_DISK_FULL);
+                    return refused(at, parked, asked);
                 }
                 const said = told(end, CALLBACK_CHUNK_FINISHED);
                 if (said !== null)
@@ -2620,8 +2722,7 @@ export function createFileFunctions(host){
             ? ['']
             : (pathList >>> 0) !== 0
                 ? text.list(pathList).split(';')
-                : [parentOf(host.imagePath?.() ?? ''), files.currentDirectory(),
-                    SYSTEM_DIRECTORY, WINDOWS_DIRECTORY];
+                : searchDirectories(host.imagePath?.() ?? '', files.currentDirectory());
         for (const directory of directories)
         {
             const candidate = fullPath(directory === ''
@@ -2652,7 +2753,7 @@ export function createFileFunctions(host){
      * @param {number} attributes
      */
     const securityOf = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize);
+        wholeAddress(attributes));
     /**
      * The security descriptor a SECURITY_ATTRIBUTES points at, or 0.
      *
@@ -2757,6 +2858,48 @@ export function createFileFunctions(host){
         writeFindHead(wholeAddress(out), entry);
         return 1;
     });
+
+    /** What a file takes on the volume: its size, as nothing here is compressed or sparse. */
+    const getCompressedFileSize = oneName(8, ([name, highPointer], text)=>{
+        const path = text.path(name);
+        const entry = files.stat(path);
+        if (!entry?.exists)
+        {
+            return fail(missing(path), INVALID_FILE_SIZE);
+        }
+        const size = entry.isDirectory ? 0 : entry.size ?? 0;
+        writeDwordIf(wholeAddress(highPointer), high(size));
+        host.setLastError(ERROR_SUCCESS);
+        return low(size);
+    }, INVALID_FILE_SIZE);
+
+    /**
+     * A search of a file's streams: its data, the one stream a file has here; a folder has
+     * none.
+     */
+    const findFirstStream = oneName(16, ([name, level, data, flags], text)=>{
+        if ((level >>> 0) !== FIND_STREAM_INFO_STANDARD || (flags >>> 0) !== 0
+            || wholeAddress(data) === 0)
+        {
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
+        }
+        const path = text.path(name);
+        const entry = files.stat(path);
+        if (!entry?.exists)
+        {
+            return fail(missing(path), INVALID_HANDLE_VALUE);
+        }
+        if (entry.isDirectory)
+        {
+            return fail(ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE);
+        }
+        const at = wholeAddress(data);
+        guest.fill(at, 0, FIND_STREAM_DATA.SIZE);
+        guest.set64(at + FIND_STREAM_DATA.STREAM_SIZE, entry.size ?? 0);
+        guest.writeWide(at + FIND_STREAM_DATA.NAME, '::$DATA');
+        host.setLastError(ERROR_SUCCESS);
+        return host.handles.open('find', { entries: [], index: 0 });
+    }, INVALID_HANDLE_VALUE);
 
     const setFileAttributes = oneName(8, ([name, attributes], text)=>{
         const path = text.path(name);
@@ -3303,90 +3446,88 @@ export function createFileFunctions(host){
     /**
      * An object name as the native calls take it -- `\??\C:\dir\file`, or
      * `\??\UNC\server\share\file` -- as the path the volume takes, or the
-     * status that says why it is not one. A name relative to a directory
-     * handle joins that directory's path; the only directory handles are the
-     * native open's own.
+     * status that says why it is not one (`making`: it may name what is not there
+     * yet). A name relative to a directory handle joins that directory's path.
      *
      * @param {number} attributes  OBJECT_ATTRIBUTES
+     * @param {boolean} [making]
      * @returns {{ path: string, status?: undefined } | { status: number, path?: undefined }}
      */
-    const nativeName = attributes=>{
-        const given = givenName(attributes);
-        return given === null ? { status: STATUS_OBJECT_NAME_INVALID }
-            : resolveNative(given.root, given.name);
+    const nativeName = (attributes, making = false)=>{
+        const given = readObjectAttributes(guest, attributes);
+        return given === null ? { status: STATUS_INVALID_PARAMETER }
+            : given.invalid !== 0 ? { status: given.invalid }
+                : given.name === null ? { status: STATUS_OBJECT_NAME_INVALID }
+                    : resolveNative(given.root, given.name, making);
     };
 
     /**
-     * The root directory handle and the name an OBJECT_ATTRIBUTES gives, as
-     * written; null for no name at all.
+     * The status that refuses a native name below a volume or a directory, null
+     * for a good one. NTFS reads the name as it is, where Win32 has tidied it:
+     * an empty, "." or ".." part and a slash are no names, one separator may
+     * end it, and a dot or space that ends a part is the part's own - which no
+     * file here has, the volume keeping Win32's names.
      *
-     * @param {number} attributes
-     * @returns {{ root: number, name: string } | null}
+     * @param {string} name @param {boolean} making
      */
-    const givenName = attributes=>{
-        // RootDirectory and ObjectName follow Length, each a pointer wide and
-        // Length padded to one; a UNICODE_STRING's Buffer lies a pointer in.
-        const word = layout.word;
-        const root = guest.u32(attributes + word);
-        const string = guest.u32(attributes + 2 * word);
-        if (string === 0)
+    const nativeRefusal = (name, making)=>{
+        const parts = name.replace(/\\$/, '').split(SEPARATOR);
+        if (name !== '' && parts.some(part=>part === '' || part === '.' || part === '..'
+            || [...part].some(character=>character < ' ' || '"*/:<>?|'.includes(character))))
         {
-            return null;
+            return STATUS_OBJECT_NAME_INVALID;
         }
-        const length = guest.u16(string);
-        const buffer = guest.u32(string + word);
-        const name = buffer === 0 ? '' : guest.text(buffer, true, length, true);
-        return { root, name };
+        const untidy = parts.findIndex(part=>/[. ]$/.test(part));
+        return making || untidy < 0 ? null : untidy === parts.length - 1
+            ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
     };
 
     /**
      * A native name, relative to a directory handle or in the object
-     * namespace's DOS devices, as the path on a volume it names.
+     * namespace's DOS devices, as the path on a volume it names. A separator
+     * may be doubled after the devices' directory and after the drive.
      *
      * @param {number} root  a directory handle, or 0
-     * @param {string} name
+     * @param {string} name @param {boolean} [making]
      * @returns {{ path: string, status?: undefined } | { status: number, path?: undefined }}
      */
-    const resolveNative = (root, name)=>{
-        // A name holding a character no file name may is refused as a name
-        // before any part of it is looked for; so is a namespace prefix
-        // with nothing after it.
-        const prefix = /^\\(\?\?|DosDevices|GLOBAL\?\?)\\/i.exec(name);
-        const names = prefix ? name.slice(prefix[0].length).replace(/^[A-Za-z]:/, '') : name;
-        const rooted = root !== 0 || name.startsWith(SEPARATOR);
-        const unnamable = [...names].some(character=>character < ' '
-            || '"*/:<>?|'.includes(character));
-        if ((rooted && unnamable) || (prefix && names === ''))
-        {
-            return { status: STATUS_OBJECT_NAME_INVALID };
-        }
+    const resolveNative = (root, name, making = false)=>{
         if (root !== 0)
         {
+            if (name.startsWith(SEPARATOR))
+            {
+                return { status: STATUS_INVALID_PARAMETER };
+            }
+            const status = nativeRefusal(name, making);
+            if (status !== null)
+            {
+                return { status };
+            }
             // A folder CreateFile opened is a file object of a folder.
             const opened = object(root, 'file');
             const directory = object(root, 'directory') ?? (opened?.directory ? opened : null);
-            if (!directory)
-            {
-                return { status: STATUS_INVALID_HANDLE };
-            }
-            return name.startsWith(SEPARATOR)
-                ? { status: STATUS_INVALID_PARAMETER }
-                : { path: fullPath(name === '' ? directory.path
-                    : `${directory.path.replace(/\\$/, '')}${SEPARATOR}${name}`) };
+            return directory ? { path: fullPath(name === '' ? directory.path
+                : `${directory.path.replace(/\\$/, '')}${SEPARATOR}${name}`) }
+                : { status: STATUS_INVALID_HANDLE };
         }
-        if (!prefix)
+        if (!name.startsWith(SEPARATOR))
         {
-            return { status: name.startsWith(SEPARATOR)
-                ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_PATH_SYNTAX_BAD };
+            return { status: STATUS_OBJECT_PATH_SYNTAX_BAD };
         }
-        const rest = name.slice(prefix[0].length);
-        if (/^UNC\\/i.test(rest))
+        const prefix = /^\\(\?\?|DosDevices|GLOBAL\?\?)\\{1,2}/i.exec(name);
+        const rest = name.slice(prefix ? prefix[0].length : 1);
+        const [, device, , below] = (prefix && /^([A-Za-z]:|UNC(?=\\))(\\{1,2}|$)(.*)$/is.exec(rest))
+            ?? [];
+        if (device === undefined)
         {
-            return { path: fullPath(`\\\\${rest.slice(4)}`) };
+            // No device of that name, or an object's directory that is not there.
+            return { status: rest === '' || rest.startsWith(SEPARATOR) ? STATUS_OBJECT_NAME_INVALID
+                : rest.includes(SEPARATOR) ? STATUS_OBJECT_PATH_NOT_FOUND
+                    : STATUS_OBJECT_NAME_NOT_FOUND };
         }
-        return /^[A-Za-z]:(\\|$)/.test(rest)
-            ? { path: fullPath(rest.length === 2 ? `${rest}\\` : rest) }
-            : { status: STATUS_OBJECT_PATH_NOT_FOUND };
+        const status = nativeRefusal(below, making);
+        return status !== null ? { status } : { path: fullPath(device.length === 2
+            ? `${device}${SEPARATOR}${below}` : `\\\\${below}`) };
     };
 
     /**
@@ -3484,7 +3625,13 @@ export function createFileFunctions(host){
         }
         // What the pipe device answers - itself, a pipe's name, a server's
         // own instance - opens there, with the rights asked and no more.
-        const given = givenName(attributes >>> 0);
+        const read = readObjectAttributes(guest, attributes);
+        if (read !== null && read.invalid !== 0)
+        {
+            return read.invalid;
+        }
+        const given = read !== null && read.name !== null
+            ? { root: read.root, name: read.name } : null;
         const client = given && host.pipes
             ? host.pipes.nativeOpen(given, access >>> 0, options >>> 0, disposition >>> 0) : null;
         if (client)
@@ -3497,7 +3644,7 @@ export function createFileFunctions(host){
             {
                 return NATIVE_FAILURES[client.error] ?? STATUS_UNSUCCESSFUL;
             }
-            guest.set32(wholeAddress(out), client.handle);
+            guest.setPtr(wholeAddress(out), client.handle);
             if ((status >>> 0) !== 0)
             {
                 statusBlock(status >>> 0, STATUS_SUCCESS, FILE_OPENED);
@@ -3513,17 +3660,17 @@ export function createFileFunctions(host){
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.set32(wholeAddress(out), host.handles.open('device',
+            guest.setPtr(wholeAddress(out), host.handles.open('device',
                 { device, mode: (options >>> 0) & SYNCHRONOUS_MODES }, access >>> 0));
             if ((status >>> 0) !== 0)
             {
-                guest.set32(wholeAddress(status), STATUS_SUCCESS);
-                guest.set32(wholeAddress(status) + 4, FILE_OPENED);
+                statusBlock(wholeAddress(status), STATUS_SUCCESS, FILE_OPENED);
             }
             return STATUS_SUCCESS;
         }
         const named = ((options >>> 0) & FILE_OPEN_BY_FILE_ID) !== 0 && given
-            ? byFileId(given) : nativeName(attributes >>> 0);
+            ? byFileId(given)
+            : nativeName(attributes, (disposition >>> 0) !== FILE_OPEN);
         if ('status' in named)
         {
             return named.status;
@@ -3541,7 +3688,7 @@ export function createFileFunctions(host){
         }
         /** @param {number} handle @param {number} information */
         const opened = (handle, information)=>{
-            guest.set32(wholeAddress(out), handle);
+            guest.setPtr(wholeAddress(out), handle);
             if ((status >>> 0) !== 0)
             {
                 statusBlock(status >>> 0, STATUS_SUCCESS, information);
@@ -3617,7 +3764,8 @@ export function createFileFunctions(host){
         // A name ending in a separator names a directory, and a file is none.
         if (given && given.name.endsWith(SEPARATOR))
         {
-            return STATUS_OBJECT_NAME_INVALID;
+            return creation === OPEN_EXISTING && !existing?.exists
+                ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_NAME_INVALID;
         }
         // The reparse points on the way are behind it: the file is opened as it is.
         const result = openPath(landed.path, {
@@ -4307,8 +4455,8 @@ export function createFileFunctions(host){
                     }
                     if ((apc >>> 0) !== 0)
                     {
-                        host.queueApc?.(host.currentThread?.() ?? null, apc >>> 0,
-                            [context >>> 0, block >>> 0, 0]);
+                        host.queueApc?.(host.currentThread?.() ?? null, apc,
+                            [wholeAddress(context), wholeAddress(block), 0]);
                     }
                 }
                 return answer;
@@ -4330,7 +4478,7 @@ export function createFileFunctions(host){
             {
                 // A handle opened for overlapped I/O does not wait: the stream
                 // finishes the call through these, as Windows does.
-                const io = { event: event >>> 0, apc: apc >>> 0, context: context >>> 0 };
+                const io = { event: event >>> 0, apc, context: wholeAddress(context) };
                 const answer = writing
                     ? stream.write(handle, buffer, length, block, true, 0, 0, io)
                     : stream.read(handle, buffer, length, block, true, 0, io);
@@ -4754,7 +4902,7 @@ export function createFileFunctions(host){
                 {
                     return files.remove(path) ? STATUS_SUCCESS : STATUS_DIRECTORY_NOT_EMPTY;
                 }
-                if (readOnlyFile(entry) || files.mappedAs?.(path) === 'image')
+                if (readOnlyFile(entry) || files.mappedAs?.(path))
                 {
                     return STATUS_CANNOT_DELETE;
                 }
@@ -4915,7 +5063,7 @@ export function createFileFunctions(host){
                     const held = host.handles.typeOf?.(handle >>> 0) ?? '';
                     const fileObject = held === 'pipe' || FILE_OBJECT_KINDS.has(held);
                     const bound = fileObject && host.ports?.bind?.(handle >>> 0,
-                        guest.u32(wholeAddress(from)), guest.u32(wholeAddress(from) + layout.word));
+                        guest.u32(wholeAddress(from)), guest.ptr(wholeAddress(from) + layout.word));
                     // A handle no port takes is refused before any I/O: the
                     // status block is left as it was.
                     return bound === 'synchronous' ? STATUS_INVALID_PARAMETER
@@ -5006,8 +5154,8 @@ export function createFileFunctions(host){
                     asked=>{
                         const root = view.getUint32(renameLayout.root, true);
                         return root === 0 && !asked.includes(SEPARATOR)
-                            ? renameTarget(file.path, asked)
-                            : resolveNative(root, asked).path ?? null;
+                            ? { path: renameTarget(file.path, asked) }
+                            : resolveNative(root, asked, true);
                     },
                     handle >>> 0);
                 /** @param {InformationError} code */
@@ -5195,9 +5343,12 @@ export function createFileFunctions(host){
             let pattern = directory.listing?.pattern ?? '*';
             if (mask !== 0)
             {
-                const units = guest.u32(mask) & 0xffff;
-                const buffer = guest.u32(mask + layout.word);
-                pattern = buffer === 0 ? '' : guest.text(buffer, true, units, true);
+                const named = readObjectName(guest, mask);
+                if (typeof named === 'number')
+                {
+                    return { status: named, reported: false };
+                }
+                pattern = named;
             }
             // The mask is a native expression, matched as the system matches
             // it (`name-expression.js`), and every folder but a drive's root
@@ -5323,8 +5474,8 @@ export function createFileFunctions(host){
      * @param {any} file @param {string} kind  'file' or 'directory'
      * @param {number} type  a FILE_INFO class
      * @param {import('../../../system/port.js').GuestFields} view
-     * @param {(name: string) => string | null} target  where a rename's name
-     *     leads, null for one that leads nowhere
+     * @param {(name: string) => { path?: string | null, status?: number }} target  where a
+     *     rename's name leads, or the status that says why nowhere
      * @param {number} handle  the handle the class is set through: its rights
      * @returns {InformationError | Promise<InformationError>}  a Win32 error, or
      *     one the native call names otherwise (`status`)
@@ -5438,10 +5589,11 @@ export function createFileFunctions(host){
                 {
                     asked += String.fromCharCode(view.getUint16(at, true));
                 }
-                const destination = target(asked);
-                if (destination === null)
+                const { path: destination, status } = target(asked);
+                if (!destination)
                 {
-                    return ERROR_PATH_NOT_FOUND;
+                    return status === undefined ? ERROR_PATH_NOT_FOUND
+                        : { error: toDosError(status), status };
                 }
                 // A rename is the file's deletion from its name: the handle
                 // must hold it for deletion, and then holds it against every
@@ -5506,7 +5658,7 @@ export function createFileFunctions(host){
             return STATUS_FILE_IS_A_DIRECTORY;
         }
         const resolved = root === 0 && !asked.includes(SEPARATOR)
-            ? { path: renameTarget(file.path, asked) } : resolveNative(root, asked);
+            ? { path: renameTarget(file.path, asked) } : resolveNative(root, asked, true);
         if (!resolved.path)
         {
             return resolved.status ?? STATUS_OBJECT_PATH_NOT_FOUND;
@@ -5583,7 +5735,7 @@ export function createFileFunctions(host){
         // Read before a rename's promise: informationError reads all of it first.
         const view = guestFields(guest, from, Math.max(length, size));
         const error = informationError(open.file, open.kind, type, view,
-            asked=>renameTarget(open.file.path, asked), handle >>> 0);
+            asked=>({ path: renameTarget(open.file.path, asked) }), handle >>> 0);
         /** @param {InformationError} code */
         const answer = code=>(typeof code !== 'number' ? fail(code.error)
             : code === 0 ? 1 : fail(code));
@@ -6493,8 +6645,14 @@ export function createFileFunctions(host){
                 + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
             getTempFileName.wide),
 
-        CreateSymbolicLinkA: createSymbolicLink.ansi,
-        CreateSymbolicLinkW: createSymbolicLink.wide,
+        CreateSymbolicLinkA: signed(
+            'BOOLEAN CreateSymbolicLinkA(LPCSTR lpSymlinkFileName, LPCSTR lpTargetFileName, '
+                + 'DWORD dwFlags)',
+            createSymbolicLink.ansi),
+        CreateSymbolicLinkW: signed(
+            'BOOLEAN CreateSymbolicLinkW(LPCWSTR lpSymlinkFileName, LPCWSTR lpTargetFileName, '
+                + 'DWORD dwFlags)',
+            createSymbolicLink.wide),
         CreateHardLinkA: signed(
             'BOOL CreateHardLinkA(LPCTSTR lpFileName, '
                 + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
@@ -6567,6 +6725,21 @@ export function createFileFunctions(host){
         /** One body, both spellings. */
         FindNextFileA: signed('BOOL FindNextFile(HANDLE, LPWIN32_FIND_DATA)', findNextFile.ansi),
         FindNextFileW: signed('BOOL FindNextFileW(HANDLE, LPWIN32_FIND_DATA)', findNextFile.wide),
+
+        GetCompressedFileSizeA: signed('DWORD GetCompressedFileSizeA(LPCSTR, LPDWORD)',
+            getCompressedFileSize.ansi),
+        GetCompressedFileSizeW: signed('DWORD GetCompressedFileSizeW(LPCWSTR, LPDWORD)',
+            getCompressedFileSize.wide),
+
+        FindFirstStreamW: signed(
+            'HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, DWORD dwFlags)',
+            findFirstStream.wide),
+        FindNextStreamW: {
+            sig: 'BOOL FindNextStreamW(HANDLE, LPVOID lpFindStreamData)',
+            /** @param {number[]} args */
+            handler: ([handle])=>fail(object(handle, 'find') ? ERROR_HANDLE_EOF
+                : ERROR_INVALID_HANDLE),
+        },
 
         /**
          * A search handle is not a file handle: it names no open file, and

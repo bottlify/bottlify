@@ -50,8 +50,8 @@ async function publish(indexed, seed){
                 const compiled = new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (
                     batch.module));
                 const answer = structuredClone({ id: data.id, compiled,
-                    ...indexed ? { record: writeAnswer(words, batch, []) } : { batch } },
-                { transfer: transferOf(batch, []) });
+                    ...indexed ? { record: writeAnswer(words, batch) } : { batch } },
+                { transfer: transferOf(batch) });
                 assert.equal(batch.module.byteLength, 0);
                 queueMicrotask(()=>receive(answer));
             },
@@ -77,7 +77,7 @@ for (const seed of [11, 23])
 test('job offsets preserve optional formation lists, high addresses and an overflow tail', ()=>{
     const form = { maxBlocks: 128 };
     /** @type {Parameters<typeof writeRequest>[1]} */
-    const request = { form, formable: [1, 3], kept: ['old', 'other'], jobs: [
+    const request = { form, formable: [1, 3], from: [undefined, { record: 'r/1', key: 'module/x', module: 'r/2' }], jobs: [
         { entry: 0xfffffff0, hash: 'high', entryTop: 7, floats: true, precision: 'narrow',
             ownWindows: true, copies: true, checked: true, frameFallback: 255, formable: [],
             targets: [[1, [2, 3]], [4, []]], stops: [0xffffffff], bases: [[5, 2 ** 40]] },
@@ -92,22 +92,22 @@ test('job offsets preserve optional formation lists, high addresses and an overf
     }
 });
 
-test('results own their lists after reuse, including failures, diagnostics and kept bodies', ()=>{
+test('results own their lists after reuse, including failures and diagnostics', ()=>{
     const body = new Uint8Array([3, 5, 7]);
-    const kept = [{ name: 'one', bytes: body }, { name: 'two', bytes: body.subarray(1) }];
     /** @type {Parameters<typeof writeAnswer>[1]} */
-    const batch = { module: body, packed: body.subarray(0, 2), digest: 'digest',
-        keptAs: ['a', 'b'], keptHow: ['taken', 'emitted: changed'], emitMs: 1, encodeMs: 2,
+    const batch = { module: body, packed: body.subarray(0, 2),
+        framed: body.subarray(1), digest: 'digest', options: '0123456789abcdef',
+        how: ['taken', 'emitted: changed'], emitMs: 1, encodeMs: 2,
         results: [{ ok: true, region: { exportName: 'r0', entryTop: 6, instructions: 4,
-            labels: [[0xffffffff, 2], [3, 5]], closed: [3], cut: [5], x87RelaxedReads: 9,
-            privateLabels: [[7, 3], [8, 3]],
+            labels: [0xffffffff, 2, 3, 5], closed: [3], cut: [5], x87RelaxedReads: 9,
+            privateLabels: [7, 3, 8, 3],
             unsupported: [['a', 1]], refusals: [['b', 2]], relaxedReads: [['c', 3]] } },
         { ok: false, message: 'changed' }] };
     for (const words of [null, new Float64Array(4), new Float64Array(256)])
     {
-        const answer = readAnswer(words, structuredClone(writeAnswer(words, batch, kept)));
+        const answer = readAnswer(words, structuredClone(writeAnswer(words, batch)));
         words?.fill(0);
-        assert.deepEqual(answer, { batch, kept });
-        assert.equal(transferOf(answer.batch, answer.kept).length, 1);
+        assert.deepEqual(answer, batch);
+        assert.equal(transferOf(answer).length, 1);
     }
 });

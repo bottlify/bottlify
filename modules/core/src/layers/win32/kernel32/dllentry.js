@@ -25,6 +25,8 @@
  * RPC_E_SERVERFAULT, as COM's own stubs do.
  */
 
+import { wholeAddress } from '../common/pointers.js';
+
 /** The flags a handler is shown during an unwind rather than a dispatch. */
 const EH_UNWINDING = 0x2;
 const EH_EXIT_UNWIND = 0x4;
@@ -43,7 +45,6 @@ const CLEARANCE = 64;
  * @property {(address: number, value: number) => void} writeU32
  * @property {(thread: any) => number} stackPointer  Where the calling thread's stack is free from.
  * @property {(thread: any) => number} teb
- * @property {(detail: string) => void} [divergence]
  */
 
 /**
@@ -155,10 +156,11 @@ export function createGuardedCaller(host){
  * processor may be running another thread, whose stack pointer is not this
  * one's.
  *
- * @param {GuardHost} host
+ * @param {{ call: ReturnType<typeof createGuardedCaller>,
+ *     divergence?: (detail: string) => void }} host  `call`: the guarded one of the
+ *     process's width (`createGuardedCaller`, or `seh64.js`'s `guarded`)
  */
-export function createEntryPointCaller(host){
-    const call = createGuardedCaller(host);
+export function createEntryPointCaller({ call, divergence }){
     /**
      * @param {{ routines: number[], base: number, reason: number, reserved: number,
      *     thread: any, raised?: (code: number) => void }} image  `raised`: told the
@@ -173,9 +175,9 @@ export function createEntryPointCaller(host){
                 report: code=>{
                     failed = raised !== undefined;
                     raised?.(Number.parseInt(String(code), 16) >>> 0);
-                    host.divergence?.(`exception 0x${code} in the routine at 0x${
-                        (entry >>> 0).toString(16)} of the image at 0x${
-                        (base >>> 0).toString(16)} (reason ${reason}), taken by the loader`);
+                    divergence?.(`exception 0x${code} in the routine at 0x${
+                        wholeAddress(entry).toString(16)} of the image at 0x${
+                        wholeAddress(base).toString(16)} (reason ${reason}), taken by the loader`);
                 },
             }))),
             Promise.resolve(0));

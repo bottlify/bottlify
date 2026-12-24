@@ -5,8 +5,8 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { COUNTERS, criticalLayout, enterCode, enterLongCode, leaveCode, leaveLongCode, tryEnterCode,
-    tryEnterLongCode } from './critical.js';
+import { linkedAt } from '../../../system/x86.js';
+import { CRITICAL_SECTION, sectionCode } from './lock-code.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
 import { createSlimSync } from './slimsync.js';
 import { createSListFunctions } from './slist.js';
@@ -56,7 +56,7 @@ import { argBytesOf, signed } from '../../../system/signature.js';
  */
 
 /*
- * RTL_CRITICAL_SECTION (`criticalLayout`): DebugInfo, its first field, is a
+ * RTL_CRITICAL_SECTION (`CRITICAL_SECTION`): DebugInfo, its first field, is a
  * pointer into a structure only a debugger walks, and Windows 8 and later make
  * none: they write -1 there, which DeleteCriticalSection clears. LockSemaphore
  * is left at zero: Windows creates it lazily itself, so a guest that finds it
@@ -66,7 +66,7 @@ import { argBytesOf, signed } from '../../../system/signature.js';
 const CS_FLAG_BITS = 0xff000000;
 const CS_FORCE_DEBUG_INFO = 0x10000000;
 
-/** LockCount while nobody holds the section. Held, it is zero or above. */
+/** LockCount while nobody holds the section or waits for it (`critical.js`, `LOCK`). */
 const CS_UNLOCKED = -1;
 
 /** Waits with this timeout never give up. */
@@ -205,168 +205,77 @@ export function createSyncFunctions(host){
     const { guest } = host;
     const { kernel } = host;
     const processors = host.processors;
-    const cs = criticalLayout(host.pointerSize);
+    const cs = CRITICAL_SECTION.at(host.pointerSize ?? 4);
     // A HANDLE is a pointer: an array of them holds quadwords in a 64-bit
     // process, each a handle's dword in its low half.
     const handleSize = host.pointerSize ?? 4;
 
     /**
-     * Adds to a section's LockCount as the fast paths' `lock inc` and `lock
-     * dec` do, so a thread entering on another executor is not lost between
-     * the read and the write; answers the count after.
-     *
-     * @param {number} section @param {number} delta
-     */
-    const addLockCount = (section, delta)=>{
-        const at = section + cs.LOCK_COUNT;
-        for (;;)
-        {
-            const was = guest.i32(at);
-            const now = (was + delta) | 0;
-            if (host.compareExchangeU32 === undefined)
-            {
-                guest.set32(at, now);
-                return now;
-            }
-            if ((host.compareExchangeU32(at, was >>> 0, now >>> 0) | 0) === was)
-            {
-                return now;
-            }
-        }
-    };
-
-    /** One more in the fast paths' counter at `offset`, for a section the host took or left. @param {number} offset */
-    const tally = offset=>{
-        const at = host.critical.counters() + offset;
-        guest.set32(at, guest.i32(at) + 1);
-    };
-
-    /**
      * Entering, leaving and trying a section as traps over the same fields
-     * and queues the guest code below uses, for a 64-bit process, whose
-     * processor runs none of that 32-bit code.
+     * and queues the guest code below uses.
      */
     const sectionTraps = {
         /** @param {number[]} args */
-        enter: ([pointer])=>{
-            const section = wholeAddress(pointer);
-            const me = host.currentThread().id;
-            tally(COUNTERS.ENTERED);
-            if (addLockCount(section, 1) === 0)
-            {
-                guest.set32(section + cs.OWNING_THREAD, me);
-                guest.set32(section + cs.RECURSION_COUNT, 1);
-                return 0;
-            }
-            if (guest.i32(section + cs.OWNING_THREAD) === me)
-            {
-                guest.set32(section + cs.RECURSION_COUNT,
-                    guest.i32(section + cs.RECURSION_COUNT) + 1);
-                return 0;
-            }
-            return host.critical.wait(section);
-        },
+        enter: ([pointer, again])=>host.critical.enter(wholeAddress(pointer), again === 1),
         /** @param {number[]} args */
-        leave: ([pointer])=>{
-            const section = wholeAddress(pointer);
-            tally(COUNTERS.LEFT);
-            const recursion = guest.i32(section + cs.RECURSION_COUNT) - 1;
-            guest.set32(section + cs.RECURSION_COUNT, recursion);
-            if (recursion !== 0)
-            {
-                addLockCount(section, -1);
-                return 0;
-            }
-            guest.set32(section + cs.OWNING_THREAD, 0);
-            return addLockCount(section, -1) >= 0 ? host.critical.wake(section) : 0;
-        },
+        leave: ([pointer])=>host.critical.leave(wholeAddress(pointer)),
         /** @param {number[]} args */
-        tryEnter: ([pointer])=>{
-            const section = wholeAddress(pointer);
-            const me = host.currentThread().id;
-            const at = section + cs.LOCK_COUNT;
-            const free = host.compareExchangeU32 === undefined
-                ? guest.i32(at) === CS_UNLOCKED && (guest.set32(at, 0), true)
-                : (host.compareExchangeU32(at, CS_UNLOCKED >>> 0, 0) | 0) === CS_UNLOCKED;
-            if (free)
-            {
-                guest.set32(section + cs.OWNING_THREAD, me);
-                guest.set32(section + cs.RECURSION_COUNT, 1);
-            }
-            else if (guest.i32(section + cs.OWNING_THREAD) === me)
-            {
-                addLockCount(section, 1);
-                guest.set32(section + cs.RECURSION_COUNT,
-                    guest.i32(section + cs.RECURSION_COUNT) + 1);
-            }
-            else
-            {
-                return 0;
-            }
-            tally(COUNTERS.ENTERED);
-            return 1;
-        },
+        tryEnter: ([pointer])=>host.critical.tryEnter(wholeAddress(pointer)),
     };
 
-    /**
-     * The fast paths, placed once and shared by every export that uses them.
-     *
-     * Entering, leaving and trying a section are guest code: the structure the
-     * program passes is the lock, and only a contended entry or a release that
-     * owes a wake reaches the host, through the two traps registered here.
-     *
-     * @type {{ enter: number, leave: number, tryEnter: number } | null}
-     */
+    /** What the sections' guest code calls (`sectionCode`), by name. */
+    const waitTraps = {
+        wait: {
+            sig: 'DWORD Wait(PCRITICAL_SECTION section, BOOL again)',
+            /** @param {number[]} args */
+            handler: ([pointer, again])=>host.critical.wait(wholeAddress(pointer), again === 1),
+        },
+        wake: {
+            sig: 'VOID Wake(PCRITICAL_SECTION section)',
+            /** @param {number[]} args */
+            handler: ([pointer])=>host.critical.wake(wholeAddress(pointer)),
+        },
+    };
+    /** Where the 32-bit routines are. @type {{ enter: number, leave: number, tryEnter: number } | null} */
     let fastPaths = null;
-    /** @param {GuestBuilder} builder */
+    /**
+     * Entering, leaving and trying a section as guest code, placed once and
+     * shared by every export that uses them: the structure the program passes is
+     * the lock, and only a contended entry or a release that owes a wake reaches
+     * the host.
+     *
+     * @param {GuestBuilder} builder
+     */
     const placed = builder=>{
-        if (fastPaths)
+        if (fastPaths === null)
         {
-            return fastPaths;
+            const targets = Object.fromEntries(Object.entries(waitTraps).map(([name, trap])=>
+                [name, builder.register(`<cs-${name}>`, trap)]));
+            const { enter, leave, tryEnter } = sectionCode(false, host.critical.counters());
+            /** @param {import('../../../system/x86.js').Routine} routine */
+            const place = routine=>{
+                const at = (host.allocateCode ?? host.allocate)(routine.code.length);
+                guest.setBytes(at, linkedAt(routine, at, targets));
+                return at;
+            };
+            fastPaths = { enter: place(enter), leave: place(leave), tryEnter: place(tryEnter) };
         }
-        const waitTrap = builder.register('<cs-wait>', {
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([pointer])=>host.critical.wait(pointer >>> 0),
-        });
-        const wakeTrap = builder.register('<cs-wake>', {
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([pointer])=>host.critical.wake(pointer >>> 0),
-        });
-        const counters = host.critical.counters();
-        /** @param {(at: number) => Uint8Array} code */
-        const place = code=>{
-            // Sized by a throwaway rendering: the bytes depend on where they
-            // land only through relative jumps, never in length.
-            const at = (host.allocateCode ?? host.allocate)(code(0).length);
-            guest.setBytes(at, code(at));
-            return at;
-        };
-        fastPaths = {
-            enter: place(at=>enterCode(at, waitTrap, counters)),
-            leave: place(at=>leaveCode(at, wakeTrap, counters)),
-            tryEnter: place(()=>tryEnterCode(counters)),
-        };
         return fastPaths;
     };
     /**
      * The same routines in x86-64 for a 64-bit process, each placed with its
-     * module by the loader: a contended entry or an owed wake jumps to a trap
-     * into the same host half.
+     * module by the loader.
      *
-     * @param {(counters: number) => { code: Uint8Array, jump: number }} make
-     * @param {'wait' | 'wake'} trap
+     * @param {'enter' | 'leave' | 'tryEnter'} name
      */
-    const longSection = (make, trap)=>(
+    const longSection = name=>(
         /** @type {{ register: (trap: any) => number, jump: (at: number, target: number) => void }} */
         builder)=>{
-        const { code, jump } = make(host.critical.counters());
-        builder.jump(jump, builder.register({
-            argBytes: 4,
-            /** @param {number[]} args */
-            handler: ([pointer])=>host.critical[trap](pointer >>> 0),
-        }));
+        const { code, jumps } = sectionCode(true, host.critical.counters())[name];
+        for (const { at, trap } of jumps)
+        {
+            builder.jump(at, builder.register(waitTraps[/** @type {keyof typeof waitTraps} */ (trap)]));
+        }
         return code;
     };
 
@@ -804,8 +713,8 @@ export function createSyncFunctions(host){
         // its contents are whatever was there before.
         guest.fill(address, 0, cs.SIZE);
         guest.fill(address, 0xff, host.pointerSize ?? 4);
-        guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
-        guest.set32(address + cs.SPIN_COUNT, spinCount);
+        guest.set32(address + cs.LockCount, CS_UNLOCKED);
+        guest.set32(address + cs.SpinCount, spinCount);
     };
 
     /**
@@ -924,7 +833,7 @@ export function createSyncFunctions(host){
         // it is in cannot terminate however long it runs.
         const timed = wait === INFINITE
             ? undefined
-            : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT };
+            : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT };
 
         if (waitAll)
         {
@@ -1077,7 +986,7 @@ export function createSyncFunctions(host){
             sig: 'DWORD SetCriticalSectionSpinCount(LPCRITICAL_SECTION, DWORD dwSpinCount)',
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
-                const at = wholeAddress(pointer) + cs.SPIN_COUNT;
+                const at = wholeAddress(pointer) + cs.SpinCount;
                 const previous = guest.u32(at);
                 guest.set32(at, spinCount | 0);
                 return previous;
@@ -1089,7 +998,7 @@ export function createSyncFunctions(host){
             sig: 'BOOL TryEnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {GuestBuilder} builder */
             guest: builder=>placed(builder).tryEnter,
-            long: ()=>tryEnterLongCode(host.critical.counters()),
+            long: longSection('tryEnter'),
             handler: sectionTraps.tryEnter,
         },
 
@@ -1107,13 +1016,13 @@ export function createSyncFunctions(host){
                 const address = wholeAddress(pointer);
                 host.critical.forget(address);
                 guest.fill(address, 0, cs.SIZE);
-                guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
+                guest.set32(address + cs.LockCount, CS_UNLOCKED);
                 return 0;
             },
         },
 
         /**
-         * Guest code: the increment that takes the lock and the recursion are
+         * Guest code: the bit that takes the lock and the recursion are
          * the program's own instructions, and only a section somebody else
          * holds brings the thread here to be queued.
          */
@@ -1121,19 +1030,19 @@ export function createSyncFunctions(host){
             sig: 'VOID EnterCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {GuestBuilder} builder */
             guest: builder=>placed(builder).enter,
-            long: longSection(enterLongCode, 'wait'),
+            long: longSection('enter'),
             handler: sectionTraps.enter,
         },
 
         /**
          * Guest code too; a release that finds the count saying somebody
-         * waited traps to hand the section over.
+         * waits, and nobody on the way, traps to wake one.
          */
         LeaveCriticalSection: {
             sig: 'VOID LeaveCriticalSection(LPCRITICAL_SECTION lpCriticalSection)',
             /** @param {GuestBuilder} builder */
             guest: builder=>placed(builder).leave,
-            long: longSection(leaveLongCode, 'wake'),
+            long: longSection('leave'),
             handler: sectionTraps.leave,
         },
 

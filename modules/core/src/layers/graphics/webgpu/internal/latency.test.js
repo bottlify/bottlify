@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../../opengl/allocation-by-file.fixture.js';
 import { createFakeDevice } from './checked-device.js';
 import { DEFAULT_MAX_FRAME_LATENCY, createFrameLatency } from './latency.js';
 
@@ -233,6 +234,42 @@ test('a finished frame is timed to its queue and on the GPU, a backed-up queue c
         clock = 120;
         gpu.finish(1);
         await drain();
-        assert.deepEqual(latency.times(), { frames: 2, toQueueMs: 30, gpuMs: 90 },
+        /** @type {number[]} */
+        const times = [];
+        latency.times(value=>times.push(value));
+        assert.deepEqual(times, [2, 30, 90],
             'the first waited 30 ms for its replay and drew 70; the second, queued behind it, 20');
     });
+
+test('a submitted frame waits directly on the queue', async()=>{
+    const queue = { onSubmittedWorkDone: ()=>Promise.resolve() };
+    const latency = createFrameLatency({ queue, limit: 0, now: ()=>0 });
+    const frames = 1000;
+    const run = async()=>{
+        for (let i = 0; i < frames; i++)
+        {
+            latency.queued();
+        }
+        await drain();
+    };
+    await run();
+    const made = await bytesMadeIn('webgpu/internal/latency.js', run, { windows: 3 });
+    const { timed, inFlight } = latency.diagnostics();
+    assert.equal(inFlight, 0);
+    assert.ok(timed >= 2 * frames);
+    // One promise reaction for the two times that belong to this fence.
+    assert.ok(made < frames * 320, `${made / frames} bytes a submitted frame`);
+});
+
+test('a queue refusing its completion fence cannot strand a waiting frame', async()=>{
+    const queue = { onSubmittedWorkDone: ()=>{
+        throw new Error('device gone');
+    } };
+    const latency = createFrameLatency({ queue, limit: 1 });
+    latency.queued();
+    await latency.queued();
+    await drain();
+    const { timed, inFlight } = latency.diagnostics();
+    assert.equal(timed, 0);
+    assert.equal(inFlight, 0);
+});

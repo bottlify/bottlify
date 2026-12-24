@@ -229,6 +229,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
      * @type {{ token: number, result: number | null } | null}
      */
     let asking = null;
+    /** What a wait on an object is said to be, made once for each. @param {any} object */
+    const labelOf = object=>(object.label ??= `${object.kind} "${object.name}"`);
     /** @param {any} thread */
     const stopWaiting = thread=>{
         if (thread.remoteSet && remote)
@@ -254,12 +256,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 thread.waitResult = granted;
             }
         }
-        for (const object of thread.queuedOn ?? objects)
-        {
-            unqueue(thread, object);
-        }
-        thread.queuedOn = null;
-        thread.waitSet = null;
+        leaveQueues(thread);
         words?.settle();
     };
     scheduler.onTimeout?.(stopWaiting);
@@ -444,8 +441,12 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         }
     };
 
-    /** @param {any} thread @param {any} object  What woke it, when it waited alone. */
-    const leaveQueues = (thread, object)=>{
+    /**
+     * A single wait names its object directly. A wait on several already
+     * has the list in its set. A stand-in across the link is known by its queue.
+     * @param {any} thread @param {any} [object]
+     */
+    const leaveQueues = (thread, object = thread.queuedOn)=>{
         if (thread.waitSet)
         {
             for (const one of thread.waitSet.objects)
@@ -453,7 +454,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 unqueue(thread, one);
             }
         }
-        else
+        else if (object)
         {
             unqueue(thread, object);
         }
@@ -461,34 +462,29 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         thread.waitSet = null;
     };
 
+    /** @param {any[]} set @param {any} thread */
+    const allReady = (set, thread)=>{
+        for (let i = 0; i < set.length; i++)
+        {
+            if (!isSignalled(set[i]) && !owns(set[i], thread))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
     /**
-     * Hands a signalled object to the first waiter that can take it.
-     *
-     * Two things a queue of single waiters does not have to think about, and a
-     * thread waiting on a set does:
-     *
-     * - **Which object released it is half the answer.** A wait on several
-     *   objects reports the index of the one that came, and a thread told the
-     *   first every time takes whatever branch belongs to whatever happens to
-     *   be listed first -- which is how a program's own service thread reads a
-     *   mutex it was handed as its shutdown signal and exits.
-     * - **A thread waiting for *all* of a set cannot take one of them.**
-     *   Nothing is taken until everything is available, so such a waiter is
-     *   passed over and the object goes to whoever can use it.
-     *
-     * And whoever is released leaves the queues of the rest of its set: a queue
-     * that still holds a thread that has stopped waiting hands the object to it
-     * later, and whoever is still waiting never gets it.
-     *
+     * A waiter for any object gets the index of the one that came.
+     * Pass over a waiter for all until it can take the whole set at once.
      * @param {any} object
-     * @returns {any | null} the thread woken, if any
      */
     const releaseTo = object=>{
-        // Arrival order. Windows does not promise FIFO, but choosing an order
-        // and keeping it makes a multithreaded program reproducible. Only
-        // hand removes a waiter here and we return immediately afterwards.
-        for (const thread of object.waiters)
+        // Keep arrival order. Only hand removes a waiter here and we return immediately.
+        const queue = object.waiters;
+        for (let i = 0; i < queue.length; i++)
         {
+            const thread = queue[i];
             // A suspended waiter is not waiting while it is suspended: what it
             // took it could not use, and whoever else waits would starve for
             // as long as it stays suspended. It stays queued, and `retry`
@@ -498,16 +494,14 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 continue;
             }
             const set = thread.waitSet;
-            const all = set?.all === true;
-            if (all && !set.objects.every(
-                (/** @type {any} */ one)=>isSignalled(one) || owns(one, thread)))
+            if (set?.all && !allReady(set.objects, thread))
             {
                 continue;
             }
             hand(thread, object);
-            return thread;
+            return true;
         }
-        return null;
+        return false;
     };
 
     /**
@@ -725,7 +719,6 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         }
         set.active = true;
         thread.waitSet = set;
-        thread.queuedOn = objects_;
         for (const object of objects_)
         {
             if (!object.remote)
@@ -1014,35 +1007,30 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             }
             // A stand-in's queue is on the other side of the link. Only
             // an object still holding this thread here can release it.
-            const queued = thread.queuedOn;
-            if (!queued)
+            const set = thread.waitSet;
+            const count = set ? set.objects.length : 1;
+            for (let i = 0; i < count; i++)
             {
-                return false;
-            }
-            if (thread.waitSet?.all === true)
-            {
-                for (const one of queued)
+                const one = set ? set.objects[i] : thread.queuedOn;
+                const ready = one && !(one.remote && remote) && one.waiters.includes(thread)
+                    && (isSignalled(one) || owns(one, thread));
+                if (set?.all)
                 {
-                    if (!one.waiters.includes(thread) || !(isSignalled(one) || owns(one, thread)))
+                    if (!ready)
                     {
                         return false;
                     }
                 }
-                if (!queued.length)
-                {
-                    return false;
-                }
-                hand(thread, queued[0]);
-                return true;
-            }
-            for (const one of queued)
-            {
-                if (!(one.remote && remote) && one.waiters.includes(thread)
-                    && (isSignalled(one) || owns(one, thread)))
+                else if (ready)
                 {
                     hand(thread, one);
                     return true;
                 }
+            }
+            if (set?.all && count > 0)
+            {
+                hand(thread, set.objects[0]);
+                return true;
             }
             return false;
         },
@@ -1081,10 +1069,10 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                     return now;
                 }
                 thread.waitSet = null;
-                thread.queuedOn = [];
+                thread.queuedOn = null;
                 thread.remoteWait = token;
                 remoteWaits.set(token, thread);
-                scheduler.block(thread, `${object.kind} "${object.name}"`, timed);
+                scheduler.block(thread, labelOf(object), timed);
                 return null;
             }
             // A thread that already owns a mutex takes it again without waiting;
@@ -1103,9 +1091,9 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
 
             countWait(object.kind, 'blocked');
             thread.waitSet = null;
-            thread.queuedOn = [object];
+            thread.queuedOn = object;
             object.waiters.push(thread);
-            scheduler.block(thread, `${object.kind} "${object.name}"`, timed);
+            scheduler.block(thread, labelOf(object), timed);
             return null;
         },
 
@@ -1176,13 +1164,11 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
          */
         waitAll(objects_, thread, timed){
             refuseRemoteSet(objects_);
-            const ready = objects_.every(object=>
-                isSignalled(object) || (object.kind === SyncKind.MUTEX && object.owner === thread));
+            const ready = allReady(objects_, thread);
             countWait(setKind('all', objects_), ready ? 'taken' : 'blocked');
             if (!ready)
             {
                 thread.waitSet = { objects: objects_, all: true };
-                thread.queuedOn = objects_;
                 for (const object of objects_)
                 {
                     if (!object.waiters.includes(thread))
@@ -1236,7 +1222,6 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             // index of the object that came -- and by the time one does, the
             // call that named the set has long since returned.
             thread.waitSet = { objects: objects_, all: false };
-            thread.queuedOn = objects_;
             for (const object of objects_)
             {
                 object.waiters.push(thread);
@@ -1246,39 +1231,24 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         },
 
         /**
-         * Signals an event. A manual-reset event releases everyone waiting; an
-         * auto-reset one releases a single waiter and closes again.
-         *
+         * A manual event releases everyone eligible, an auto-reset event
+         * only one. Each handoff tells the waiting thread's own scheduler.
          * @param {any} object
-         * @returns {any[]} threads woken
          */
         setEvent(object){
             if (object.remote && remote)
             {
                 remote.set(object.remote);
-                return [];
+                return;
             }
             unchanged.sets++;
             unchanged.setsOfSet += object.signalled ? 1 : 0;
             object.signalled = true;
             watched(object);
-            const woken = [];
-            if (object.manualReset)
+            while (releaseTo(object) && object.manualReset)
             {
-                for (let thread = releaseTo(object); thread; thread = releaseTo(object))
-                {
-                    woken.push(thread);
-                }
+                // Each handoff takes its waiter out of the queue.
             }
-            else
-            {
-                const thread = releaseTo(object);
-                if (thread)
-                {
-                    woken.push(thread);
-                }
-            }
-            return woken;
         },
 
         /** @param {any} object */
@@ -1377,9 +1347,16 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             for (const thread of threads)
             {
                 abandonRemote(thread);
-                for (const object of thread.queuedOn ?? [])
+                if (thread.waitSet)
                 {
-                    forsake(object, ours);
+                    for (const object of thread.waitSet.objects)
+                    {
+                        forsake(object, ours);
+                    }
+                }
+                else if (thread.queuedOn)
+                {
+                    forsake(thread.queuedOn, ours);
                 }
                 thread.queuedOn = null;
                 thread.waitSet = null;

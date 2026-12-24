@@ -50,6 +50,8 @@ export const LATER_HEAP = Symbol('later heap functions');
  *     falling back to its handler here.
  * @property {() => number} [heapHandle]
  * @property {(bytes: number) => number} [allocateCode]
+ * @property {<T>(part: string, place: () => T) => T} [sharedPart]  Runs `place` in a part
+ *     of the engine's span every C runtime shares
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  *     How the program's new handler is run when an allocation fails. Absent,
  *     a handler can be set but is never called.
@@ -275,7 +277,7 @@ export function createHeapFunctions(host){
             guest.setBytes(at, code(placement, at, trap));
             return at;
         };
-        routines = {
+        const placeAll = ()=>({
             malloc: place('<malloc>', allocator,
                 (p, at, trap)=>mallocCode(p, at, trap, heap)),
             new: place('<new>', newAllocator,
@@ -284,7 +286,9 @@ export function createHeapFunctions(host){
             calloc: place('<calloc>', table.calloc, (p, at, trap)=>callocCode(p, at, trap, heap)),
             realloc: place('<realloc>', table.realloc, reallocCode),
             msize: place('<msize>', table._msize, msizeCode),
-        };
+        });
+        // Every C runtime's, and made for whichever is loaded first.
+        routines = host.sharedPart ? host.sharedPart('<C runtime heap>', placeAll) : placeAll();
         return routines;
     };
     /** @param {'malloc' | 'new' | 'free' | 'calloc' | 'realloc' | 'msize'} which */

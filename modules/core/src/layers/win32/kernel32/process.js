@@ -6,8 +6,9 @@
 
 import { createSeqlockMemory, openSeqlock } from '@bottlify/cellar';
 import { TEB, TEB64, blockLayouts } from './teb.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
+import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
 
@@ -156,6 +157,12 @@ const NORMAL_PRIORITY_CLASS = 0x20;
 const SHUTDOWN_DEFAULT_LEVEL = 0x280;
 const SHUTDOWN_HIGHEST_LEVEL = 0x4ff;
 const SHUTDOWN_NORETRY = 0x1;
+/** RegisterApplicationRestart's RESTART_* flags and longest line, and what is refused. */
+const RESTART_FLAGS = 0xf;
+const RESTART_LONGEST_LINE = 1024;
+const E_INVALIDARG = 0x80070057 | 0;
+const HRESULT_NOT_FOUND = 0x80070490 | 0;
+const HRESULT_INSUFFICIENT_BUFFER = 0x8007007a | 0;
 
 /** An out-pointer of NULL: the address cannot be written. */
 const ERROR_NOACCESS = 998;
@@ -180,6 +187,9 @@ const ERROR_NOACCESS = 998;
  * @property {() => any} currentThread     The record per-thread state hangs on.
  * @property {() => number} now            Guest milliseconds since boot.
  * @property {() => number} systemTimeMs   Guest wall clock, milliseconds since 1970.
+ * @property {() => number} [timeNow]  `now` brought up to the host's clock, for a program that
+ *     asks; `now` itself is what the clock block is written from as the clock moves.
+ * @property {() => number} [wallNow]  `systemTimeMs` the same way.
  * @property {(name: string | null) => number} moduleHandle
  *           The base of a loaded module, or 0; null asks for the running image.
  * @property {(address: number) => number} [moduleContaining]
@@ -192,11 +202,10 @@ const ERROR_NOACCESS = 998;
  * @property {(reason: string, result: number) => void} [reschedule]  The caller gives up
  *           its turn and is woken at once with `result`, its processor chosen again.
  * @property {() => boolean} [yieldTurn]  Puts the caller behind another thread ready to
- *           run at its priority or above, for Sleep(0); false, and nothing done, when
- *           there is none.
+ *           run, for Sleep(0); false, and nothing done, when there is none.
  * @property {(address: number) => void} [readyWord]  Has the kernel keep the word at
- *           `address` saying how many threads are ready to run with no executor
- *           running them, which Sleep's guest code reads (`sleepCode`).
+ *           `address` saying how many ready threads a Sleep(0) could give its turn
+ *           to, which Sleep's guest code reads (`sleepCode`).
  * @property {() => number} [tlsBlock]  The running thread's array of TLS slots,
  *           as the compiler reaches it through FS; zero when there is none.
  *           Records that the guest asked to wait. Actually waiting is the scheduler's.
@@ -206,7 +215,8 @@ const ERROR_NOACCESS = 998;
  * @property {(bytes: number) => number} [allocateCode]  pages of their own for the fast
  *           paths' code (`code-arena.js`), where a store beside it cannot invalidate it
  *           Guest memory the processor executes, for the fast paths.
- * @property {(refresh: () => void) => void} [publishClock]
+ * @property {(refresh: (times?: import('../../../system/guest-time.js').ClockReading) => void)
+ *     => void} [publishClock]
  *           Handed a function that copies the guest's clock into a block in
  *           guest memory, to be called whenever that clock moves and before
  *           the guest runs again. Without it the clocks stay traps: a block
@@ -742,12 +752,21 @@ export function queryPerformanceFrequencyCode64(at, trap,
 }
 
 /**
- * GetTickCount's x86-64: the block's word, read through an absolute address.
+ * GetTickCount's x86-64: as `tickCountCode`, the block's word read through an absolute
+ * address.
  *
- * @param {number} block  below 4 GiB
+ * @param {number} block  below 4 GiB @param {number} [perMs]
  */
-export function tickCountCode64(block){
-    return new Uint8Array([
+export function tickCountCode64(block, perMs = 0){
+    return perMs > 0 ? new Uint8Array([
+        0x0f, 0x31,                                                  // rdtsc
+        0x48, 0xc1, 0xe2, 0x20,                                      // shl rdx, 32
+        0x48, 0x09, 0xd0,                                            // or rax, rdx
+        0x31, 0xd2,                                                  // xor edx, edx
+        0xb9, ...imm32(perMs),                                       // mov ecx, perMs
+        0x48, 0xf7, 0xf1,                                            // div rcx
+        0xc3,                                                        // ret
+    ]) : new Uint8Array([
         0x8b, 0x04, 0x25, ...imm32(block + CLOCK.TICKS),             // mov eax, [block+ticks]
         0xc3,                                                        // ret
     ]);
@@ -819,15 +838,26 @@ export function sleepCode(at, trap, word, ex = false){
 }
 
 /**
- * GetTickCount as guest code -- and WINMM's timeGetTime, bound to the same
- * routine (`win32/module.js`), which answers the same milliseconds. Neither
- * takes an argument and neither can fail, so there is no case left for the
- * host and no trap to leave for.
+ * GetTickCount as guest code, and WINMM's timeGetTime (`win32/module.js`): no argument and
+ * no failure, so no trap to leave for. Counted from the time-stamp counter, which goes on
+ * inside a turn: the block's word is the turn's start, and a game that times its frames by
+ * timeGetTime was told the frame before's.
  *
  * @param {number} block
+ * @param {number} [perMs]  time-stamp ticks a millisecond, a whole number; 0 for the word
  */
-export function tickCountCode(block){
-    return new Uint8Array([
+export function tickCountCode(block, perMs = 0){
+    return perMs > 0 ? new Uint8Array([
+        0x0f, 0x31,                                                  // rdtsc
+        0x50,                                                        // push eax
+        0x89, 0xd0,                                                  // mov eax, edx
+        0x31, 0xd2,                                                  // xor edx, edx
+        0xb9, ...imm32(perMs),                                       // mov ecx, perMs
+        0xf7, 0xf1,                                                  // div ecx
+        0x58,                                                        // pop eax
+        0xf7, 0xf1,                                                  // div ecx, the rest carried
+        0xc3,                                                        // ret
+    ]) : new Uint8Array([
         0xa1, ...imm32(block + CLOCK.TICKS),                         // mov eax, [block+8]
         0xc3,                                                        // ret
     ]);
@@ -844,6 +874,8 @@ export function tickCountCode(block){
 export function createProcessFunctions(host){
     const { guest } = host;
     const width = pointerWidth(host.pointerSize);
+    const timeNow = host.timeNow ?? host.now;
+    const wallNow = host.wallNow ?? host.systemTimeMs;
     const performanceFrequency = host.performanceFrequency ?? Number(PERFORMANCE_FREQUENCY);
     if (!Number.isInteger(performanceFrequency) || performanceFrequency < 1
         || performanceFrequency > 0xffffffff)
@@ -896,6 +928,8 @@ export function createProcessFunctions(host){
 
     /** The process's place in the shutdown order, which it may move. */
     const shutdown = { level: SHUTDOWN_DEFAULT_LEVEL, flags: 0 };
+    /** The restart registered. @type {{ line: string, flags: number } | null} */
+    let restart = null;
 
     /**
      * GetModuleHandle's answer for a name already read, null for the running
@@ -904,7 +938,7 @@ export function createProcessFunctions(host){
      * @param {string | null} name
      */
     const moduleHandleOf = name=>{
-        const handle = host.moduleHandle(name) >>> 0;
+        const handle = host.moduleHandle(name);
         if (handle === 0)
         {
             setError(ERROR_MOD_NOT_FOUND);
@@ -928,15 +962,21 @@ export function createProcessFunctions(host){
             const FROM_ADDRESS = 4;
             const asked = flags >>> 0;
             const both = PIN | UNCHANGED_REFCOUNT;
-            if ((out >>> 0) === 0 || (asked & both) === both)
+            if ((out >>> 0) === 0 || (asked & both) === both
+                || (asked & ~(both | FROM_ADDRESS)) !== 0)
             {
+                // Refused with somewhere to say it, it says no module.
+                if (wholeAddress(out) !== 0)
+                {
+                    guest.setPtr(wholeAddress(out), 0);
+                }
                 setError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
             const base = (asked & FROM_ADDRESS) !== 0
-                ? (host.moduleContaining?.(name >>> 0) ?? 0) >>> 0
-                : host.moduleHandle((name >>> 0) === 0 ? null : read(wholeAddress(name))) >>> 0;
-            guest.set32(wholeAddress(out), base);
+                ? host.moduleContaining?.(name) ?? 0
+                : host.moduleHandle((name >>> 0) === 0 ? null : read(wholeAddress(name)));
+            guest.setPtr(wholeAddress(out), base);
             if (base === 0)
             {
                 setError(ERROR_MOD_NOT_FOUND);
@@ -1022,7 +1062,7 @@ export function createProcessFunctions(host){
      * where the routine keeps it too.
      */
     const nextCount = ()=>{
-        const clock = ticksOf(host.now());
+        const clock = ticksOf(timeNow());
         if (clockAt === 0)
         {
             lastCount = clock > lastCount ? clock : lastCount + 1n;
@@ -1056,12 +1096,13 @@ export function createProcessFunctions(host){
      * @type {ReturnType<typeof openSeqlock> | null}
      */
     let clockLock = null;
-    const refreshClock = ()=>{
+    /** @param {import('../../../system/guest-time.js').ClockReading} [times] */
+    const refreshClock = times=>{
         if (clockAt === 0)
         {
             return;
         }
-        const milliseconds = host.now();
+        const milliseconds = times ? times[UPTIME_MS] : host.now();
         // In plain numbers, exact to 2^53 ticks: a BigInt here was four
         // allocations wherever guest time moved, thousands of times a second.
         const counter = Math.round(milliseconds * performanceFrequency / 1000);
@@ -1158,7 +1199,8 @@ export function createProcessFunctions(host){
                 (at, trap)=>(long ? queryPerformanceFrequencyCode64
                     : queryPerformanceFrequencyCode)(at, trap, performanceFrequency)),
             ticks: place('<tick-count>', 'GetTickCount',
-                ()=>(long ? tickCountCode64 : tickCountCode)(block)),
+                ()=>(long ? tickCountCode64 : tickCountCode)(block,
+                    (host.timeStampMhz ?? 0) * 1000)),
         };
         return clocks;
     };
@@ -1428,7 +1470,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const base = moduleHandleOf(null) >>> 0;
+                const base = moduleHandleOf(null);
                 const optional = base + guest.u32(base + 0x3c) + 24;
                 const words = guest.u32(optional + 48);
                 return ((words & 0xffff) << 16 | words >>> 16) >>> 0;
@@ -1564,7 +1606,7 @@ export function createProcessFunctions(host){
             // two readings gets the right answer across the wrap, code that
             // compares them does not, and that is the behaviour it was written
             // against.
-            handler: ()=>Math.floor(host.now()) >>> 0,
+            handler: ()=>Math.floor(timeNow()) >>> 0,
             ...clockGuest('ticks'),
         },
 
@@ -1576,7 +1618,7 @@ export function createProcessFunctions(host){
             GetTickCount64: {
                 sig: 'ULONGLONG GetTickCount64(VOID)',
                 handler: ()=>{
-                    const ticks = BigInt(Math.floor(host.now()));
+                    const ticks = BigInt(Math.floor(timeNow()));
                     setRegisters({ edx: Number(ticks >> 32n & 0xffffffffn) });
                     return Number(ticks & 0xffffffffn);
                 },
@@ -1587,7 +1629,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const units = (BigInt(Math.floor(host.systemTimeMs())) + FILETIME_EPOCH_MS)
+                const units = (BigInt(Math.floor(wallNow())) + FILETIME_EPOCH_MS)
                     * 10_000n;
                 guest.set64(wholeAddress(pointer), units);
                 return 0;
@@ -1605,7 +1647,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.systemTimeMs() * 10_000))
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(wallNow() * 10_000))
                     + FILETIME_EPOCH_MS * 10_000n);
                 return 0;
             },
@@ -1659,7 +1701,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.now() * 10_000)));
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 return 1;
             },
         },
@@ -1669,7 +1711,7 @@ export function createProcessFunctions(host){
             handler: ([pointer])=>{
                 if ((pointer >>> 0) !== 0)
                 {
-                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.now() * 10_000)));
+                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 }
                 return 0;
             },
@@ -1837,7 +1879,7 @@ export function createProcessFunctions(host){
                 }
                 const self = host.currentThread();
                 if (self && host.reschedule
-                    && ((mask >>> 0) >>> processors.processorOf(self) & 1) === 0)
+                    && (lowDword(mask) >>> processors.processorOf(self) & 1) === 0)
                 {
                     host.reschedule('SetProcessAffinityMask', 1);
                     return host.park();
@@ -1888,6 +1930,63 @@ export function createProcessFunctions(host){
             },
         },
 
+        /**
+         * How the program asks to be started again after a crash or an update: kept and told
+         * back. Nothing here restarts a program that ended.
+         */
+        RegisterApplicationRestart: {
+            sig: 'HRESULT RegisterApplicationRestart(PCWSTR pwzCommandline, DWORD dwFlags)',
+            /** @param {number[]} args */
+            handler: ([line, flags])=>{
+                const text = wholeAddress(line) === 0 ? ''
+                    : guest.wstr(wholeAddress(line), (RESTART_LONGEST_LINE + 1) * 2);
+                if (text.length > RESTART_LONGEST_LINE || (flags & ~RESTART_FLAGS) !== 0)
+                {
+                    return E_INVALIDARG;
+                }
+                restart = { line: text, flags: flags >>> 0 };
+                return 0;
+            },
+        },
+        UnregisterApplicationRestart: {
+            sig: 'HRESULT UnregisterApplicationRestart(void)',
+            handler: ()=>{
+                restart = null;
+                return 0;
+            },
+        },
+        GetApplicationRestartSettings: {
+            sig: 'HRESULT GetApplicationRestartSettings(HANDLE hProcess, PWSTR pwzCommandline, '
+                + 'PDWORD pcchSize, PDWORD pdwFlags)',
+            /** @param {number[]} args */
+            handler: ([, out, size, flags])=>{
+                if (wholeAddress(size) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (restart === null)
+                {
+                    return HRESULT_NOT_FOUND;
+                }
+                const room = guest.u32(wholeAddress(size));
+                const needed = restart.line.length + 1;
+                guest.set32(wholeAddress(size), needed);
+                if (wholeAddress(out) !== 0)
+                {
+                    if (room < needed)
+                    {
+                        return HRESULT_INSUFFICIENT_BUFFER;
+                    }
+                    guest.setText(wholeAddress(out), restart.line, true, room);
+                }
+                if (wholeAddress(flags) !== 0)
+                {
+                    guest.set32(wholeAddress(flags), restart.flags);
+                }
+                return 0;
+            },
+        },
+
         GetProcessShutdownParameters: {
             sig: 'BOOL GetProcessShutdownParameters(LPDWORD lpdwLevel, LPDWORD lpdwFlags)',
             /** @param {number[]} args */
@@ -1914,11 +2013,11 @@ export function createProcessFunctions(host){
             handler: ([, minimum, maximum])=>{
                 if (wholeAddress(minimum) !== 0)
                 {
-                    guest.set32(wholeAddress(minimum), 50 * 4096);
+                    guest.setPtr(wholeAddress(minimum), 50 * 4096);
                 }
                 if (wholeAddress(maximum) !== 0)
                 {
-                    guest.set32(wholeAddress(maximum), 345 * 4096);
+                    guest.setPtr(wholeAddress(maximum), 345 * 4096);
                 }
                 return 1;
             },

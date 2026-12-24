@@ -228,7 +228,9 @@ export function createMsdmoFunctions(host){
                     {
                         // HRESULT Next(DWORD cItemsToFetch, CLSID *pCLSID, WCHAR **Names,
                         //              DWORD *pcItemsFetched)
-                        name: 'Next', argBytes: 20,
+                        sig: 'HRESULT Next(DWORD cItemsToFetch, CLSID *pCLSID, WCHAR **Names, '
+                            + 'DWORD *pcItemsFetched)',
+                        name: 'Next',
                         invoke: (_object, [count, clsidsOut, namesOut, fetched])=>{
                             // More than one asked for needs a count to say how many came;
                             // an array is needed only once there is something to put in it.
@@ -268,7 +270,8 @@ export function createMsdmoFunctions(host){
                     },
                     {
                         // HRESULT Skip(DWORD cItemsToSkip)
-                        name: 'Skip', argBytes: 8,
+                        sig: 'HRESULT Skip(DWORD cItemsToSkip)',
+                        name: 'Skip',
                         invoke: (_object, [count])=>{
                             const left = clsids.length - state.position;
                             state.position = Math.min(clsids.length,
@@ -277,7 +280,8 @@ export function createMsdmoFunctions(host){
                         },
                     },
                     {
-                        name: 'Reset', argBytes: 4,
+                        sig: 'HRESULT Reset(void)',
+                        name: 'Reset',
                         invoke: ()=>{
                             state.position = 0;
                             return S_OK;
@@ -285,7 +289,8 @@ export function createMsdmoFunctions(host){
                     },
                     {
                         // HRESULT Clone(IEnumDMO **ppEnum)
-                        name: 'Clone', argBytes: 8,
+                        sig: 'HRESULT Clone(IEnumMoniker **ppenum)',
+                        name: 'Clone',
                         invoke: (_object, [out])=>{
                             if (out === 0)
                             {

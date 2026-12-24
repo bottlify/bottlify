@@ -7,59 +7,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import {
-    COUNTERS, CS, createCriticalSections, enterCode, leaveCode, tryEnterCode,
-} from './critical.js';
+import { PASSED_OVER_MS, createCriticalSections } from './critical.js';
+import { COUNTERS, CRITICAL_SECTION } from './lock-code.js';
 
+const CS = CRITICAL_SECTION.at(4);
 const PARKED = Object.freeze({ parked: true });
 
 /** @param {Uint8Array} bytes @param {number} at */
 const i32 = (bytes, at)=>bytes[at] | bytes[at + 1] << 8
     | bytes[at + 2] << 16 | bytes[at + 3] << 24;
-
-test('the fast paths are the bytes they say they are, with the traps reached relatively', ()=>{
-    const enter = enterCode(0x20000, 0x105000, 0x30000);
-    // Ends in a jump to the wait trap from where the jump stands.
-    assert.equal(enter[enter.length - 5], 0xe9);
-    assert.equal(i32(enter, enter.length - 4), 0x105000 - (0x20000 + enter.length));
-    // Reads the thread id through FS, and counts itself.
-    assert.deepEqual([...enter.slice(4, 10)], [0x64, 0xa1, 0x24, 0x00, 0x00, 0x00]);
-    assert.deepEqual([...enter.slice(10, 17)], [0xf0, 0xff, 0x05, 0x00, 0x00, 0x03, 0x00],
-        'lock inc of the entered counter');
-    // The branch over the owned path lands on `cmp [ecx+12], eax`.
-    const taken = 17 + 4 + 2 + enter[22];
-    assert.deepEqual([...enter.slice(taken, taken + 3)], [0x39, 0x41, CS.OWNING_THREAD]);
-
-    const leave = leaveCode(0x20100, 0x105010, 0x30000);
-    assert.equal(leave[leave.length - 5], 0xe9);
-    assert.equal(i32(leave, leave.length - 4), 0x105010 - (0x20100 + leave.length));
-    assert.deepEqual([...leave.slice(4, 11)], [0xf0, 0xff, 0x05, 0x04, 0x00, 0x03, 0x00],
-        'lock inc of the left counter');
-    // `jnz nested` lands on the nested `lock dec [ecx+4]`.
-    const nested = 11 + 3 + 2 + leave[15];
-    assert.deepEqual([...leave.slice(nested, nested + 4)], [0xf0, 0xff, 0x49, CS.LOCK_COUNT]);
-
-    const attempt = tryEnterCode(0x30000);
-    assert.deepEqual([...attempt.slice(0, 4)], [0x8b, 0x4c, 0x24, 0x04]);
-    // EBX is callee-saved: it is pushed before it is used and popped before
-    // the branch, and the pop does not touch the flags the branch reads.
-    assert.equal(attempt[11], 0x53, 'push ebx');
-    assert.equal(attempt[24], 0x5b, 'pop ebx');
-    assert.equal(attempt[25], 0x75, 'then jnz');
-    // Both ways of taking it -- free, and already its owner's -- count the
-    // entry, each for itself, with no jump back to a shared tail.
-    const counted = [0xf0, 0xff, 0x05, 0x00, 0x00, 0x03, 0x00];
-    const free = 27 + 3 + 7;
-    assert.deepEqual([...attempt.slice(free, free + 7)], counted, 'the free section');
-    const held = 27 + attempt[26];
-    assert.deepEqual([...attempt.slice(held, held + 3)], [0x39, 0x51, CS.OWNING_THREAD]);
-    const recursion = held + 3 + 2 + 4 + 3;
-    assert.deepEqual([...attempt.slice(recursion, recursion + 7)], counted, 'the owner\'s own');
-    assert.equal(attempt.includes(0xeb), false, 'no short jump anywhere');
-    const refused = held + 5 + attempt[held + 4];
-    assert.deepEqual([...attempt.slice(refused)], [0x31, 0xc0, 0xc2, 0x04, 0x00],
-        'the refused path answers zero');
-});
 
 test('the counters block is two dwords the fast paths increment', ()=>{
     assert.equal(COUNTERS.SIZE, 8);
@@ -76,6 +32,7 @@ function machine(){
     const woken = [];
     /** @type {any} */
     let current = { id: 7, name: 'main' };
+    let clock = 0;
     const sections = createCriticalSections({
         guest: guestOver(memory),
         currentThread: ()=>current,
@@ -86,6 +43,7 @@ function machine(){
             woken.push({ thread, result });
             return true;
         },
+        now: ()=>clock,
         park: ()=>PARKED,
         allocate: bytes=>{
             const at = free;
@@ -96,117 +54,175 @@ function machine(){
     });
     /** @param {number} at */
     const get32 = at=>i32(memory, at);
+    const view = new DataView(memory.buffer);
     return {
         sections, blocked, woken, get32, memory,
+        /** A section somebody holds. @param {number} at @param {any} owner */
+        held: (at, owner)=>{
+            view.setInt32(at + CS.LockCount, -2, true);
+            view.setInt32(at + CS.RecursionCount, 1, true);
+            view.setInt32(at + CS.OwningThread, owner.id, true);
+        },
         /** @param {any} thread */
         run: thread=>{
             current = thread;
         },
+        /** @param {number} ms */
+        pass: ms=>{
+            clock += ms;
+        },
     };
 }
 
-test('a contended entry queues the caller, and a release hands it the section', ()=>{
-    const m = machine();
-    const section = 0x9000;
-    const waiter = { id: 9, name: 'thread-2' };
-    m.run(waiter);
+const SECTION = 0x9000;
+const main = { id: 7, name: 'main' };
 
-    assert.equal(m.sections.wait(section), PARKED);
-    assert.equal(m.blocked.length, 1);
-    assert.equal(m.blocked[0].thread, waiter);
-    assert.match(m.blocked[0].reason, /critical section 0x9000/);
+test('a contended entry queues the caller, and a release frees the section and wakes it', ()=>{
+    const m = machine();
+    const waiter = { id: 9, name: 'thread-2' };
+    m.held(SECTION, main);
+    m.run(waiter);
+    assert.equal(m.sections.enter(SECTION), PARKED);
+    assert.deepEqual(m.blocked.map(one=>one.thread), [waiter]);
+    assert.match(m.blocked[0].reason, /critical section 0x9000 \(lock -6, owner 7/);
     assert.deepEqual(m.sections.waiting(), ['thread-2: critical section 0x9000']);
 
-    m.run({ id: 7, name: 'main' });
-    m.sections.wake(section);
+    m.run(main);
+    m.sections.leave(SECTION);
+    assert.deepEqual(m.woken, [{ thread: waiter, result: 0 }], 'to try for it');
+    assert.equal(m.get32(SECTION + CS.LockCount), -3, 'free, and nobody else is to be woken');
+    assert.equal(m.get32(SECTION + CS.OwningThread), 0, 'nobody\'s');
 
+    m.run(waiter);
+    assert.equal(m.sections.enter(SECTION, true), 1);
+    assert.equal(m.get32(SECTION + CS.LockCount), -2);
+    assert.equal(m.get32(SECTION + CS.OwningThread), 9);
+    assert.equal(m.get32(SECTION + CS.RecursionCount), 1);
+    m.sections.leave(SECTION);
+    assert.equal(m.get32(SECTION + CS.LockCount), -1, 'free, with nobody waiting');
     assert.equal(m.woken.length, 1);
-    assert.equal(m.woken[0].thread, waiter);
-    assert.equal(m.get32(section + CS.OWNING_THREAD), 9, 'the structure names the new owner');
-    assert.equal(m.get32(section + CS.RECURSION_COUNT), 1, 'entered once');
-    assert.deepEqual(m.sections.waiting(), []);
-    assert.equal(m.sections.diagnostics().handoffs, 1);
 });
 
-test('a wake that arrives before its waiter is kept, not lost', ()=>{
-    // The waiter incremented LockCount, was preempted, and the owner left in
-    // between: the release found nobody queued. When the waiter reaches the
-    // trap the section is already its own.
+test('a thread that enters before the woken waiter runs has the section, and no turn is given away',
+    ()=>{
+        const m = machine();
+        const waiter = { id: 9, name: 'waiter' };
+        const other = { id: 11, name: 'other' };
+        m.held(SECTION, main);
+        for (const thread of [waiter, other])
+        {
+            m.run(thread);
+            m.sections.enter(SECTION);
+        }
+        m.run(main);
+        for (let round = 0; round < 10; round++)
+        {
+            m.sections.leave(SECTION);
+            assert.equal(m.sections.enter(SECTION), 1);
+        }
+        assert.equal(m.woken.length, 1, 'one on its way is enough');
+
+        // It loses and waits on, still before the one that came after it.
+        m.run(waiter);
+        assert.equal(m.sections.enter(SECTION, true), PARKED);
+        assert.deepEqual(m.sections.waiting(), ['waiter: critical section 0x9000',
+            'other: critical section 0x9000']);
+        assert.equal(m.sections.diagnostics().lost, 1);
+        m.run(main);
+        m.sections.leave(SECTION);
+        assert.equal(m.woken.at(-1)?.thread, waiter);
+        assert.equal(m.woken.length, 2);
+    });
+
+test('a waiter passed over for long enough is handed the section', ()=>{
     const m = machine();
-    const section = 0x9000;
+    const waiter = { id: 9, name: 'waiter' };
+    m.held(SECTION, main);
+    m.run(waiter);
+    m.sections.enter(SECTION);
+    let ms = 0;
+    for (; ms < 1000 && m.sections.diagnostics().handoffs === 0; ms++)
+    {
+        m.run(main);
+        m.sections.leave(SECTION);
+        if (m.sections.enter(SECTION) === PARKED)
+        {
+            break;
+        }
+        m.run(waiter);
+        assert.equal(m.sections.enter(SECTION, true), PARKED);
+        m.pass(1);
+    }
+    assert.equal(ms, PASSED_OVER_MS, 'lost again and again, since it first waited');
+    assert.deepEqual(m.woken.at(-1), { thread: waiter, result: 1 }, 'its own as it runs');
+    assert.equal(m.get32(SECTION + CS.OwningThread), 9);
+    assert.equal(m.get32(SECTION + CS.RecursionCount), 1);
+});
 
-    m.sections.wake(section);
-    assert.equal(m.woken.length, 0);
-    assert.equal(m.sections.diagnostics().owed, 1);
-
+test('a section let go of between the caller\'s try and its trap is taken there', ()=>{
+    // The guest's try found it held; by the trap it is free.
+    const m = machine();
     const late = { id: 11, name: 'thread-3' };
+    m.held(SECTION, main);
+    m.run(main);
+    m.sections.leave(SECTION);
     m.run(late);
-    assert.equal(m.sections.wait(section), 0, 'answered at once');
+    assert.equal(m.sections.wait(SECTION), 1, 'answered at once');
     assert.equal(m.blocked.length, 0, 'never blocked');
-    assert.equal(m.get32(section + CS.OWNING_THREAD), 11);
-    assert.equal(m.get32(section + CS.RECURSION_COUNT), 1);
-    assert.equal(m.sections.diagnostics().owed, 0);
+    assert.equal(m.get32(SECTION + CS.OwningThread), 11);
+    assert.equal(m.get32(SECTION + CS.LockCount), -2);
 });
 
-test('waiters are handed the section in the order they queued', ()=>{
+test('a release taken again on another executor before the host sees it wakes nobody', ()=>{
     const m = machine();
-    const first = { id: 2, name: 'a' };
-    const second = { id: 3, name: 'b' };
-    m.run(first);
-    m.sections.wait(0x9000);
-    m.run(second);
-    m.sections.wait(0x9000);
-
-    m.sections.wake(0x9000);
-    m.sections.wake(0x9000);
-
-    assert.deepEqual(m.woken.map(one=>one.thread), [first, second]);
-    assert.equal(m.get32(0x9000 + CS.OWNING_THREAD), 3, 'the last hand-off stands');
+    m.held(SECTION, main);
+    m.run({ id: 9, name: 'waiter' });
+    m.sections.enter(SECTION);
+    // Freed and taken by the guest's own instructions, the trap of the release on its way.
+    m.sections.wake(SECTION);
+    assert.deepEqual(m.woken, []);
+    assert.equal(m.get32(SECTION + CS.LockCount), -6, 'the next release still owes the wake');
 });
 
 test('a release passes over a suspended waiter to one that can run', ()=>{
     // A suspended thread is not waiting on the section while it is suspended:
-    // the release goes to the next waiter, as the semaphore behind a section
+    // the wake goes to the next waiter, as the semaphore behind a section
     // would satisfy the next thread waiting on it.
     const m = machine();
     const suspended = { id: 2, name: 'a' };
     const running = { id: 3, name: 'b' };
-    m.run(suspended);
-    m.sections.wait(0x9000);
-    m.run(running);
-    m.sections.wait(0x9000);
+    m.held(SECTION, main);
+    for (const thread of [suspended, running])
+    {
+        m.run(thread);
+        m.sections.enter(SECTION);
+    }
     Object.assign(suspended, { suspendCount: 1 });
-
-    m.sections.wake(0x9000);
-
+    m.run(main);
+    m.sections.leave(SECTION);
     assert.deepEqual(m.woken.map(one=>one.thread), [running]);
-    assert.equal(m.get32(0x9000 + CS.OWNING_THREAD), 3);
     assert.deepEqual(m.sections.waiting(), ['a: critical section 0x9000'],
         'and the suspended one is still queued');
 });
 
-test('a release with only suspended waiters is kept for whoever can take it', ()=>{
-    // Nobody can run to take the section: the release is owed, a newcomer
-    // takes it as it would a wake that came early, and a waiter resumed while
-    // one is owed takes it on resuming.
+test('a section with only suspended waiters is free, and one resumed is woken for it', ()=>{
     const m = machine();
-    const suspended = { id: 2, name: 'a', suspendCount: 1 };
+    const suspended = { id: 2, name: 'a', suspendCount: 0 };
+    m.held(SECTION, main);
     m.run(suspended);
-    m.sections.wait(0x9000);
-
-    m.sections.wake(0x9000);
-    assert.equal(m.woken.length, 0, 'nobody is handed it');
-    assert.equal(m.sections.diagnostics().owed, 1);
+    m.sections.enter(SECTION);
+    suspended.suspendCount = 1;
+    m.run(main);
+    m.sections.leave(SECTION);
+    assert.equal(m.woken.length, 0);
+    assert.equal(m.sections.tryEnter(SECTION), 1, 'free for whoever comes');
+    m.sections.leave(SECTION);
 
     suspended.suspendCount = 0;
     m.sections.resumed(suspended);
     assert.deepEqual(m.woken.map(one=>one.thread), [suspended]);
-    assert.equal(m.get32(0x9000 + CS.OWNING_THREAD), 2);
-    assert.equal(m.sections.diagnostics().owed, 0);
-    assert.deepEqual(m.sections.waiting(), []);
-
     m.sections.resumed({ id: 5, name: 'c' });
-    assert.equal(m.woken.length, 1, 'a thread queued nowhere is nothing to hand to');
+    assert.equal(m.woken.length, 1, 'a thread queued nowhere is nothing to wake');
 });
 
 test('the counters block is read by the host and written by the fast paths', ()=>{
@@ -222,9 +238,11 @@ test('the counters block is read by the host and written by the fast paths', ()=
 
 test('a deleted section takes its queue with it', ()=>{
     const m = machine();
+    m.held(SECTION, main);
     m.run({ id: 2, name: 'a' });
-    m.sections.wait(0x9000);
-    m.sections.forget(0x9000);
+    m.sections.wait(SECTION);
+    assert.equal(m.sections.diagnostics().queued, 1);
+    m.sections.forget(SECTION);
     assert.deepEqual(m.sections.waiting(), []);
     assert.equal(m.sections.diagnostics().queued, 0);
 });
@@ -234,13 +252,14 @@ test('a contended entry where LockSemaphore names nothing raises STATUS_INVALID_
         // Wine's kernel32 sync.c test_crit_section: noncontinuable, no
         // parameters, and nobody queued.
         const m = machine();
-        const section = 0x9000;
-        new DataView(m.memory.buffer).setUint32(section + CS.LOCK_SEMAPHORE, 0xdeadbeef, true);
+        const section = SECTION;
+        m.held(section, main);
+        new DataView(m.memory.buffer).setUint32(section + CS.LockSemaphore, 0xdeadbeef, true);
         assert.throws(()=>m.sections.wait(section), (/** @type {any} */ error)=>
             error.code === 'GUEST_EXCEPTION' && error.status === 0xc0000008 && error.flags === 1
             && error.parameters.length === 0);
         assert.deepEqual(m.blocked, []);
 
-        new DataView(m.memory.buffer).setUint32(section + CS.LOCK_SEMAPHORE, 0x44, true);
+        new DataView(m.memory.buffer).setUint32(section + CS.LockSemaphore, 0x44, true);
         assert.equal(m.sections.wait(section), PARKED, 'one that names an object is waited on');
     });

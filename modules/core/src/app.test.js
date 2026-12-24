@@ -12,14 +12,15 @@
 import { trackedRun } from './system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Level } from './layers/log/internal/journal.js';
 import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
-    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
-    PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, clockCredit, feedFilmSound,
+    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, virtualPacing, napOn,
+    PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId, runMemoryOf,
+    runProcessId, runMemoryOf, flatBytesOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
@@ -204,6 +205,48 @@ test('a request does not grow past what a failed one would cost', ()=>{
     assert.equal(groups[0].end - groups[0].start, 16 << 20);
     assert.equal(groups[0].blocks.length, 4, 'four whole blocks, not three and a half');
     assert.equal(groups[1].blocks.length, 4);
+});
+
+test('the turn after a wait on the event loop goes there again for nothing the wait was there for',
+    async()=>{
+        let now = 0;
+        let posted = false;
+        const paced = pacedYield({ macrotask: async()=>{}, now: ()=>now, intervalMs: 4,
+            signalled: ()=>posted });
+        const nothing = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
+        for (const pending of [{ spun: 1 }, { suspended: 1, spun: 1 }, { fetching: 1, spun: 1 },
+            { suspended: 1 }, { fetching: 1 }])
+        {
+            now += PENDING_YIELD_MS;
+            paced.waited();
+            assert.equal(paced.yield({ ...nothing, ...pending }), null, JSON.stringify(pending));
+            assert.ok(paced.yield({ ...nothing, ...pending }), 'the one after it does');
+            paced.resumed();
+        }
+        paced.waited();
+        posted = true;
+        assert.ok(paced.yield(nothing), 'a message heard is taken');
+        posted = false;
+        now += 4;
+        paced.waited();
+        assert.ok(paced.yield(nothing), 'and the interval holds, however many the waits');
+    });
+
+test('on the virtual clock a due deadline no thread takes holds back no fetch', async()=>{
+    let at = 0;
+    const pacing = virtualPacing({ macrotask: async()=>{},
+        clock: { now: ()=>at, leap: ms=>{ at += ms; } } });
+    const landed = [];
+    pacing.fetch(async()=>landed.push(at));
+    const due = { timer: true, sleep: true, deadlineMs: 0, wakes: [] };
+    await pacing.wait(due);
+    assert.equal(at, 0, 'a thread it wakes takes it on the next turn, no later');
+    // Its thread waits for the fetch: a window's timer while its program reads a file.
+    for (let turn = 0; turn < 3; turn++)
+    {
+        await pacing.wait(due);
+    }
+    assert.equal(landed.length, 1);
 });
 
 test('a small gap is downloaded again rather than paid for in a round trip', ()=>{
@@ -1157,7 +1200,7 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     // trip the browser stretched does not earn another at once.
     let now = 0;
     let trips = 0;
-    const yieldNow = pacedYield({
+    const { yield: yieldNow, resumed } = pacedYield({
         macrotask: async()=>{
             trips++;
             now += 3;
@@ -1170,6 +1213,7 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     now = 3;
     assert.equal(yieldNow(nothing), null);
     await yieldNow({ ...nothing, spun: 1 });
+    resumed();
     assert.equal(trips, 1, 'a turn that retired nothing yields at once');
     // An answer outstanding while threads still run waits out PENDING_YIELD_MS
     // since the last trip ended: the trips a turn behind a running loader
@@ -1179,15 +1223,18 @@ test('the loop yields at once for something pending, otherwise on a clock it res
         assert.equal(yieldNow({ ...nothing, ...pending }), null, 'not straight after a trip');
         now += PENDING_YIELD_MS;
         await yieldNow({ ...nothing, ...pending });
+        resumed();
     }
     assert.equal(trips, 3, 'and once the bound is up it does');
     await yieldNow({ ...nothing, suspended: 1, spun: 1 });
+    resumed();
     assert.equal(trips, 4, 'with nothing else running the answer is looked for at once');
     assert.equal(yieldNow({ ...nothing, idlers: 1 }), null,
         "a caller on the guest's own queue is not the host's to answer");
     assert.equal(yieldNow(nothing), null, 'and a trip resets the clock');
     now += 4;
     await yieldNow(nothing);
+    resumed();
     assert.equal(trips, 5, 'the interval is up');
     assert.equal(yieldNow(nothing), null, 'once');
     now += 3;
@@ -1197,7 +1244,7 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     assert.ok(yieldNow(nothing));
 
     let posted = false;
-    const signalled = pacedYield({
+    const { yield: signalled } = pacedYield({
         macrotask: async()=>{}, now: ()=>0, intervalMs: 4, signalled: ()=>posted,
     });
     assert.equal(signalled(nothing), null);
@@ -1271,8 +1318,12 @@ test("a page's pacing yields on its own clock and looks again on its timer or on
     assert.ok(pacing.yield(nothing) instanceof Promise, "the page's bound is a few milliseconds");
     await pacing.wait({ timer: false, sleep: true, deadlineMs: 0, wakes: [] });
     assert.deepEqual(took, ['macrotask', 'macrotask']);
-    await pacing.yield({ ...nothing, spun: 1 });
-    assert.deepEqual(pacing.counts?.(), { kept: 1, interval: 1, spun: 1 },
+    // Two milliseconds since the last trip told of: the interval's own look is not put off.
+    pacing.resumed?.();
+    const spun = { ...nothing, spun: 1 };
+    assert.equal(pacing.yield(spun), null, 'the wait was on the event loop already');
+    await pacing.yield(spun);
+    assert.deepEqual(pacing.counts?.(), { kept: 2, interval: 1, spun: 1 },
         'each turn is counted by why it went to the event loop, or kept');
 
     let woke = false;
@@ -1419,29 +1470,6 @@ test('a film\'s sound a track has no room for is held and goes in as it drains',
     assert.equal(filmSoundOwed(ledger, 44100), 0);
 });
 
-test('the guest clock is credited with all the wall time between credits, capped', ()=>{
-    // Credited only for the slices the guest ran, the clock fell behind the
-    // wall by the loop's own share -- a tenth at a menu -- and a sound
-    // buffer's cursor, paced by that clock, fell behind the device by the same
-    // share, which the device filled with silence.
-    let wall = 1000;
-    /** @type {number[]} */
-    const advanced = [];
-    const credit = clockCredit(()=>wall, { advance: ms=>advanced.push(ms) }, 250);
-
-    wall += 3;
-    assert.equal(credit(), 3, 'a slice');
-    wall += 4;
-    assert.equal(credit(), 4, 'and the yield after it, not just the slice');
-    assert.equal(credit(), 0, 'nothing twice');
-
-    wall += 2000;
-    assert.equal(credit(), 250, 'a stall is capped');
-    wall += 2000;
-    assert.equal(credit(Infinity), 2000, 'a wait that was asked for is credited in full');
-    assert.deepEqual(advanced, [3, 4, 0, 250, 2000]);
-});
-
 test('the space above the program moves up past an image too large for the fixed layout', ()=>{
     // A self-extracting installer maps its whole payload as a section: a
     // 346 MiB image at 0x400000 ends far above where the modules, the stack
@@ -1554,9 +1582,9 @@ test('a missing import called a thousand times is announced once and counted a t
         'and the count diagnostics reports');
     assert.equal(written.length, 1000,
         'the journal is a ring that never waits, so it keeps a record a call');
-    assert.deepEqual(written[0], ['warn', 'unimplemented', '{0}',
+    assert.deepEqual(written[0], [Level.WARN, 'unimplemented', '{0}',
         'import=KERNEL32.dll!iswspace origin=system count=1']);
-    assert.deepEqual(written.at(-1), ['warn', 'unimplemented', '{0}',
+    assert.deepEqual(written.at(-1), [Level.WARN, 'unimplemented', '{0}',
         'import=KERNEL32.dll!iswspace origin=system count=1000']);
 });
 
@@ -2075,14 +2103,13 @@ test('cores the caller names open before the program starts, automatic ones as t
             .cpu?.eager, false, 'BOTTLIFY_CORES is the suite\'s choice, not the caller\'s');
     });
 
-test('a run that names no cores gets one fewer than a browser host\'s processors, at most eight;'
-    + ' in node the cores BOTTLIFY_CORES names',
+test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
+    + ' graphics worker and the browser take, at most eight; in node those BOTTLIFY_CORES names',
 ()=>{
     const browser = { node: false, processors: 4 };
-    assert.equal(withCpuSetup({}, browser).cpu?.cores, 3, 'four processors: three cores');
-    assert.equal(withCpuSetup({}, { ...browser, processors: 16 }).cpu?.cores, 8, 'at most eight');
-    assert.equal(withCpuSetup({}, { ...browser, processors: 2 }).cpu?.cores, 1);
-    assert.equal(withCpuSetup({}, { ...browser, processors: 1 }).cpu?.cores, undefined, 'one');
+    /** @param {number} processors */
+    const coresOf = processors=>withCpuSetup({}, { ...browser, processors }).cpu?.cores;
+    assert.deepEqual([1, 2, 3, 4, 8, 10, 32].map(coresOf), [undefined, undefined, 1, 2, 6, 8, 8]);
     assert.equal(withCpuSetup({}, { ...browser, processors: undefined }).cpu?.cores, undefined,
         'a host that does not say: one');
     assert.equal(withCpuSetup({ cpu: { cores: 1 } }, browser).cpu?.cores, 1, 'named, as named');
@@ -2262,7 +2289,7 @@ test('an iPhone translates without wasm tail calls; phones and Safari run on one
     assert.equal(withoutFaultingTailCalls(options, false), options);
 
     const browser = { node: false, processors: 8 };
-    assert.equal(automaticCores(browser), 7);
+    assert.equal(automaticCores(browser), 6);
     assert.equal(automaticCores({ ...browser, oneCore: true }), undefined, 'one core');
     assert.equal(withCpuSetup({ cpu: { cores: 3 } }, { ...browser, oneCore: true }).cpu?.cores, 3,
         'cores asked for by name are given');
@@ -2366,7 +2393,7 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     const journalled = shaders=>{
         /** @type {any} */
         let watcher = null;
-        /** @type {[string, string, string][]} */
+        /** @type {[number, string, string][]} */
         const written = [];
         journalEvents({ onAny: (/** @type {any} */ w)=>{ watcher = w; } },
             { write: (level, category, _template, text)=>written.push([level, category, text]) },
@@ -2380,10 +2407,10 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     };
     const quiet = journalled(false);
     assert.equal(quiet.length, 1, 'off: only the failure');
-    assert.equal(quiet[0][0], 'warn');
+    assert.equal(quiet[0][0], Level.WARN);
     assert.match(quiet[0][2], /float4 vsh/, 'the failed one with its source');
     const asked = journalled(true);
-    assert.deepEqual(asked[0], ['info', 'shader-compiled',
+    assert.deepEqual(asked[0], [Level.INFO, 'shader-compiled',
         'D3DXCompileShader vs_2_0 vsh defines=[EVA_SM_2_0=1 FOG=]']);
     assert.doesNotMatch(asked[0][2], /float4/, 'no source for one that compiled');
 });
@@ -2488,10 +2515,9 @@ test('a trip to the event loop makes nothing beside the trip itself', async()=>{
     let clock = 0;
     const trip = pacedYield({ macrotask: ()=>settled, now: ()=>clock++, intervalMs: 0 });
     const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 1 };
-    // The promise that resets the clock when the trip ends, and its reaction
-    // (168 bytes, node): no closure a trip, which made it 226.
-    const bytes = await bytesPerAwait(()=>/** @type {Promise<void>} */ (trip(pending)));
-    assert.ok(bytes < 200, `${bytes.toFixed(1)} bytes a trip`);
+    assert.equal(trip.yield(pending), settled, 'the trip itself, with no reaction attached');
+    const bytes = await bytesPerAwait(()=>/** @type {Promise<void>} */ (trip.yield(pending)));
+    assert.ok(bytes < 16, `${bytes.toFixed(1)} bytes a trip`);
 });
 
 test('resource handles point at live PE data entries until their module goes away', ()=>{
@@ -2616,6 +2642,46 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
             bottle.close();
         }
     });
+
+/** @param {number} value */
+const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
+for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512, null],
+    [639, null], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
+{
+    test(`a bottle of ${mebibytes} MiB has places for ${homes ?? 'too little of'} a flat program's`
+        + ' memory', async()=>{
+        const memorySize = mebibytes * 2 ** 20;
+        const executable = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess', 'VirtualAlloc'] },
+            // VirtualAlloc(0, 1 MiB, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); ExitProcess(eax)
+            code: ({ iat })=>[0x6a, 0x04, 0x68, 0, 0x30, 0, 0, 0x68, 0, 0, 0x10, 0, 0x6a, 0,
+                0xff, 0x15, ...dword(iat('VirtualAlloc')), 0x50, 0xff, 0x15,
+                ...dword(iat('ExitProcess'))] });
+        const options = { executable, memorySize, pageFile: /** @type {false} */ (false),
+            cork: { config: { flatSpace: true } } };
+        const bottle = await runMemoryOf(options);
+        // As many as Cellar gives, which the rule is worked out from.
+        assert.equal(bottle.window?.bytes ?? null, homes === null ? null : homes * 2 ** 20);
+        bottle.close();
+        const app = await createApp(options);
+        try
+        {
+            assert.equal(await app.run() >>> 20, 0x0c0, 'the MiB where allocations begin');
+            const { cork } = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'cpu').metrics;
+            assert.equal(cork.oneRun, homes !== null);
+            assert.equal(cork.noRunFor, homes === null
+                ? 'the bottle has too few places for a program\'s memory' : undefined);
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    });
+}
+
+test('the bottles whose places reach all a program addresses are flat up to 4 GiB', ()=>{
+    assert.deepEqual([2, 3, 4, 5].map(gibibytes=>flatBytesOf(gibibytes * 2 ** 30)),
+        [2 ** 31, 2 ** 31, 2 ** 31, 0]);
+});
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
     const memory = await trackedRun();

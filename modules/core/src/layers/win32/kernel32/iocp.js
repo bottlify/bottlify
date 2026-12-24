@@ -181,7 +181,7 @@ export function createIoCompletionPorts(host){
                 waiter.timedOut?.(thread);
             }
         }
-    });
+    }, ports);
 
     /** @param {number} code @param {number} [result] */
     const fail = (code, result = 0)=>{
@@ -637,7 +637,7 @@ export function createIoCompletionPorts(host){
         kernel.block(thread, `completion port 0x${port.handle.toString(16)}`,
             wait === INFINITE
                 ? undefined
-                : { deadline: kernel.clock.virtualTime() + wait, result: expired });
+                : { deadline: kernel.timeNow() + wait, result: expired });
         return host.park();
     };
 
@@ -680,8 +680,7 @@ export function createIoCompletionPorts(host){
      * @returns {string | null | number}
      */
     const portName = (attributes, opening = false)=>{
-        const given = readObjectAttributes(guest, attributes,
-            host.pointerSize === 8 ? 8 : 4);
+        const given = readObjectAttributes(guest, attributes);
         const walked = nameToWalk(given, opening);
         if ('status' in walked)
         {
@@ -729,7 +728,7 @@ export function createIoCompletionPorts(host){
                 }
                 const port = makePort();
                 host.namedObjects?.remember(named, 'iocp', port, false, ()=>{});
-                guest.set32(wholeAddress(out), port.handle);
+                guest.setPtr(wholeAddress(out), port.handle);
                 return STATUS.SUCCESS;
             },
         },
@@ -760,7 +759,7 @@ export function createIoCompletionPorts(host){
                     return STATUS.OBJECT_NAME_NOT_FOUND;
                 }
                 host.namedObjects?.reference(found);
-                guest.set32(wholeAddress(out), kernel.handles.open('iocp', found));
+                guest.setPtr(wholeAddress(out), kernel.handles.open('iocp', found));
                 return STATUS.SUCCESS;
             },
         },
@@ -1013,7 +1012,7 @@ export function createIoCompletionPorts(host){
             {
                 return 'synchronous';
             }
-            associations.set(file >>> 0, { port, key: key >>> 0 });
+            associations.set(file >>> 0, { port, key: wholeAddress(key) });
             return true;
         },
 

@@ -17,42 +17,48 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MODE_64 } from '../decode/decoder.js';
 import { FTOL2, fingerprint } from '../helpers.js';
-import { formRegion, instructionCount, keptRecords, markAt, recorded, releaseBlocks, startAt,
-    withRecords } from '../region.js';
+import { formRegion, hashRegion, instructionCount, keptRecords, markAt, recorded, releaseBlocks,
+    startAt, withRecords } from '../region.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { nested, pool } from '../testing/long-machine.js';
-import { callsOf, codeSpansOf, crtOf, emptiesOf, regionOfSummary, spansOf, summaryOf,
-    throughStack, usesX87 } from './summary.js';
-import { flatSpans } from './spans.js';
+import { regionOfSummary, summaryOf, usesX87 } from './summary.js';
+import { hashOfSummary, listsOfBlocks, listsOfWords } from '../testing/summary-lists.js';
+import { packRegion, unpackRegion } from './cache.js';
+import { NO_FACTS } from './region-facts.js';
 import { afterBlock, isX87, stackUse, stackUseRecord } from '../emit/x87-stack.js';
 import { step } from '../emit/x87.js';
-import { relinkJob } from './emit-built.js';
+import { emitBatch, relinkJob } from './emit-built.js';
+import { ownLayout } from './layout.js';
+import { features } from '../wasm/features.js';
 import { stopsOf } from './translated-once.js';
 
 const IMAGE_BASE = 0x401000;
 const REGIONS = 40;
+const FEATURES = features();
+const LAYOUT = ownLayout({ ramSize: 8 << 20, hashSlots: 1 << 16 });
+const LAYOUT_64 = ownLayout({ ramSize: 8 << 20, hashSlots: 1 << 16, bits: 64 });
 
 /** @typedef {import('../region.js').Region} Region */
 /** @typedef {{ name: string, read: (address: number) => number, entries: number[],
  *     form: Parameters<typeof formRegion>[2] }} Body */
 
 /** Code held elsewhere at every third address, for `stopsOf`. @param {number} address */
-const holderAt = address=>(address % 3 === 0 ? flatSpans([[0, 2 ** 32]]) : null);
+const holderAt = address=>(address % 3 === 0 ? 0 : NO_FACTS);
 
-/** What publishing asks of a region. @param {Region} region @param {number} top */
-const published = (region, top)=>({
-    x87: usesX87(region),
-    stack: throughStack(region),
-    calls: callsOf(region, top),
-    spans: spansOf(region),
-    code: codeSpansOf(region),
-    empties: [...emptiesOf(region)],
-    crt: crtOf(region),
-    summary: summaryOf(region, top),
-});
+/** What publishing asks of a region, of its summary's words; formed, they say what its
+ * blocks do.
+ * @param {import('./summary.js').SummedRegion} region @param {number} top */
+function published(region, top){
+    const said = listsOfWords(summaryOf(region, top), top);
+    if (region.summary === undefined)
+    {
+        assert.deepEqual(said, listsOfBlocks(region, top));
+    }
+    return said;
+}
 
 /** @param {Region} region @param {number} top */
-const answers = (region, top)=>({ stops: stopsOf(region, top, holderAt),
+const answers = (region, top)=>({ stops: stopsOf(region, top, holderAt, ()=>true),
     ...published(region, top) });
 
 /**
@@ -156,22 +162,82 @@ function transitions(region, full, where, next){
 }
 
 /**
+ * A region standing for `full` by its record's summary, by way of a record.
+ * @param {Region} full @param {number} top @param {(address: number) => number} read
+ * @param {() => Region} form
+ */
+function standing(full, top, read, form){
+    const record = unpackRegion(packRegion({ module: new Uint8Array(3), labels: [], cut: [],
+        entryTop: top, instructions: 0,
+        shape: { hash: full.hash, summary: summaryOf(full, top) } }));
+    return /** @type {Region} */ (regionOfSummary(full.entry, full.hash,
+        /** @type {import('./summary.js').RegionSummary} */ (record?.shape?.summary), {
+            read,
+            bytesOf: (start, end)=>Uint8Array.from({ length: end - start },
+                (_, k)=>read(start + k)),
+            formable: ()=>true, form }));
+}
+
+/**
+ * A region standing on its record, copied with other blocks, loses nothing the formed one
+ * says: its records decoded again and the module emitted from it are the formed region's.
+ * @param {Body} body @param {number} entry
+ * @returns {boolean}  whether it is emitted in another order than its blocks'
+ */
+function copied({ name, read, form }, entry){
+    const where = `${name} at 0x${entry.toString(16)}`;
+    const full = formRegion(read, entry, form);
+    const lean = ()=>formRegion(read, entry, { ...form, records: false });
+    // Not `refused`, which a record does not keep.
+    const fields = (/** @type {Region} */ of)=>[of.entry, of.entries, of.bytes, of.hash,
+        of.tables ?? [], of.sources, of.stops, of.bases, of.mode,
+        ...[of.pages, of.reads, of.formable].map(pages=>[...pages ?? []].sort((a, b)=>a - b))];
+    const again = recorded(standing(full, 0, read, lean));
+    assert.deepEqual(again.blocks.map(block=>block.instructions),
+        full.blocks.map(block=>block.instructions), `${where}: decoded otherwise`);
+    assert.deepEqual(fields(again), fields(recorded(lean())), `${where}: copied otherwise`);
+    const module = (/** @type {Region} */ region)=>emitBatch([{ region, entryTop: 0 }],
+        form?.mode ? LAYOUT_64 : LAYOUT, FEATURES);
+    const made = module(standing(full, 0, read, ()=>full));
+    assert.deepEqual(made, module(full), `${where}: emitted otherwise`);
+    const [one] = made.results;
+    return one.ok && Array.from(one.region.labels).some((at, i, all)=>
+        i > 1 && i % 2 === 0 && at < all[i - 2]);
+}
+
+test('a region standing on its record is copied and emitted as the region formed', ()=>{
+    let reordered = 0;
+    for (const bits of [32, 64])
+    {
+        for (const body of images(bits))
+        {
+            for (const entry of body.entries.slice(0, 12))
+            {
+                reordered += copied(body, entry) ? 1 : 0;
+            }
+        }
+    }
+    assert.ok(reordered > 20, `${reordered} emitted in another order`);
+});
+
+/**
  * A region a record's summary stands for (`regionOfSummary`): what publishing and a relink
  * ask of it answered as of the region, and nothing of it formed.
  * @param {Region} full @param {number} top @param {(address: number) => number} read
  * @param {string} where
  */
 function stored(full, top, read, where){
-    const summed = /** @type {Region} */ (regionOfSummary(full.entry, full.hash,
-        /** @type {import('./summary.js').RegionSummary} */ (summaryOf(full, top)), {
-            read,
-            bytesOf: (start, end)=>Uint8Array.from({ length: end - start },
-                (_, k)=>read(start + k)),
-            formable: ()=>true,
-            form: ()=>assert.fail(`${where}: a stored region formed`),
-        }));
+    const summed = standing(full, top, read, ()=>assert.fail(`${where}: a stored region formed`));
+    // Over the words as over the blocks, of these bytes and of others.
+    for (const other of [0, 0x55])
+    {
+        const bytes = (/** @type {number} */ address)=>read(address) ^ other;
+        assert.equal(hashOfSummary(summaryOf(full, top), bytes), hashRegion(bytes, full), where);
+    }
     const job = (/** @type {Region} */ region)=>relinkJob(region, { entryTop: top }, {});
-    assert.deepEqual([summed.entries, job(summed)], [full.entries, job(full)],
+    const lists = (/** @type {Region} */ of)=>[of.entries, job(of), of.sources, of.bytes,
+        ...[of.pages, of.reads ?? []].map(pages=>[...pages].sort((a, b)=>a - b))];
+    assert.deepEqual(lists(summed), lists(full),
         `${where}, top ${top}: stored, answered otherwise`);
     assert.deepEqual(published(summed, top), published(full, top),
         `${where}, top ${top}: stored, answered otherwise`);
@@ -301,6 +367,20 @@ function stacks(){
     return { ...program(Uint8Array.from(code), at, 'stacks', {}), entries: [at, back] };
 }
 
+/**
+ * Functions that do nothing: a return alone, by way of a jump, of two, and popping its
+ * arguments; and one whose jump goes to code that does something.
+ * @returns {Body}
+ */
+function empties(){
+    // 0: jmp 4; 4: jmp 8; 8: ret; 12: ret 8; 16: jmp 20; 20: inc eax; ret
+    const code = new Uint8Array(24).fill(0xcc);
+    [[0, 0xeb, 2], [4, 0xeb, 2], [8, 0xc3], [12, 0xc2, 8, 0], [16, 0xeb, 2], [20, 0xff, 0xc0, 0xc3]]
+        .forEach(([at, ...bytes])=>code.set(bytes, at));
+    return { ...program(code, CODE, 'empties', {}),
+        entries: [0, 4, 8, 12, 16].map(at=>CODE + at) };
+}
+
 /** @param {Body[]} bodies */
 function judge(bodies){
     let regions = 0;
@@ -353,7 +433,7 @@ test('a region formed without records is formed and answers as with them: 32-bit
         const sequences = Array.from({ length: 200 }, (_, i)=>program(
             programBytes([...preambleOf(next), ...bodyOf(next, { pool: POOL })]), CODE,
             `sequence ${i}`, {}));
-        const found = judge([helped(), mmx(), stacks(), ...images(32), ...sequences]);
+        const found = judge([helped(), mmx(), stacks(), empties(), ...images(32), ...sequences]);
         console.log(found);
         // Not hollow: x87 regions, blocks that move and reset the stack, switch tables, calls
         // formed as helpers, and many others.
@@ -368,7 +448,8 @@ test('a region formed without records is formed and answers as with them: 64-bit
             const { code } = nested(instructions, 0x2005 + i);
             return program(Buffer.from(code, 'hex'), 0x10000, `nested ${i}`, { mode: MODE_64 });
         });
-        const found = judge([...images(64), ...programs]);
+        const found = judge([...images(64), { ...empties(), form: { mode: MODE_64 } },
+            ...programs]);
         console.log(found);
         assert.ok(found.regions > 500 && found.tables > 0, JSON.stringify(found));
     });

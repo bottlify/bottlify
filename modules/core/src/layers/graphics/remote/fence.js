@@ -4,22 +4,26 @@
  * See LICENSE for details
  */
 
+import { NumberList } from '../internal/number-list.js';
+
 /**
  * The graphics worker reads a lent range in place while its pages are held.
  * A guest write anywhere on a held page asks the lender to stash pending
  * reads and wait for active ones. The page reopens after its last reader.
  * If a store can skip the page check, as on some stacks, the lender stashes
- * the range immediately.
+ * the range immediately; a short range the program writes again soon after each
+ * lend it stashes too, which spares the write its fault.
  */
 
 /**
  * @typedef {Object} PageHold
  * @property {(address: number, length: number,
- *     reader: import('./lending.js').PageReader) => { lend: number, untested?: boolean }
- *     | null} hold
+ *     reader: import('./lending.js').PageReader, anyway?: boolean) => { lend: number,
+ *     untested?: boolean, rewritten?: boolean } | null} hold
  *     Hold all the aligned pages for the reader. Assign the lend to the returned
  *     handle. An untested store path returns `untested`, an unavailable page
- *     returns null. Neither result holds any pages.
+ *     returns null, and a range written again soon returns `rewritten` unless it
+ *     is to be held `anyway`. None of these holds any pages.
  */
 
 /**
@@ -32,16 +36,17 @@
  *
  * @typedef {Object} Locker
  * @property {(address: number, length: number, kind: string | undefined,
- *     into: number[], ahead?: boolean) => number} lendWhole
+ *     into: import('../internal/number-list.js').NumberList,
+ *     ahead?: boolean) => number} lendWhole
  *     the range lent as it lies (`ahead` of the call that reads it: `Lender.lend`), a lend
  *     each run of frames that lie together (`Lender.pieces`), the pages each lies on held:
- *     each lend's address, length and slot put on the caller's array, and the bytes lent
+ *     each lend's address, length and slot put on the caller's list, and the bytes lent
  *     answered; a piece missing where it cannot be lent or held, which the caller's call
  *     is fenced for
  */
 export function createLocker({ lender, pages }){
-    /** The runs of the range `lendWhole` lends, kept from call to call. @type {number[]} */
-    const runs = [];
+    /** The runs of the range `lendWhole` lends, kept from call to call. */
+    const runs = new NumberList();
     /**
      * The lend's slot, or -1 where it cannot be lent or held.
      *
@@ -52,7 +57,17 @@ export function createLocker({ lender, pages }){
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
-        const hold = pages.hold(first, end - first, lender.reader);
+        let hold = pages.hold(first, end - first, lender.reader);
+        if (hold?.rewritten)
+        {
+            const slot = lender.lend(address, length, kind, ahead, true);
+            if (slot >= 0)
+            {
+                return slot;
+            }
+            // No room for its copy now: held, as any other.
+            hold = pages.hold(first, end - first, lender.reader, true);
+        }
         if (hold === null)
         {
             return -1;
@@ -78,14 +93,17 @@ export function createLocker({ lender, pages }){
                 return 0;
             }
             let bytes = 0;
-            const pieces = lender.pieces(address, length, runs);
-            for (let at = 0; at < pieces.length; at += 2)
+            lender.pieces(address, length, runs);
+            for (let at = 0; at < runs.length; at += 2)
             {
-                const slot = lendOne(pieces[at], pieces[at + 1], kind, ahead);
+                const run = runs.at(at + 1);
+                const slot = lendOne(runs.at(at), run, kind, ahead);
                 if (slot >= 0)
                 {
-                    into.push(pieces[at], pieces[at + 1], slot);
-                    bytes += pieces[at + 1];
+                    into.push(runs.at(at));
+                    into.push(run);
+                    into.push(slot);
+                    bytes += run;
                 }
             }
             return bytes;

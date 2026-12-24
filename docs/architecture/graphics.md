@@ -25,10 +25,17 @@ flowchart TB
   PR -->|"OffscreenCanvas"| CV
 ```
 
+- **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
+  at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
+  what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
+  waits for it, so it is there before the program can wait on the worker for an answer. A device
+  made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
   in place in the root's ring of calls, placed in the run's memory, where the graphics thread
   reads it (`remote/ring.js`); answers come back through a second ring there, and the graphics
-  thread gives both back to the run when the root ends. A batch is published at most once
+  thread gives both back to the run when the root ends. A process that ends first waits, two
+  seconds at most, until the graphics thread has played everything it recorded, its last frame
+  too; past that the frames are reported as lost. A batch is published at most once
   a millisecond while no call waits on it (a timer sends what the turns left behind, and a long
   turn sends its own), and at once when a call waits for an answer, which parks the program's
   thread, never the engine's. A batch is one record held in the ring (Cellar's `hold`): nothing of
@@ -93,7 +100,12 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. The memory layer keeps the ranges it closed, a few looked at as each hold or
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range the
+  program wrote while a lend of it was still to be read (`raced`), for some 640 KB of its copies
+  (`rewritten`), about what such a store's fault costs; it is then held again, and copied for
+  twice as long if raced for at once. A store that finds the read ended is no race, and mostly
+  finds the page open: a batch sent and a frame played open the ranges read by then
+  (`PageReader.look`). The memory layer keeps the ranges it closed, a few looked at as each hold or
   trapped store comes - first whether the range's own lend still reads in place (one load,
   Cellar's `readsInPlace`: a lend stashed reads the stash), the lender's index asked only once
   it does not - and opens those nothing reads in place any more; a trapped store
@@ -184,7 +196,7 @@ flowchart TB
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
   the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
-  first lock (`webgpu/internal/buffers.js`, `room`) - but a managed Direct3D 8 or 9 vertex
+  first lock (`webgpu/internal/buffers.js`, `room`) - but a managed Direct3D 8 or 9
   buffer, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
   in guest memory into on its way up (`webgpu/internal/presenter.js`) are scratches the same
   way, where the graphics layer made them; the run's presenter, which the run makes outside
@@ -361,8 +373,18 @@ flowchart TB
   its rings) goes back then, once what it queued is submitted. A program that makes a device for
   each scene and drops it holds one device's memory, not one per scene. An OpenGL texture the
   program deletes, once nothing refers to it (a framebuffer, a view, another context of its share
-  group), gives its GPU copy back once the frames that drew with it are submitted (`gpu.js`
-  `textureGone`). `gpu-allocation.test.js` counts each API's textures on the device, by format
+  group), gives its GPU copy back once the frames that drew with it are submitted (`deleted-objects.js`
+  `collectDeleted`), and so does a renderbuffer, deleted or given other storage. A window's
+  surfaces of a size it has no more go once no context draws into them (`letGoOfUnused`), and
+  a destroyed window's or pbuffer's when the program next lets go of a context or gives a window
+  its pixel format (`wgl.js` `forgetDestroyed`). Contexts current on several threads record side by side: each
+  recording has its number from when it opens (`Cuts.open` in `scope.js`), so whatever is let
+  go of or written over waits for all those open, whichever is shown first. A context that never
+  swaps is sent once others have recorded eight more, and any recording once it holds 32 MB of
+  commands, uniforms and texels and of what was let go of meanwhile (`recordingInto`): the call
+  that filled it waits for its replay, and on the graphics worker the calls after it wait in
+  the ring (`remote/opengl.js` `spent`).
+  `gpu-allocation.test.js` counts each API's textures on the device, by format
   and size, on both threads that draw.
 - **Dynamic buffers.** A program may write a dynamic buffer through the pointer a lock gave it,
   after the `Unlock`, and draw from it with no lock between, so a draw sends what changed in the
@@ -377,6 +399,9 @@ flowchart TB
   whole, dynamic or not, is watched the same way from then on, and its next unlock sends only the
   pages written since. A loop that streams stores into watched pages marks the pages its next
   turns may reach once, before them, and runs its stores untested.
+  The graphics thread takes in the bytes a call was lent of a buffer as it plays the call
+  (`remote/in-place.js` `brought`), and reads no others of it: the program may already have
+  written those for a later one.
 - **A DISCARD in the guest.** A `DISCARD` of a dynamic buffer while the ring still holds draws
   the host has not made would write over what those draws read. Rather than leave it to the host,
   which would make the draws first, the first such `DISCARD` of a buffer gives it another storage
@@ -393,6 +418,10 @@ flowchart TB
   under NOOVERWRITE is not replayed at the host's entries: its draws read it. The buffer's one
   copy on the GPU holds the storage left after a move, so the pages of the storage moved onto
   count stale: a draw uploads what it reaches of them, an unlock only what was written.
+- **A draw from a buffer still locked.** Direct3D does not allow it and drivers draw from the
+  memory the lock handed out, so a draw reads what the program has stored there by then, in any
+  pool: a recorded one is lent those bytes with the call, and a draw before it, not submitted
+  yet, that read others there keeps them (the buffer's copy on the GPU is renamed under it).
 - **Who waits for whom.** `Present` waits for the graphics thread only when it is more than two frames
   behind. It does wait for the display, as a driver does: under every presentation interval but
   `IMMEDIATE` (windowed Direct3D 8 only under `COPY_VSYNC`) the calling thread stops until the next

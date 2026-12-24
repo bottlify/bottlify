@@ -12,7 +12,9 @@
  * then ExitProcess(0). What the graphics worker's transport carries a frame:
  * a few batches, a waited answer, a present. `immediate` presents with
  * D3DPRESENT_INTERVAL_IMMEDIATE: no vertical blank holds the frames, which then
- * come as fast as the engine, the transport and the worker make them.
+ * come as fast as the engine, the transport and the worker make them. `loading` is a game's
+ * loading screen: a second thread computes that many rounds of 4096 turns and the frames go
+ * on, a Sleep(1) between two, until it is done.
  *
  *     node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]
  *
@@ -21,9 +23,8 @@
  */
 
 import { writeFileSync } from 'node:fs';
-import { IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS } from
+import { IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS } from
     '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
-import { IDIRECT3D9_SLOTS } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { isMain } from '../lib/common.mjs';
 import { buildExe } from './make-pe.mjs';
 
@@ -35,7 +36,7 @@ const f32 = value=>{
     bytes.writeFloatLE(value);
     return [...bytes];
 };
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
 
 /** D3DQUERYTYPE_OCCLUSION. */
@@ -44,10 +45,13 @@ const OCCLUSION = 9;
 const INTERVAL_IMMEDIATE = 0x80000000;
 
 /**
- * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean }} [shape]
+ * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
+ *     loading?: number, reserve?: number }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
-export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false } = {}){
+export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
+    loading = 0, reserve = 0 } = {})
+{
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
     for (const [x, y] of [[0, 0], [60, 0], [0, 30], [60, 0], [60, 30], [0, 30]])
@@ -55,10 +59,11 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
         vertices.push(...f32(x), ...f32(y), ...f32(0.5), ...f32(1), ...u32(0xff00ff00));
     }
     return buildExe({
+        reserve,
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
             'D3D9.dll': ['Direct3DCreate9'],
-            'KERNEL32.dll': ['ExitProcess'],
+            'KERNEL32.dll': ['ExitProcess', ...loading > 0 ? ['CreateThread', 'Sleep'] : []],
         },
         codeSize: 0x800,
         data: {
@@ -72,10 +77,12 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
             query: u32(0),
             result: u32(0),
             frames: u32(frames),
+            loaded: u32(0),
             vertices,
         },
-        code: (/** @type {{ iat: (name: string) => number, at: (name: string) => number }} */
-            { iat, at })=>{
+        code: (/** @type {{ iat: (name: string) => number, at: (name: string) => number,
+            code: (offset: number) => number }} */
+            { iat, at, code })=>{
             const push = (/** @type {number} */ value)=>[0x68, ...u32(value)];
             /** A call through the vtable of the object in esi, its arguments pushed last first. */
             const call = (/** @type {number} */ slot, /** @type {number[][]} */ args = [])=>[
@@ -110,7 +117,23 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
                 ...device('Present', [push(0), push(0), push(0), push(0)]),
                 0xff, 0x0d, ...u32(at('frames')), //                    dec [frames]
             ];
+            // The loader, first in the code: `loading` rounds, then its word set.
+            const turn = [0x69, 0xc0, ...u32(1103515245), 0x05, ...u32(12345), 0x49];
+            const round = [0xb9, ...u32(4096), ...turn, 0x0f, 0x85, ...u32(-(turn.length + 6)),
+                0x4f];
+            const loader = loading === 0 ? [] : [0xbf, ...u32(loading), ...round,
+                0x0f, 0x85, ...u32(-(round.length + 6)),
+                0xc7, 0x05, ...u32(at('loaded')), ...u32(1), 0x31, 0xc0, 0xc2, 0x04, 0x00];
+            // Until the loader is done, or for so many frames.
+            const again = loading === 0 ? [0x0f, 0x85, ...u32(-(frame.length + 6))]
+                : [...push(1), 0xff, 0x15, ...u32(iat('Sleep')),
+                    0x83, 0x3d, ...u32(at('loaded')), 0x00,
+                    0x0f, 0x84, ...u32(-(frame.length + 11 + 7 + 6))];
+            const start = loading === 0 ? [] : [0xe9, ...u32(loader.length), ...loader,
+                ...push(0), ...push(0), ...push(0), ...push(code(5)), ...push(0), ...push(0),
+                0xff, 0x15, ...u32(iat('CreateThread'))];
             return [
+                ...start,
                 0xa1, ...u32(iat('DefWindowProcA')), 0xa3, ...u32(at('wndclass') + 4),
                 0xc7, 0x05, ...u32(at('wndclass') + 36), ...u32(at('className')),
                 ...push(at('wndclass')), 0xff, 0x15, ...u32(iat('RegisterClassA')),
@@ -128,7 +151,7 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
                 ...device('CreateQuery', [push(OCCLUSION), push(at('query'))]),
                 ...device('SetFVF', [push(0x44)]),
                 ...frame,
-                0x0f, 0x85, ...u32(-(frame.length + 6)),
+                ...again,
                 ...push(0), 0xff, 0x15, ...u32(iat('ExitProcess')),
             ];
         },

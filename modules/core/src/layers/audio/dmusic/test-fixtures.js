@@ -183,3 +183,12 @@ export function wavFile(samples, { sampleRate = 44100, channels = 2 } = {}){
     const data = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
     return chunk('RIFF', ascii('WAVE'), chunk('fmt ', fmt), chunk('data', data));
 }
+
+/** A segment's bytes with one wave, and the wave itself, ready for the loader. */
+export function segmentWithWave(){
+    const samples = new Int16Array(2000);
+    const wave = wavFile(samples, { sampleRate: 1000, channels: 1 });
+    const segment = dmsgSegment([{ file: 'a.wav', time: 0 }],
+        { length: 768, tempo: { time: 0, tempo: 120 } });
+    return { segment, wave };
+}

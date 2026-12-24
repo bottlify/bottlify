@@ -40,8 +40,28 @@ engine thread's phases:
 | `idle-host` | the thread parked on a host call that answers later (a promise, `host.callGuest`) | each park costs a scheduler turn; a call made thousands of times a frame drives its guest steps in place (`host.drive`) instead of awaiting them |
 | `yield` / `idle-message-wait` | the program itself waited | look at what it waits for, not at speed |
 
+A frame rate that is well and a run that still hitches is another question: which work each long
+frame held. `tools/read/long-frames.mjs` answers it by name, frame by frame and slice by slice.
+
 The host calls under the phases name the function. Count them per frame: thousands of crossings a
 frame for one method is the defect, whatever each one costs.
+
+### The figures by name
+
+`app.debug.figures('NAME,NAME...')` answers any part of the layers' diagnostics as JSON, of every
+process standing, at every place it is found, and what the run keeps (`run`); a name found nowhere
+is in `missing`, and no name at all lists the names. In a `game.mjs --control PORT` run it is
+`/eval?js=window.__bottlify__.debug('figures','sharedTime,runCache')`. Each is a total since the
+start: take two and subtract. The ones that answered most:
+
+| name | answers |
+| --- | --- |
+| `sharedTime` | with several executors, where the process's own thread went: its slices (`hereMs`), answering the others (`answerMs`), waiting with nothing to run (`waitMs`), between turns (`betweenMs`); and of the others' slices the time held (`heldMs`) and the gaps to their next (`gapMs`) |
+| `spent` | the same from each executor's side: its slices, its traps and faults, and what waiting for their answers took |
+| `runCache` | the run's cache: `holdMsPeak` is the longest it held the engine's thread, by what for; `roomAsked`, `roomRefused`, `cooled` and `raised` say it is short of room |
+| `pageHolds` | stores of the program that waited on a page the graphics worker was lent: `waitedMs`, `maxWaitMs`, and by what was lent (`waitedBy`) |
+| `readSwitches` | 1 once translated reads test their pages after a fault, which every read then pays for |
+| `runHomes`, `runLeft` | how the frames of a flat process lie: `strays` are out of their place; `runLeft` is null until its code left flat addressing, then says why and when |
 
 ## 3. Work that should not be there
 

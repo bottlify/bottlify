@@ -20,7 +20,8 @@
 
 import { FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO } from './filter.js';
 import { ownedAudioType } from './splitters.js';
-import { describe } from './describe.js';
+import { describe } from '../common/com-interface.js';
+import { STREAM_HEADER } from '../msacm32/functions.js';
 
 const S_OK = 0x00000000;
 const E_POINTER = 0x80004003 | 0;
@@ -31,8 +32,12 @@ const VFW_S_NO_STOP_TIME = 0x00040270;
 
 export const CLSID_ACM_WRAPPER = '{6A08CF80-0E18-11CF-A24D-0020AFD79767}';
 const IID_IPERSIST_PROPERTY_BAG = '{37D84F60-42CB-11CE-8135-00AA004BB851}';
-/** @type {[string, number][]} */
-const IPERSIST_PROPERTY_BAG_SLOTS = [['GetClassID', 1], ['InitNew', 0], ['Load', 2], ['Save', 3]];
+const IPERSIST_PROPERTY_BAG_SLOTS = [
+    'HRESULT GetClassID(CLSID *pClassID)',
+    'HRESULT InitNew(void)',
+    'HRESULT Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)',
+    'HRESULT Save(IPropertyBag *pPropBag, BOOL fClearDirty, BOOL fSaveAllProperties)',
+];
 
 const WAVE_FORMAT_PCM = 1;
 const MMSYSERR_NOERROR = 0;
@@ -40,9 +45,6 @@ const MMSYSERR_NOERROR = 0;
 const ACM_FORMATSUGGESTF_WFORMATTAG = 0x00010000;
 /** acmStreamOpen: only ask whether the conversion is possible. */
 const ACM_STREAMOPENF_QUERY = 0x00000001;
-/** ACMSTREAMHEADER, as a 32-bit process lays it out. */
-const HEADER = { cbStruct: 0, pbSrc: 12, cbSrcLength: 16, pbDst: 28, cbDstLength: 32,
-    cbDstLengthUsed: 36, SIZE: 84 };
 /** The room a suggested format is written into: WAVEFORMATEX and more than any PCM needs. */
 const SUGGESTED_BYTES = 64;
 
@@ -61,6 +63,7 @@ const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, GetActualDataLength:
  */
 export function createAcmWrapper(base, host, acm, passThru){
     const { guest } = host;
+    const HEADER = STREAM_HEADER[guest.pointerSize].at(guest.pointerSize);
     /**
      * @typedef {Object} WrapperState
      * @property {import('./filter.js').MediaType | null} source
@@ -195,14 +198,12 @@ export function createAcmWrapper(base, host, acm, passThru){
         host.free(scratch);
         const into = host.allocate(room);
         const header = host.allocate(HEADER.SIZE);
-        const fields = new Uint8Array(HEADER.SIZE);
-        const view = new DataView(fields.buffer);
-        view.setUint32(HEADER.cbStruct, HEADER.SIZE, true);
-        view.setUint32(HEADER.pbSrc, data, true);
-        view.setUint32(HEADER.cbSrcLength, Math.max(0, length), true);
-        view.setUint32(HEADER.pbDst, into, true);
-        view.setUint32(HEADER.cbDstLength, room, true);
-        guest.setBytes(header, fields);
+        guest.fill(header, 0, HEADER.SIZE);
+        guest.set32(header + HEADER.cbStruct, HEADER.SIZE);
+        guest.setPtr(header + HEADER.pbSrc, data);
+        guest.set32(header + HEADER.cbSrcLength, Math.max(0, length));
+        guest.setPtr(header + HEADER.pbDst, into);
+        guest.set32(header + HEADER.cbDstLength, room);
         await acm.call('acmStreamPrepareHeader', [state.stream, header, 0]);
         const converted = await acm.call('acmStreamConvert', [state.stream, header, 0]) >>> 0;
         const made = converted === MMSYSERR_NOERROR
@@ -229,7 +230,7 @@ export function createAcmWrapper(base, host, acm, passThru){
      */
     const persistBag = describe(IID_IPERSIST_PROPERTY_BAG, IPERSIST_PROPERTY_BAG_SLOTS, {
         GetClassID: (_f, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }

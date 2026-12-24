@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DATA_ORDINALS, createDataStructureFunctions } from './dpa.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 
 /**
  * A guest of plain memory, a heap that remembers each block's size, and
@@ -204,4 +204,33 @@ test('a 64-bit process\'s DPA and DSA are the x86-64 layout, a pointer past 4 Gi
     const dsa = run('DSA_Create', [12, 4]);
     assert.equal(view.getInt32(dsa + 20, true), 12, 'the item size after the room');
     assert.equal(view.getInt32(dsa + 24, true), 4, 'and the growth after it');
+});
+
+test('a 64-bit process\'s arrays, items and callbacks past 4 GiB are reached whole', async()=>{
+    const { guest } = recordingGuest({ pointerSize: 8 });
+    let next = 0x3_0000_0000;
+    const [COMPARE, FIRST] = [0x1_4000_1000, 0x2_0000_0000];
+    /** @type {number[]} */
+    const entries = [];
+    const kernel32 = /** @type {Record<string, (args: number[]) => number>} */ ({
+        GetProcessHeap: ()=>0x77,
+        HeapAlloc: ([, , bytes])=>(next += bytes + 16) - bytes - 16,
+        HeapFree: ()=>1,
+    });
+    const functions = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
+        createDataStructureFunctions({ guest, kernel32: name=>kernel32[name],
+            call: (entry, [a, b])=>{
+                entries.push(entry);
+                return Number(a) - Number(b);
+            } }));
+    const run = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+        functions[name].handler(args);
+    const dpa = run('DPA_Create', 0);
+    [3, 1, 2].forEach((item, index)=>assert.equal(run('DPA_InsertPtr', dpa, index, FIRST + item),
+        index));
+    assert.equal(await run('DPA_Sort', dpa, COMPARE, 0), 1);
+    assert.deepEqual([0, 1, 2].map(index=>run('DPA_GetPtr', dpa, index) - FIRST), [1, 2, 3]);
+    assert.deepEqual([...new Set(entries)], [COMPARE]);
+    assert.equal(run('DPA_DeletePtr', dpa, 0), FIRST + 1);
+    assert.equal(guest.u32(dpa), 2);
 });

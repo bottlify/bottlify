@@ -898,3 +898,32 @@ test('in a 64-bit process VerQueryValue answers its value\'s pointer at eight by
     assert.equal(m.get32(0x84), 0, 'the pointer\'s upper dword');
     assert.equal(m.readString(m.get32(0x80)), 'A Program');
 });
+
+test('VerInstallFile of a source that ends before its size cannot read it and leaves no file', ()=>{
+    const memory = new Uint8Array(0x2000);
+    /** @param {number} at @param {string} text */
+    const put = (at, text)=>memory.set([...text, '\0'].map(c=>c.charCodeAt(0)), at);
+    const files = /** @type {any} */ (fakeFiles());
+    files.nodes.set('C:\\TEMP\\a.dll', Uint8Array.of(1, 2, 3, 4));
+    const { stat } = files;
+    files.stat = (/** @type {string} */ path)=>{
+        const entry = stat(path);
+        return entry && path.endsWith('a.dll') ? { ...entry, size: entry.size + 5 } : entry;
+    };
+    /** @type {string[]} */
+    const removed = [];
+    files.remove = (/** @type {string} */ path)=>{
+        removed.push(path);
+        return files.nodes.delete(path);
+    };
+    const version = /** @type {any} */ (createVersionFunctions({ guest: guestOver(memory),
+        setLastError: ()=>{}, files }));
+    put(0x10, 'a.dll');
+    put(0x30, 'b.dll');
+    put(0x50, 'C:\\TEMP');
+    put(0x80, 'C:\\OUT');
+    assert.equal(version.VerInstallFileA.handler([0, 0x10, 0x30, 0x50, 0x80, 0, 0, 0]), 0x10000,
+        'VIF_CANNOTREADSRC');
+    assert.deepEqual(removed, ['C:\\OUT\\b.dll']);
+    assert.equal(files.nodes.has('C:\\OUT\\b.dll'), false);
+});

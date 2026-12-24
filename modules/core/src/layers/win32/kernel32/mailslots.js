@@ -5,6 +5,7 @@
  */
 
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
+import { readObjectAttributes } from './object-attributes.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -195,7 +196,7 @@ export function createMailslots(host){
         {
             slot.readers = slot.readers.filter(reader=>reader.thread !== thread);
         }
-    });
+    }, slots);
 
     /**
      * Makes a slot under a name: its handle, or the Win32 error that refused it.
@@ -260,15 +261,16 @@ export function createMailslots(host){
      * @param {number[]} args
      */
     const ntCreateMailslotFile = ([out, , attributes, block, options, , maxSize, timeout])=>{
-        if ((out >>> 0) === 0 || (attributes >>> 0) === 0)
+        if (wholeAddress(out) === 0 || wholeAddress(attributes) === 0)
         {
             return STATUS_ACCESS_VIOLATION;
         }
-        const string = guest.u32((attributes >>> 0) + 8);
-        const nameBytes = string === 0 ? 0 : guest.u32(string) & 0xffff;
-        const buffer = string === 0 ? 0 : guest.u32(string + 4);
-        const name = buffer === 0 ? '' : guest.wstr(buffer, (nameBytes >>> 1) * 2);
-        const asked = win32Name(name);
+        const given = readObjectAttributes(guest, attributes);
+        if (given?.invalid)
+        {
+            return given.invalid;
+        }
+        const asked = win32Name(given?.name ?? '');
         if (asked === null)
         {
             return STATUS_OBJECT_NAME_INVALID;
@@ -286,12 +288,8 @@ export function createMailslots(host){
             return made.error === ERROR_ALREADY_EXISTS ? STATUS_OBJECT_NAME_COLLISION
                 : STATUS_OBJECT_NAME_INVALID;
         }
-        writeDwordIf(out >>> 0, made.handle);
-        if ((block >>> 0) !== 0)
-        {
-            writeDwordIf(block >>> 0, STATUS_SUCCESS);
-            writeDwordIf((block >>> 0) + 4, FILE_CREATED);
-        }
+        guest.setPtr(wholeAddress(out), made.handle);
+        statusBlock(wholeAddress(block), STATUS_SUCCESS, FILE_CREATED);
         return STATUS_SUCCESS;
     };
 
@@ -472,7 +470,7 @@ export function createMailslots(host){
                 // The read timeout ends it with STATUS_IO_TIMEOUT in its block.
                 reader.timer = kernel.createTimer({ manualReset: true,
                     name: `mailslot ${slot.key}` });
-                kernel.armTimer(reader.timer, kernel.clock.virtualTime() + slot.timeout, 0,
+                kernel.armTimer(reader.timer, kernel.timeNow() + slot.timeout, 0,
                     ()=>{
                         if (slot.readers.includes(reader))
                         {
@@ -493,7 +491,7 @@ export function createMailslots(host){
         slot.readers.push({ thread, buffer: buffer >>> 0, length: length >>> 0, ...caller });
         kernel.block(thread, `mailslot ${slot.key}`, slot.timeout === MAILSLOT_WAIT_FOREVER
             ? undefined
-            : { deadline: kernel.clock.virtualTime() + slot.timeout,
+            : { deadline: kernel.timeNow() + slot.timeout,
                 result: native ? STATUS_IO_TIMEOUT : 0 });
         return host.park();
     };
@@ -604,13 +602,14 @@ export function createMailslots(host){
             return kind !== FILE_MAILSLOT_SET_INFORMATION ? STATUS_INVALID_INFO_CLASS
                 : STATUS_INVALID_PARAMETER;
         }
-        if (length < 4)
+        // FILE_MAILSLOT_SET_INFORMATION: a pointer to the timeout.
+        if (length < guest.pointerSize)
         {
             return STATUS_INFO_LENGTH_MISMATCH;
         }
         /** @type {Slot} */
         const slot = object(handle, type);
-        const pointer = guest.u32(from);
+        const pointer = guest.ptr(from);
         if (pointer === 0)
         {
             slot.timeout = MAILSLOT_WAIT_FOREVER;

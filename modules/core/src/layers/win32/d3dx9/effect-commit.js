@@ -32,52 +32,60 @@
 /** @typedef {import('../msvcrt/guest-code.js').f64} f64 */
 /**
  * @typedef {Pick<Guest, 'u32' | 'i32' | 'f32' | 'f64' | 'setU32' | 'setF32' | 'setF64'
- *     | 'controlWord' | 'setControlWord' | 'pointerBytes'>} Evaluating
+ *     | 'controlWord' | 'setControlWord' | 'ptr' | 'pointerBytes'>} Evaluating
  */
 
 /**
- * The effect block's words (`EFFECT_BLOCK`): the clock, the table, the pass,
- * the passes, Walk, whether a technique is begun and its Begin flags, the
- * current technique's record and the techniques.
+ * Every record here is slots as wide as a pointer (`recordsAt` in `effect.js`, which says what each
+ * holds); these are the slots' numbers. The effect's block:
  */
-const BLOCK_CLOCK = 12;
-const BLOCK_COMMIT = 16;
-const BLOCK_ACTIVE = 20;
-const BLOCK_PASSES = 24;
-const BLOCK_WALK = 28;
-const BLOCK_STARTED = 32;
-const BLOCK_FLAGS = 36;
-const BLOCK_TECHNIQUE = 40;
-const BLOCK_TECHNIQUES = 44;
-/** A technique's record (`TECHNIQUE`): its passes, its state blocks by what Begin keeps. */
-const TECHNIQUE_PASSES = 0;
-const TECHNIQUE_SAVED = 4;
+const BLOCK_CLOCK = 3;
+const BLOCK_COMMIT = 4;
+const BLOCK_ACTIVE = 5;
+const BLOCK_PASSES = 6;
+const BLOCK_WALK = 7;
+const BLOCK_STARTED = 8;
+const BLOCK_FLAGS = 9;
+const BLOCK_TECHNIQUE = 10;
+const BLOCK_TECHNIQUES = 11;
+/** A technique's record: its passes, then its state blocks by what Begin keeps. */
+const TECHNIQUE_SAVED = 1;
 /** D3DXFX_DONOTSAVESTATE, and the two flags that choose a state block. */
 const DONOTSAVESTATE = 1;
 const KEEPS = 6;
 /** IDirect3DStateBlock9's Capture and Apply. */
 const CAPTURE = 4;
 const APPLY = 5;
-/** A table's header: device, where the pass's date is, entries, scratch, triggers, stale pairs. */
-const STALE = 20;
-const HEADER = 24;
-/** An entry: kind, version, setter's slot, two arguments, data, mode, arity. */
-const ENTRY = 32;
-/** An expression's cell (`CELL`): the state's word, the date it was worked out, its program. */
-const CELL_DATE = 4;
-const CELL_PROGRAM = 8;
-/**
- * Its program (`EXPRESSION`): how many inputs and instructions, the registers
- * (doubles), how many, the first the literals do not fill, the result's
- * register and how it becomes the state's word; then each input (the
- * parameter's data, its type -- 0 float, 1 int, 2 bool -- how many words, the
- * first register, how many registers' components apart its words land) and
- * each instruction (opcode, inputs, components, whether
- * the first input is one component, the three inputs' registers, the output's).
- */
-const EXPRESSION_INPUT = 28;
-const INPUT_SIZE = 20;
-const INSTRUCTION_SIZE = 32;
+/** A pass's table, its triggers after it, and an entry of it. */
+const TABLE_APPLIED = 1;
+const TABLE_ENTRIES = 2;
+const TABLE_SCRATCH = 3;
+const TABLE_TRIGGERS = 4;
+const TABLE_STALE = 5;
+const TABLE_SLOTS = 6;
+const ENTRY_VERSION = 1;
+const ENTRY_SETTER = 2;
+const ENTRY_FIRST = 3;
+const ENTRY_SECOND = 4;
+const ENTRY_DATA = 5;
+const ENTRY_MODE = 6;
+const ENTRY_ARITY = 7;
+const ENTRY_SLOTS = 8;
+/** An entry whose data is an object's pointer, a texture's or a shader's: in a 64-bit process. */
+const OBJECT = 10;
+/** An expression's cell: the state's word, the date it was worked out, its program. */
+const CELL_DATE = 1;
+const CELL_PROGRAM = 2;
+/** Its program, and each input and instruction after it. */
+const PROGRAM_INSTRUCTIONS = 1;
+const PROGRAM_REGISTERS = 2;
+const PROGRAM_REGISTER_COUNT = 3;
+const PROGRAM_FIRST = 4;
+const PROGRAM_RESULT = 5;
+const PROGRAM_MODE = 6;
+const PROGRAM_SLOTS = 7;
+const INPUT_SLOTS = 5;
+const INSTRUCTION_SLOTS = 8;
 /** The x87 control word an expression is worked out under: doubles, nearest, all masked. */
 const DOUBLES = 0x27f;
 
@@ -89,29 +97,29 @@ const DOUBLES = 0x27f;
  * @returns {u32}
  */
 export function CommitChanges({ u32, i32, f32, f64, setU32, setF32, setF64, controlWord,
-    setControlWord, callStd, host, pointerBytes }, self)
+    setControlWord, ptr, callStd, host, pointerBytes }, self)
 {
-    const block = u32(self + pointerBytes);
+    const block = ptr(self + pointerBytes);
     if (block === 0)
     {
         return host();
     }
     // No pass begun: nothing to commit, D3D_OK, as the host answers it -- a
     // program that commits outside its passes did so ten thousand times a second.
-    if (u32(block + BLOCK_ACTIVE) === 0)
+    if (u32(block + BLOCK_ACTIVE * pointerBytes) === 0)
     {
         return 0;
     }
-    const table = u32(block + BLOCK_COMMIT);
+    const table = ptr(block + BLOCK_COMMIT * pointerBytes);
     if (table === 0)
     {
         return host();
     }
-    const applied = u32(u32(table + 4));
-    const triggers = u32(table + 16);
+    const applied = u32(ptr(table + TABLE_APPLIED * pointerBytes));
+    const triggers = u32(table + TABLE_TRIGGERS * pointerBytes);
     for (let t = 0; t < (triggers | 0); t++)
     {
-        if (u32(u32(table + HEADER + t * 4)) > applied)
+        if (u32(ptr(table + TABLE_SLOTS * pointerBytes + t * pointerBytes)) > applied)
         {
             return host();
         }
@@ -119,29 +127,33 @@ export function CommitChanges({ u32, i32, f32, f64, setU32, setF32, setF64, cont
     // An expression's input written after its cell was worked out: the cell
     // is worked out again here when the host left it a program, else the call
     // is the host's -- found before anything is written.
-    const pairs = (table + HEADER + u32(table + 16) * 4) >>> 0;
-    const pairsEnd = (pairs + u32(table + STALE) * 8) >>> 0;
+    const pairs = table + TABLE_SLOTS * pointerBytes
+        + u32(table + TABLE_TRIGGERS * pointerBytes) * pointerBytes;
+    const pairsEnd = pairs + u32(table + TABLE_STALE * pointerBytes) * (2 * pointerBytes);
     let pair = pairs;
     while (pair < pairsEnd)
     {
-        if (u32(u32(pair)) > u32(u32(pair + 4))
-            && u32(u32(pair + 4) - CELL_DATE + CELL_PROGRAM) === 0)
+        if (u32(ptr(pair)) > u32(ptr(pair + pointerBytes))
+            && u32(ptr(pair + pointerBytes) - CELL_DATE * pointerBytes
+                + CELL_PROGRAM * pointerBytes) === 0)
         {
             return host();
         }
-        pair = (pair + 8) >>> 0;
+        pair += 2 * pointerBytes;
     }
     pair = pairs;
     while (pair < pairsEnd)
     {
-        if (u32(u32(pair)) > u32(u32(pair + 4)))
+        if (u32(ptr(pair)) > u32(ptr(pair + pointerBytes)))
         {
             Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWord, setControlWord,
-                pointerBytes }, (u32(pair + 4) - CELL_DATE) >>> 0, u32(block + BLOCK_CLOCK));
+                ptr, pointerBytes },
+            ptr(pair + pointerBytes) - CELL_DATE * pointerBytes,
+            ptr(block + BLOCK_CLOCK * pointerBytes));
         }
-        pair = (pair + 8) >>> 0;
+        pair += 2 * pointerBytes;
     }
-    return callStd(u32(block + BLOCK_WALK), block, table, 0) >>> 0;
+    return callStd(ptr(block + BLOCK_WALK * pointerBytes), block, table, 0) >>> 0;
 }
 
 /**
@@ -156,19 +168,19 @@ export function CommitChanges({ u32, i32, f32, f64, setU32, setF32, setF64, cont
  * @returns {u32}
  */
 export function BeginPass({ u32, i32, f32, f64, setU32, setF32, setF64, controlWord,
-    setControlWord, callStd, host, pointerBytes }, self, index)
+    setControlWord, ptr, setPtr, callStd, host, pointerBytes }, self, index)
 {
-    const block = u32(self + pointerBytes);
+    const block = ptr(self + pointerBytes);
     if (block === 0)
     {
         return host();
     }
-    const passes = u32(block + BLOCK_PASSES);
-    if (passes === 0 || u32(block + BLOCK_ACTIVE) !== 0 || index >= u32(passes))
+    const passes = ptr(block + BLOCK_PASSES * pointerBytes);
+    if (passes === 0 || u32(block + BLOCK_ACTIVE * pointerBytes) !== 0 || index >= u32(passes))
     {
         return host();
     }
-    const table = u32(passes + 4 + index * 8);
+    const table = ptr(passes + pointerBytes + index * (2 * pointerBytes));
     if (table === 0)
     {
         return host();
@@ -176,35 +188,40 @@ export function BeginPass({ u32, i32, f32, f64, setU32, setF32, setF64, controlW
     // An expression's input written after its cell was worked out: the cell
     // is worked out again here when the host left it a program, else the call
     // is the host's -- found before anything is written.
-    const pairs = (table + HEADER + u32(table + 16) * 4) >>> 0;
-    const pairsEnd = (pairs + u32(table + STALE) * 8) >>> 0;
+    const pairs = table + TABLE_SLOTS * pointerBytes
+        + u32(table + TABLE_TRIGGERS * pointerBytes) * pointerBytes;
+    const pairsEnd = pairs + u32(table + TABLE_STALE * pointerBytes) * (2 * pointerBytes);
     let pair = pairs;
     while (pair < pairsEnd)
     {
-        if (u32(u32(pair)) > u32(u32(pair + 4))
-            && u32(u32(pair + 4) - CELL_DATE + CELL_PROGRAM) === 0)
+        if (u32(ptr(pair)) > u32(ptr(pair + pointerBytes))
+            && u32(ptr(pair + pointerBytes) - CELL_DATE * pointerBytes
+                + CELL_PROGRAM * pointerBytes) === 0)
         {
             return host();
         }
-        pair = (pair + 8) >>> 0;
+        pair += 2 * pointerBytes;
     }
     pair = pairs;
     while (pair < pairsEnd)
     {
-        if (u32(u32(pair)) > u32(u32(pair + 4)))
+        if (u32(ptr(pair)) > u32(ptr(pair + pointerBytes)))
         {
             Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWord, setControlWord,
-                pointerBytes }, (u32(pair + 4) - CELL_DATE) >>> 0, u32(block + BLOCK_CLOCK));
+                ptr, pointerBytes },
+            ptr(pair + pointerBytes) - CELL_DATE * pointerBytes,
+            ptr(block + BLOCK_CLOCK * pointerBytes));
         }
-        pair = (pair + 8) >>> 0;
+        pair += 2 * pointerBytes;
     }
-    setU32(block + BLOCK_ACTIVE, u32(passes + 8 + index * 8));
-    setU32(block + BLOCK_COMMIT, table);
-    const answer = callStd(u32(block + BLOCK_WALK), block, table, 1) >>> 0;
+    setU32(block + BLOCK_ACTIVE * pointerBytes,
+        u32(passes + 2 * pointerBytes + index * (2 * pointerBytes)));
+    setPtr(block + BLOCK_COMMIT * pointerBytes, table);
+    const answer = callStd(ptr(block + BLOCK_WALK * pointerBytes), block, table, 1) >>> 0;
     if (answer !== 0)
     {
-        setU32(block + BLOCK_ACTIVE, 0);
-        setU32(block + BLOCK_COMMIT, 0);
+        setU32(block + BLOCK_ACTIVE * pointerBytes, 0);
+        setPtr(block + BLOCK_COMMIT * pointerBytes, 0);
     }
     return answer;
 }
@@ -216,14 +233,14 @@ export function BeginPass({ u32, i32, f32, f64, setU32, setF32, setF64, controlW
  * @param {Guest} guest @param {ptr} self
  * @returns {u32}
  */
-export function EndPass({ u32, setU32, host, pointerBytes }, self){
-    const block = u32(self + pointerBytes);
-    if (block === 0 || u32(block + BLOCK_ACTIVE) === 0)
+export function EndPass({ u32, setU32, ptr, setPtr, host, pointerBytes }, self){
+    const block = ptr(self + pointerBytes);
+    if (block === 0 || u32(block + BLOCK_ACTIVE * pointerBytes) === 0)
     {
         return host();
     }
-    setU32(block + BLOCK_ACTIVE, 0);
-    setU32(block + BLOCK_COMMIT, 0);
+    setU32(block + BLOCK_ACTIVE * pointerBytes, 0);
+    setPtr(block + BLOCK_COMMIT * pointerBytes, 0);
     return 0;
 }
 
@@ -237,34 +254,36 @@ export function EndPass({ u32, setU32, host, pointerBytes }, self){
  * @param {Guest} guest @param {ptr} self @param {ptr} passesOut @param {u32} flags
  * @returns {u32}
  */
-export function Begin({ u32, setU32, callStd, host, pointerBytes }, self, passesOut, flags){
-    const block = u32(self + pointerBytes);
+export function Begin({ u32, setU32, ptr, setPtr, callStd, host, pointerBytes },
+    self, passesOut, flags)
+{
+    const block = ptr(self + pointerBytes);
     if (block === 0)
     {
         return host();
     }
-    const technique = u32(block + BLOCK_TECHNIQUE);
+    const technique = ptr(block + BLOCK_TECHNIQUE * pointerBytes);
     if (technique === 0)
     {
         return host();
     }
     const saved = (flags & DONOTSAVESTATE) !== 0 ? 0
-        : u32(technique + TECHNIQUE_SAVED + (flags & KEEPS) * 2);
+        : ptr(technique + TECHNIQUE_SAVED * pointerBytes + (flags & KEEPS) * (pointerBytes / 2));
     if ((flags & DONOTSAVESTATE) === 0 && saved === 0)
     {
         return host();
     }
-    const passes = u32(technique + TECHNIQUE_PASSES);
+    const passes = ptr(technique);
     if (passesOut !== 0)
     {
         setU32(passesOut, u32(passes));
     }
-    setU32(block + BLOCK_STARTED, 1);
-    setU32(block + BLOCK_FLAGS, flags);
-    setU32(block + BLOCK_PASSES, passes);
+    setU32(block + BLOCK_STARTED * pointerBytes, 1);
+    setU32(block + BLOCK_FLAGS * pointerBytes, flags);
+    setPtr(block + BLOCK_PASSES * pointerBytes, passes);
     if (saved !== 0)
     {
-        callStd(u32(u32(saved) + CAPTURE * pointerBytes), saved);
+        callStd(ptr(ptr(saved) + CAPTURE * pointerBytes), saved);
     }
     return 0;
 }
@@ -276,29 +295,30 @@ export function Begin({ u32, setU32, callStd, host, pointerBytes }, self, passes
  * @param {Guest} guest @param {ptr} self
  * @returns {u32}
  */
-export function End({ u32, setU32, callStd, host, pointerBytes }, self){
-    const block = u32(self + pointerBytes);
+export function End({ u32, setU32, ptr, setPtr, callStd, host, pointerBytes }, self){
+    const block = ptr(self + pointerBytes);
     if (block === 0)
     {
         return host();
     }
-    if (u32(block + BLOCK_STARTED) === 0)
+    if (u32(block + BLOCK_STARTED * pointerBytes) === 0)
     {
         return 0;
     }
-    setU32(block + BLOCK_STARTED, 0);
-    setU32(block + BLOCK_COMMIT, 0);
-    setU32(block + BLOCK_PASSES, 0);
-    const flags = u32(block + BLOCK_FLAGS);
-    const technique = u32(block + BLOCK_TECHNIQUE);
+    setU32(block + BLOCK_STARTED * pointerBytes, 0);
+    setPtr(block + BLOCK_COMMIT * pointerBytes, 0);
+    setPtr(block + BLOCK_PASSES * pointerBytes, 0);
+    const flags = u32(block + BLOCK_FLAGS * pointerBytes);
+    const technique = ptr(block + BLOCK_TECHNIQUE * pointerBytes);
     if ((flags & DONOTSAVESTATE) !== 0 || technique === 0)
     {
         return 0;
     }
-    const saved = u32(technique + TECHNIQUE_SAVED + (flags & KEEPS) * 2);
+    const saved = ptr(technique + TECHNIQUE_SAVED * pointerBytes
+        + (flags & KEEPS) * (pointerBytes / 2));
     if (saved !== 0)
     {
-        callStd(u32(u32(saved) + APPLY * pointerBytes), saved);
+        callStd(ptr(ptr(saved) + APPLY * pointerBytes), saved);
     }
     return 0;
 }
@@ -310,16 +330,16 @@ export function End({ u32, setU32, callStd, host, pointerBytes }, self){
  * not among them is the host's to refuse.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {ptr} self @param {u32} handle
+ * @param {Guest} guest @param {ptr} self @param {ptr} handle
  * @returns {u32}
  */
-export function SetTechnique({ u32, setU32, host, pointerBytes }, self, handle){
-    const block = u32(self + pointerBytes);
+export function SetTechnique({ u32, ptr, setPtr, host, pointerBytes }, self, handle){
+    const block = ptr(self + pointerBytes);
     if (block === 0 || handle === 0)
     {
         return host();
     }
-    const techniques = u32(block + BLOCK_TECHNIQUES);
+    const techniques = ptr(block + BLOCK_TECHNIQUES * pointerBytes);
     if (techniques === 0)
     {
         return host();
@@ -329,19 +349,19 @@ export function SetTechnique({ u32, setU32, host, pointerBytes }, self, handle){
     let found = 0;
     for (let i = 0; i < (count | 0); i++)
     {
-        if (u32(techniques + 4 + i * 8) === handle)
+        if (ptr(techniques + pointerBytes + i * (2 * pointerBytes)) === handle)
         {
-            found = u32(techniques + 8 + i * 8);
+            found = u32(techniques + 2 * pointerBytes + i * (2 * pointerBytes));
         }
     }
     if (found === 0)
     {
         return host();
     }
-    setU32(block + BLOCK_TECHNIQUE, found);
-    if (u32(block + BLOCK_STARTED) !== 0)
+    setPtr(block + BLOCK_TECHNIQUE * pointerBytes, found);
+    if (u32(block + BLOCK_STARTED * pointerBytes) !== 0)
     {
-        setU32(block + BLOCK_PASSES, u32(found + TECHNIQUE_PASSES));
+        setPtr(block + BLOCK_PASSES * pointerBytes, ptr(found));
     }
     return 0;
 }
@@ -353,18 +373,19 @@ export function SetTechnique({ u32, setU32, host, pointerBytes }, self, handle){
  * @param {Guest} guest @param {ptr} self @param {u32} index
  * @returns {u32}
  */
-export function GetTechnique({ u32, host, pointerBytes }, self, index){
-    const block = u32(self + pointerBytes);
+export function GetTechnique({ u32, ptr, host, pointerBytes }, self, index){
+    const block = ptr(self + pointerBytes);
     if (block === 0)
     {
         return host();
     }
-    const techniques = u32(block + BLOCK_TECHNIQUES);
+    const techniques = ptr(block + BLOCK_TECHNIQUES * pointerBytes);
     if (techniques === 0)
     {
         return host();
     }
-    return index < u32(techniques) ? u32(techniques + 4 + index * 8) : 0;
+    return index < u32(techniques)
+        ? u32(techniques + pointerBytes + index * (2 * pointerBytes)) : 0;
 }
 
 /**
@@ -373,37 +394,40 @@ export function GetTechnique({ u32, host, pointerBytes }, self, index){
  * The last setter's answer that was not D3D_OK is the answer.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} block @param {u32} table @param {u32} all
+ * @param {Guest} guest @param {ptr} block @param {ptr} table @param {u32} all
  * @returns {u32}
  */
-export function Walk({ u32, setU32, f32, setF32, callStd, pointerBytes }, block, table, all){
-    const applied = u32(u32(table + 4));
-    const triggers = u32(table + 16);
-    const device = u32(table);
-    const scratch = u32(table + 12);
-    const clock = u32(block + BLOCK_CLOCK);
+export function Walk({ u32, setU32, f32, setF32, ptr, callStd, pointerBytes },
+    block, table, all)
+{
+    const applied = u32(ptr(table + TABLE_APPLIED * pointerBytes));
+    const triggers = u32(table + TABLE_TRIGGERS * pointerBytes);
+    const device = ptr(table);
+    const scratch = ptr(table + TABLE_SCRATCH * pointerBytes);
+    const clock = ptr(block + BLOCK_CLOCK * pointerBytes);
     const now = u32(clock);
     setU32(clock, (now + 1) | 0);
     let answer = 0;
-    let at = (table + HEADER + triggers * 4 + u32(table + STALE) * 8) >>> 0;
-    const end = (at + u32(table + 8) * ENTRY) >>> 0;
+    let at = table + TABLE_SLOTS * pointerBytes + triggers * pointerBytes
+        + u32(table + TABLE_STALE * pointerBytes) * (2 * pointerBytes);
+    const end = at + u32(table + TABLE_ENTRIES * pointerBytes) * (ENTRY_SLOTS * pointerBytes);
     while (at < end)
     {
-        if (all !== 0 || u32(u32(at + 4)) > applied)
+        if (all !== 0 || u32(ptr(at + ENTRY_VERSION * pointerBytes)) > applied)
         {
             const kind = u32(at);
-            const fn = u32(u32(device) + u32(at + 8) * pointerBytes);
-            const data = u32(at + 20);
+            const fn = ptr(ptr(device) + u32(at + ENTRY_SETTER * pointerBytes) * pointerBytes);
+            const data = ptr(at + ENTRY_DATA * pointerBytes);
             if (kind <= 6)
             {
                 // Constants: each unit a word of the parameter (the map at `data`), or
                 // zero, in the register's type as the host converts it.
                 const units = u32(data);
-                const words = u32(data + 4);
+                const words = ptr(data + pointerBytes);
                 for (let i = 0; i < (units | 0); i++)
                 {
-                    const from = u32(data + 8 + i * 4) | 0;
-                    const at4 = (scratch + i * 4) >>> 0;
+                    const from = u32(data + 2 * pointerBytes + i * 4) | 0;
+                    const at4 = scratch + i * 4;
                     const word = from < 0 ? 0 : u32(words + from * 4);
                     if (from >= 0 && kind === 4)
                     {
@@ -420,7 +444,20 @@ export function Walk({ u32, setU32, f32, setF32, callStd, pointerBytes }, block,
                                 : kind === 5 ? (word !== 0 ? 0x3f800000 : 0) : word);
                     }
                 }
-                const result = callStd(fn, device, u32(at + 12), scratch, u32(at + 16));
+                const result = callStd(fn, device,
+                    u32(at + ENTRY_FIRST * pointerBytes), scratch,
+                    u32(at + ENTRY_SECOND * pointerBytes));
+                if (result !== 0)
+                {
+                    answer = result;
+                }
+            }
+            else if (pointerBytes === 8 && kind === OBJECT)
+            {
+                const object = ptr(data);
+                const result = u32(at + ENTRY_ARITY * pointerBytes) === 1
+                    ? callStd(fn, device, object)
+                    : callStd(fn, device, u32(at + ENTRY_FIRST * pointerBytes), object);
                 if (result !== 0)
                 {
                     answer = result;
@@ -431,25 +468,26 @@ export function Walk({ u32, setU32, f32, setF32, callStd, pointerBytes }, block,
                 // A state: the parameter's word, or an expression that moves the
                 // parameter -- through a float register, then the state's own
                 // type, as the host's.
-                const mode = u32(at + 24);
+                const mode = u32(at + ENTRY_MODE * pointerBytes);
                 const word = u32(data);
                 const x = kind === 9 ? Math.fround(f32(data))
                     : Math.fround((mode & 2) !== 0 ? (word !== 0 ? 1 : 0) : +(word | 0));
                 const value = kind === 7 ? word | 0
                     : (mode & 1) !== 0 ? (x !== 0 ? 1 : 0) : Math.trunc(x) | 0;
-                const arity = u32(at + 28);
+                const arity = u32(at + ENTRY_ARITY * pointerBytes);
                 const result = arity === 1 ? callStd(fn, device, value)
-                    : arity === 2 ? callStd(fn, device, u32(at + 12), value)
-                        : callStd(fn, device, u32(at + 12), u32(at + 16), value);
+                    : arity === 2 ? callStd(fn, device, u32(at + ENTRY_FIRST * pointerBytes), value)
+                        : callStd(fn, device, u32(at + ENTRY_FIRST * pointerBytes),
+                            u32(at + ENTRY_SECOND * pointerBytes), value);
                 if (result !== 0)
                 {
                     answer = result;
                 }
             }
         }
-        at = (at + ENTRY) >>> 0;
+        at += ENTRY_SLOTS * pointerBytes;
     }
-    setU32(u32(table + 4), now);
+    setU32(ptr(table + TABLE_APPLIED * pointerBytes), now);
     return answer >>> 0;
 }
 
@@ -465,16 +503,16 @@ export function Walk({ u32, setU32, f32, setF32, callStd, pointerBytes }, block,
  * JavaScript does.
  *
  * @guestCode cdecl
- * @param {Evaluating} guest @param {u32} cell @param {u32} clock
+ * @param {Evaluating} guest @param {ptr} cell @param {ptr} clock
  */
 export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWord,
-    setControlWord, pointerBytes }, cell, clock)
+    setControlWord, ptr, pointerBytes }, cell, clock)
 {
-    const program = u32(cell + CELL_PROGRAM);
+    const program = ptr(cell + CELL_PROGRAM * pointerBytes);
     const inputs = u32(program);
-    const count = u32(program + 4);
-    const registers = u32(program + 8);
-    const slots = u32(program + 12);
+    const count = u32(program + PROGRAM_INSTRUCTIONS * pointerBytes);
+    const registers = ptr(program + PROGRAM_REGISTERS * pointerBytes);
+    const slots = u32(program + PROGRAM_REGISTER_COUNT * pointerBytes);
     // The x87 rounds as JavaScript does under a double control word; SSE's
     // doubles, a 64-bit process's, are JavaScript's as they are.
     const saved = pointerBytes === 4 ? controlWord() : 0;
@@ -483,18 +521,18 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
         setControlWord(DOUBLES);
     }
     // A register no input or instruction wrote reads as zero.
-    for (let slot = u32(program + 16) | 0; slot < (slots | 0); slot++)
+    for (let slot = u32(program + PROGRAM_FIRST * pointerBytes) | 0; slot < (slots | 0); slot++)
     {
         setF64(registers + slot * 8, 0);
     }
-    let at = (program + EXPRESSION_INPUT) >>> 0;
+    let at = program + PROGRAM_SLOTS * pointerBytes;
     for (let i = 0; i < (inputs | 0); i++)
     {
-        const data = u32(at);
-        const type = u32(at + 4);
-        const words = u32(at + 8);
-        const into = (registers + u32(at + 12) * 8) >>> 0;
-        const step = (u32(at + 16) * 8) >>> 0;
+        const data = ptr(at);
+        const type = u32(at + pointerBytes);
+        const words = u32(at + 2 * pointerBytes);
+        const into = registers + u32(at + 3 * pointerBytes) * 8;
+        const step = (u32(at + 4 * pointerBytes) * 8) >>> 0;
         for (let c = 0; c < (words | 0); c++)
         {
             /** @type {f64} */
@@ -513,17 +551,17 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
             }
             setF64((into + Math.imul(c, step)) >>> 0, Math.fround(v));
         }
-        at = (at + INPUT_SIZE) >>> 0;
+        at += INPUT_SLOTS * pointerBytes;
     }
     for (let k = 0; k < (count | 0); k++)
     {
         const op = u32(at);
-        const components = u32(at + 8);
-        const scalar = u32(at + 12);
-        const first = (registers + u32(at + 16) * 8) >>> 0;
-        const second = (registers + u32(at + 20) * 8) >>> 0;
-        const third = (registers + u32(at + 24) * 8) >>> 0;
-        const out = (registers + u32(at + 28) * 8) >>> 0;
+        const components = u32(at + 2 * pointerBytes);
+        const scalar = u32(at + 3 * pointerBytes);
+        const first = registers + u32(at + 4 * pointerBytes) * 8;
+        const second = registers + u32(at + 5 * pointerBytes) * 8;
+        const third = registers + u32(at + 6 * pointerBytes) * 8;
+        const out = registers + u32(at + 7 * pointerBytes) * 8;
         if (op === 1280)
         {
             // A dot product of the components, into the first.
@@ -531,7 +569,7 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
             let sum = 0;
             for (let j = 0; j < (components | 0); j++)
             {
-                sum = sum + f64(scalar !== 0 ? first : (first + j * 8) >>> 0) * f64(second + j * 8);
+                sum = sum + f64(scalar !== 0 ? first : first + j * 8) * f64(second + j * 8);
             }
             setF64(out, Math.fround(sum));
         }
@@ -539,7 +577,7 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
         {
             for (let j = 0; j < (components | 0); j++)
             {
-                const a = f64(scalar !== 0 ? first : (first + j * 8) >>> 0);
+                const a = f64(scalar !== 0 ? first : first + j * 8);
                 const b = f64(second + j * 8);
                 /** @type {f64} */
                 let v = a;
@@ -609,11 +647,11 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
                 setF64(out + j * 8, Math.fround(v));
             }
         }
-        at = (at + INSTRUCTION_SIZE) >>> 0;
+        at += INSTRUCTION_SLOTS * pointerBytes;
     }
     // The first output as the state takes it (`valueOf`, `shaped`).
-    const x = f64(registers + u32(program + 20) * 8);
-    const mode = u32(program + 24);
+    const x = f64(registers + u32(program + PROGRAM_RESULT * pointerBytes) * 8);
+    const mode = u32(program + PROGRAM_MODE * pointerBytes);
     if (mode === 0)
     {
         setF32(cell, x);
@@ -638,7 +676,7 @@ export function Evaluate({ u32, i32, f32, f64, setU32, setF32, setF64, controlWo
     {
         setU32(cell, Math.fround(x) >>> 0);
     }
-    setU32(cell + CELL_DATE, (u32(clock) - 1) | 0);
+    setU32(cell + CELL_DATE * pointerBytes, (u32(clock) - 1) | 0);
     if (pointerBytes === 4)
     {
         setControlWord(saved);

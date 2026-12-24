@@ -26,8 +26,10 @@ import {
     ansiCaseByte,
     oemToWideInto, transcodeSingleByte, wideToOemInto,
 } from '../kernel32/locale.js';
-import { RT_GROUP_CURSOR, RT_GROUP_ICON, loadResourceObject } from './objects.js';
-import { cursorFilePicture, dibToBgra, groupImageId, iconFilePicture } from './cursors.js';
+import {
+    RT_GROUP_CURSOR, RT_GROUP_ICON, loadResourceObject, resourceKey,
+} from './objects.js';
+import { cursorFilePicture, groupImageId, iconFilePicture, iconImage } from './cursors.js';
 import { readFileIcons } from '../shell32/icons.js';
 import { bitsFromPicture, pictureFromBits, scaleBits } from './icon-bits.js';
 import { characterOf, codeForScan, codeForVk, keyFor, keyForCharacter } from './keys.js';
@@ -52,7 +54,8 @@ import {
     putFields,
     readRect,
     userLayouts,
-    writeRect,
+    writeRect, lowLevelBytes,
+    CURSORINFO, HIGHCONTRAST, structIn,
 } from './structs.js';
 import { readText, writeText } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
@@ -67,7 +70,9 @@ import {
     bufferPort, guestFields, transformGuestRecords, verifyGuestRange,
 } from '../../../system/port.js';
 import { NO_ROOM, guestPut, readNamed, withFile } from '../kernel32/vfs.js';
-import { forwarded, wholeAddress, wholeAnswer, wideOf } from '../common/pointers.js';
+import {
+    forwarded, halvesOf, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
+} from '../common/pointers.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -78,6 +83,8 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 
 /** The list box message GetListBoxInfo is. */
+const GUI_INMENUMODE = 0x04;
+const GUI_POPUPMENUMODE = 0x10;
 const LB_GETLISTBOXINFO = 0x01b2;
 
 /** The longest path a file name argument is read to. */
@@ -502,6 +509,9 @@ const GCL_HICONSM = -34;
 /** The class styles that have a window repainted whole when its size changes. */
 const CS_VREDRAW = 0x0001;
 const CS_HREDRAW = 0x0002;
+
+/** What the mouse is doing in a window is to be given up. */
+const WM_CANCELMODE = 0x001f;
 
 /** The style bit EnableWindow sets, and the only one it touches. */
 const WS_DISABLED = 0x08000000;
@@ -1041,6 +1051,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const layouts = userLayouts(host.pointerSize);
     /** @type {import('../common/guest.js').Guest} */
     const guest = host.guest;
+    const [CONTRAST, SHOWN] = [structIn(guest, HIGHCONTRAST), structIn(guest, CURSORINFO)];
 
     /**
      * @param {number} source @param {number} target @param {number} count
@@ -1187,7 +1198,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @type {Map<number, import('./cursors.js').CursorPicture>}
      */
     const systemCursors = new Map();
-    /** What SetMessageExtraInfo last set, for GetMessageExtraInfo. */
+    /** What SetMessageExtraInfo last set, for GetMessageExtraInfo. @type {number | bigint} */
     let messageExtraInfo = 0;
 
     /**
@@ -1223,7 +1234,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return null;
         }
-        object.picture ??= resourcePicture(object.instance, object.name, kind === 'cursor');
+        object.picture ??= resourcePicture(object.instance, object.name, kind === 'cursor',
+            object);
         return object.picture;
     };
     host.pictures?.(cursorPicture);
@@ -1232,15 +1244,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const SM_CYICON = 12;
 
     /**
-     * A cursor's or icon's picture out of a module: the image of the standard
-     * size its group directory offers, a cursor's led by its hot spot, an
-     * icon's hot spot its centre.
+     * A cursor's or icon's picture out of a module: the image nearest the
+     * size asked for or the standard one, made the size asked for. A cursor's
+     * is led by its hot spot, an icon's is its centre.
      *
      * @param {number | undefined} instance @param {number | string | undefined} name
-     * @param {boolean} cursor
+     * @param {boolean} cursor @param {{ width?: number, height?: number }} [size]
      * @returns {import('./cursors.js').CursorPicture | null}
      */
-    const resourcePicture = (instance, name, cursor)=>{
+    const resourcePicture = (instance, name, cursor, size = {})=>{
         const RT_CURSOR = 1;
         const RT_ICON = 3;
         const base = instance === undefined ? 0 : host.moduleBase?.(instance) ?? 0;
@@ -1248,19 +1260,19 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const read = (type, key)=>{
             const found = /** @type {{ rva: number, size: number } | null} */ (
                 host.findResource?.(/** @type {number} */ (instance), type, key) ?? null);
-            return found ? { at: (base + found.rva) >>> 0, size: found.size } : null;
+            return found ? { at: base + found.rva, size: found.size } : null;
         };
         const group = base === 0 || name === undefined
             ? null : read(cursor ? RT_GROUP_CURSOR : RT_GROUP_ICON, name);
         const id = group ? groupImageId(guestFields(guest, group.at, group.size),
-            cursor, metric(SM_CXCURSOR)) : null;
+            cursor, size.width ?? metric(SM_CXCURSOR)) : null;
         const image = id === null ? null : read(cursor ? RT_CURSOR : RT_ICON, id);
         if (!image || (cursor && image.size < 4))
         {
             return null;
         }
         const skip = cursor ? 4 : 0;
-        const picture = dibToBgra(guestFields(guest, image.at + skip, image.size - skip));
+        const picture = iconImage(guestFields(guest, image.at + skip, image.size - skip));
         if (!picture)
         {
             return null;
@@ -1268,7 +1280,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const hotSpot = cursor
             ? { x: guest.u16(image.at), y: guest.u16(image.at + 2) }
             : { x: picture.width >>> 1, y: picture.height >>> 1 };
-        return { ...picture, hotSpot };
+        const [width, height] = [size.width ?? picture.width, size.height ?? picture.height];
+        return width === picture.width && height === picture.height ? { ...picture, hotSpot }
+            : pictureFromBits(scaleBits(bitsFromPicture(picture), width, height),
+                { x: width >>> 1, y: height >>> 1 });
     };
 
     /**
@@ -1346,10 +1361,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const sendMessage = (hwnd, message, wParam, lParam, unicode = false, timeout = undefined,
         wide = undefined)=>
         (host.sendAcross
-            ? host.sendAcross(hwnd >>> 0, message >>> 0, wParam >>> 0, lParam >>> 0,
+            ? host.sendAcross(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode,
                 { ...timeout === undefined ? {} : { timeout }, ...wide ? { wide } : {} })
-            : host.send(hwnd >>> 0, message >>> 0, wParam >>> 0, lParam >>> 0,
+            : host.send(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode, wide));
 
     /** @param {number} codePage @param {number} start @param {number} current */
@@ -1455,8 +1470,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         return andThen(host.callProcedure(behind ? behind.address : wholeAddress(previous), {
             hwnd: hwnd >>> 0,
             message: message >>> 0,
-            wParam: wParam >>> 0,
-            lParam: lParam >>> 0,
+            wParam: lowDword(wParam),
+            lParam: lowDword(lParam),
             ...(behind ? unicode : reads) ? { unicode: true } : {},
             ...wide ? { wide } : {},
         }, host.callerThread?.(), reads), result=>wholeAnswer(result, wide));
@@ -2012,11 +2027,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     /**
      * SetClassLongPtr: answers the long it replaced.
      *
-     * @param {number} hwnd @param {number} index @param {number} low @param {number} high
+     * @param {number} hwnd @param {number} index @param {number | bigint} value
      * @param {boolean} unicode  Set through the wide call.
      * @returns {bigint}
      */
-    const setClassLongPtr = (hwnd, index, low, high, unicode)=>{
+    const setClassLongPtr = (hwnd, index, value, unicode)=>{
+        const [low, high] = halvesOf(value);
         const cls = classOfWindow(hwnd);
         if (!cls || atomRefused(index))
         {
@@ -2077,6 +2093,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return;
             case GCL_MENUNAME:
                 cls.menuName = value >>> 0;
+                cls.menuKey = resourceKey(host, value, unicode);
                 return;
             case GCL_HMODULE:
                 cls.instance = value >>> 0;
@@ -2117,15 +2134,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
     /**
      * LoadImage in either spelling: a cursor or an icon out of a module's
-     * resources, as LoadCursor and LoadIcon load them; a bitmap is a device
-     * bitmap, or with LR_CREATEDIBSECTION a DIB section of the resource's own
-     * depth, whose bits a program reads through GetObject's bmBits.
+     * resources; a bitmap is a device bitmap, or with LR_CREATEDIBSECTION a
+     * DIB section of the resource's own depth.
      *
      * @param {number} instance @param {number} name @param {number} type
      * @param {boolean} wide @param {number} [flags]  fuLoad.
      * @param {number} [size]  cx, the width asked for; 0 for the system's.
+     * @param {number} [height]  cy.
      */
-    const loadImage = (instance, name, type, wide, flags = 0, size = 0)=>{
+    const loadImage = (instance, name, type, wide, flags = 0, size = 0, height = size)=>{
         const IMAGE_BITMAP = 0;
         const IMAGE_ICON = 1;
         const IMAGE_CURSOR = 2;
@@ -2134,7 +2151,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             case IMAGE_ICON:
                 return (flags & LR_LOADFROMFILE) !== 0
                     ? loadIconFile(readText(host, name >>> 0, wide, MAX_PATH), size)
-                    : loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, wide);
+                    : loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, wide,
+                        size > 0 && height > 0 ? { width: size, height } : null);
             case IMAGE_CURSOR:
                 return (flags & LR_LOADFROMFILE) !== 0
                     ? loadCursorFile(readText(host, name >>> 0, wide, MAX_PATH))
@@ -2429,7 +2447,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * flagged LLMHF_INJECTED (`lowLevelHook`): a hook of the calling thread
      * that answers other than zero takes that piece away.
      *
-     * @param {{ dx: number, dy: number, data: number, flags: number, extra?: number }} event
+     * @param {{ dx: number, dy: number, data: number, flags: number,
+     *     extra?: number | bigint }} event
      *     The MOUSEINPUT's fields, as SendInput reads them or mouse_event takes them.
      * @returns {boolean | Promise<boolean>} whether anything was inserted.
      */
@@ -2506,8 +2525,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return pieces.length !== 0;
             }
             // MSLLHOOKSTRUCT: pt, mouseData, flags, time, dwExtraInfo.
-            const structure = ()=>new Uint8Array(new Uint32Array([at.x, at.y, piece.data ?? 0,
-                LLMHF_INJECTED, Math.floor(host.now?.() ?? 0), extraInfo]).buffer);
+            const structure = ()=>lowLevelBytes([at.x, at.y, piece.data ?? 0,
+                LLMHF_INJECTED, Math.floor(host.now?.() ?? 0)], extraInfo);
             const shown = piece.quiet ? 0
                 : host.lowLevelHook?.(WH_MOUSE_LL, piece.message, structure) ?? 0;
             return andThen(shown, (/** @type {number} */ taken)=>{
@@ -2585,7 +2604,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * as VK_PACKET unless a virtual key was named beside it (user32:input's
      * keyboard sequences).
      *
-     * @param {{ wVk: number, wScan: number, flags: number, extra?: number }} event
+     * @param {{ wVk: number, wScan: number, flags: number,
+     *     extra?: number | bigint }} event
      *     The KEYBDINPUT's fields, as SendInput reads them or keybd_event takes them.
      * @returns {boolean | Promise<boolean>} whether anything was inserted.
      */
@@ -2608,10 +2628,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const altOnly = alt && !held([VK_CONTROL, VK_LCONTROL, VK_RCONTROL]);
         const message = (altOnly || vk === VK_F10 ? 0x0104 : 0x0100) + (up ? 1 : 0);
         // KBDLLHOOKSTRUCT: vkCode, scanCode, flags, time, dwExtraInfo.
-        const shown = host.lowLevelHook?.(WH_KEYBOARD_LL, message, ()=>new Uint8Array(
-            new Uint32Array([vk, scan, LLKHF_INJECTED | (up ? LLKHF_UP : 0)
+        const shown = host.lowLevelHook?.(WH_KEYBOARD_LL, message, ()=>lowLevelBytes(
+            [vk, scan, LLKHF_INJECTED | (up ? LLKHF_UP : 0)
                 | (extended ? LLKHF_EXTENDED : 0) | (altOnly ? LLKHF_ALTDOWN : 0),
-            Math.floor(host.now?.() ?? 0), extra]).buffer)) ?? 0;
+            Math.floor(host.now?.() ?? 0)], extra)) ?? 0;
         return andThen(shown, (/** @type {number} */ taken)=>{
             if ((taken | 0) !== 0)
             {
@@ -3037,8 +3057,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             host.divergence?.('SystemParametersInfo', detail);
         }
     };
-    /** HIGHCONTRAST: cbSize, dwFlags, lpszDefaultScheme. */
-    const HIGHCONTRAST_SIZE = 12;
     /** The default scheme's name, an empty string of each spelling, made once. */
     const schemeNames = { ansi: 0, wide: 0 };
     /** @param {boolean} wide */
@@ -3457,21 +3475,22 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return 1;
             }
             case SPI_GETHIGHCONTRAST: {
-                if (guest.u32(wholeAddress(value)) !== HIGHCONTRAST_SIZE)
+                if (CONTRAST.get(wholeAddress(value), 'cbSize') !== CONTRAST.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set32s((value >>> 0) + 4, [highContrast, schemeName(wide)]);
+                CONTRAST.put(wholeAddress(value), { dwFlags: highContrast,
+                    lpszDefaultScheme: schemeName(wide) });
                 return 1;
             }
             case SPI_SETHIGHCONTRAST:
-                if (guest.u32(wholeAddress(value)) !== HIGHCONTRAST_SIZE)
+                if (CONTRAST.get(wholeAddress(value), 'cbSize') !== CONTRAST.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                highContrast = guest.u32(wholeAddress(value) + 4);
+                highContrast = CONTRAST.get(wholeAddress(value), 'dwFlags');
                 return settled(asked, ini);
             case SPI_GETDESKWALLPAPER: {
                 const unit = wide ? 2 : 1;
@@ -4009,7 +4028,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         EnumDisplayMonitors: {
             sig: 'BOOL EnumDisplayMonitors(HDC hdc, LPCRECT lprcClip, MONITORENUMPROC, LPARAM)',
             /** @param {number[]} args */
-            handler: ([hdc, clipRect, callback, data])=>{
+            handler: args=>{
+                const [hdc, clipRect, callback] = args;
                 if (wholeAddress(callback) === 0 || !host.call || !host.allocate)
                 {
                     return 0;
@@ -4034,7 +4054,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 writeRect(guest, at, box);
                 return Promise.resolve(host.call(wholeAddress(callback),
-                    [PRIMARY_MONITOR, hdc >>> 0, at, data >>> 0], host.callerThread?.()))
+                    [PRIMARY_MONITOR, hdc >>> 0, at, forwarded(args, 3, true)],
+                    host.callerThread?.()))
                     .then(()=>1, ()=>0)
                     .finally(()=>host.release?.(at));
             },
@@ -5668,16 +5689,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'HANDLE LoadImageA(HINSTANCE hInst, LPCSTR name, UINT type, int cx, int cy, '
                 + 'UINT fuLoad)',
             /** @param {number[]} args */
-            handler: ([instance, name, type, cx, , flags])=>
-                loadImage(instance, name, type, false, flags, cx),
+            handler: ([instance, name, type, cx, cy, flags])=>
+                loadImage(instance, name, type, false, flags, cx | 0, cy | 0),
         },
 
         LoadImageW: {
             sig: 'HANDLE LoadImageW(HINSTANCE hInst, LPCWSTR name, UINT type, int cx, int cy, '
                 + 'UINT)',
             /** @param {number[]} args */
-            handler: ([instance, name, type, cx, , flags])=>
-                loadImage(instance, name, type, true, flags, cx),
+            handler: ([instance, name, type, cx, cy, flags])=>
+                loadImage(instance, name, type, true, flags, cx | 0, cy | 0),
         },
 
         PrivateExtractIconsA: {
@@ -5780,16 +5801,17 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'BOOL GetCursorInfo(PCURSORINFO pci)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                const CURSORINFO_SIZE = 20;
                 const CURSOR_SHOWING = 0x1;
-                if (wholeAddress(info) === 0 || guest.u32(wholeAddress(info)) !== CURSORINFO_SIZE)
+                if (wholeAddress(info) === 0
+                    || SHOWN.get(wholeAddress(info), 'cbSize') !== SHOWN.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };
-                guest.set32s(wholeAddress(info) + 4, [cursorShowCount >= 0 ? CURSOR_SHOWING : 0,
-                    currentCursor, at.x, at.y]);
+                SHOWN.put(wholeAddress(info), { hCursor: currentCursor,
+                    flags: cursorShowCount >= 0 ? CURSOR_SHOWING : 0 });
+                guest.set32s(wholeAddress(info) + SHOWN.at.ptScreenPos, [at.x, at.y]);
                 return 1;
             },
         },
@@ -5889,7 +5911,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                             dy: guest.i32(piece + INPUT.dy),
                             data: guest.u32(piece + INPUT.mouseData),
                             flags: guest.u32(piece + INPUT.dwFlags),
-                            extra: guest.u32(piece + INPUT.mouseExtra) }),
+                            extra: numberAt(guest, piece + INPUT.mouseExtra) }),
                         ()=>next(index + 1, inserted + 1));
                     }
                     if (type === INPUT_KEYBOARD)
@@ -5897,7 +5919,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                         return andThen(injectKeyboard({ wVk: guest.u16(piece + INPUT.wVk),
                             wScan: guest.u16(piece + INPUT.wScan),
                             flags: guest.u32(piece + INPUT.keyFlags),
-                            extra: guest.u32(piece + INPUT.keyExtra) }),
+                            extra: numberAt(guest, piece + INPUT.keyExtra) }),
                         ()=>next(index + 1, inserted + 1));
                     }
                     if (type === INPUT_HARDWARE)
@@ -5919,7 +5941,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'VOID keybd_event(BYTE bVk, BYTE bScan, DWORD dwFlags, ULONG_PTR dwExtraInfo)',
             /** @param {number[]} args */
             handler: ([vk, scan, flags, extra])=>andThen(injectKeyboard({ wVk: vk & 0xff,
-                wScan: scan & 0xff, flags: flags >>> 0, extra: extra >>> 0 }), ()=>0),
+                wScan: scan & 0xff, flags: flags >>> 0, extra }), ()=>0),
         },
 
         /** And of one INPUT_MOUSE event. */
@@ -5928,7 +5950,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 + 'ULONG_PTR dwExtraInfo)',
             /** @param {number[]} args */
             handler: ([flags, dx, dy, data, extra])=>andThen(injectMouse({ dx, dy, data,
-                flags: flags >>> 0, extra: extra >>> 0 }), ()=>0),
+                flags: flags >>> 0, extra }), ()=>0),
         },
 
         /**
@@ -6563,11 +6585,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * The captured window lives beside ReleaseCapture rather than inside
          * this entry, because the two are a pair: a release that does not clear
          * what was set leaves a program believing it still has the mouse.
+         * A menu open keeps the mouse: neither changes anything then.
          */
         SetCapture: {
             sig: 'HWND SetCapture(HWND hWnd)',
             /** @param {number[]} args */
-            handler: ([hwnd])=>host.setCapture(hwnd >>> 0),
+            handler: ([hwnd])=>(host.menuTracked?.() ? 0 : host.setCapture(hwnd >>> 0)),
         },
 
         GetCapture: {
@@ -6577,10 +6600,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
         ReleaseCapture: {
             sig: 'BOOL ReleaseCapture(void)',
-            handler: ()=>{
-                host.releaseCapture();
-                return 1;
-            },
+            handler: ()=>(host.menuTracked?.() ? 0 : andThen(host.releaseCapture(), ()=>1)),
         },
 
         /**
@@ -6607,8 +6627,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const thread = threadIdOf(host.callerThread?.());
                 const across = metric(SM_CXDRAG);
                 const down = metric(SM_CYDRAG);
-                host.setCapture(record.hwnd);
                 return (async()=>{
+                    await host.setCapture(record.hwnd);
                     for (;;)
                     {
                         const entry = host.queue.peek({ hwnd: ANY_WINDOW, first: WM_MOUSEMOVE,
@@ -6625,7 +6645,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                                 || py < (y | 0) - down || py >= (y | 0) + down);
                         if (out || entry.message === WM_LBUTTONUP)
                         {
-                            host.releaseCapture();
+                            await host.releaseCapture();
                             return out ? 1 : 0;
                         }
                     }
@@ -6745,9 +6765,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         /**
          * The GUITHREADINFO of the thread with the input: cbSize, flags, then
          * the active, focus, capture, menu-owner, move-size and caret windows
-         * (each a pointer wide) and the caret's rectangle. No menu is tracked
-         * and no window moved here, and the caret is not reported, so those
-         * stay zero. A structure whose cbSize is not its size is refused.
+         * (each a pointer wide) and the caret's rectangle. The window being moved
+         * and the caret are not reported, and stay zero. A structure whose cbSize is
+         * not its size is refused.
          */
         GetGUIThreadInfo: {
             sig: 'BOOL GetGUIThreadInfo(DWORD idThread, PGUITHREADINFO pgui)',
@@ -6763,7 +6783,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const bytes = new Uint8Array(size);
                 const view = new DataView(bytes.buffer);
                 view.setUint32(0, size, true);
-                const held = [host.active?.() ?? 0, host.focus?.() ?? 0, host.capture()];
+                const menu = host.menuTracked?.();
+                view.setUint32(4, !menu ? 0
+                    : menu.popup ? GUI_INMENUMODE | GUI_POPUPMENUMODE : GUI_INMENUMODE, true);
+                const held = [host.active?.() ?? 0, host.focus?.() ?? 0, host.capture(),
+                    menu?.owner ?? 0];
                 held.forEach((hwnd, index)=>
                     view.setUint32(8 + index * pointer, hwnd >>> 0, true));
                 guest.setBytes(wholeAddress(out), bytes);
@@ -6830,20 +6854,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             SetClassLongPtrA: {
                 sig: 'ULONG_PTR SetClassLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
-                    false),
+                handler: ([hwnd, index, value])=>setClassLongPtr(hwnd, index, value, false),
             },
             SetClassLongPtrW: {
                 sig: 'ULONG_PTR SetClassLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
-                    true),
+                handler: ([hwnd, index, value])=>setClassLongPtr(hwnd, index, value, true),
             },
         } : {},
 
@@ -6974,26 +6992,34 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 const wasDisabled = (record.style & WS_DISABLED) !== 0;
                 const disable = (enable >>> 0) === 0;
-                record.style = disable
-                    ? (record.style | WS_DISABLED) >>> 0
-                    : (record.style & ~WS_DISABLED) >>> 0;
-                if (wasDisabled === disable)
-                {
-                    return wasDisabled ? 1 : 0;
-                }
-                // A change is announced, as Windows announces it: a control
-                // greys itself on WM_ENABLE, and a program watches for it.
-                // A window disabled while it has the keyboard focus loses it
-                // first, to no window (Wine's dialog.c test_DisabledDialogTest
-                // sees Windows leave the focus nowhere). The focus is the
-                // input state's, so only a thread sharing it takes it away;
-                // another thread's disabling leaves it (win.c test_enablewindow).
-                const WM_ENABLE = 0x000a;
-                const losing = disable && (host.focus?.() ?? 0) === (hwnd >>> 0)
-                    && callerHolds(hwnd >>> 0) !== 0
-                    ? host.setFocus(0, host.callerThread?.()) : 0;
-                return andThen(losing, ()=>andThen(sendMessage(hwnd, WM_ENABLE,
-                    disable ? 0 : 1, 0), ()=>(wasDisabled ? 1 : 0)));
+                const wasDoing = disable && !wasDisabled
+                    ? sendMessage(hwnd, WM_CANCELMODE, 0, 0) : 0;
+                return andThen(wasDoing, ()=>{
+                    if (!live(hwnd))
+                    {
+                        return 0;
+                    }
+                    record.style = disable
+                        ? (record.style | WS_DISABLED) >>> 0
+                        : (record.style & ~WS_DISABLED) >>> 0;
+                    if (wasDisabled === disable)
+                    {
+                        return wasDisabled ? 1 : 0;
+                    }
+                    // A change is announced, as Windows announces it: a control
+                    // greys itself on WM_ENABLE, and a program watches for it.
+                    // A window disabled while it has the keyboard focus loses it
+                    // first, to no window (Wine's dialog.c test_DisabledDialogTest
+                    // sees Windows leave the focus nowhere). The focus is the
+                    // input state's, so only a thread sharing it takes it away;
+                    // another thread's disabling leaves it (win.c test_enablewindow).
+                    const WM_ENABLE = 0x000a;
+                    const losing = disable && (host.focus?.() ?? 0) === (hwnd >>> 0)
+                        && callerHolds(hwnd >>> 0) !== 0
+                        ? host.setFocus(0, host.callerThread?.()) : 0;
+                    return andThen(losing, ()=>andThen(sendMessage(hwnd, WM_ENABLE,
+                        disable ? 0 : 1, 0), ()=>(wasDisabled ? 1 : 0)));
+                });
             },
         },
 
@@ -7440,11 +7466,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         SetMessageExtraInfo: {
-            argBytes: 4,
+            sig: 'LPARAM SetMessageExtraInfo(LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([value])=>{
                 const previous = messageExtraInfo;
-                messageExtraInfo = value >>> 0;
+                messageExtraInfo = guest.pointerSize === 8 ? wholeNumber(value)
+                    : lowDword(value);
                 return previous;
             },
         },

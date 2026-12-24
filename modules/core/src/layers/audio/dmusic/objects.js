@@ -23,10 +23,12 @@
 
 import { createComObject } from '../../win32/ole32/objects.js';
 import { readToEnd } from '../../win32/common/stream-read.js';
+import { pointerWidth } from '../../win32/common/pointers.js';
 import { NO_ROOM } from '../../win32/kernel32/vfs.js';
 import { GUID_NULL } from '../../../system/guid.js';
 import { GuestSpan } from '../../../system/byte-source.js';
 import { verifyGuestRange } from '../../../system/port.js';
+import { partsOf } from '../../../system/signature.js';
 import { WaveStore } from './waves.js';
 import { parseSegment, musicToMs, PPQ } from './riff.js';
 import { createPlayer, volumeToGain } from './player.js';
@@ -58,15 +60,9 @@ const STREAM_SEEK_SET = 0;
 const STREAM_SEEK_END = 2;
 
 /**
- * One vtable slot as a table declares it: its name, the bytes it pops
- * including the interface pointer, and the handler that answers it.
+ * One vtable slot as a table declares it: its signature, and the handler that answers it.
  *
- * The fourth element is how a slot's wide arguments travel at 64 bits, by
- * their first dword counting `this`: a REFERENCE_TIME or an __int64 by value
- * is one slot there and two dwords here (the bridge's `quadwords`).
- *
- * @typedef {[string, number, ((object: any, args: number[]) => any)?,
- *     { quadwords?: number[] }?]} ComMethodEntry
+ * @typedef {[string, ((object: any, args: number[]) => any)?]} ComMethodEntry
  */
 
 /**
@@ -81,7 +77,8 @@ const STREAM_SEEK_END = 2;
  * @property {() => number} [now]        The guest's clock, in milliseconds.
  * @property {(bytes: number) => number} [allocate]  Guest memory.
  * @property {(address: number) => void} [free]      Gives it back.
- * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
+ * @property {(entry: number, args: (number | bigint)[], thread?: any)
+ *     => Promise<number>} [callGuest]
  * @property {() => any} [callerThread]
  * @property {<T>(path: string, use: (bytes: Uint8Array) => T)
  *     => T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
@@ -99,14 +96,16 @@ const STREAM_SEEK_END = 2;
 function describe(id, methods){
     return {
         id,
-        methods: methods.map(([name, argBytes, invoke, marshal])=>({ name, argBytes, invoke,
-            ...marshal })),
+        methods: methods.map(([sig, invoke])=>({ sig, name: partsOf(sig).name, invoke })),
     };
 }
 
 /** @param {DmusicHost} host */
 export function createDirectMusic(host){
     const guest = host.guest;
+    const { quadword } = pointerWidth(guest.pointerSize);
+    const OBJECTDESC = ids.DMUS_OBJECTDESC.at(guest.pointerSize);
+    const NOTIFICATION = ids.DMUS_NOTIFICATION_PMSG.at(guest.pointerSize);
     /** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
     /** @param {number} at @param {number} length */
     const fromGuest = (at, length)=>{
@@ -137,20 +136,27 @@ export function createDirectMusic(host){
      * @param {number} address @param {number} value
      */
     const answer32 = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
         }
     };
+    /** An interface or a message handed out. @param {number} address @param {number} pointer */
+    const answerPtr = (address, pointer)=>{
+        if (address !== 0)
+        {
+            guest.setPtr(address, pointer);
+        }
+    };
     /** @param {number} address @param {number} value  A REFERENCE_TIME. */
     const answer64 = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set64(address, value);
         }
     };
     /** @param {number} address @returns {string | null} */
-    const guidAt = address=>(address >>> 0) === 0 ? null : guest.guid(address);
+    const guidAt = address=>address === 0 ? null : guest.guid(address);
 
     const now = host.now ?? (()=>Date.now());
     const player = createPlayer({ now, output: ()=>host.output?.() ?? null });
@@ -166,7 +172,7 @@ export function createDirectMusic(host){
     const objects = new Map();
     /** @param {any} object @param {string} iid @returns {number} */
     const publish = (object, iid)=>{
-        const pointer = (host.publishInterface?.(object, iid) ?? 0) >>> 0;
+        const pointer = host.publishInterface?.(object, iid) ?? 0;
         if (pointer !== 0 && !host.objectAt)
         {
             objects.set(pointer, object);
@@ -175,7 +181,7 @@ export function createDirectMusic(host){
     };
     /** @param {number} pointer @returns {any} */
     const objectAt = pointer=>{
-        if ((pointer >>> 0) === 0)
+        if (pointer === 0)
         {
             return null;
         }
@@ -187,7 +193,7 @@ export function createDirectMusic(host){
         {
             return host.objectAt(pointer) ?? null;
         }
-        return objects.get(pointer >>> 0) ?? null;
+        return objects.get(pointer) ?? null;
     };
     /**
      * Whether a published object is a segment, rather than a wave or one of
@@ -417,25 +423,25 @@ export function createDirectMusic(host){
      * @returns {Promise<number>}
      */
     const readStream = async(stream, thread, use)=>{
-        if ((stream >>> 0) === 0 || !host.callGuest)
+        if (stream === 0 || !host.callGuest)
         {
             host.divergence?.('IPersistStream::Load',
-                `stream=0x${(stream >>> 0).toString(16)} no callGuest=${!host.callGuest}`);
+                `stream=0x${stream.toString(16)} no callGuest=${!host.callGuest}`);
             return E_FAIL;
         }
-        const vtable = guest.u32(stream);
-        if (vtable === 0)
+        if (guest.ptr(stream) === 0)
         {
-            host.divergence?.('IPersistStream::Load', `stream 0x${(stream >>> 0).toString(16)}`
+            host.divergence?.('IPersistStream::Load', `stream 0x${stream.toString(16)}`
                 + ' has no vtable');
             return E_FAIL;
         }
-        const readFn = guest.u32(vtable + SLOT_STREAM_READ * 4);
-        const seekFn = guest.u32(vtable + SLOT_STREAM_SEEK * 4);
+        const readFn = guest.method(stream, SLOT_STREAM_READ);
+        const seekFn = guest.method(stream, SLOT_STREAM_SEEK);
+        const start = quadword(0);
         const chunk = 1 << 16;
         // The count Read writes and the 64-bit position Seek writes.
         const countAt = 0;
-        const positionAt = 4;
+        const positionAt = 8;
         const { allocate, free } = host;
         const scratch = free ? allocate?.(16) ?? 0 : 0;
         if (scratch === 0 || !allocate || !free)
@@ -451,7 +457,7 @@ export function createDirectMusic(host){
             if (seekFn !== 0)
             {
                 const hr = (await host.callGuest(seekFn,
-                    [stream, 0, 0, STREAM_SEEK_END, scratch + positionAt], thread)) | 0;
+                    [stream, ...start, STREAM_SEEK_END, scratch + positionAt], thread)) | 0;
                 if (hr >= 0)
                 {
                     const size = guest.u32(scratch + positionAt)
@@ -461,7 +467,7 @@ export function createDirectMusic(host){
                     {
                         remaining = size;
                         await host.callGuest(seekFn,
-                            [stream, 0, 0, STREAM_SEEK_SET, scratch + positionAt], thread);
+                            [stream, ...start, STREAM_SEEK_SET, scratch + positionAt], thread);
                     }
                 }
             }
@@ -562,7 +568,7 @@ export function createDirectMusic(host){
             },
             /** @param {number} loader */
             attachLoader(loader){
-                state.loader = loader >>> 0;
+                state.loader = loader;
             },
             /** @param {any} [thread] @param {boolean} [playing] */
             resolve(thread, playing = false){
@@ -665,12 +671,11 @@ export function createDirectMusic(host){
      * @returns {Promise<number>}
      */
     const streamLoader = async(stream, thread)=>{
-        if (!host.callGuest || (stream >>> 0) === 0)
+        if (!host.callGuest || stream === 0)
         {
             return 0;
         }
-        const vtable = guest.u32(stream);
-        const block = (host.allocate?.(32) ?? 0) >>> 0;
+        const block = host.allocate?.(32) ?? 0;
         if (block === 0)
         {
             return 0;
@@ -678,21 +683,20 @@ export function createDirectMusic(host){
         try
         {
             putGuid(block, ids.IID_DIRECTMUSIC_GETLOADER);
-            answer32(block + 16, 0);
-            const hr = (await host.callGuest(guest.u32(vtable),
+            answerPtr(block + 16, 0);
+            const hr = (await host.callGuest(guest.method(stream, 0),
                 [stream, block, block + 16], thread)) | 0;
-            const getLoader = guest.u32(block + 16);
+            const getLoader = guest.ptr(block + 16);
             if (hr < 0 || getLoader === 0)
             {
                 return 0;
             }
-            const glVtable = guest.u32(getLoader);
-            answer32(block + 20, 0);
-            const loaded = (await host.callGuest(guest.u32(glVtable + 12),
-                [getLoader, block + 20], thread)) | 0;
+            answerPtr(block + 24, 0);
+            const loaded = (await host.callGuest(guest.method(getLoader, 3),
+                [getLoader, block + 24], thread)) | 0;
             // The interface was taken for this one call and goes back now.
-            await host.callGuest(guest.u32(glVtable + 8), [getLoader], thread);
-            return loaded >= 0 ? guest.u32(block + 20) : 0;
+            await host.callGuest(guest.method(getLoader, 2), [getLoader], thread);
+            return loaded >= 0 ? guest.ptr(block + 24) : 0;
         }
         finally
         {
@@ -717,29 +721,28 @@ export function createDirectMusic(host){
         {
             return null;
         }
-        const block = (host.allocate?.(ids.DMUS_OBJECTDESC.SIZE + 20) ?? 0) >>> 0;
+        const block = host.allocate?.(OBJECTDESC.SIZE + 24) ?? 0;
         if (block === 0)
         {
             return null;
         }
         try
         {
-            guest.fill(block, 0, ids.DMUS_OBJECTDESC.SIZE);
-            answer32(block + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-            answer32(block + ids.DMUS_OBJECTDESC.dwValidData,
+            guest.fill(block, 0, OBJECTDESC.SIZE);
+            answer32(block + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+            answer32(block + OBJECTDESC.dwValidData,
                 ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.NAME | ids.DMUS_OBJ.FILENAME);
-            putGuid(block + ids.DMUS_OBJECTDESC.guidClass,
+            putGuid(block + OBJECTDESC.guidClass,
                 ids.CLSID_DIRECTSOUND_WAVE);
-            guest.writeWide(block + ids.DMUS_OBJECTDESC.wszFileName, file);
-            guest.writeWide(block + ids.DMUS_OBJECTDESC.wszName, file.replace(/\.[^.]*$/, ''));
-            const riidAt = block + ids.DMUS_OBJECTDESC.SIZE;
+            guest.writeWide(block + OBJECTDESC.wszFileName, file);
+            guest.writeWide(block + OBJECTDESC.wszName, file.replace(/\.[^.]*$/, ''));
+            const riidAt = block + OBJECTDESC.SIZE;
             const outAt = riidAt + 16;
             putGuid(riidAt, ids.IID_DIRECTMUSIC_OBJECT);
-            answer32(outAt, 0);
-            const vtable = guest.u32(state.loader);
-            const hr = (await host.callGuest(guest.u32(vtable + 3 * 4),
+            answerPtr(outAt, 0);
+            const hr = (await host.callGuest(guest.method(state.loader, 3),
                 [state.loader, block, riidAt, outAt], thread)) | 0;
-            const object = guest.u32(outAt);
+            const object = guest.ptr(outAt);
             if (hr < 0 || object === 0)
             {
                 return null;
@@ -775,51 +778,52 @@ export function createDirectMusic(host){
     const waveDefinition = ()=>({
         interfaces: [
             describe(ids.IID_DIRECTMUSIC_OBJECT, [
-                ['GetDescriptor', 8, (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                ['HRESULT GetDescriptor(LPDMUS_OBJECTDESC pDesc)', (object, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     const state = object.state;
-                    answer32(out + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-                    answer32(out + ids.DMUS_OBJECTDESC.dwValidData,
+                    answer32(out + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+                    answer32(out + OBJECTDESC.dwValidData,
                         ids.DMUS_OBJ.CLASS | (state.file ? ids.DMUS_OBJ.FILENAME : 0)
                         | (state.name ? ids.DMUS_OBJ.NAME : 0));
-                    putGuid(out + ids.DMUS_OBJECTDESC.guidClass,
+                    putGuid(out + OBJECTDESC.guidClass,
                         ids.CLSID_DIRECTSOUND_WAVE);
-                    guest.writeWide(out + ids.DMUS_OBJECTDESC.wszFileName, state.file);
-                    guest.writeWide(out + ids.DMUS_OBJECTDESC.wszName, state.name);
+                    guest.writeWide(out + OBJECTDESC.wszFileName, state.file);
+                    guest.writeWide(out + OBJECTDESC.wszName, state.name);
                     return S_OK;
                 }],
-                ['SetDescriptor', 8, (object, [desc])=>{
-                    if ((desc >>> 0) === 0)
+                ['HRESULT SetDescriptor(LPDMUS_OBJECTDESC pDesc)', (object, [desc])=>{
+                    if (desc === 0)
                     {
                         return E_POINTER;
                     }
-                    const valid = guest.u32(desc + ids.DMUS_OBJECTDESC.dwValidData);
+                    const valid = guest.u32(desc + OBJECTDESC.dwValidData);
                     if ((valid & ids.DMUS_OBJ.FILENAME) !== 0)
                     {
-                        object.state.file = guest.wstr(desc + ids.DMUS_OBJECTDESC.wszFileName, 520);
+                        object.state.file = guest.wstr(desc + OBJECTDESC.wszFileName, 520);
                     }
                     if ((valid & ids.DMUS_OBJ.NAME) !== 0)
                     {
-                        object.state.name = guest.wstr(desc + ids.DMUS_OBJECTDESC.wszName, 520);
+                        object.state.name = guest.wstr(desc + OBJECTDESC.wszName, 520);
                     }
                     return S_OK;
                 }],
-                ['ParseDescriptor', 12, ()=>E_NOTIMPL],
+                ['HRESULT ParseDescriptor(LPSTREAM pStream, LPDMUS_OBJECTDESC pDesc)',
+                    ()=>E_NOTIMPL],
             ]),
             describe(ids.IID_IPERSIST_STREAM, [
-                ['GetClassID', 8, (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                ['HRESULT GetClassID(CLSID *pClassID)', (_, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     putGuid(out, ids.CLSID_DIRECTSOUND_WAVE);
                     return S_OK;
                 }],
-                ['IsDirty', 4, ()=>S_FALSE],
-                ['Load', 8, (object, [stream])=>{
+                ['HRESULT IsDirty(void)', ()=>S_FALSE],
+                ['HRESULT Load(IStream *pStm)', (object, [stream])=>{
                     const thread = host.callerThread?.();
                     return readStream(stream, thread, bytes=>{
                         const got = take(bytes);
@@ -832,8 +836,8 @@ export function createDirectMusic(host){
                         return S_OK;
                     });
                 }],
-                ['Save', 12, ()=>E_NOTIMPL],
-                ['GetSizeMax', 8, ()=>E_NOTIMPL],
+                ['HRESULT Save(IStream *pStm, BOOL fClearDirty)', ()=>E_NOTIMPL],
+                ['HRESULT GetSizeMax(ULARGE_INTEGER *pcbSize)', ()=>E_NOTIMPL],
             ]),
         ],
         state: { wave: null, name: '', file: '' },
@@ -852,31 +856,31 @@ export function createDirectMusic(host){
             describe(ids.IID_DIRECTMUSIC_SEGMENT8, segmentMethods(true)),
             describe(ids.IID_DIRECTMUSIC_SEGMENT, segmentMethods(false)),
             describe(ids.IID_DIRECTMUSIC_OBJECT, [
-                ['GetDescriptor', 8, (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                ['HRESULT GetDescriptor(LPDMUS_OBJECTDESC pDesc)', (_, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    answer32(out + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-                    answer32(out + ids.DMUS_OBJECTDESC.dwValidData, ids.DMUS_OBJ.CLASS);
-                    putGuid(out + ids.DMUS_OBJECTDESC.guidClass,
+                    answer32(out + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+                    answer32(out + OBJECTDESC.dwValidData, ids.DMUS_OBJ.CLASS);
+                    putGuid(out + OBJECTDESC.guidClass,
                         ids.CLSID_DIRECTMUSIC_SEGMENT);
                     return S_OK;
                 }],
                 // A descriptor is how a program hands a segment the bytes it
                 // loaded itself: a stream is not read here, but the in-memory
                 // form is, because that is the bytes already in guest memory.
-                ['SetDescriptor', 8, (object, [desc])=>{
-                    if ((desc >>> 0) === 0)
+                ['HRESULT SetDescriptor(LPDMUS_OBJECTDESC pDesc)', (object, [desc])=>{
+                    if (desc === 0)
                     {
                         return E_POINTER;
                     }
-                    const valid = guest.u32(desc + ids.DMUS_OBJECTDESC.dwValidData);
+                    const valid = guest.u32(desc + OBJECTDESC.dwValidData);
                     if ((valid & ids.DMUS_OBJ.MEMORY) !== 0)
                     {
-                        const length = guest.u32(desc + ids.DMUS_OBJECTDESC.llMemLength)
-                            + guest.u32(desc + ids.DMUS_OBJECTDESC.llMemLength + 4) * 0x100000000;
-                        const dataAt = guest.u32(desc + ids.DMUS_OBJECTDESC.pbMemData);
+                        const length = guest.u32(desc + OBJECTDESC.llMemLength)
+                            + guest.u32(desc + OBJECTDESC.llMemLength + 4) * 0x100000000;
+                        const dataAt = guest.ptr(desc + OBJECTDESC.pbMemData);
                         if (dataAt !== 0 && length > 0)
                         {
                             segmentApiFor(object).load(fromGuest(dataAt, length), '');
@@ -887,20 +891,21 @@ export function createDirectMusic(host){
                         'only an in-memory descriptor is read');
                     return E_NOTIMPL;
                 }],
-                ['ParseDescriptor', 12, (_, [stream, out])=>
-                    (stream >>> 0) === 0 || (out >>> 0) === 0 ? E_POINTER : S_OK],
+                ['HRESULT ParseDescriptor(LPSTREAM pStream, LPDMUS_OBJECTDESC pDesc)',
+                    (_, [stream, out])=>
+                        stream === 0 || out === 0 ? E_POINTER : S_OK],
             ]),
             describe(ids.IID_IPERSIST_STREAM, [
-                ['GetClassID', 8, (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                ['HRESULT GetClassID(CLSID *pClassID)', (_, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     putGuid(out, ids.CLSID_DIRECTMUSIC_SEGMENT);
                     return S_OK;
                 }],
-                ['IsDirty', 4, ()=>S_FALSE],
-                ['Load', 8, (object, [stream])=>{
+                ['HRESULT IsDirty(void)', ()=>S_FALSE],
+                ['HRESULT Load(IStream *pStm)', (object, [stream])=>{
                     const thread = host.callerThread?.();
                     return streamLoader(stream, thread).then(loader=>{
                         if (loader !== 0)
@@ -913,8 +918,8 @@ export function createDirectMusic(host){
                         });
                     });
                 }],
-                ['Save', 12, ()=>E_NOTIMPL],
-                ['GetSizeMax', 8, ()=>E_NOTIMPL],
+                ['HRESULT Save(IStream *pStm, BOOL fClearDirty)', ()=>E_NOTIMPL],
+                ['HRESULT GetSizeMax(ULARGE_INTEGER *pcbSize)', ()=>E_NOTIMPL],
             ]),
         ],
         state: segmentState(data, dir),
@@ -936,8 +941,8 @@ export function createDirectMusic(host){
     /** @param {boolean} eight */
     function segmentMethods(eight){
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['GetLength', 8, (object, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetLength(MUSIC_TIME *pmtLength)', (object, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -945,58 +950,64 @@ export function createDirectMusic(host){
                 answer32(out, state.lengthOverride || state.parsed.header.length | 0);
                 return S_OK;
             }],
-            ['SetLength', 8, (object, [value])=>{
+            ['HRESULT SetLength(MUSIC_TIME mtLength)', (object, [value])=>{
                 object.state.lengthOverride = value | 0;
                 return S_OK;
             }],
-            ['GetRepeats', 8, (object, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetRepeats(DWORD *pdwRepeats)', (object, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 answer32(out, object.state.repeats);
                 return S_OK;
             }],
-            ['SetRepeats', 8, (object, [value])=>{
+            ['HRESULT SetRepeats(DWORD dwRepeats)', (object, [value])=>{
                 object.state.repeats = value >>> 0;
                 return S_OK;
             }],
-            ['GetDefaultResolution', 8, (object, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetDefaultResolution(DWORD *pdwResolution)', (object, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 answer32(out, object.state.resolution);
                 return S_OK;
             }],
-            ['SetDefaultResolution', 8, ()=>S_OK],
-            ['GetTrack', 20, ()=>E_NOTIMPL],
-            ['GetTrackGroup', 12, ()=>E_NOTIMPL],
-            ['InsertTrack', 12, ()=>E_NOTIMPL],
-            ['RemoveTrack', 8, ()=>S_OK],
-            ['InitPlay', 16, (object, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT SetDefaultResolution(DWORD dwResolution)', ()=>S_OK],
+            ['HRESULT GetTrack(REFGUID rguidType, DWORD dwGroupBits, DWORD dwIndex, '
+                + 'IDirectMusicTrack **ppTrack)', ()=>E_NOTIMPL],
+            ['HRESULT GetTrackGroup(IDirectMusicTrack *pTrack, DWORD *pdwGroupBits)',
+                ()=>E_NOTIMPL],
+            ['HRESULT InsertTrack(IDirectMusicTrack *pTrack, DWORD dwGroupBits)', ()=>E_NOTIMPL],
+            ['HRESULT RemoveTrack(IDirectMusicTrack *pTrack)', ()=>S_OK],
+            ['HRESULT InitPlay(IDirectMusicSegmentState **ppSegState, IDirectMusicPerformance '
+                + '*pPerformance, DWORD dwFlags)', (object, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 const state = createSegmentState(object, ()=>object.state.startPoint,
                     { voice: null });
-                answer32(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
+                answerPtr(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
                 return S_OK;
             }],
-            ['GetGraph', 8, ()=>E_NOTIMPL],
-            ['SetGraph', 8, ()=>E_NOTIMPL],
-            ['AddNotificationType', 8, ()=>S_OK],
-            ['RemoveNotificationType', 8, ()=>S_OK],
-            ['GetParam', 28, ()=>E_NOTIMPL],
-            ['SetParam', 24, ()=>E_NOTIMPL],
+            ['HRESULT GetGraph(IDirectMusicGraph **ppGraph)', ()=>E_NOTIMPL],
+            ['HRESULT SetGraph(IDirectMusicGraph *pGraph)', ()=>E_NOTIMPL],
+            ['HRESULT AddNotificationType(REFGUID rguidNotificationType)', ()=>S_OK],
+            ['HRESULT RemoveNotificationType(REFGUID rguidNotificationType)', ()=>S_OK],
+            ['HRESULT GetParam(REFGUID rguidType, DWORD dwGroupBits, DWORD dwIndex, MUSIC_TIME '
+                + 'mtTime, MUSIC_TIME *pmtNext, void *pParam)', ()=>E_NOTIMPL],
+            ['HRESULT SetParam(REFGUID rguidType, DWORD dwGroupBits, DWORD dwIndex, MUSIC_TIME '
+                + 'mtTime, void *pParam)', ()=>E_NOTIMPL],
             // A program clones a segment to keep one playing while it changes
             // the other -- a level that swaps a wave track, a manager that
             // holds a spare. DirectMusic answers with a real segment, so a
             // source this engine has no other way to make would otherwise be
             // played as the pointer a refusing call left behind.
-            ['Clone', 16, (object, [, , out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT Clone(MUSIC_TIME mtStart, MUSIC_TIME mtEnd, IDirectMusicSegment '
+                + '**ppSegment)', (object, [, , out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -1013,43 +1024,48 @@ export function createDirectMusic(host){
                 {
                     copy.attachLoader(object.state.loader);
                 }
-                answer32(out, publish(copy.object, ids.IID_DIRECTMUSIC_SEGMENT8));
+                answerPtr(out, publish(copy.object, ids.IID_DIRECTMUSIC_SEGMENT8));
                 return S_OK;
             }],
-            ['SetStartPoint', 8, (object, [value])=>{
+            ['HRESULT SetStartPoint(MUSIC_TIME mtStart)', (object, [value])=>{
                 object.state.startPoint = value | 0;
                 return S_OK;
             }],
-            ['GetStartPoint', 8, (object, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetStartPoint(MUSIC_TIME *pmtStart)', (object, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 answer32(out, object.state.startPoint);
                 return S_OK;
             }],
-            ['SetLoopPoints', 12, (object, [start, end])=>{
-                object.state.loopStart = start | 0;
-                object.state.loopEnd = end | 0;
-                return S_OK;
-            }],
-            ['GetLoopPoints', 12, (object, [start, end])=>{
-                answer32(start, object.state.loopStart);
-                answer32(end, object.state.loopEnd);
-                return S_OK;
-            }],
-            ['SetPChannelsUsed', 12, ()=>S_OK],
+            ['HRESULT SetLoopPoints(MUSIC_TIME mtStart, MUSIC_TIME mtEnd)',
+                (object, [start, end])=>{
+                    object.state.loopStart = start | 0;
+                    object.state.loopEnd = end | 0;
+                    return S_OK;
+                }],
+            ['HRESULT GetLoopPoints(MUSIC_TIME *pmtStart, MUSIC_TIME *pmtEnd)',
+                (object, [start, end])=>{
+                    answer32(start, object.state.loopStart);
+                    answer32(end, object.state.loopEnd);
+                    return S_OK;
+                }],
+            ['HRESULT SetPChannelsUsed(DWORD dwNumPChannels, DWORD *paPChannels)', ()=>S_OK],
         ]);
         if (eight)
         {
             methods.push(
-                ['SetTrackConfig', 24, ()=>E_NOTIMPL],
-                ['GetAudioPathConfig', 8, ()=>E_NOTIMPL],
-                ['Compose', 20, ()=>E_NOTIMPL],
-                ['Download', 8, object=>segmentApiFor(object)
+                ['HRESULT SetTrackConfig(REFGUID rguidTrackClassID, DWORD dwGroupBits, DWORD '
+                    + 'dwIndex, DWORD dwFlagsOn, DWORD dwFlagsOff)', ()=>E_NOTIMPL],
+                ['HRESULT GetAudioPathConfig(IUnknown **ppAudioPathConfig)', ()=>E_NOTIMPL],
+                ['HRESULT Compose(MUSIC_TIME mtTime, IDirectMusicSegment *pFromSegment, '
+                    + 'IDirectMusicSegment *pToSegment, IDirectMusicSegment '
+                    + '**ppComposedSegment)', ()=>E_NOTIMPL],
+                ['HRESULT Download(IUnknown *pAudioPath)', object=>segmentApiFor(object)
                     .resolve(host.callerThread?.()).then(()=>S_OK,
                         (/** @type {unknown} */ e)=>e instanceof RangeError ? E_OUTOFMEMORY : E_FAIL)],
-                ['Unload', 8, object=>{
+                ['HRESULT Unload(IUnknown *pAudioPath)', object=>{
                     unload(object.state);
                     return S_OK;
                 }],
@@ -1081,29 +1097,30 @@ export function createDirectMusic(host){
      * @param {{ voice: any }} voiceRef @param {boolean} eight
      */
     function stateMethods(segmentObject, startPoint, voiceRef, eight){
-        const getSegment = /** @type {ComMethodEntry} */ (['GetSegment', 8, (_, [out])=>{
-            if ((out >>> 0) === 0)
+        const getSegment = /** @type {ComMethodEntry} */ (['HRESULT '
+            + 'GetSegment(IDirectMusicSegment **ppSegment)', (_, [out])=>{
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            answer32(out, publish(segmentObject, ids.IID_DIRECTMUSIC_SEGMENT8));
+            answerPtr(out, publish(segmentObject, ids.IID_DIRECTMUSIC_SEGMENT8));
             return S_OK;
         }]);
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['GetRepeats', 8, (_, [out])=>{
+            ['HRESULT GetRepeats(DWORD *pdwRepeats)', (_, [out])=>{
                 answer32(out, voiceRef.voice ? 1 : 0);
                 return S_OK;
             }],
             getSegment,
-            ['GetStartTime', 8, (_, [out])=>{
+            ['HRESULT GetStartTime(MUSIC_TIME *pmtStart)', (_, [out])=>{
                 answer32(out, 0);
                 return S_OK;
             }],
-            ['GetSeek', 8, (_, [out])=>{
+            ['HRESULT GetSeek(MUSIC_TIME *pmtSeek)', (_, [out])=>{
                 answer32(out, 0);
                 return S_OK;
             }],
-            ['GetStartPoint', 8, (_, [out])=>{
+            ['HRESULT GetStartPoint(MUSIC_TIME *pmtStart)', (_, [out])=>{
                 answer32(out, startPoint());
                 return S_OK;
             }],
@@ -1111,8 +1128,11 @@ export function createDirectMusic(host){
         if (eight)
         {
             methods.push(
-                ['SetTrackConfig', 24, ()=>E_NOTIMPL],
-                ['GetObjectInPath', 32, ()=>E_NOTIMPL],
+                ['HRESULT SetTrackConfig(REFGUID rguidTrackClassID, DWORD dwGroupBits, DWORD '
+                    + 'dwIndex, DWORD dwFlagsOn, DWORD dwFlagsOff)', ()=>E_NOTIMPL],
+                ['HRESULT GetObjectInPath(DWORD dwPChannel, DWORD dwStage, DWORD dwBuffer, '
+                    + 'REFGUID guidObject, DWORD dwIndex, REFGUID iidInterface, void '
+                    + '**ppObject)', ()=>E_NOTIMPL],
             );
         }
         return methods;
@@ -1133,74 +1153,87 @@ export function createDirectMusic(host){
      */
     const createPathBuffer = path=>{
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['GetCaps', 8, ()=>S_OK],
-            ['GetCurrentPosition', 12, (_, [play, write])=>{
+            ['HRESULT GetCaps(LPDSBCAPS pDSBufferCaps)', ()=>S_OK],
+            ['HRESULT GetCurrentPosition(LPDWORD pdwCurrentPlayCursor, LPDWORD '
+                + 'pdwCurrentWriteCursor)', (_, [play, write])=>{
                 answer32(play, 0);
                 answer32(write, 0);
                 return S_OK;
             }],
-            ['GetFormat', 16, (_, [format, size, written])=>{
-                if ((format >>> 0) !== 0 && (size >>> 0) >= WAVEFORMATEX.SIZE)
+            ['HRESULT GetFormat(LPWAVEFORMATEX pwfxFormat, DWORD dwSizeAllocated, LPDWORD '
+                + 'pdwSizeWritten)', (_, [format, size, written])=>{
+                if (format !== 0 && (size >>> 0) >= WAVEFORMATEX.SIZE)
                 {
                     writeWaveFormat(guest, format, PATH_FORMAT);
                 }
                 answer32(written, WAVEFORMATEX.SIZE);
                 return S_OK;
             }],
-            ['GetVolume', 8, (_, [out])=>{
+            ['HRESULT GetVolume(LPLONG plVolume)', (_, [out])=>{
                 answer32(out, path.volume);
                 return S_OK;
             }],
-            ['GetPan', 8, (_, [out])=>{
+            ['HRESULT GetPan(LPLONG plPan)', (_, [out])=>{
                 answer32(out, path.pan);
                 return S_OK;
             }],
-            ['GetFrequency', 8, (_, [out])=>{
+            ['HRESULT GetFrequency(LPDWORD pdwFrequency)', (_, [out])=>{
                 answer32(out, path.frequency);
                 return S_OK;
             }],
-            ['GetStatus', 8, (_, [out])=>{
+            ['HRESULT GetStatus(LPDWORD pdwStatus)', (_, [out])=>{
                 answer32(out, 1); // DSBSTATUS_PLAYING
                 return S_OK;
             }],
-            ['Initialize', 12, ()=>S_OK],
+            ['HRESULT Initialize(LPDIRECTSOUND pDirectSound, LPCDSBUFFERDESC pcDSBufferDesc)',
+                ()=>S_OK],
             // Nothing locks the path's buffer: its samples are mixed, not
             // written by the program, and a lock is answered as the call a
             // program must not make rather than by handing it memory.
-            ['Lock', 32, ()=>E_NOTIMPL],
-            ['Play', 16, ()=>S_OK],
-            ['SetCurrentPosition', 8, ()=>S_OK],
-            ['SetFormat', 8, ()=>S_OK],
-            ['SetVolume', 8, (_, [value])=>{
+            ['HRESULT Lock(DWORD dwOffset, DWORD dwBytes, LPVOID *ppvAudioPtr1, LPDWORD '
+                + 'pdwAudioBytes1, LPVOID *ppvAudioPtr2, LPDWORD pdwAudioBytes2, DWORD '
+                + 'dwFlags)', ()=>E_NOTIMPL],
+            ['HRESULT Play(DWORD dwReserved1, DWORD dwPriority, DWORD dwFlags)', ()=>S_OK],
+            ['HRESULT SetCurrentPosition(DWORD dwNewPosition)', ()=>S_OK],
+            ['HRESULT SetFormat(LPCWAVEFORMATEX pcfxFormat)', ()=>S_OK],
+            ['HRESULT SetVolume(LONG lVolume)', (_, [value])=>{
                 path.volume = value | 0;
                 path.gain = volumeToGain(path.volume);
                 return S_OK;
             }],
-            ['SetPan', 8, (_, [value])=>{
+            ['HRESULT SetPan(LONG lPan)', (_, [value])=>{
                 path.pan = value | 0;
                 return S_OK;
             }],
-            ['SetFrequency', 8, (_, [value])=>{
+            ['HRESULT SetFrequency(DWORD dwFrequency)', (_, [value])=>{
                 path.frequency = value >>> 0;
                 return S_OK;
             }],
-            ['Stop', 4, ()=>S_OK],
-            ['Unlock', 20, ()=>S_OK],
-            ['Restore', 4, ()=>S_OK],
+            ['HRESULT Stop(void)', ()=>S_OK],
+            ['HRESULT Unlock(LPVOID pvAudioPtr1, DWORD dwAudioBytes1, LPVOID pvAudioPtr2, DWORD '
+                + 'dwAudioBytes2)', ()=>S_OK],
+            ['HRESULT Restore(void)', ()=>S_OK],
         ]);
         const eightMethods = /** @type {ComMethodEntry[]} */ ([
-            ['SetFX', 16, ()=>E_NOTIMPL],
-            ['AcquireResources', 16, ()=>S_OK],
-            ['GetObjectInPath', 20, ()=>E_NOINTERFACE],
+            ['HRESULT SetFX(DWORD dwEffectsCount, LPDSEFFECTDESC pDSFXDesc, LPDWORD '
+                + 'pdwResultCodes)', ()=>E_NOTIMPL],
+            ['HRESULT AcquireResources(DWORD dwFlags, DWORD dwEffectsCount, LPDWORD '
+                + 'pdwResultCodes)', ()=>S_OK],
+            ['HRESULT GetObjectInPath(REFGUID rguidObject, DWORD dwIndex, REFGUID '
+                + 'rguidInterface, LPVOID *ppObject)', ()=>E_NOINTERFACE],
         ]);
         return createComObject(IID_IDirectSoundBuffer, {
             interfaces: [
                 describe(IID_IDirectSoundBuffer8, [...methods, ...eightMethods]),
                 describe(IID_IDirectSoundBuffer, methods),
                 describe(IID_IKsPropertySet, [
-                    ['Get', 32, ()=>0x80070490], // E_PROP_ID_UNSUPPORTED
-                    ['Set', 28, ()=>S_OK],
-                    ['QuerySupport', 16, (_, [, , out])=>{
+                    ['HRESULT Get(REFGUID rguidPropSet, ULONG ulId, LPVOID pInstanceData, ULONG '
+                        + 'ulInstanceLength, LPVOID pPropertyData, ULONG ulDataLength, '
+                        + 'PULONG pulBytesReturned)', ()=>0x80070490], // E_PROP_ID_UNSUPPORTED
+                    ['HRESULT Set(REFGUID rguidPropSet, ULONG ulId, LPVOID pInstanceData, ULONG '
+                        + 'ulInstanceLength, LPVOID pPropertyData, ULONG ulDataLength)', ()=>S_OK],
+                    ['HRESULT QuerySupport(REFGUID rguidPropSet, ULONG ulId, PULONG '
+                        + 'pulTypeSupport)', (_, [, , out])=>{
                         answer32(out, 0);
                         return S_OK;
                     }],
@@ -1234,37 +1267,37 @@ export function createDirectMusic(host){
                 // volume; anything else is a part of the graph this engine
                 // does not build, and is refused by name so the program can
                 // tell the two apart.
-                ['GetObjectInPath', 32, (_, [, stage, , , , iid, out])=>{
+                ['HRESULT GetObjectInPath(DWORD dwPChannel, DWORD dwStage, DWORD dwBuffer, '
+                    + 'REFGUID guidObject, DWORD dwIndex, REFGUID iidInterface, void '
+                    + '**ppObject)', (_, [, stage, , , , iid, out])=>{
                     const wanted = guidAt(iid);
                     if (wanted === IID_IDirectSoundBuffer8 || wanted === IID_IDirectSoundBuffer)
                     {
                         path.buffer ??= createPathBuffer(path);
-                        answer32(out, publish(path.buffer, wanted));
+                        answerPtr(out, publish(path.buffer, wanted));
                         return S_OK;
                     }
                     if (wanted === ids.IID_DIRECTMUSIC_AUDIOPATH || wanted === GUID_NULL)
                     {
-                        answer32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
+                        answerPtr(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
                         return S_OK;
                     }
-                    if ((out >>> 0) !== 0)
-                    {
-                        answer32(out, 0);
-                    }
+                    answerPtr(out, 0);
                     host.divergence?.('IDirectMusicAudioPath::GetObjectInPath',
                         `stage=0x${(stage >>> 0).toString(16)} iid=${wanted ?? '-'}`);
                     return E_NOINTERFACE;
                 }],
-                ['Activate', 8, ()=>S_OK],
-                ['SetVolume', 8, (_, [value])=>{
+                ['HRESULT Activate(BOOL fActivate)', ()=>S_OK],
+                ['HRESULT SetVolume(long lVolume, DWORD dwDuration)', (_, [value])=>{
                     path.volume = value | 0;
                     path.gain = volumeToGain(path.volume);
                     return S_OK;
                 }],
-                ['ConvertPChannel', 12, (_, [, out])=>{
-                    answer32(out, 0);
-                    return S_OK;
-                }],
+                ['HRESULT ConvertPChannel(DWORD dwPChannelIn, DWORD *pdwPChannelOut)',
+                    (_, [, out])=>{
+                        answer32(out, 0);
+                        return S_OK;
+                    }],
             ])],
             state: { type, channels },
         });
@@ -1283,7 +1316,7 @@ export function createDirectMusic(host){
      * @param {number} at
      */
     const writePortCaps = at=>{
-        if ((at >>> 0) === 0 || guest.u32(at) < ids.DMUS_PORTCAPS.SIZE)
+        if (at === 0 || guest.u32(at) < ids.DMUS_PORTCAPS.SIZE)
         {
             return E_POINTER;
         }
@@ -1305,43 +1338,52 @@ export function createDirectMusic(host){
         const port = { active: false, channelGroups: 1 };
         const object = createComObject(ids.IID_DIRECTMUSIC_PORT, {
             interfaces: [describe(ids.IID_DIRECTMUSIC_PORT, [
-                ['PlayBuffer', 8, ()=>S_OK],
-                ['SetReadNotificationHandle', 8, ()=>E_NOTIMPL],
-                ['Read', 8, ()=>E_NOTIMPL],
-                ['DownloadInstrument', 20, ()=>E_NOTIMPL],
-                ['UnloadInstrument', 8, ()=>E_NOTIMPL],
-                ['GetLatencyClock', 8, ()=>E_NOTIMPL],
-                ['GetRunningStats', 8, ()=>E_NOTIMPL],
-                ['Compact', 4, ()=>S_OK],
-                ['GetCaps', 8, (_, [at])=>writePortCaps(at)],
-                ['DeviceIoControl', 32, ()=>E_NOTIMPL],
-                ['SetNumChannelGroups', 8, (_, [count])=>{
+                ['HRESULT PlayBuffer(LPDIRECTMUSICBUFFER pBuffer)', ()=>S_OK],
+                ['HRESULT SetReadNotificationHandle(HANDLE hEvent)', ()=>E_NOTIMPL],
+                ['HRESULT Read(LPDIRECTMUSICBUFFER pBuffer)', ()=>E_NOTIMPL],
+                ['HRESULT DownloadInstrument(IDirectMusicInstrument *pInstrument, '
+                    + 'IDirectMusicDownloadedInstrument **ppDownloadedInstrument, '
+                    + 'DMUS_NOTERANGE *pNoteRanges, DWORD dwNumNoteRanges)', ()=>E_NOTIMPL],
+                ['HRESULT UnloadInstrument(IDirectMusicDownloadedInstrument '
+                    + '*pDownloadedInstrument)', ()=>E_NOTIMPL],
+                ['HRESULT GetLatencyClock(IReferenceClock **ppClock)', ()=>E_NOTIMPL],
+                ['HRESULT GetRunningStats(LPDMUS_SYNTHSTATS pStats)', ()=>E_NOTIMPL],
+                ['HRESULT Compact(void)', ()=>S_OK],
+                ['HRESULT GetCaps(LPDMUS_PORTCAPS pPortCaps)', (_, [at])=>writePortCaps(at)],
+                ['HRESULT DeviceIoControl(DWORD dwIoControlCode, LPVOID lpInBuffer, DWORD '
+                    + 'nInBufferSize, LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD '
+                    + 'lpBytesReturned, LPOVERLAPPED lpOverlapped)', ()=>E_NOTIMPL],
+                ['HRESULT SetNumChannelGroups(DWORD dwChannelGroups)', (_, [count])=>{
                     port.channelGroups = count >>> 0;
                     return S_OK;
                 }],
-                ['GetNumChannelGroups', 8, (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                ['HRESULT GetNumChannelGroups(LPDWORD pdwChannelGroups)', (_, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     answer32(out, port.channelGroups);
                     return S_OK;
                 }],
-                ['Activate', 8, (_, [active])=>{
+                ['HRESULT Activate(BOOL fActivate)', (_, [active])=>{
                     port.active = active !== 0;
                     return S_OK;
                 }],
-                ['SetChannelPriority', 16, ()=>S_OK],
-                ['GetChannelPriority', 16, (_, [, , out])=>{
-                    if ((out >>> 0) === 0)
+                ['HRESULT SetChannelPriority(DWORD dwChannelGroup, DWORD dwChannel, DWORD '
+                    + 'dwPriority)', ()=>S_OK],
+                ['HRESULT GetChannelPriority(DWORD dwChannelGroup, DWORD dwChannel, LPDWORD '
+                    + 'pdwPriority)', (_, [, , out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     answer32(out, ids.DAUD_STANDARD_VOICE_PRIORITY);
                     return S_OK;
                 }],
-                ['SetDirectSound', 12, ()=>S_OK],
-                ['GetFormat', 16, ()=>E_NOTIMPL],
+                ['HRESULT SetDirectSound(LPDIRECTSOUND pDirectSound, LPDIRECTSOUNDBUFFER '
+                    + 'pDirectSoundBuffer)', ()=>S_OK],
+                ['HRESULT GetFormat(LPWAVEFORMATEX pWaveFormatEx, LPDWORD pdwWaveFormatExSize, '
+                    + 'LPDWORD pdwBufferSize)', ()=>E_NOTIMPL],
             ])],
             state: port,
         });
@@ -1351,16 +1393,18 @@ export function createDirectMusic(host){
     /** The DirectMusic object itself, for a program that asks for one. */
     const directMusicDefinition = ()=>{
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['EnumPort', 12, (_, [index, caps])=>
+            ['HRESULT EnumPort(DWORD dwIndex, LPDMUS_PORTCAPS pPortCaps)', (_, [index, caps])=>
                 (index >>> 0) === 0 ? writePortCaps(caps) : S_FALSE],
-            ['CreateMusicBuffer', 16, ()=>E_NOTIMPL],
-            ['CreatePort', 20, (_, [clsid, , out, outer])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT CreateMusicBuffer(LPDMUS_BUFFERDESC pBufferDesc, LPDIRECTMUSICBUFFER '
+                + '*ppBuffer, LPUNKNOWN pUnkOuter)', ()=>E_NOTIMPL],
+            ['HRESULT CreatePort(REFCLSID rclsidPort, LPDMUS_PORTPARAMS pPortParams, '
+                + 'LPDIRECTMUSICPORT *ppPort, LPUNKNOWN pUnkOuter)', (_, [clsid, , out, outer])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                answer32(out, 0);
-                if ((outer >>> 0) !== 0)
+                answerPtr(out, 0);
+                if (outer !== 0)
                 {
                     return CLASS_E_NOAGGREGATION;
                 }
@@ -1369,25 +1413,26 @@ export function createDirectMusic(host){
                 {
                     return DMUS_E_DRIVER_FAILED;
                 }
-                answer32(out, publish(createPort(), ids.IID_DIRECTMUSIC_PORT));
+                answerPtr(out, publish(createPort(), ids.IID_DIRECTMUSIC_PORT));
                 return S_OK;
             }],
-            ['EnumMasterClock', 12, ()=>S_FALSE],
-            ['GetMasterClock', 12, ()=>E_NOTIMPL],
-            ['SetMasterClock', 8, ()=>E_NOTIMPL],
-            ['Activate', 8, ()=>S_OK],
-            ['GetDefaultPort', 8, (_, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT EnumMasterClock(DWORD dwIndex, LPDMUS_CLOCKINFO lpClockInfo)', ()=>S_FALSE],
+            ['HRESULT GetMasterClock(LPGUID pguidClock, IReferenceClock **ppReferenceClock)',
+                ()=>E_NOTIMPL],
+            ['HRESULT SetMasterClock(REFGUID rguidClock)', ()=>E_NOTIMPL],
+            ['HRESULT Activate(BOOL fActivate)', ()=>S_OK],
+            ['HRESULT GetDefaultPort(LPGUID pguidPort)', (_, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 putGuid(out, ids.CLSID_DIRECTMUSIC_SYNTH);
                 return S_OK;
             }],
-            ['SetDirectSound', 12, ()=>S_OK],
+            ['HRESULT SetDirectSound(LPDIRECTSOUND pDirectSound, HWND hWnd)', ()=>S_OK],
         ]);
         const eight = [...methods, /** @type {ComMethodEntry} */ (
-            ['SetExternalMasterClock', 8, ()=>E_NOTIMPL])];
+            ['HRESULT SetExternalMasterClock(IReferenceClock *pClock)', ()=>E_NOTIMPL])];
         return {
             interfaces: [
                 describe(ids.IID_DIRECTMUSIC8, eight),
@@ -1509,15 +1554,12 @@ export function createDirectMusic(host){
             // the program's local held. DirectMusic's own manager reads this
             // output whatever the result, and a stale pointer there is followed
             // as though it named a segment state.
-            if ((out >>> 0) !== 0)
-            {
-                answer32(out, 0);
-            }
+            answerPtr(out, 0);
             if (!segment || typeof segment.resolve !== 'function')
             {
                 host.divergence?.('IDirectMusicPerformance::PlaySegment',
                     `the source is neither a segment nor a wave that can be played`
-                    + ` (0x${(source >>> 0).toString(16)} is ${describeSource(source)})`);
+                    + ` (0x${source.toString(16)} is ${describeSource(source)})`);
                 return E_INVALIDARG;
             }
             /** @type {import('./player.js').WaveProgram | null} */
@@ -1570,11 +1612,22 @@ export function createDirectMusic(host){
                 primary = voice;
             }
             void (flags & (SEG_DEFAULT | SEG_MEASURE | SEG_BEAT | SEG_GRID));
-            if ((out >>> 0) !== 0)
-            {
-                answer32(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
-            }
+            answerPtr(out, publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
             return S_OK;
+        };
+
+        /**
+         * The DirectMusic object a performance starts with: one the program has is kept, and one
+         * is made where its pointer is null (Wine's dmime.c test_performance_InitAudio).
+         *
+         * @param {number} music  an IDirectMusic**, or null
+         */
+        const musicFor = music=>{
+            if (music !== 0 && guest.ptr(music) === 0)
+            {
+                const made = createComObject(ids.CLSID_DIRECTMUSIC, directMusicDefinition());
+                answerPtr(music, publish(made, ids.IID_DIRECTMUSIC));
+            }
         };
 
         /**
@@ -1587,41 +1640,52 @@ export function createDirectMusic(host){
             {
                 return 0;
             }
-            const size = ids.DMUS_NOTIFICATION_PMSG.SIZE;
-            const address = (host.allocate?.(size) ?? 0) >>> 0;
+            const size = NOTIFICATION.SIZE;
+            const address = host.allocate?.(size) ?? 0;
             if (address === 0)
             {
                 return 0;
             }
             notifications.allocated.add(address);
             guest.fill(address, 0, size);
-            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwSize, size);
+            answer32(address + NOTIFICATION.dwSize, size);
             const ms = now();
-            answer64(address + ids.DMUS_NOTIFICATION_PMSG.rtTime, Math.round(ms * 10000));
-            answer32(address + ids.DMUS_NOTIFICATION_PMSG.mtTime, Math.round(ms * PPQ * 2 / 1000));
-            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwFlags,
+            answer64(address + NOTIFICATION.rtTime, Math.round(ms * 10000));
+            answer32(address + NOTIFICATION.mtTime, Math.round(ms * PPQ * 2 / 1000));
+            answer32(address + NOTIFICATION.dwFlags,
                 ids.DMUS_PMSGF_REFTIME | ids.DMUS_PMSGF_MUSICTIME);
-            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwType, ids.DMUS_PMSGT_NOTIFICATION);
+            answer32(address + NOTIFICATION.dwType, ids.DMUS_PMSGT_NOTIFICATION);
             const state = event.voice?.state;
-            answer32(address + ids.DMUS_NOTIFICATION_PMSG.punkUser,
+            answerPtr(address + NOTIFICATION.punkUser,
                 state ? publish(state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8) : 0);
-            putGuid(address + ids.DMUS_NOTIFICATION_PMSG.guidNotificationType,
+            putGuid(address + NOTIFICATION.guidNotificationType,
                 event.guid);
-            answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwNotificationOption, event.option);
+            answer32(address + NOTIFICATION.dwNotificationOption, event.option);
             return address;
         };
 
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['Init', 16, ()=>(host.device?.() ?? true ? S_OK : DSERR_NODRIVER)],
-            ['PlaySegment', 24, (_, [source, flags, lo, hi, out])=>playSegment(
+            ['HRESULT Init(IDirectMusic **ppDirectMusic, LPDIRECTSOUND pDirectSound, HWND hWnd)',
+                (_, [music])=>{
+                    if (!(host.device?.() ?? true))
+                    {
+                        return DSERR_NODRIVER;
+                    }
+                    musicFor(music);
+                    return S_OK;
+                }],
+            ['HRESULT PlaySegment(IDirectMusicSegment *pSegment, DWORD dwFlags, __int64 '
+                + 'i64StartTime, IDirectMusicSegmentState **ppSegmentState)',
+            (_, [source, flags, lo, hi, out])=>playSegment(
                 source, apiOf(source), flags >>> 0, join64(lo, hi), out,
-                host.callerThread?.()), { quadwords: [3] }],
-            ['Stop', 20, (_, [source, state])=>{
-                if ((state >>> 0) !== 0)
+                host.callerThread?.())],
+            ['HRESULT Stop(IDirectMusicSegment *pSegment, IDirectMusicSegmentState '
+                + '*pSegmentState, MUSIC_TIME mtTime, DWORD dwFlags)', (_, [source, state])=>{
+                if (state !== 0)
                 {
                     return stopVoice(apiOf(state));
                 }
-                if ((source >>> 0) !== 0)
+                if (source !== 0)
                 {
                     return stopVoice(apiOf(source));
                 }
@@ -1631,48 +1695,52 @@ export function createDirectMusic(host){
                 primary = null;
                 return stopped ? S_OK : S_FALSE;
             }],
-            ['GetSegmentState', 12, (_, [out])=>{
+            ['HRESULT GetSegmentState(IDirectMusicSegmentState **ppSegmentState, MUSIC_TIME '
+                + 'mtTime)', (_, [out])=>{
                 const voice = player.voices()[0];
-                if (!voice || (out >>> 0) === 0)
+                if (!voice || out === 0)
                 {
                     return E_FAIL;
                 }
-                answer32(out, publish(voice.state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
+                answerPtr(out, publish(voice.state.object, ids.IID_DIRECTMUSIC_SEGMENTSTATE8));
                 return S_OK;
             }],
-            ['SetPrepareTime', 8, (_, [value])=>{
+            ['HRESULT SetPrepareTime(DWORD dwMilliSeconds)', (_, [value])=>{
                 prepareTime = value >>> 0;
                 return S_OK;
             }],
-            ['GetPrepareTime', 8, (_, [out])=>{
+            ['HRESULT GetPrepareTime(DWORD *pdwMilliSeconds)', (_, [out])=>{
                 answer32(out, prepareTime);
                 return S_OK;
             }],
-            ['SetBumperLength', 8, ()=>S_OK],
-            ['GetBumperLength', 8, (_, [out])=>{
+            ['HRESULT SetBumperLength(DWORD dwMilliSeconds)', ()=>S_OK],
+            ['HRESULT GetBumperLength(DWORD *pdwMilliSeconds)', (_, [out])=>{
                 answer32(out, 0);
                 return S_OK;
             }],
-            ['SendPMsg', 8, ()=>S_OK],
-            ['MusicToReferenceTime', 12, (_, [mt, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                answer64(out, mt * 10000);
-                return S_OK;
-            }],
-            ['ReferenceToMusicTime', 16, (_, [lo, hi, out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                answer32(out, Math.floor(join64(lo, hi) / 10000));
-                return S_OK;
-            }, { quadwords: [1] }],
-            ['IsPlaying', 12, (_, [segment, state])=>{
-                const a = (state >>> 0) !== 0 ? apiOf(state) : null;
-                const b = (segment >>> 0) !== 0 ? apiOf(segment) : null;
+            ['HRESULT SendPMsg(DMUS_PMSG *pPMSG)', ()=>S_OK],
+            ['HRESULT MusicToReferenceTime(MUSIC_TIME mtTime, REFERENCE_TIME *prtTime)',
+                (_, [mt, out])=>{
+                    if (out === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    answer64(out, mt * 10000);
+                    return S_OK;
+                }],
+            ['HRESULT ReferenceToMusicTime(REFERENCE_TIME rtTime, MUSIC_TIME *pmtTime)',
+                (_, [lo, hi, out])=>{
+                    if (out === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    answer32(out, Math.floor(join64(lo, hi) / 10000));
+                    return S_OK;
+                }],
+            ['HRESULT IsPlaying(IDirectMusicSegment *pSegment, IDirectMusicSegmentState '
+                + '*pSegState)', (_, [segment, state])=>{
+                const a = state !== 0 ? apiOf(state) : null;
+                const b = segment !== 0 ? apiOf(segment) : null;
                 if (!a && !b)
                 {
                     return player.voices().length > 0 ? S_OK : S_FALSE;
@@ -1681,62 +1749,65 @@ export function createDirectMusic(host){
                     v.state === a || v.segment === a || v.state === b || v.segment === b);
                 return hit ? S_OK : S_FALSE;
             }],
-            ['GetTime', 12, (_, [reference, music])=>{
-                const ms = now();
-                if ((reference >>> 0) !== 0)
-                {
-                    answer64(reference, Math.round(ms * 10000));
-                }
-                if ((music >>> 0) !== 0)
-                {
-                    answer32(music, Math.round(ms * PPQ * 2 / 1000));
-                }
-                return S_OK;
-            }],
-            ['AllocPMsg', 12, (_, [size, out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetTime(REFERENCE_TIME *prtNow, MUSIC_TIME *pmtNow)',
+                (_, [reference, music])=>{
+                    const ms = now();
+                    if (reference !== 0)
+                    {
+                        answer64(reference, Math.round(ms * 10000));
+                    }
+                    if (music !== 0)
+                    {
+                        answer32(music, Math.round(ms * PPQ * 2 / 1000));
+                    }
+                    return S_OK;
+                }],
+            ['HRESULT AllocPMsg(ULONG cb, DMUS_PMSG **ppPMSG)', (_, [size, out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                const bytes = (size >>> 0) || ids.DMUS_NOTIFICATION_PMSG.SIZE;
-                const address = (host.allocate?.(bytes) ?? 0) >>> 0;
+                const bytes = (size >>> 0) || NOTIFICATION.SIZE;
+                const address = host.allocate?.(bytes) ?? 0;
                 if (address === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 guest.fill(address, 0, bytes);
-                answer32(address + ids.DMUS_NOTIFICATION_PMSG.dwSize, bytes);
+                answer32(address + NOTIFICATION.dwSize, bytes);
                 notifications.allocated.add(address);
-                answer32(out, address);
+                answerPtr(out, address);
                 return S_OK;
             }],
-            ['FreePMsg', 8, (_, [message])=>{
-                if ((message >>> 0) === 0)
+            ['HRESULT FreePMsg(DMUS_PMSG *pPMSG)', (_, [message])=>{
+                if (message === 0)
                 {
                     return E_POINTER;
                 }
-                if (notifications.allocated.delete(message >>> 0))
+                if (notifications.allocated.delete(message))
                 {
-                    host.free?.(message >>> 0);
+                    host.free?.(message);
                 }
                 return S_OK;
             }],
-            ['GetGraph', 8, ()=>E_FAIL],
-            ['SetGraph', 8, ()=>E_NOTIMPL],
-            ['SetNotificationHandle', 16, (_, [handle])=>{
-                notifications.handle = handle >>> 0;
-                return S_OK;
-            }],
-            ['GetNotificationPMsg', 8, (_, [out])=>{
-                if ((out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                const address = nextNotification();
-                answer32(out, address);
-                return address !== 0 ? S_OK : S_FALSE;
-            }],
-            ['AddNotificationType', 8, (_, [guid])=>{
+            ['HRESULT GetGraph(IDirectMusicGraph **ppGraph)', ()=>E_FAIL],
+            ['HRESULT SetGraph(IDirectMusicGraph *pGraph)', ()=>E_NOTIMPL],
+            ['HRESULT SetNotificationHandle(HANDLE hNotification, REFERENCE_TIME rtMinimum)',
+                (_, [handle])=>{
+                    notifications.handle = handle >>> 0;
+                    return S_OK;
+                }],
+            ['HRESULT GetNotificationPMsg(DMUS_NOTIFICATION_PMSG **ppNotificationPMsg)',
+                (_, [out])=>{
+                    if (out === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    const address = nextNotification();
+                    answerPtr(out, address);
+                    return address !== 0 ? S_OK : S_FALSE;
+                }],
+            ['HRESULT AddNotificationType(REFGUID rguidNotificationType)', (_, [guid])=>{
                 const type = guidAt(guid);
                 if (type)
                 {
@@ -1744,7 +1815,7 @@ export function createDirectMusic(host){
                 }
                 return S_OK;
             }],
-            ['RemoveNotificationType', 8, (_, [guid])=>{
+            ['HRESULT RemoveNotificationType(REFGUID rguidNotificationType)', (_, [guid])=>{
                 const type = guidAt(guid);
                 if (type)
                 {
@@ -1752,119 +1823,135 @@ export function createDirectMusic(host){
                 }
                 return S_OK;
             }],
-            ['AddPort', 8, ()=>S_OK],
-            ['RemovePort', 8, ()=>S_OK],
-            ['AssignPChannelBlock', 16, ()=>S_OK],
-            ['AssignPChannel', 20, ()=>S_OK],
-            ['PChannelInfo', 20, ()=>E_INVALIDARG],
-            ['DownloadInstrument', 36, ()=>E_NOTIMPL],
-            ['Invalidate', 12, ()=>S_OK],
-            ['GetParam', 28, ()=>E_NOTIMPL],
-            ['SetParam', 24, ()=>E_NOTIMPL],
-            ['GetGlobalParam', 16, (_, [guid, out])=>{
-                if (guidAt(guid) === ids.GUID_PERF_MASTER_VOLUME && (out >>> 0) !== 0)
-                {
-                    answer32(out, masterVolume);
-                }
-                return S_OK;
-            }],
-            ['SetGlobalParam', 16, (_, [guid, param])=>{
-                if (guidAt(guid) === ids.GUID_PERF_MASTER_VOLUME && (param >>> 0) !== 0)
-                {
-                    masterVolume = guest.u32(param) | 0;
-                }
-                return S_OK;
-            }],
-            ['GetLatencyTime', 8, (_, [out])=>{
+            ['HRESULT AddPort(IDirectMusicPort *pPort)', ()=>S_OK],
+            ['HRESULT RemovePort(IDirectMusicPort *pPort)', ()=>S_OK],
+            ['HRESULT AssignPChannelBlock(DWORD dwBlockNum, IDirectMusicPort *pPort, DWORD '
+                + 'dwGroup)', ()=>S_OK],
+            ['HRESULT AssignPChannel(DWORD dwPChannel, IDirectMusicPort *pPort, DWORD dwGroup, '
+                + 'DWORD dwMChannel)', ()=>S_OK],
+            ['HRESULT PChannelInfo(DWORD dwPChannel, IDirectMusicPort **ppPort, DWORD '
+                + '*pdwGroup, DWORD *pdwMChannel)', ()=>E_INVALIDARG],
+            ['HRESULT DownloadInstrument(IDirectMusicInstrument *pInst, DWORD dwPChannel, '
+                + 'IDirectMusicDownloadedInstrument **ppDownInst, DMUS_NOTERANGE '
+                + '*pNoteRanges, DWORD dwNumNoteRanges, IDirectMusicPort **ppPort, DWORD '
+                + '*pdwGroup, DWORD *pdwMChannel)', ()=>E_NOTIMPL],
+            ['HRESULT Invalidate(MUSIC_TIME mtTime, DWORD dwFlags)', ()=>S_OK],
+            ['HRESULT GetParam(REFGUID rguidType, DWORD dwGroupBits, DWORD dwIndex, MUSIC_TIME '
+                + 'mtTime, MUSIC_TIME *pmtNext, void *pParam)', ()=>E_NOTIMPL],
+            ['HRESULT SetParam(REFGUID rguidType, DWORD dwGroupBits, DWORD dwIndex, MUSIC_TIME '
+                + 'mtTime, void *pParam)', ()=>E_NOTIMPL],
+            ['HRESULT GetGlobalParam(REFGUID rguidType, void *pParam, DWORD dwSize)',
+                (_, [guid, out])=>{
+                    if (guidAt(guid) === ids.GUID_PERF_MASTER_VOLUME && out !== 0)
+                    {
+                        answer32(out, masterVolume);
+                    }
+                    return S_OK;
+                }],
+            ['HRESULT SetGlobalParam(REFGUID rguidType, void *pParam, DWORD dwSize)',
+                (_, [guid, param])=>{
+                    if (guidAt(guid) === ids.GUID_PERF_MASTER_VOLUME && param !== 0)
+                    {
+                        masterVolume = guest.u32(param) | 0;
+                    }
+                    return S_OK;
+                }],
+            ['HRESULT GetLatencyTime(REFERENCE_TIME *prtTime)', (_, [out])=>{
                 answer64(out, 0);
                 return S_OK;
             }],
-            ['GetQueueTime', 8, (_, [out])=>{
+            ['HRESULT GetQueueTime(REFERENCE_TIME *prtTime)', (_, [out])=>{
                 answer64(out, 0);
                 return S_OK;
             }],
-            ['AdjustTime', 12, (_, [lo, hi, out])=>{
+            ['HRESULT AdjustTime(REFERENCE_TIME rtAmount)', (_, [lo, hi, out])=>{
                 answer64(out, join64(lo, hi));
                 return S_OK;
-            }, { quadwords: [1] }],
-            ['CloseDown', 4, ()=>{
+            }],
+            ['HRESULT CloseDown(void)', ()=>{
                 player.stopAll();
                 primary = null;
                 return S_OK;
             }],
-            ['GetResolvedTime', 20, (_, [lo, hi, out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetResolvedTime(REFERENCE_TIME rtTime, REFERENCE_TIME *prtResolved, DWORD '
+                + 'dwTimeResolveFlags)', (_, [lo, hi, out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 answer64(out, join64(lo, hi));
                 return S_OK;
-            }, { quadwords: [1] }],
-            ['MIDIToMusic', 24, ()=>E_NOTIMPL],
-            ['MusicToMIDI', 24, ()=>E_NOTIMPL],
-            ['TimeToRhythm', 28, ()=>E_NOTIMPL],
-            ['RhythmToTime', 28, ()=>E_NOTIMPL],
+            }],
+            ['HRESULT MIDIToMusic(BYTE bMIDIValue, DMUS_CHORD_KEY *pChord, BYTE bPlayMode, BYTE '
+                + 'bChordLevel, WORD *pwMusicValue)', ()=>E_NOTIMPL],
+            ['HRESULT MusicToMIDI(WORD wMusicValue, DMUS_CHORD_KEY *pChord, BYTE bPlayMode, '
+                + 'BYTE bChordLevel, BYTE *pbMIDIValue)', ()=>E_NOTIMPL],
+            ['HRESULT TimeToRhythm(MUSIC_TIME mtTime, DMUS_TIMESIGNATURE *pTimeSig, WORD '
+                + '*pwMeasure, BYTE *pbBeat, BYTE *pbGrid, short *pnOffset)', ()=>E_NOTIMPL],
+            ['HRESULT RhythmToTime(WORD wMeasure, BYTE bBeat, BYTE bGrid, short nOffset, '
+                + 'DMUS_TIMESIGNATURE *pTimeSig, MUSIC_TIME *pmtTime)', ()=>E_NOTIMPL],
         ]);
 
         const eightMethods = /** @type {ComMethodEntry[]} */ ([
-            ['InitAudio', 32, (_, [music, sound, , type, channels])=>{
+            ['HRESULT InitAudio(IDirectMusic **ppDirectMusic, IDirectSound **ppDirectSound, '
+                + 'HWND hWnd, DWORD dwDefaultPathType, DWORD dwPChannelCount, DWORD '
+                + 'dwFlags, DMUS_AUDIOPARAMS *pParams)', (_, [music, sound, , type, channels])=>{
                 if (!(host.device?.() ?? true))
                 {
                     return DSERR_NODRIVER;
                 }
                 defaultPath = createAudioPath(type >>> 0, channels >>> 0);
-                // The objects the caller asked for are the ones DirectMusic
-                // would have made. The DirectSound half is not this layer's
-                // to make -- the layer that answers for DirectSound is a
-                // different one -- so it is left null.
-                if ((music >>> 0) !== 0)
+                musicFor(music);
+                if (sound !== 0 && guest.ptr(sound) === 0)
                 {
-                    const made = createComObject(ids.CLSID_DIRECTMUSIC, directMusicDefinition());
-                    answer32(music, publish(made, ids.IID_DIRECTMUSIC8));
-                }
-                if ((sound >>> 0) !== 0)
-                {
-                    answer32(sound, 0);
+                    host.divergence?.('IDirectMusicPerformance8::InitAudio',
+                        'the DirectSound object asked for is not made: its pointer stays null');
                 }
                 return S_OK;
             }],
-            ['PlaySegmentEx', 40, (_, [source, , , flags, lo, hi, out])=>playSegment(
+            ['HRESULT PlaySegmentEx(IUnknown *pSource, WCHAR *pwzSegmentName, IUnknown '
+                + '*pTransition, DWORD dwFlags, __int64 i64StartTime, '
+                + 'IDirectMusicSegmentState **ppSegmentState, IUnknown *pFrom, IUnknown '
+                + '*pAudioPath)', (_, [source, , , flags, lo, hi, out])=>playSegment(
                 source, apiOf(source), flags >>> 0, join64(lo, hi), out,
-                host.callerThread?.()), { quadwords: [5] }],
-            ['StopEx', 20, (_, [item])=>{
-                if ((item >>> 0) === 0)
-                {
-                    player.stopAll();
-                    primary = null;
-                    return S_OK;
-                }
-                return stopVoice(apiOf(item));
-            }, { quadwords: [2] }],
-            ['ClonePMsg', 12, ()=>E_NOTIMPL],
-            ['CreateAudioPath', 16, (_, [, , out])=>{
-                if ((out >>> 0) === 0)
+                host.callerThread?.())],
+            ['HRESULT StopEx(IUnknown *pObjectToStop, __int64 i64StopTime, DWORD dwFlags)',
+                (_, [item])=>{
+                    if (item === 0)
+                    {
+                        player.stopAll();
+                        primary = null;
+                        return S_OK;
+                    }
+                    return stopVoice(apiOf(item));
+                }],
+            ['HRESULT ClonePMsg(DMUS_PMSG *pSourcePMSG, DMUS_PMSG **ppCopyPMSG)', ()=>E_NOTIMPL],
+            ['HRESULT CreateAudioPath(IUnknown *pSourceConfig, BOOL fActivate, '
+                + 'IDirectMusicAudioPath **ppNewPath)', (_, [, , out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 const path = createAudioPath(0, 0);
-                answer32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
+                answerPtr(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
                 return S_OK;
             }],
-            ['CreateStandardAudioPath', 20, (_, [type, channels, , out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT CreateStandardAudioPath(DWORD dwType, DWORD dwPChannelCount, BOOL '
+                + 'fActivate, IDirectMusicAudioPath **ppNewPath)', (_, [type, channels, , out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 const path = createAudioPath(type >>> 0, channels >>> 0);
-                answer32(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
+                answerPtr(out, publish(path.object, ids.IID_DIRECTMUSIC_AUDIOPATH));
                 return S_OK;
             }],
-            ['SetDefaultAudioPath', 8, (_, [path])=>{
+            ['HRESULT SetDefaultAudioPath(IDirectMusicAudioPath *pAudioPath)', (_, [path])=>{
                 defaultPath = apiOf(path);
                 return S_OK;
             }],
-            ['GetDefaultAudioPath', 8, (_, [out])=>{
-                if ((out >>> 0) === 0)
+            ['HRESULT GetDefaultAudioPath(IDirectMusicAudioPath **ppAudioPath)', (_, [out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -1872,7 +1959,8 @@ export function createDirectMusic(host){
                     ? publish(defaultPath.object, ids.IID_DIRECTMUSIC_AUDIOPATH) : 0);
                 return S_OK;
             }],
-            ['GetParamEx', 32, ()=>E_NOTIMPL],
+            ['HRESULT GetParamEx(REFGUID rguidType, DWORD dwTrackID, DWORD dwGroupBits, DWORD '
+                + 'dwIndex, MUSIC_TIME mtTime, MUSIC_TIME *pmtNext, void *pParam)', ()=>E_NOTIMPL],
         ]);
 
         /** @param {any} target */
@@ -1920,18 +2008,18 @@ export function createDirectMusic(host){
          * @param {number} address
          */
         const readDescriptor = address=>{
-            const valid = guest.u32(address + ids.DMUS_OBJECTDESC.dwValidData);
+            const valid = guest.u32(address + OBJECTDESC.dwValidData);
             const inMemory = (valid & ids.DMUS_OBJ.MEMORY) !== 0;
             return {
                 name: (valid & ids.DMUS_OBJ.NAME) !== 0
-                    ? guest.wstr(address + ids.DMUS_OBJECTDESC.wszName, 128) : '',
+                    ? guest.wstr(address + OBJECTDESC.wszName, 128) : '',
                 filename: (valid & ids.DMUS_OBJ.FILENAME) !== 0
-                    ? guest.wstr(address + ids.DMUS_OBJECTDESC.wszFileName, 520) : '',
-                memLength: inMemory ? guest.u32(address + ids.DMUS_OBJECTDESC.llMemLength)
-                    + guest.u32(address + ids.DMUS_OBJECTDESC.llMemLength + 4) * 0x100000000 : 0,
-                memData: inMemory ? guest.u32(address + ids.DMUS_OBJECTDESC.pbMemData) : 0,
+                    ? guest.wstr(address + OBJECTDESC.wszFileName, 520) : '',
+                memLength: inMemory ? guest.u32(address + OBJECTDESC.llMemLength)
+                    + guest.u32(address + OBJECTDESC.llMemLength + 4) * 0x100000000 : 0,
+                memData: inMemory ? guest.ptr(address + OBJECTDESC.pbMemData) : 0,
                 stream: (valid & ids.DMUS_OBJ.STREAM) !== 0
-                    ? guest.u32(address + ids.DMUS_OBJECTDESC.pStream) : 0,
+                    ? guest.ptr(address + OBJECTDESC.pStream) : 0,
             };
         };
 
@@ -1940,7 +2028,7 @@ export function createDirectMusic(host){
          * @param {number} out
          */
         const finishLoad = (iid, bytes, dir, out)=>{
-            const wanted = (iid >>> 0) === 0 ? ids.IID_DIRECTMUSIC_SEGMENT8 : guidAt(iid);
+            const wanted = iid === 0 ? ids.IID_DIRECTMUSIC_SEGMENT8 : guidAt(iid);
             const allowed = [ids.IID_DIRECTMUSIC_SEGMENT, ids.IID_DIRECTMUSIC_SEGMENT8,
                 ids.IID_DIRECTMUSIC_OBJECT, ids.IID_IPERSIST_STREAM, GUID_NULL];
             if (!allowed.includes(/** @type {string} */ (wanted)))
@@ -1955,73 +2043,78 @@ export function createDirectMusic(host){
             {
                 return E_OUTOFMEMORY;
             }
-            answer32(out, pointer);
+            answerPtr(out, pointer);
             return S_OK;
         };
 
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['GetObject', 16, (_, [descriptor, iid, out])=>{
-                if ((descriptor >>> 0) === 0 || (out >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                answer32(out, 0);
-                const desc = readDescriptor(descriptor >>> 0);
-                if (desc.memData !== 0 && desc.memLength > 0)
-                {
-                    return finishLoad(iid, fromGuest(desc.memData, desc.memLength),
-                        '', out);
-                }
-                // A segment is parsed while its file is read; it keeps what it parsed.
-                if (desc.filename !== '')
-                {
-                    return withLoadedFile(desc.filename, '',
-                        bytes=>finishLoad(iid, bytes, dirOf(desc.filename), out))
-                        .then(code=>code ?? E_FAIL);
-                }
-                if (desc.name !== '')
-                {
-                    return withLoadedFile(desc.name, '', bytes=>finishLoad(iid, bytes, '', out))
-                        .then(code=>code ?? E_FAIL);
-                }
-                if (desc.stream !== 0)
-                {
-                    host.divergence?.('IDirectMusicLoader::GetObject',
-                        'loading from an IStream is not implemented');
-                    return E_NOTIMPL;
-                }
-                return E_INVALIDARG;
-            }],
-            ['SetObject', 8, ()=>S_OK],
-            ['SetSearchDirectory', 16, (_, [guid, path])=>{
-                void guid;
-                if ((path >>> 0) === 0)
-                {
-                    return E_POINTER;
-                }
-                const wanted = guest.wstr(path, 520);
-                const changed = wanted !== searchDirectory;
-                searchDirectory = wanted;
-                return changed ? S_OK : S_FALSE;
-            }],
-            ['ScanDirectory', 16, ()=>S_FALSE],
-            ['CacheObject', 8, ()=>S_OK],
-            ['ReleaseObject', 8, ()=>S_OK],
+            ['HRESULT GetObject(LPDMUS_OBJECTDESC pDesc, REFIID riid, LPVOID *ppv)',
+                (_, [descriptor, iid, out])=>{
+                    if (descriptor === 0 || out === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    answerPtr(out, 0);
+                    const desc = readDescriptor(descriptor);
+                    if (desc.memData !== 0 && desc.memLength > 0)
+                    {
+                        return finishLoad(iid, fromGuest(desc.memData, desc.memLength),
+                            '', out);
+                    }
+                    // A segment is parsed while its file is read; it keeps what it parsed.
+                    if (desc.filename !== '')
+                    {
+                        return withLoadedFile(desc.filename, '',
+                            bytes=>finishLoad(iid, bytes, dirOf(desc.filename), out))
+                            .then(code=>code ?? E_FAIL);
+                    }
+                    if (desc.name !== '')
+                    {
+                        return withLoadedFile(desc.name, '', bytes=>finishLoad(iid, bytes, '', out))
+                            .then(code=>code ?? E_FAIL);
+                    }
+                    if (desc.stream !== 0)
+                    {
+                        host.divergence?.('IDirectMusicLoader::GetObject',
+                            'loading from an IStream is not implemented');
+                        return E_NOTIMPL;
+                    }
+                    return E_INVALIDARG;
+                }],
+            ['HRESULT SetObject(LPDMUS_OBJECTDESC pDesc)', ()=>S_OK],
+            ['HRESULT SetSearchDirectory(REFGUID rguidClass, WCHAR *pwzPath, BOOL fClear)',
+                (_, [guid, path])=>{
+                    void guid;
+                    if (path === 0)
+                    {
+                        return E_POINTER;
+                    }
+                    const wanted = guest.wstr(path, 520);
+                    const changed = wanted !== searchDirectory;
+                    searchDirectory = wanted;
+                    return changed ? S_OK : S_FALSE;
+                }],
+            ['HRESULT ScanDirectory(REFGUID rguidClass, WCHAR *pwzFileExtension, WCHAR '
+                + '*pwzScanFileName)', ()=>S_FALSE],
+            ['HRESULT CacheObject(IDirectMusicObject *pObject)', ()=>S_OK],
+            ['HRESULT ReleaseObject(IDirectMusicObject *pObject)', ()=>S_OK],
             // Nothing is cached: an object is loaded again each time it is asked for.
-            ['ClearCache', 8, ()=>S_OK],
-            ['EnableCache', 12, ()=>S_FALSE],
-            ['EnumObject', 20, ()=>S_FALSE],
+            ['HRESULT ClearCache(REFGUID rguidClass)', ()=>S_OK],
+            ['HRESULT EnableCache(REFGUID rguidClass, BOOL fEnable)', ()=>S_FALSE],
+            ['HRESULT EnumObject(REFGUID rguidClass, DWORD dwIndex, LPDMUS_OBJECTDESC pDesc)',
+                ()=>S_FALSE],
         ]);
         const eightMethods = /** @type {ComMethodEntry[]} */ ([
-            ['CollectGarbage', 4, ()=>S_OK],
-            ['ReleaseObjectByUnknown', 8, ()=>S_OK],
-            ['LoadObjectFromFile', 20, (_, [, iid, path, out])=>{
-                if ((out >>> 0) === 0)
+            ['void CollectGarbage(void)', ()=>S_OK],
+            ['HRESULT ReleaseObjectByUnknown(IUnknown *pObject)', ()=>S_OK],
+            ['HRESULT LoadObjectFromFile(REFGUID rguidClassID, REFIID iidInterfaceID, WCHAR '
+                + '*pwzFilePath, void **ppObject)', (_, [, iid, path, out])=>{
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                answer32(out, 0);
-                if ((path >>> 0) === 0)
+                answerPtr(out, 0);
+                if (path === 0)
                 {
                     return E_INVALIDARG;
                 }

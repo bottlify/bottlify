@@ -1250,7 +1250,14 @@ test('Direct3D 7: every call the command ring answers for in the guest is one th
             ],
             SetMaterial: common.SetMaterial,
             SetViewport: common.SetViewport,
-            SetLight: common.SetLight,
+            // This version's own refusals: the constant attenuation is the light's dword 21.
+            SetLight: [
+                ...common.SetLight,
+                ...[[1, 0], [1, -1], [2, -Infinity], [2, Infinity], [2, -0], [3, -1], [4, 0]].map(
+                    ([type, fade])=>({ label: `type ${type}, attenuation ${fade}`,
+                        args: [0, 'data'], data: [type, ...LIGHT.slice(1, 21), ...floats([fade]),
+                            ...LIGHT.slice(22)] })),
+            ],
             LightEnable: common.LightEnable,
             SetClipPlane: common.SetClipPlane,
             BeginScene: common.BeginScene,

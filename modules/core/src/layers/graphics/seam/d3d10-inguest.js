@@ -225,7 +225,7 @@ export function slots({ u32, setU32, compareExchange, pointerBytes }, self, slot
  * void VSSetShader(this, ID3D10VertexShader*)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} shader
+ * @param {Guest} guest @param {ptr} self @param {u32} shader
  * @returns {u32}
  */
 export function VSSetShader({ u32, setU32, compareExchange, host, pointerBytes }, self, shader){
@@ -240,7 +240,7 @@ export function VSSetShader({ u32, setU32, compareExchange, host, pointerBytes }
  * void PSSetShader(this, ID3D10PixelShader*)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} shader
+ * @param {Guest} guest @param {ptr} self @param {u32} shader
  * @returns {u32}
  */
 export function PSSetShader({ u32, setU32, compareExchange, host, pointerBytes }, self, shader){
@@ -255,7 +255,7 @@ export function PSSetShader({ u32, setU32, compareExchange, host, pointerBytes }
  * void GSSetShader(this, ID3D10GeometryShader*)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} shader
+ * @param {Guest} guest @param {ptr} self @param {u32} shader
  * @returns {u32}
  */
 export function GSSetShader({ u32, setU32, compareExchange, host, pointerBytes }, self, shader){
@@ -272,7 +272,7 @@ export function GSSetShader({ u32, setU32, compareExchange, host, pointerBytes }
  * instance is named.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} shader @param {u32} instances
+ * @param {Guest} guest @param {ptr} self @param {u32} shader @param {u32} instances
  * @param {u32} count
  * @returns {u32}
  */
@@ -293,7 +293,7 @@ export function ContextVSSetShader({ u32, setU32, compareExchange, host, pointer
  * ID3D11ClassInstance *const *, UINT count)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} shader @param {u32} instances
+ * @param {Guest} guest @param {ptr} self @param {u32} shader @param {u32} instances
  * @param {u32} count
  * @returns {u32}
  */
@@ -314,7 +314,7 @@ export function ContextPSSetShader({ u32, setU32, compareExchange, host, pointer
  * ID3D11ClassInstance *const *, UINT count)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} shader @param {u32} instances
+ * @param {Guest} guest @param {ptr} self @param {u32} shader @param {u32} instances
  * @param {u32} count
  * @returns {u32}
  */
@@ -334,7 +334,7 @@ export function ContextGSSetShader({ u32, setU32, compareExchange, host, pointer
  * void IASetInputLayout(this, ID3D10InputLayout*)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} layout
+ * @param {Guest} guest @param {ptr} self @param {u32} layout
  * @returns {u32}
  */
 export function IASetInputLayout({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -352,7 +352,7 @@ export function IASetInputLayout({ u32, setU32, compareExchange, host, pointerBy
  * void IASetPrimitiveTopology(this, D3D10_PRIMITIVE_TOPOLOGY)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} topology
+ * @param {Guest} guest @param {ptr} self @param {u32} topology
  * @returns {u32}
  */
 export function IASetPrimitiveTopology({ u32, setU32, compareExchange, host, pointerBytes },
@@ -370,7 +370,7 @@ export function IASetPrimitiveTopology({ u32, setU32, compareExchange, host, poi
  * void RSSetState(this, ID3D10RasterizerState*)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} state
+ * @param {Guest} guest @param {ptr} self @param {u32} state
  * @returns {u32}
  */
 export function RSSetState({ u32, setU32, compareExchange, host, pointerBytes }, self, state){
@@ -385,8 +385,8 @@ export function RSSetState({ u32, setU32, compareExchange, host, pointerBytes },
  * void VSSetConstantBuffers(this, UINT start, UINT count, ID3D10Buffer *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} buffers
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} buffers
  * @returns {u32}
  */
 export function VSSetConstantBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -406,8 +406,8 @@ export function VSSetConstantBuffers({ u32, setU32, compareExchange, host, point
  * void PSSetConstantBuffers(this, UINT start, UINT count, ID3D10Buffer *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} buffers
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} buffers
  * @returns {u32}
  */
 export function PSSetConstantBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -427,8 +427,8 @@ export function PSSetConstantBuffers({ u32, setU32, compareExchange, host, point
  * void GSSetConstantBuffers(this, UINT start, UINT count, ID3D10Buffer *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} buffers
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} buffers
  * @returns {u32}
  */
 export function GSSetConstantBuffers({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -449,8 +449,8 @@ export function GSSetConstantBuffers({ u32, setU32, compareExchange, host, point
  *                           ID3D10ShaderResourceView *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} views
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} views
  * @returns {u32}
  */
 export function VSSetShaderResources({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -471,8 +471,8 @@ export function VSSetShaderResources({ u32, setU32, compareExchange, host, point
  *                           ID3D10ShaderResourceView *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} views
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} views
  * @returns {u32}
  */
 export function PSSetShaderResources({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -493,8 +493,8 @@ export function PSSetShaderResources({ u32, setU32, compareExchange, host, point
  *                           ID3D10ShaderResourceView *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} views
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} views
  * @returns {u32}
  */
 export function GSSetShaderResources({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -514,8 +514,8 @@ export function GSSetShaderResources({ u32, setU32, compareExchange, host, point
  * void VSSetSamplers(this, UINT start, UINT count, ID3D10SamplerState *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} samplers
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} samplers
  * @returns {u32}
  */
 export function VSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes }, self, start,
@@ -534,8 +534,8 @@ export function VSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes
  * void PSSetSamplers(this, UINT start, UINT count, ID3D10SamplerState *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} samplers
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} samplers
  * @returns {u32}
  */
 export function PSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes }, self, start,
@@ -554,8 +554,8 @@ export function PSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes
  * void GSSetSamplers(this, UINT start, UINT count, ID3D10SamplerState *const *)
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} start @param {u32} count
- * @param {u32} samplers
+ * @param {Guest} guest @param {ptr} self @param {u32} start @param {u32} count
+ * @param {ptr} samplers
  * @returns {u32}
  */
 export function GSSetSamplers({ u32, setU32, compareExchange, host, pointerBytes }, self, start,
@@ -727,7 +727,7 @@ export function OMSetDepthStencilState({ u32, setU32, compareExchange, host, poi
  * void RSSetViewports(this, UINT count, const D3D10_VIEWPORT*): six words each.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} count @param {u32} viewports
+ * @param {Guest} guest @param {ptr} self @param {u32} count @param {ptr} viewports
  * @returns {u32}
  */
 export function RSSetViewports({ u32, setU32, compareExchange, host, pointerBytes }, self, count,
@@ -747,7 +747,7 @@ export function RSSetViewports({ u32, setU32, compareExchange, host, pointerByte
  * six floats each, in a record of their own.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} count @param {u32} viewports
+ * @param {Guest} guest @param {ptr} self @param {u32} count @param {ptr} viewports
  * @returns {u32}
  */
 export function ContextRSSetViewports({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -985,7 +985,7 @@ export function ClearDepthStencilView({ u32, setU32, compareExchange, host, poin
  * the host's.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self @param {u32} type @param {u32} flags
+ * @param {Guest} guest @param {ptr} self @param {u32} type @param {u32} flags
  * @param {ptr} out
  * @returns {u32}
  */
@@ -1107,7 +1107,7 @@ export function letGo({ compareExchange }, device){
  * unmap of a map the host made is the host's.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {u32} self
+ * @param {Guest} guest @param {ptr} self
  * @returns {u32}
  */
 export function BufferUnmap({ u32, setU32, compareExchange, host, pointerBytes }, self){
@@ -1123,7 +1123,7 @@ export function BufferUnmap({ u32, setU32, compareExchange, host, pointerBytes }
  * a dynamic buffer's unmap of a map the guest made, as `BufferUnmap`.
  *
  * @guestCode stdcall
- * @param {Guest} guest @param {ptr} self @param {u32} resource @param {u32} subresource
+ * @param {Guest} guest @param {ptr} self @param {ptr} resource @param {u32} subresource
  * @returns {u32}
  */
 export function ContextUnmap({ u32, setU32, compareExchange, host, pointerBytes }, self, resource,
@@ -1143,7 +1143,7 @@ export function ContextUnmap({ u32, setU32, compareExchange, host, pointerBytes 
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
- * @param {u32} buffer
+ * @param {ptr} buffer
  * @returns {u32}
  */
 export function unmapStorage({ u32, setU32, compareExchange, pointerBytes }, buffer){
@@ -1159,7 +1159,7 @@ export function unmapStorage({ u32, setU32, compareExchange, pointerBytes }, buf
     {
         return 1;
     }
-    setU32(record + ARGS, buffer);
+    setU32(record + ARGS, buffer >>> 0);
     setU32(record + ARGS + 4, u32(block + B_CURRENT));
     setU32(record + ARGS + 8, u32(block + B_MAPPED));
     setU32(block + B_MAPPED, 0);
@@ -1177,7 +1177,7 @@ export function unmapStorage({ u32, setU32, compareExchange, pointerBytes }, buf
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} self @param {u32} resource @param {u32} subresource
- * @param {u32} box @param {ptr} data @param {u32} rowPitch @param {u32} depthPitch
+ * @param {ptr} box @param {ptr} data @param {u32} rowPitch @param {u32} depthPitch
  * @returns {u32}
  */
 export function UpdateSubresource({ u32, setU32, compareExchange, host, pointerBytes }, self,
@@ -1198,7 +1198,7 @@ export function UpdateSubresource({ u32, setU32, compareExchange, host, pointerB
  *
  * @guestCode stdcall
  * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'pointerBytes'>} guest
- * @param {ptr} self @param {u32} resource @param {u32} subresource @param {u32} box
+ * @param {ptr} self @param {u32} resource @param {u32} subresource @param {ptr} box
  * @param {ptr} data @param {u32} rowPitch @param {u32} depthPitch
  * @returns {u32}
  */

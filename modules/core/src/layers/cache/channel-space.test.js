@@ -423,6 +423,44 @@ test('memory an owner on the keeper\'s own thread holds goes through its reader,
     }
 });
 
+test('after a request that came alone no next one is looked for on the keeper\'s thread; after'
+    + ' one of a burst, as a level loads, one is', { timeout: 60_000 }, async t=>{
+    const { run, memories, joined } = await servedKeeper(2);
+    try
+    {
+        // The keeper's clock is the test's: how far apart requests come is not the machine's.
+        let now = 1000;
+        let step = 0;
+        t.mock.method(performance, 'now', ()=>now += step);
+        const holds = (/** @type {number} */ count)=>inWorker(`
+            const { space } = channelSpace(joined, channels[0]);
+            const got = [];
+            for (let n = 0; n < ${count}; n++)
+            {
+                const held = space.hold('one', 5000 + n);
+                got.push(held.bytes.length);
+                held.release();
+            }
+            post(got);`, { joined, channels: [memories.pop()] });
+        // Each reading of the clock 3 ms on: no two requests within a burst's 2.
+        step = 3;
+        assert.equal((await holds(50)).length, 50);
+        const alone = run.figures().asked;
+        assert.ok(alone.byKind.reserve.count >= 50);
+        assert.deepEqual([alone.lingered.count, alone.lingered.paid], [0, 0]);
+        // And a hundredth of one: they follow closely. How many a look finds is the machine's,
+        // as those there already are answered with no look; the last is looked for in vain.
+        step = 0.01;
+        assert.equal((await holds(500)).length, 500);
+        assert.ok(run.figures().asked.lingered.count >= 1, 'looked for');
+    }
+    finally
+    {
+        t.mock.restoreAll();
+        await run.close();
+    }
+});
+
 test('a worker owner\'s scratches and holds are held under its names, one past a segment too, '
     + 'and nothing is left when it goes', { timeout: 60_000 }, async()=>{
     /** @type {import('./module.js').OwnerTail[]} */
@@ -459,7 +497,9 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
         assert.deepEqual(said.during.figures, { scratches: 1, holds: 2, held: 3, heldBytes,
             grows: 2, refused: 0, byName: { blit: { held: 1, bytes: grainsOf(300_000) },
                 resource: { held: 1, bytes: grainsOf(50_000) },
-                large: { held: 1, bytes: grainsOf(20 << 20) } } });
+                large: { held: 1, bytes: grainsOf(20 << 20) } },
+            spare: { rooms: 0, bytes: 0, asked: { resource: 1, large: 1 },
+                taken: { blit: 2, resource: 1, large: 1 } } });
         assert.deepEqual(said.during.holding, { holds: 3, bytes: heldBytes },
             'the owner counts what its scratches hold');
         assert.deepEqual(said.after, { holds: 0, bytes: 0 });

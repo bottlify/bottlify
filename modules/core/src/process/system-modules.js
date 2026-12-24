@@ -7,19 +7,18 @@
 /**
  * system-modules - the engine's own libraries made modules in a process: each
  * table the layers export (win32's, the drawing APIs', sound's, input's)
- * synthesised by the loader at the next slot of the modules' window, its
+ * synthesised by the loader at its own place in the modules' window, its
  * exports code of their own, guest code placed at bind time, or traps into
  * the host. What the process does with a module once it has it - finding it,
  * loading it, letting it go - is the module table's and the loader's.
  */
 
 import { imagePlacementOf, installedHeaders } from '../layers/loader/internal/synth.js';
-import { FNV_OFFSET, fnv1aString } from '../system/hash.js';
-import { argBytesOf } from '../system/signature.js';
+import { libraryPlaces } from './library-layout.js';
 
 /**
  * @typedef {Object} SystemModulesHost
- * @property {any} loader          the loader layer's api (`synthesise`)
+ * @property {any} loader          the loader layer's api (`hold`)
  * @property {any} bridge          the bridge layer's api (`register`, `labelSpan`)
  * @property {any} cpu             the cpu layer's api (`stubAt`)
  * @property {(address: number, length: number) => void} atomicCode
@@ -28,117 +27,35 @@ import { argBytesOf } from '../system/signature.js';
  * @property {Record<string, Record<number, string>>} ordinalsOf
  *     the numbers each library's exports are imported by
  * @property {number} start        where the first module goes
- * @property {number} end          where the modules' window ends (`LIBRARIES_END`)
- * @property {number} align        every image's granularity (`LIBRARY_ALIGN`)
  * @property {any} librarySpace    where a library may go (`placeLibrary`'s bounds)
  * @property {(image: any, space: any) => any} placeLibrary
  * @property {Record<string, Uint8Array>} [clientFiles]  the Steam client's files, by name
  * @property {(api: string, detail: string) => void} reportDivergence
  * @property {(record: any) => number | Promise<number>} release  a module let go of
- * @property {boolean} [later]  each module's bytes written when it is first loaded
- *     (`place`), its span and addresses fixed now; else at once
+ * @property {(name: string) => Promise<void> | null} [bring]  has a library's code brought
+ * @property {{ from: number,
+ *     within: <T>(from: number, to: number, place: (taken: () => number) => T,
+ *         name: string) => T }} [engine]
+ *     the engine's span (`app.js` `engineCode`): where the libraries' parts of it start,
+ *     and what a part's own routines are taken from
+ * @property {<T>(from: number, to: number, place: (taken: () => number) => T) => T} [trapsWithin]
+ *     the stubs registered taken from a library's own slots (`cpu`)
  * @property {<T>(place: () => T) => T} [placing]  runs a module's exports made, what
  *     they allocate for themselves taken from the engine's span
- * @property {{ at: () => number, skipTo: (to: number) => void,
- *     within: <T>(from: number, to: number, place: () => T) => T }} [engine]
- *     the engine's span (`app.js` `engineCode`): where it is taken up to, and a
- *     module's own part of it, where its routines go in every process
- * @property {{ laidOut: () => TrapLayout, follow: (layout: TrapLayout) => void }} [traps]
- *     the stub table's slots by name (`cpu` `trapLayout`): the stubs a
- *     module's routines fall back to at the same addresses in every process
- * @property {string} [fingerprint]  what the tables are, for a layout kept for the
- *     runtime's next process (`LAYOUTS`); none keeps none
+ * @property {ReturnType<typeof libraryPlaces>} [places]  each library's places; the
+ *     build that measures them is told what each took (`took`)
  */
 
-/**
- * One module as a machine lays it out: where it lies, its exports' addresses
- * and numbers, and the exports a 64-bit process leaves out.
- *
- * @typedef {{ base: number, size: number, entryPoint: number,
- *     addresses: Map<string, number>, ordinals: Map<number, number>,
- *     leftOut: string[], engine: [number, number], shape: string }} ModuleLayout
- *     `engine`: the part of the engine's span its exports took for themselves;
- *     `shape`: its table's names and kinds (`shapeOf`)
- * @typedef {{ names: Map<string, number[]>, end: number }} TrapLayout
- * @typedef {{ modules: Map<string, ModuleLayout>, end: number, engineEnd: number,
- *     traps: TrapLayout | null }}
- *     MachineLayout
- */
-
-/**
- * The machine's layout of the engine's libraries, kept by this runtime for
- * its next processes, by what it was laid out from (`fingerprint`): the same
- * tables, in the same order, lay out the same - a later process takes it and
- * builds a module only where it places one. What a module's exports allocate
- * for themselves is in the engine's span in every process (`placing`), so a
- * program's own memory does not hang on which process of the runtime it is.
- * Shared, never written after it is kept.
- *
- * @type {Map<string, MachineLayout>}
- */
-const LAYOUTS = new Map();
-
-/**
- * A table's names and what each is - code, data, a handler, guest code, its
- * arguments' bytes - hashed: two tables of one shape make the same module.
- *
- * @param {Record<string, any>} table
- * @returns {string}
- */
-export function shapeOf(table){
-    let hash = FNV_OFFSET;
-    for (const [exported, fn] of Object.entries(table))
-    {
-        hash = fnv1aString(`;${exported}:${fn.code ? 'c' : ''}${fn.long ? 'l' : ''}`
-            + `${fn.data ? 'd' : ''}${fn.handler ? 'h' : ''}${fn.guest ? 'g' : ''}`
-            + `${fn.guestLong ? 'G' : ''}${argBytesOf(fn) ?? ''}`, hash);
-    }
-    return hash.toString(16);
-}
+/** What a library's place in the window and in the engine's span is counted in. */
+const GRANULE = 0x10000;
+const PAGE = 0x1000;
 
 /**
  * @param {SystemModulesHost} host
  */
 export function createSystemModules(host){
     const { loader, bridge, cpu, long, ordinalsOf, librarySpace } = host;
-    /**
-     * The machine's layout an earlier process of this runtime laid out, where
-     * there is one; none where none may be kept (the Steam client's own file
-     * puts a module where the file says).
-     */
-    const layout = host.fingerprint === undefined || host.clientFiles
-        ? null : LAYOUTS.get(host.fingerprint) ?? null;
-    /**
-     * The layout this process lays out, kept for the next (`done`) where it
-     * found none.
-     *
-     * @type {MachineLayout | null}
-     */
-    const recording = layout === null && host.fingerprint !== undefined && !host.clientFiles
-        ? { modules: new Map(), end: 0, engineEnd: 0, traps: null } : null;
-    // What the engine's span holds for every module's routines lies before
-    // anything else this process takes of it.
-    if (layout)
-    {
-        host.engine?.skipTo(layout.engineEnd);
-        if (layout.traps)
-        {
-            host.traps?.follow(layout.traps);
-        }
-    }
-    // Each system module where the one before it ends, at the granularity
-    // every image is placed at: the window they share is the room left for
-    // the libraries a program brings, and a module is a few pages -- a
-    // megabyte apart, sixty of them left a third of the window to those.
-    let next = host.start;
-    /**
-     * The modules whose addresses the exports being made now write into their
-     * code (GLU32's into OPENGL32's): placed with the module being made, not
-     * while its layout is, so a process that loads neither holds neither.
-     *
-     * @type {Set<{ place: () => void }> | null}
-     */
-    let embedded = null;
+    const places = host.places ?? libraryPlaces(long ? 64 : 32);
     /**
      * The exports a 64-bit process's modules leave out: i386 alone -- guest
      * code with neither x86-64 (`long`) nor a host handler to trap into, as
@@ -271,210 +188,144 @@ export function createSystemModules(host){
     };
 
     /**
-     * A table of ours made a module in guest memory, after the ones before it.
-     * The table may be given as what makes it: where the machine's layout has
-     * the module, nothing makes it until the module is placed.
+     * Runs `make` with its routines taken from a place's pages and the stubs
+     * it registers from the place's slots.
      *
-     * @param {string} name @param {Record<string, any> | (() => Record<string, any>)} tableOf
+     * @template T
+     * @param {string} region @param {import('./library-layout.js').LibraryPlace} own
+     * @param {() => T} make
+     * @returns {{ made: T, taken: { pages: number, stubs: number } }}
+     */
+    const inPlace = (region, own, make)=>{
+        const { engine, trapsWithin } = host;
+        const taken = { pages: 0, stubs: 0 };
+        const stubbed = !trapsWithin ? make : ()=>trapsWithin(...own.stubs, count=>{
+            const made = make();
+            taken.stubs = count();
+            return made;
+        });
+        const [from, to] = own.pages.map(page=>(engine?.from ?? 0) + page * PAGE);
+        const made = !engine ? stubbed() : engine.within(from, to, bytes=>{
+            const placed = stubbed();
+            taken.pages = Math.ceil(bytes() / PAGE);
+            return placed;
+        }, region);
+        return { made, taken };
+    };
+
+    /**
+     * Runs `make` in a place several libraries share, by its name: what is
+     * made once for whichever of them comes first lies there in every process.
+     *
+     * @template T @param {string} region @param {() => T} make @returns {T}
+     */
+    const sharedPart = (region, make)=>{
+        const { made, taken } = inPlace(region, places.of(region), make);
+        places.took?.(region, { ...taken, granules: 0 });
+        return made;
+    };
+
+    /**
+     * Where the module goes: its own place in the window, whatever else the
+     * process loads - or, for the Steam client's own file where the embedder
+     * fetched Valve's, where the file says it belongs. Windows loads a DLL at
+     * its preferred base when that is free (decision A259), and a DRM wrapper
+     * compares the module's headers with the file's.
+     *
+     * @param {string} name @param {number} base @param {number} size
+     * @param {Uint8Array | undefined} installed
+     */
+    const placeOf = (name, base, size, installed)=>{
+        const wanted = installed ? imagePlacementOf(installed) : null;
+        if (!wanted)
+        {
+            return { base, size };
+        }
+        const span = Math.max(size, wanted.span);
+        const place = host.placeLibrary({ relocatable: false, imageBase: wanted.base,
+            sizeOfImage: span }, { next: places.granules * GRANULE + host.start, ...librarySpace });
+        if ('base' in place)
+        {
+            return { base: place.base, size: span };
+        }
+        host.reportDivergence('image', `${name} is placed away from the image base `
+            + `0x${wanted.base.toString(16)} its file names, which is not free`);
+        return { base, size };
+    };
+
+    /**
+     * A table of ours as a module of the process: its span held at once, and
+     * nothing of it made until something first loads it or asks for an address
+     * in it. Its base, its routines and its stubs have places of their own
+     * (`library-layout.js`), so they are the same in every process.
+     *
+     * @param {string} name @param {() => Record<string, any>} tableOf
      * @param {string} [region]  Its region's name, for one beside a library of the same name.
      */
     const build = (name, tableOf, region = name)=>{
-        const known = layout?.modules.get(region);
-        if (known && known.base === next)
-        {
-            return follow(name, tableOf, region, known);
-        }
-        const table = typeof tableOf === 'function' ? tableOf() : tableOf;
-        /** @type {string[]} */
-        const left = [];
-        const engineFrom = host.engine?.at() ?? 0;
-        // A part of its own (`within` with no slice): its code starts a page.
-        const made = ()=>exportsOf(name, table, qualified=>left.push(qualified));
-        const outer = embedded;
-        /** @type {Set<{ place: () => void }>} */
-        const needs = new Set();
-        embedded = needs;
-        let exports;
-        try
-        {
-            exports = host.engine ? host.engine.within(0, 0, made) : made();
-        }
-        finally
-        {
-            embedded = outer;
-        }
-        const engineTo = host.engine?.at() ?? 0;
-        leftOutAt64.push(...left);
-
-        // A table with a DllMain is a module with an entry point, run when a
-        // program first loads it -- which is how a library the program did not
-        // import announces itself to the one that asked for it.
-        // The Steam client's own file, where the embedder fetched Valve's: the
-        // module carries its headers, as the file stands in Steam's folder
-        // (the win32 layer's volume), and sits where the file says it belongs.
-        // Windows loads a DLL at its preferred base when that base is free -
-        // Valve's files are linked for ASLR, which allows a move and does not
-        // ask for one (decision A259) - and a DRM wrapper reads the file and
-        // compares its headers with the module's: placed elsewhere, the module answers with
-        // the loader's base where the file names Valve's, and the wrapper
-        // refuses it (Proton keeps Valve's own client DLL where it says it
-        // belongs for the same reason). It is placed as a library that can only
-        // live at its base is: in the window when free there, else cut from
-        // the heap.
+        const own = places.of(region);
         const installed = host.clientFiles?.[name];
-        const wanted = installed ? imagePlacementOf(installed) : null;
-        let base = next;
-        if (wanted)
-        {
-            const place = host.placeLibrary({ relocatable: false, imageBase: wanted.base,
-                sizeOfImage: wanted.span }, { next, ...librarySpace });
-            if ('base' in place)
-            {
-                base = place.base;
-            }
-            else
-            {
-                host.reportDivergence('image', `${name} is placed away from the image base `
-                    + `0x${wanted.base.toString(16)} its file names, which is not free`);
-            }
-        }
-        const placed = loader.synthesise({
-            name, base, exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined, long,
-            region, headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
-            later: host.later ?? false,
-        });
-        advance(base, placed.size);
-        unbroken(table, exports, placed.addressOf);
-        /** @type {[string, number][]} */
-        const entries = placed.entries();
-        const addresses = new Map(entries);
-        if (recording && !installed)
-        {
-            const ordinals = new Map();
-            for (let i = 0; i < entries.length; i++)
-            {
-                const [exported, at] = entries[i];
-                ordinals.set(Number(placed.ordinalOf(exported)), at);
-            }
-            recording.modules.set(region, {
-                base, size: placed.size, entryPoint: placed.entryPoint,
-                addresses, ordinals,
-                leftOut: left,
-                engine: [engineFrom, engineTo],
-                shape: shapeOf(table),
-            });
-        }
-        return recordOf(name, base, placed.size, placed.entryPoint, addresses,
-            ordinal=>placed.addressOfOrdinal(ordinal), ()=>{
-                placed.place();
-                for (const module of needs)
-                {
-                    module.place();
-                }
-            });
-    };
-
-    /**
-     * A module where the machine's layout put it, nothing of it built: its
-     * span held, its exports made and its traps registered at its first place.
-     * Its exports' addresses are the layout's, so its trampolines land where
-     * every process was told; where they jump - a stub, a guest routine - is
-     * this process's own, written with them.
-     *
-     * @param {string} name @param {Record<string, any> | (() => Record<string, any>)} tableOf
-     * @param {string} region @param {ModuleLayout} known
-     */
-    const follow = (name, tableOf, region, known)=>{
-        leftOutAt64.push(...known.leftOut);
-        const held = loader.hold({
-            name, base: known.base, size: known.size, entryPoint: known.entryPoint, long, region,
-            exportsAt: ()=>{
-                const table = typeof tableOf === 'function' ? tableOf() : tableOf;
-                // The layout was keyed by what can be known before a table is
-                // made (`tablesFingerprint`); a table made otherwise here
-                // would be written over addresses laid out for another.
-                if (shapeOf(table) !== known.shape)
-                {
-                    throw new Error(`system modules: ${name} is not the table the machine's`
-                        + ' layout was made of');
-                }
-                const made = ()=>exportsOf(name, table, ()=>{});
-                const exports = host.engine
-                    ? host.engine.within(known.engine[0], known.engine[1], made) : made();
-                unbroken(table, exports, exported=>known.addresses.get(exported) ?? null);
-                return { exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined };
-            },
-        });
-        advance(known.base, known.size);
-        return recordOf(name, known.base, known.size, known.entryPoint, known.addresses,
-            ordinal=>known.ordinals.get(ordinal) ?? null, ()=>void held.place());
-    };
-
-    /**
-     * Moves the next slot past a module laid out at `base`.
-     *
-     * @param {number} base @param {number} size
-     */
-    const advance = (base, size)=>{
-        const end = base + Math.ceil(size / host.align) * host.align;
-        if (base === next)
-        {
-            next = end;
-        }
-        else if (base < host.end)
-        {
-            // A module given its own base inside the window keeps that span from
-            // the ones laid out after it.
-            next = Math.max(next, end);
-        }
+        const { base, size } = placeOf(name, host.start + own.granules[0] * GRANULE,
+            (own.granules[1] - own.granules[0]) * GRANULE, installed);
+        const held = loader.hold({ name, base, size, long, region, exportsAt: ()=>{
+            const table = tableOf();
+            const { made: exports, taken } = inPlace(region, own, ()=>
+                exportsOf(name, table, qualified=>leftOutAt64.push(qualified)));
+            return { exports, entryPoint: 'DllMain' in table ? 'DllMain' : undefined,
+                headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
+                written: (/** @type {any} */ module)=>{
+                    unbroken(table, exports, module.addressOf);
+                    places.took?.(region, { ...taken, granules: Math.ceil(module.size / GRANULE) });
+                } };
+        } });
+        return recordOf(name, base, size, held);
     };
 
     /**
      * A module's record, as the process's table keeps it.
      *
-     * @param {string} name @param {number} base @param {number} size @param {number} entryPoint
-     * @param {Map<string, number>} addresses
-     * @param {(ordinal: number) => number | null} byOrdinal
-     * @param {() => void} place
+     * @param {string} name @param {number} base @param {number} size
+     * @param {{ place: () => any }} held
      */
-    const recordOf = (name, base, size, entryPoint, addresses, byOrdinal, place)=>{
+    const recordOf = (name, base, size, held)=>{
+        /** What the loader made of it. @type {any} */
+        let module = null;
+        /** @type {Map<number, string> | null} */
+        let names = null;
+        const placed = ()=>{
+            module ??= held.place();
+            return module;
+        };
         // An export's address is its trampoline inside the module, and that is
         // what both the import table and GetProcAddress hand out -- so a program
         // comparing the two finds them equal, as it does on Windows. Its name,
         // for a report, is made when one asks.
-        /** @type {Map<number, string> | null} */
-        let names = null;
         bridge.labelSpan(base, size, (/** @type {number} */ address)=>{
-            names ??= new Map([...addresses].map(([exported, at])=>[at, `${name}!${exported}`]));
-            return names.get(address) ?? null;
-        });
-        /** @param {number | null | undefined} address */
-        const handOut = address=>{
-            if (address == null)
+            if (!module)
             {
                 return null;
             }
-            if (embedded)
-            {
-                embedded.add(record);
-            }
-            else
-            {
-                record.place();
-            }
-            return address;
-        };
+            names ??= new Map(module.entries().map((
+                /** @type {[string, number]} */ [exported, at])=>[at, `${name}!${exported}`]));
+            return names.get(address) ?? null;
+        });
         const record = {
             name,
             base,
-            size,
+            /** What its image takes; until it is made, the span held for it. */
+            get size(){
+                return module?.size ?? size;
+            },
             // An address handed out is one the guest may run or read: the
             // module's bytes are there from the moment any is.
-            /** @param {string} exported */
-            addressOf: exported=>handOut(addresses.get(exported)),
-            /** @param {number} ordinal */
-            addressOfOrdinal: ordinal=>handOut(byOrdinal(ordinal)),
-            entryPoint,
+            /** @param {string} exported @returns {number | null} */
+            addressOf: exported=>placed().addressOf(exported) ?? null,
+            /** @param {number} ordinal @returns {number | null} */
+            addressOfOrdinal: ordinal=>placed().addressOfOrdinal(ordinal) ?? null,
+            /** Its DllMain, known once it is made: before that nobody runs it. */
+            get entryPoint(){
+                return module?.entryPoint ?? 0;
+            },
             // Not until a program asks for it: a synthesised module exists
             // from the first instruction, but its entry point is a promise
             // to whoever loads it, and runs on that caller's thread.
@@ -482,12 +333,13 @@ export function createSystemModules(host){
             loaded: false,
             // Whether its bytes are in guest memory yet: what is counted as
             // the program's and what a report calls pending.
-            placed: false,
-            /** Writes its bytes into guest memory, where its span is held; once. */
-            place: ()=>{
-                record.placed = true;
-                place();
+            get placed(){
+                return module !== null;
             },
+            /** Has its code brought, null where it is here (`placed` needs it). */
+            bring: ()=>(module === null ? host.bring?.(name) ?? null : null),
+            /** Makes it and writes its bytes where its span is held; once. */
+            place: ()=>void placed(),
             /** @returns {number | Promise<number>} */
             release: ()=>host.release(record),
         };
@@ -496,18 +348,9 @@ export function createSystemModules(host){
 
     return {
         build,
-        /** Where the modules laid out so far end: the first address nothing claimed after them. */
-        end: ()=>next,
+        sharedPart,
+        /** Where the libraries' places end: the first address nothing claims after them. */
+        end: ()=>host.start + places.granules * GRANULE,
         leftOutAt64,
-        /** Every module laid out: what this process laid out kept for the next of the runtime. */
-        done(){
-            if (recording && host.fingerprint !== undefined)
-            {
-                recording.end = next;
-                recording.engineEnd = host.engine?.at() ?? 0;
-                recording.traps = host.traps?.laidOut() ?? null;
-                LAYOUTS.set(host.fingerprint, recording);
-            }
-        },
     };
 }

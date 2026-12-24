@@ -13,6 +13,7 @@
 import { TIER_SLOT, mathImports } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
+import { tellsCollected, whenCollected } from './collected.js';
 import { keyOf } from './entries.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
@@ -50,6 +51,24 @@ function regionFunctions(module){
         count += REGION_EXPORT.test(name) ? 1 : 0;
     }
     return count;
+}
+
+/**
+ * Counts a compiled module's collection among a runtime's `lives`, or an instance's.
+ *
+ * @param {{ instancesCollected: number, compiledCollected: number, functionsCollected: number,
+ *     bytesCollected: number }} lives
+ * @param {{ functions: number, bytes: number } | null} of  null for an instance
+ */
+function countCollected(lives, of){
+    if (of === null)
+    {
+        lives.instancesCollected++;
+        return;
+    }
+    lives.compiledCollected++;
+    lives.functionsCollected += of.functions;
+    lives.bytesCollected += of.bytes;
 }
 
 /**
@@ -127,19 +146,6 @@ export function createModules(state){
      */
     const lives = { instances: 0, instancesCollected: 0, compiled: 0, compiledCollected: 0,
         functions: 0, functionsCollected: 0, bytes: 0, bytesCollected: 0 };
-    const collected = typeof FinalizationRegistry === 'undefined' ? null
-        : new FinalizationRegistry(/** @param {{ functions: number, bytes: number } | null} of
-            a compiled module's, null an instance's */
-            of=>{
-                if (of === null)
-                {
-                    lives.instancesCollected++;
-                    return;
-                }
-                lives.compiledCollected++;
-                lives.functionsCollected += of.functions;
-                lives.bytesCollected += of.bytes;
-            });
     /** The compiled modules counted, so one instantiated again counts once.
      * @type {WeakSet<WebAssembly.Module>} */
     const counted = new WeakSet();
@@ -591,13 +597,13 @@ export function createModules(state){
                 lives.compiled++;
                 lives.functions += functions;
                 lives.bytes += bytes;
-                collected?.register(compiled, { functions, bytes });
+                whenCollected(compiled, countCollected, lives, { functions, bytes });
             }
             /** @type {WebAssembly.Instance} */
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, trap: imports.trap,
-                    rdtsc: imports.rdtsc ?? (()=>0),
+                    rdtsc: imports.rdtsc ?? (()=>{}),
                     ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     ...baseGlobals,
                     ...rt.transferChecks ? {
@@ -607,7 +613,7 @@ export function createModules(state){
             });
             counts.modules++;
             lives.instances++;
-            collected?.register(instance, null);
+            whenCollected(instance, countCollected, lives, null);
             instanceBytes.set(instance, bytes);
             sources?.set(instance, compiled);
             placeModule(instance);
@@ -667,7 +673,7 @@ export function createModules(state){
     };
     return {
         /** What `lives` counts, or null where the engine tells no collection. */
-        moduleLives: ()=>(collected === null ? null : { ...lives }),
+        moduleLives: ()=>(tellsCollected ? { ...lives } : null),
         bindFunction,
         releaseFunction,
         placedLive,

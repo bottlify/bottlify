@@ -1297,6 +1297,24 @@ export const VIEWPORT_GUARD_8 = Object.freeze([
 ]);
 
 /**
+ * What a light must be for Direct3D 7 to take it: of a type there is, and with
+ * no negative constant attenuation unless it is a direction, which has none.
+ */
+export const LIGHT_GUARD_7 = Object.freeze([
+    pointerAt(EDX, 2),                                           // mov edx, [esp+12]
+    testPointerOf(EDX),                                          // test edx, edx
+    { jcc: 0x74, to: 'out', near: true },                        // jz out
+    [0x8b, 0x02],                                                // mov eax, [edx]
+    [0x83, 0xe8, 0x01],                                          // sub eax, POINT
+    [0x83, 0xf8, 0x02],                                          // cmp eax, DIRECTIONAL-POINT
+    { jcc: 0x77, to: 'out', near: true },                        // ja out
+    { jcc: 0x74, to: 'lit' },                                    // je lit
+    [0x81, 0x7a, 0x54, ...imm32(0x80000000)],                    // cmp dword [edx+84], -0.0
+    { jcc: 0x77, to: 'out', near: true },                        // ja out
+    { label: 'lit' },
+]);
+
+/**
  * What the routines that change the state a draw needs keep in the block for
  * the draws' routines (`SHADOW.DRAWABLE`): the same answer the device would
  * give, from the arguments the call carries. The host writes what the device

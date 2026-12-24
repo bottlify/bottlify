@@ -15,7 +15,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import '../../modules/cork/src/testing/workspace.preload.js';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
 import { createMemory } from '@bottlify/cellar';
 import { testAccount } from '../../modules/core/src/layers/cpu/testing.fixture.js';
@@ -104,4 +107,12 @@ test('a workload of many regions is warmed longer, up to a ceiling, never under 
     assert.equal(warmWorkMs(200, 4100), 4100, 'calls4096: a millisecond a region');
     assert.equal(warmWorkMs(200, 1e6), 8000, 'and no more than the ceiling');
     assert.equal(warmWorkMs(9000, 10), 9000, 'what was asked when it is more');
+});
+
+test('the command runs a flat stand, with no space to place its workspace', ()=>{
+    const { status, stdout, stderr } = spawnSync(process.execPath,
+        [fileURLToPath(new URL('./stand.mjs', import.meta.url)), '--work', '--only', 'vcall'],
+        { encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    assert.equal(stdout.match(/work as recorded/g)?.length, 2, stdout);
 });

@@ -78,9 +78,11 @@ export function withPointers(memory, pointerSize = 4){
         writeBytes: write,
         fillBytes: memory.fillMemory ?? memory.fillBytes
             ?? ((address, value, length)=>write(address, new Uint8Array(length).fill(value))),
+        ...memory.readU32sInto ? { readU32sInto: memory.readU32sInto } : {},
         ...memory.readF32sInto ? { readF32sInto: memory.readF32sInto } : {},
         ...memory.readInto ? { readInto: memory.readInto } : {},
         ...memory.loadU32 ? { loadU32: memory.loadU32 } : {},
+        ...memory.placedWords ? { placedWords: memory.placedWords } : {},
         ...memory.compareExchangeU32 ? { compareExchangeU32: memory.compareExchangeU32 } : {},
     };
     /** @type {Record<number, import('../../system/port.js').Port>} */

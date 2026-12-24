@@ -10,17 +10,24 @@ import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { MODE_64 } from '../decode/decoder.js';
 import { formRegion, releaseBlocks, waysOn } from '../region.js';
 import { createStore } from './store.js';
+import { createVariants } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
+import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
+import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf, unrunStops } from './translated-once.js';
-import { flatSpans } from './spans.js';
+import { NO_FACTS, createRegionFacts } from './region-facts.js';
 
 const ENTRY = 0x401000;
-const absent = ()=>null;
+const absent = ()=>NO_FACTS;
 const seen = ()=>true;
-const spans = flatSpans([[ENTRY, ENTRY + 512]]);
-const held = ()=>spans;
+const facts = createRegionFacts();
+/** @param {number} start @param {number} end */
+const factsOf = (start, end)=>facts.put(summaryOfLists({ pages: new Set([start >>> 12]),
+    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }), [], []);
+const holder = factsOf(ENTRY, ENTRY + 512);
+const held = ()=>holder;
 
 // A chain of conditional branches, calling the same leaf from each arm.
 const code = new Uint8Array(512);
@@ -38,8 +45,9 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0 }, entries: { entryOf: ()=>-1 }, seamStops: new Map(),
-        stubPage: ()=>false, formableFrom: ()=>seen, formHere, read, loose: false };
+            unrunStops: 0, askedBefore: 0 }, entries: { holderAt: absent }, facts,
+        seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
+        loose: false };
     const store = createStore(state);
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
@@ -89,8 +97,8 @@ for (const bits of [32, 64])
 
     for (const [name, analyze] of /** @type {const} */ ([
         ['unrun', ()=>unrunStops(region, seen)],
-        ['loops', ()=>stopsOf(region, 0, absent)],
-        ['held', ()=>stopsOf(region, 0, held)],
+        ['loops', ()=>stopsOf(region, 0, absent, facts.holds)],
+        ['held', ()=>stopsOf(region, 0, held, facts.holds)],
     ]))
     {
         test(`${bits}-bit ${name} stops with a shared callee`, async t=>{
@@ -137,7 +145,7 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
     const expected = [];
     const local = { getManyNow(/** @type {string[]} */ keys){
         expected.push(...keys);
-        return keys.map(absent);
+        return keys.map(()=>null);
     } };
     for (let turn = 0; turn < 32; turn++)
     {
@@ -166,4 +174,36 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         state.readsChecked = (turn & 16) !== 0;
     }
     assert.ok(asked.length > 64 * 8);
+});
+
+test('a region leaving held counts its page\'s regions without an object a region', async t=>{
+    const layout = ownLayout({ ramSize: 1 << 20 });
+    /** @type {any[]} */
+    const gone = [];
+    // As a program's page is: many regions, one of them holding the address.
+    const records = Array.from({ length: 64 }, (_, i)=>({ entry: 0x10001000 + 32 * i, entryTop: 0,
+        facts: factsOf(0x10001000 + 32 * i, 0x10001000 + 32 * i + 32), ownWindows: false,
+        heldMisses: 0, heldSpan: 0 }));
+    const { heldMissed } = createVariants(/** @type {any} */ ({ settings: {}, facts,
+        layout, view: ()=>null, corkRetired: 2 ** 40,
+        memory: new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) }),
+        byPage: new Map([[0x10001, new Set(records)]]), counts: { windowsOwn: 0 },
+        regions: new Set(),
+        unpublish: (/** @type {any[]} */ going)=>gone.push(...going) }));
+    const heap = await heapPerCall(()=>{
+        records[3].heldMisses = 0;
+        heldMissed(records[3].entry + 4);
+    }, { calls: 5000 });
+    t.diagnostic(`${heap} B a region left held`);
+    assert.ok(heap < 32, `${heap} bytes`);
+    assert.equal(gone.length, 0);
+    for (let i = 1; i < 64; i++)
+    {
+        heldMissed(records[3].entry + 4);
+    }
+    assert.deepEqual(gone, [records[3]], 'the 64th makes it test its own windows');
+    assert.ok(records.every((record, i)=>i === 3 || record.heldMisses === 0));
+    // Formed again meanwhile: counted out by its key, not let go twice.
+    heldMissed(records[3].entry + 4);
+    assert.equal(gone.length, 1);
 });

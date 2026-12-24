@@ -41,13 +41,14 @@
  */
 
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
-    createReader, keeperWords,
+    createReader, frameName, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
+import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
 
@@ -73,8 +74,60 @@ export const CACHE_CALLS = Object.freeze({ words: 256, slots: 8 });
  */
 const SAVE_MS = 2000;
 
+/**
+ * Between two parts of a save or a sweep: the keeper's thread makes the program's frames too,
+ * and a save whole held it for 31 to 63 ms with a level just loaded, a part for a tenth.
+ */
+const PART_GAP_MS = 4;
+
+/**
+ * Work done a part at a time, each at a turn of the host's loop of its own.
+ *
+ * @param {() => boolean} part  true while more is left
+ */
+function inParts(part){
+    /** @type {any} */
+    let next = null;
+    const go = ()=>{
+        next = null;
+        if (part())
+        {
+            next = setTimeout(go, PART_GAP_MS);
+            // A run's timer is not what keeps a host's process alive.
+            next.unref?.();
+        }
+    };
+    return {
+        /** Begins, unless it is under way. */
+        begin(){
+            if (next === null)
+            {
+                go();
+            }
+        },
+        underWay: ()=>next !== null,
+        stop: ()=>clearTimeout(next),
+    };
+}
+
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
+
+/**
+ * What the bundles' blocks hold in memory at most, those read last. A level's loading reads
+ * faster than idle bodies go, and the memory it filled meanwhile (194 MiB of Doom 3's demo)
+ * stays the tab's: a wasm memory's page touched is never given back.
+ */
+const BLOCKS_HOT = 32 * MIB;
+
+/**
+ * How far past the placed bytes its spaces were last weighed at the peak grows before a sweep
+ * weighs them again: weighing walks every record for each space, a millisecond each with
+ * 20 000 bodies, and a cache that fills is at a new peak at every sweep. An eighth is some
+ * 70 weighings from the first segment to a budget of 256 MiB, however slowly it fills, and
+ * the spaces reported are never of less than eight ninths of the peak.
+ */
+const PEAK_SHARE = 1 / 8;
 
 /** How often the keeper looks for idle bodies and empty segments. */
 const SWEEP_MS = 1000;
@@ -96,11 +149,59 @@ export function joinedScratches(joined){
     const rooms = createScratches(owned.space.hold);
     return {
         scratch: (/** @type {string} */ name)=>rooms.scratch(name),
-        hold: (/** @type {string} */ name, /** @type {number} */ length)=>rooms.hold(name, length),
+        hold: (/** @type {string} */ name, /** @type {number} */ length,
+            /** @type {boolean} */ whole = false)=>rooms.hold(name, length, whole),
         /** Lets go of every room still held, then the names. */
         close(){
             rooms.releaseAll();
             return owned.close();
+        },
+    };
+}
+
+/**
+ * @typedef {Object} PlacedPeak  the most placed in the keeper's segments at once
+ * @property {number} placedBytes
+ * @property {number} roundingBytes  what rounding to blocks cost then
+ * @property {Record<string, { bodies: number, bytes: number, hotBytes: number,
+ *     placedBytes: number }>} spaces  each space as it stood there or a little before
+ * @property {number} weighedAt  the bytes placed as the spaces were weighed
+ */
+
+/**
+ * The most placed in `keeper`'s segments at once, read at each sweep and each look (the
+ * most its segments held, the keeper counts itself): what the budget is weighed against,
+ * which the keeper's figures, as they stand at the end, do not say. A run's bodies go cold
+ * as it goes on, so at its end the blocks it held are gone and their rounding with them.
+ *
+ * @param {Pick<import('@bottlify/cellar').Keeper, 'placedBytes' | 'roundingBytes'>} keeper
+ * @param {() => PlacedPeak['spaces']} weigh  each space as it stands
+ */
+export function placedPeak(keeper, weigh){
+    /** @type {PlacedPeak} */
+    const peak = { placedBytes: 0, roundingBytes: 0, spaces: {}, weighedAt: 0 };
+    /** @param {number} share  how far past where they were weighed the spaces are again */
+    const keep = share=>{
+        const placed = keeper.placedBytes();
+        if (placed > peak.placedBytes)
+        {
+            peak.placedBytes = placed;
+            peak.roundingBytes = keeper.roundingBytes();
+        }
+        // At the peak only: short of it, the spaces are not as they stood there.
+        if (placed === peak.placedBytes && placed > peak.weighedAt * (1 + share))
+        {
+            peak.spaces = weigh();
+            peak.weighedAt = placed;
+        }
+    };
+    return {
+        /** On the timer: two numbers of the keeper's, nothing made, the spaces weighed seldom. */
+        sweep: ()=>keep(PEAK_SHARE),
+        /** Asked for: at the peak now, the spaces are weighed at it exactly. */
+        look: ()=>{
+            keep(0);
+            return peak;
         },
     };
 }
@@ -112,7 +213,7 @@ export function joinedScratches(joined){
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, now?: () => number,
+ *     sweepMs?: number, blocksHot?: number, now?: () => number,
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
@@ -130,6 +231,7 @@ export function joinedScratches(joined){
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give;
+ *     `blocksHot`: the bundles' blocks' bytes in memory at most, `BLOCKS_HOT` by default;
  *     `now`: the keeper's clock, for a test;
  *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
  *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
@@ -140,7 +242,7 @@ export function joinedScratches(joined){
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, now, memory, pages } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, blocksHot = BLOCKS_HOT, now, memory, pages } = opened;
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -151,25 +253,13 @@ export async function openRunCache(opened = {}){
         }
     };
     const account = opened.account;
-    /**
-     * The most placed in the keeper's segments at once, read at each sweep and
-     * each look (the most its segments held, the keeper counts itself): what
-     * the budget is weighed against, which the keeper's figures, as they stand
-     * at the end, do not say.
-     */
-    const peak = { placedBytes: 0,
-        /**
-         * At the most placed: what rounding to blocks cost then, and each space
-         * as it stood. A run's bodies go cold as it goes on, so at its end the
-         * blocks it held are gone and their rounding with them.
-         */
-        roundingBytes: 0, spaces: /** @type {Record<string, { bodies: number, bytes: number,
-            hotBytes: number, placedBytes: number }>} */ ({}) };
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
         // A cache alone (a tool's, a test's) counts in an account of the keeper's own.
         ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
         segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        // With no disk one gone for it would be fetched again.
+        ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
         ...now ? { now } : {},
         ...memory ? { memory } : {},
     });
@@ -280,6 +370,8 @@ export async function openRunCache(opened = {}){
      * @type {Set<ReturnType<typeof serveChannel>>}
      */
     const served = new Set();
+    /** What serving them costs this thread, for the figures. */
+    const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
         for (const one of served)
@@ -372,7 +464,7 @@ export async function openRunCache(opened = {}){
             // One channel is one owner's, given no names past its own.
             own: ()=>null,
             release: (owned, held)=>(owned === prefix ? release(held) : null),
-        } }));
+        } }), asked);
         served.add(one);
         // A channel whose owner closed it is not held to the run's end.
         one.ended.finally(()=>{
@@ -435,36 +527,49 @@ export async function openRunCache(opened = {}){
     };
     const weighSpaces = ()=>Object.fromEntries([...spaces].sort()
         .map(space=>[space, keeper.under(`${space}/`)]));
+    const peak = placedPeak(keeper, weighSpaces);
     const look = ()=>{
+        // Asked for: at the peak now, the spaces are weighed at it exactly.
+        const most = peak.look();
         const figures = keeper.figures();
-        if (figures.placedBytes > peak.placedBytes)
-        {
-            peak.placedBytes = figures.placedBytes;
-            peak.roundingBytes = figures.roundingBytes;
-            peak.spaces = weighSpaces();
-        }
         return { ...figures, budget: figures.account.kinds.cache.ceiling,
-            placedBytesPeak: peak.placedBytes, roundingBytesPeak: peak.roundingBytes,
-            spacesPeak: peak.spaces, owners, ownerTails: { ...tails },
-            // Owners' channels open.
-            served: served.size, diskLost, storeLost,
+            placedBytesPeak: most.placedBytes, roundingBytesPeak: most.roundingBytes,
+            spacesPeak: most.spaces, spacesPeakAt: most.weighedAt, owners, ownerTails: { ...tails },
+            // Owners' channels open, and what serving them took.
+            served: served.size, asked: { lingered: { ...asked.lingered },
+                byKind: Object.fromEntries(Object.entries(asked.byKind)
+                    .map(([kind, one])=>[kind, { ...one }])) }, diskLost, storeLost,
             persistent, saves: { ...saves } };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
     const persistent = storeLost === null && store !== null;
     /** The saves asked for and those the keeper said were not whole. */
     const saves = { made: 0, partial: 0 };
-    /** Writes every hot body with no copy on the disk, and the index naming the kept ones. */
-    const save = ()=>{
+    /** Whether anything was kept since the save under way began: the next one's. */
+    let keptSince = false;
+    let savedAt = -Infinity;
+    /** @param {boolean} whole  what the keeper answered */
+    const saved = whole=>{
         saves.made++;
-        const whole = keeper.save();
-        if (!whole)
-        {
-            saves.partial++;
-        }
+        saves.partial += whole ? 0 : 1;
+        savedAt = performance.now();
         return whole;
     };
-    let savedAt = -Infinity;
+    /** Writes every hot body with no copy on the disk, and the index naming the kept ones. */
+    const saving = inParts(()=>{
+        const whole = keeper.savePart();
+        if (whole === null)
+        {
+            return true;
+        }
+        saved(whole);
+        if (keptSince)
+        {
+            keptSince = false;
+            persist();
+        }
+        return false;
+    });
     /** A save put off for the last one's sake, to come at its time. @type {any} */
     let later = null;
     let closed = false;
@@ -478,6 +583,11 @@ export async function openRunCache(opened = {}){
         {
             return;
         }
+        if (saving.underWay())
+        {
+            keptSince = true;
+            return;
+        }
         const wait = savedAt + SAVE_MS - performance.now();
         if (wait > 0)
         {
@@ -488,13 +598,13 @@ export async function openRunCache(opened = {}){
             later.unref?.();
             return;
         }
-        savedAt = performance.now();
-        save();
+        saving.begin();
     };
+    const sweep = inParts(()=>keeper.sweepPart());
     const sweeping = sweepMs === Infinity ? undefined : setInterval(()=>{
         // Read before the sweep lets idle bodies and empty segments go.
-        look();
-        keeper.sweep();
+        peak.sweep();
+        sweep.begin();
     }, sweepMs);
     // A run's timer is not what keeps a host's process alive.
     /** @type {any} */ (sweeping)?.unref?.();
@@ -566,7 +676,7 @@ export async function openRunCache(opened = {}){
          * Writes every hot body with no copy on the disk and saves the index
          * of the kept ones now: false where some stayed in memory alone.
          */
-        save,
+        save: ()=>saved(keeper.save()),
 
         persist,
 
@@ -626,7 +736,8 @@ export async function openRunCache(opened = {}){
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
          * memory and the blocks they take; and as the cache stood when it had
-         * the most placed (`spacesPeak`, `roundingBytesPeak`).
+         * the most placed (`roundingBytesPeak`), its spaces weighed there or a little before
+         * (`spacesPeak`, with `spacesPeakAt` bytes placed).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
             // What each owner whose names are out but not a channel's holds:
@@ -642,6 +753,8 @@ export async function openRunCache(opened = {}){
             closing = true;
             closed = true;
             clearTimeout(later);
+            saving.stop();
+            sweep.stop();
             runRooms?.rooms.releaseAll();
             runRooms?.owner.close();
             runRooms = null;
@@ -682,6 +795,36 @@ export async function openRunCache(opened = {}){
 /** @typedef {Awaited<ReturnType<typeof openRunCache>>} RunCache */
 
 /**
+ * Requests this close together are a burst, as a level loads: looked for one after another. A
+ * worker's in play come alone, 243 a second of Doom 3's, and a look after each, asleep for some
+ * of it, held the program 4 ms a second and 5.6 at once.
+ */
+const BURST_MS = 2;
+
+/** What a worker asks the keeper, by the first word of its request (Cellar's `remote.js`). */
+const ASKS = ['', 'reserve', 'raise', 'drop', 'own', 'release', 'room', 'evict', 'restore', 'cool',
+    'dropUnder', 'claim'];
+
+/** @typedef {{ count: number, ms: number, msPeak: number }} Timed */
+/** @returns {Timed} */
+const timed = ()=>({ count: 0, ms: 0, msPeak: 0 });
+/** @param {Timed} one @param {number} since */
+const took = (one, since)=>{
+    const ms = performance.now() - since;
+    one.count++;
+    one.ms += ms;
+    one.msPeak = Math.max(one.msPeak, ms);
+};
+
+/**
+ * What serving the workers costs this thread: each kind of request, its answers' number, sum
+ * and longest; and the looks for a next request after an answer: those that found none
+ * (`lingered`), and how many found one (`paid`).
+ */
+const createAsked = ()=>({ byKind: /** @type {Record<string, Timed>} */ ({}),
+    lingered: { ...timed(), paid: 0 } });
+
+/**
  * Serves a worker's channel to the keeper on this thread: on its event loop,
  * as Cellar's `serveKeeperChannel` does, and in place, every request waiting
  * answered at once (`now`), inside a wait of this thread's that the event
@@ -690,9 +833,10 @@ export async function openRunCache(opened = {}){
  *
  * @param {ReturnType<typeof openServer>} server
  * @param {Parameters<typeof keeperWords>[0]} answer
+ * @param {ReturnType<typeof createAsked>} asked  counted into
  * @returns {{ close: () => void, ended: Promise<void>, now: () => void }}
  */
-function serveChannel(server, answer){
+function serveChannel(server, answer, asked){
     const canBlock = mayWait();
     const words = keeperWords(answer);
     /** Where the answer is written: room as Cellar's own serving has. */
@@ -721,23 +865,48 @@ function serveChannel(server, answer){
                 new Uint8Array(lying.buffer).set(request);
             }
         }
+        const since = performance.now();
+        burst = since - answeredAt < BURST_MS;
+        answeredAt = since;
+        const kind = ASKS[lying[0]] ?? 'unknown';
         const length = /** @type {number} */ (words(lying, out, request.byteLength));
+        took(asked.byKind[kind] ??= timed(), since);
         return answers[length] ??= new Uint8Array(out.buffer, 0, length);
+    };
+    /** When the last request came, and whether it came within `BURST_MS` of the one before. */
+    let answeredAt = -Infinity;
+    let burst = false;
+    /** Whether a next request of a burst came within `SPIN_MS`: looked for, never slept for. */
+    const nextAsked = ()=>{
+        if (!canBlock || !burst)
+        {
+            return false;
+        }
+        const since = performance.now();
+        for (let looks = 1; server.waiting() === 0; looks++)
+        {
+            // The clock seldom: each reading of it is a number made.
+            if (looks % 256 === 0 && (performance.now() - since >= SPIN_MS || server.closed()))
+            {
+                took(asked.lingered, since);
+                return false;
+            }
+        }
+        asked.lingered.paid++;
+        return true;
     };
     const ended = (async()=>{
         while (!server.closed())
         {
             try
             {
-                // A reader that asked one thing asks the next straight after:
-                // looked for briefly where this thread may block, then waited
-                // for on the event loop.
-                if (await server.serveAsync(handle) > 0 && canBlock)
+                await server.serveAsync(handle);
+                // One that asks again and again, as a level loads, is looked for: a turn of
+                // this thread's for each of them is a hundred times the look. Not after one
+                // that came alone: this is the program's thread, and it never sleeps here.
+                while (nextAsked())
                 {
-                    while (server.serve(handle, { timeoutMs: SPIN_MS }) > 0)
-                    {
-                        // Answering.
-                    }
+                    server.serve(handle);
                 }
             }
             catch (e){
@@ -759,9 +928,10 @@ function serveChannel(server, answer){
         now(){
             try
             {
-                if (!server.closed())
+                // Asked at every turn, and seldom with anything to serve.
+                if (!server.closed() && server.waiting() > 0)
                 {
-                    server.serve(handle, { timeoutMs: 0 });
+                    server.serve(handle);
                 }
             }
             catch (e){
@@ -887,6 +1057,15 @@ export function remoteCache(joined, link){
             evict: (name, view)=>client.evict(name, view.byteOffset, view.length),
             restore: (name, view)=>client.restore(name, view.byteOffset, view.length),
             drop: name=>client.keeper.drop(name),
+            // The keeper knows its bodies by name: made here, and no view of the page.
+            byFrame: {
+                evict: (prefix, frame, generation, at, length)=>client.evict(
+                    frameName(prefix, frame, generation), at, length),
+                restore: (prefix, frame, generation, at, length)=>client.restore(
+                    frameName(prefix, frame, generation), at, length),
+                drop: (prefix, frame, generation)=>client.keeper.drop(
+                    frameName(prefix, frame, generation)),
+            },
         },
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{

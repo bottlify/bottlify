@@ -22,19 +22,24 @@
  * TCM_SETIMAGELIST names, is drawn at its left, its label beside it.
  */
 
+import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_KEYDOWN,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_KEYDOWN,
     WM_GETDLGCODE, WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_3DDKSHADOW, COLOR_BTNTEXT,
     COLOR_GRAYTEXT,
-    after, pointOf,
+    pointOf,
 } from '../user32/controls.js';
 import {
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION,
     raiseEvent,
 } from './winevents.js';
-import { notifyWindow } from './notify.js';
-import { wholeAddress } from '../common/pointers.js';
+import { NMHDR, notifyWindow, sendNotify } from './notify.js';
+import { sendDrawItem } from '../user32/owner-draw.js';
+import { RECT } from '../../../system/layout.js';
+import { TCHITTESTINFO, TCITEM, fieldsIn } from './structs.js';
+import { readText, textPointer, writeText } from './strings.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 import { keepBlock } from '../common/kept.js';
 
 /** The class name a program creates the control by. */
@@ -88,11 +93,6 @@ export const TCM_INSERTITEMW = TCM_FIRST + 62;
 export const TCM_SETUNICODEFORMAT = 0x2005;
 export const TCM_GETUNICODEFORMAT = 0x2006;
 
-/** TCITEM, the same shape in both spellings: only the text differs. */
-export const TCITEM = Object.freeze({
-    mask: 0, dwState: 4, dwStateMask: 8, pszText: 12, cchTextMax: 16, iImage: 20,
-    lParam: 24, SIZE: 28,
-});
 export const TCIF_TEXT = 0x0001;
 export const TCIF_IMAGE = 0x0002;
 export const TCIF_PARAM = 0x0008;
@@ -100,10 +100,15 @@ export const TCIF_STATE = 0x0010;
 export const TCIS_BUTTONPRESSED = 0x0001;
 export const TCIS_HIGHLIGHTED = 0x0002;
 
-/** TCHITTESTINFO: the point, then the flags the hit test answers in. */
-export const TCHITTESTINFO = Object.freeze({ x: 0, y: 4, flags: 8 });
+/** TCHITTESTINFO's flags. */
 export const TCHT_NOWHERE = 0x0001;
 export const TCHT_ONITEM = 0x0006;
+
+/** The structure each message that points at one takes (`struct-messages.test.js`). */
+export const TAB_STRUCTURES = new Map([
+    [TCM_INSERTITEMA, TCITEM], [TCM_INSERTITEMW, TCITEM], [TCM_GETITEMA, TCITEM],
+    [TCM_GETITEMW, TCITEM], [TCM_SETITEMA, TCITEM], [TCM_SETITEMW, TCITEM],
+    [TCM_GETITEMRECT, RECT], [TCM_HITTEST, TCHITTESTINFO], [TCM_ADJUSTRECT, RECT]]);
 
 /** WM_NOTIFY and the codes the control sends its parent. */
 export const WM_NOTIFY = 0x004e;
@@ -111,12 +116,8 @@ export const NM_CLICK = -2;
 export const TCN_SELCHANGE = -551;
 export const TCN_SELCHANGING = -552;
 export const TCN_FOCUSCHANGE = -554;
-/** NMHDR: whom it is from, its id, and the code. */
-const NMHDR_SIZE = 12;
-/** An owner-drawn tab: WM_DRAWITEM with a DRAWITEMSTRUCT of ODT_TAB, the whole item. */
-const WM_DRAWITEM = 0x002b;
 const WM_DESTROY = 0x0002;
-const DRAWITEMSTRUCT_SIZE = 48;
+/** An owner-drawn tab, the whole item (`owner-draw.js`). */
 const ODT_TAB = 101;
 const ODA_DRAWENTIRE = 0x0001;
 const ODS_SELECTED = 0x0001;
@@ -207,13 +208,17 @@ const PANE_INSET = 4;
  */
 export function createTabProcedure(host, tk, images){
     const { guest } = host;
+    const { get, put, getPoint, getRect, putRect } = fieldsIn(guest);
+    const [ITEM, HIT] = [TCITEM.at(guest.pointerSize), TCHITTESTINFO.at(guest.pointerSize)];
+    /** An item's data is this many bytes until TCM_SETITEMEXTRA: its lParam. */
+    const WORD = guest.pointerSize;
     /** @param {any} record @returns {TabState} */
     const state = record=>{
         const held = tk.stateOf(record);
         held.items ??= [];
         held.selected ??= -1;
         held.focus ??= -1;
-        held.extra ??= 4;
+        held.extra ??= WORD;
         held.imageList ??= 0;
         held.minWidth ??= -1;
         held.extendedStyle ??= 0;
@@ -230,20 +235,6 @@ export function createTabProcedure(host, tk, images){
     const buttons = record=>(record.style & TCS_BUTTONS) !== 0;
 
     /**
-     * Copies text into a buffer of `room` characters, clipped and
-     * terminated, in the program's spelling: UTF-16, or the ANSI page.
-     *
-     * @param {number} address @param {string} text @param {number} room @param {boolean} wide
-     */
-    const writeText = (address, text, room, wide)=>{
-        if (room <= 0 || (address >>> 0) === 0)
-        {
-            return;
-        }
-        guest.setText(address, text, wide, room);
-    };
-
-    /**
      * Items gone: the blocks that held their extra bytes go back to the heap.
      *
      * @param {TabState} held @param {TabItem[]} items
@@ -251,7 +242,7 @@ export function createTabProcedure(host, tk, images){
     const forgetItems = (held, items)=>{
         for (const item of items)
         {
-            if (held.extra > 4 && item.param !== 0)
+            if (held.extra > WORD && item.param !== 0)
             {
                 host.release?.(item.param);
             }
@@ -266,29 +257,28 @@ export function createTabProcedure(host, tk, images){
      * @param {boolean} states  Whether dwState is read, which an insert does not.
      */
     const readItem = (record, item, address, wide, states)=>{
-        const mask = guest.u32(address + TCITEM.mask);
+        const mask = get(address, ITEM, 'mask');
         if ((mask & TCIF_TEXT) !== 0)
         {
-            const text = guest.u32(address + TCITEM.pszText);
-            item.text = text === 0 ? '' : wide ? guest.wstr(text, 2048)
-                : guest.cstr(text, 1024);
+            const text = textPointer(get(address, ITEM, 'pszText'));
+            item.text = text === 0 ? '' : readText(host, text, wide);
         }
         if ((mask & TCIF_IMAGE) !== 0)
         {
-            item.image = guest.u32(address + TCITEM.iImage) | 0;
+            item.image = get(address, ITEM, 'iImage');
         }
         if ((mask & TCIF_PARAM) !== 0)
         {
             const extra = state(record).extra;
-            const from = address + TCITEM.lParam;
-            if (extra <= 4)
+            const from = address + ITEM.lParam;
+            if (extra === WORD)
             {
-                let value = 0;
-                for (let at = extra - 1; at >= 0; at--)
-                {
-                    value = value * 256 + guest.u8(from + at);
-                }
-                item.param = value;
+                item.param = get(address, ITEM, 'lParam');
+            }
+            else if (extra < WORD)
+            {
+                item.param = guest.foldBytes(from, extra, (value, at, bytes)=>bytes.reduce(
+                    (sum, byte, index)=>sum + byte * 256 ** (at + index), value), 0);
             }
             else if (item.param !== 0)
             {
@@ -302,8 +292,8 @@ export function createTabProcedure(host, tk, images){
         }
         if (states && (mask & TCIF_STATE) !== 0)
         {
-            const stateMask = guest.u32(address + TCITEM.dwStateMask);
-            item.state = (item.state & ~stateMask | guest.u32(address + TCITEM.dwState)
+            const stateMask = get(address, ITEM, 'dwStateMask');
+            item.state = (item.state & ~stateMask | get(address, ITEM, 'dwState')
                 & stateMask) >>> 0;
         }
     };
@@ -316,37 +306,38 @@ export function createTabProcedure(host, tk, images){
      * @param {boolean} wide
      */
     const writeItem = (record, item, address, wide)=>{
-        const mask = guest.u32(address + TCITEM.mask);
+        const mask = get(address, ITEM, 'mask');
         if ((mask & TCIF_TEXT) !== 0 && item)
         {
-            writeText(guest.u32(address + TCITEM.pszText), item.text,
-                guest.u32(address + TCITEM.cchTextMax) | 0, wide);
+            writeText(host, textPointer(get(address, ITEM, 'pszText')), item.text, wide,
+                get(address, ITEM, 'cchTextMax'));
         }
         if ((mask & TCIF_IMAGE) !== 0)
         {
-            host.guest.set32(address + TCITEM.iImage, item ? item.image : 0);
+            put(address, ITEM, 'iImage', item ? item.image : 0);
         }
         if ((mask & TCIF_PARAM) !== 0)
         {
             const extra = state(record).extra;
-            const to = address + TCITEM.lParam;
-            if (extra > 4 && item && item.param !== 0)
+            const to = address + ITEM.lParam;
+            if (extra === WORD)
+            {
+                put(address, ITEM, 'lParam', item ? item.param : 0);
+            }
+            else if (extra > WORD && item && item.param !== 0)
             {
                 guest.copy(to, item.param, extra);
             }
             else
             {
-                for (let at = 0; at < extra; at++)
-                {
-                    guest.set8(to + at,
-                        extra <= 4 && item ? Math.floor(item.param / 256 ** at) : 0);
-                }
+                guest.setBytes(to, Uint8Array.from({ length: extra },
+                    (_, at)=>(extra < WORD && item ? Math.floor(item.param / 256 ** at) : 0)));
             }
         }
         if ((mask & TCIF_STATE) !== 0)
         {
-            host.guest.set32(address + TCITEM.dwState,
-                item ? item.state & guest.u32(address + TCITEM.dwStateMask) : 0);
+            put(address, ITEM, 'dwState',
+                item ? item.state & get(address, ITEM, 'dwStateMask') : 0);
         }
     };
 
@@ -460,22 +451,7 @@ export function createTabProcedure(host, tk, images){
     const notify = (record, code, thread)=>{
         const target = code === TCN_SELCHANGING || code === TCN_SELCHANGE
             ? (record.parent ?? 0) >>> 0 : notifyWindow(record);
-        const address = target && host.allocate ? host.allocate(NMHDR_SIZE) : 0;
-        if (address === 0)
-        {
-            return 0;
-        }
-        const bytes = new Uint8Array(NMHDR_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, record.hwnd >>> 0, true);
-        view.setUint32(4, record.id >>> 0, true);
-        view.setInt32(8, code, true);
-        guest.setBytes(address, bytes);
-        const sent = host.send(target, WM_NOTIFY, record.id & 0xffff, address, thread);
-        return after(sent, answer=>{
-            host.release?.(address);
-            return answer;
-        });
+        return sendNotify(host, record, target, code, NMHDR.sizeOf(guest.pointerSize), thread);
     };
 
     /** @param {any} record @param {number} index  The selection, marked on the items. */
@@ -667,9 +643,6 @@ export function createTabProcedure(host, tk, images){
         const raise = index === held.selected && !buttons(record) ? RAISE : 0;
         const rect = { left: rects[index].left - raise, top: rects[index].top - raise,
             right: rects[index].right + raise, bottom: rects[index].bottom };
-        // More than a pointer's worth: the item's own block, as comctl32 hands it.
-        const param = held.items[index].param;
-        const data = held.extra > 4 ? param : 0;
         // The parent draws the item from (0,0): the DC is moved to the item's
         // corner and clipped to it for the message, and given back after, so
         // whatever the parent paints stays inside the tab (comctl32's tab
@@ -678,19 +651,14 @@ export function createTabProcedure(host, tk, images){
         const size = { cx: rect.right - 2 - corner.x, cy: rect.bottom - corner.y };
         const items = /** @type {ItemContexts | null} */ (host.draw);
         const saved = items?.enterItem?.(hdc, corner, size) ?? 0;
-        const at = host.allocate(DRAWITEMSTRUCT_SIZE);
-        const bytes = new Uint8Array(DRAWITEMSTRUCT_SIZE);
-        const view = new DataView(bytes.buffer);
-        const item = saved !== 0 ? [0, 0, size.cx, size.cy]
-            : [corner.x, corner.y, corner.x + size.cx, corner.y + size.cy];
-        [ODT_TAB, record.id, index, ODA_DRAWENTIRE, index === held.selected ? ODS_SELECTED : 0,
-            record.hwnd, hdc, ...item,
-            held.extra > 4 ? data : param]
-            .forEach((value, field)=>view.setUint32(field * 4, value >>> 0, true));
-        guest.setBytes(at, bytes);
-        return after(host.send(target, WM_DRAWITEM, record.id, at, thread), ()=>{
+        const drawn = saved !== 0 ? { left: 0, top: 0, right: size.cx, bottom: size.cy }
+            : { left: corner.x, top: corner.y, right: corner.x + size.cx,
+                bottom: corner.y + size.cy };
+        // Of an item with more data than a pointer's worth, the block that holds it.
+        return after(sendDrawItem(host, target, record, hdc, drawn, { type: ODT_TAB, item: index,
+            action: ODA_DRAWENTIRE, state: index === held.selected ? ODS_SELECTED : 0,
+            data: held.items[index].param }, thread), ()=>{
             items?.leaveItem?.(hdc, saved);
-            host.release?.(at);
             return ownerDraw(record, hdc, step + 1, thread);
         });
     };
@@ -710,7 +678,8 @@ export function createTabProcedure(host, tk, images){
                     | ((record.style & TCS_VERTICAL) !== 0 ? TCS_MULTILINE : 0)) >>> 0;
                 return tk.common(record, message, thread);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     return after(paintTabs(record, hdc, thread), ()=>0);
                 });
             case WM_ERASEBKGND:
@@ -749,13 +718,13 @@ export function createTabProcedure(host, tk, images){
                 return held.items.length;
             case TCM_INSERTITEMA:
             case TCM_INSERTITEMW: {
-                if ((message.lParam >>> 0) === 0)
+                if (messageAddress(message) === 0)
                 {
                     return -1 >>> 0;
                 }
                 /** @type {TabItem} */
                 const item = { text: '', image: -1, param: 0, state: 0 };
-                readItem(record, item, message.lParam >>> 0, wide, false);
+                readItem(record, item, messageAddress(message), wide, false);
                 const index = Math.max(0, Math.min(held.items.length, message.wParam | 0));
                 held.items.splice(index, 0, item);
                 relayout(record);
@@ -783,21 +752,21 @@ export function createTabProcedure(host, tk, images){
             case TCM_GETITEMA:
             case TCM_GETITEMW: {
                 const item = held.items[message.wParam | 0];
-                if ((message.lParam >>> 0) === 0)
+                if (messageAddress(message) === 0)
                 {
                     return 0;
                 }
-                writeItem(record, item, message.lParam >>> 0, wide);
+                writeItem(record, item, messageAddress(message), wide);
                 return item ? 1 : 0;
             }
             case TCM_SETITEMA:
             case TCM_SETITEMW: {
                 const item = held.items[message.wParam | 0];
-                if (!item || (message.lParam >>> 0) === 0)
+                if (!item || messageAddress(message) === 0)
                 {
                     return 0;
                 }
-                readItem(record, item, message.lParam >>> 0, wide, true);
+                readItem(record, item, messageAddress(message), wide, true);
                 host.invalidate(record);
                 return 1;
             }
@@ -845,42 +814,39 @@ export function createTabProcedure(host, tk, images){
             }
             case TCM_GETITEMRECT: {
                 const rect = layout(record)[message.wParam | 0];
-                if (!rect || (message.lParam >>> 0) === 0)
+                if (!rect || messageAddress(message) === 0)
                 {
                     return 0;
                 }
-                [rect.left, rect.top, rect.right, rect.bottom].forEach((value, index)=>
-                    host.guest.set32(message.lParam + index * 4, value));
+                putRect(messageAddress(message), rect);
                 return 1;
             }
             case TCM_HITTEST: {
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return -1 >>> 0;
                 }
-                const index = itemAt(record, guest.u32(at + TCHITTESTINFO.x) | 0,
-                    guest.u32(at + TCHITTESTINFO.y) | 0);
-                host.guest.set32(at + TCHITTESTINFO.flags,
-                    index >= 0 ? TCHT_ONITEM : TCHT_NOWHERE);
+                const { x, y } = getPoint(at + HIT.pt);
+                const index = itemAt(record, x, y);
+                put(at, HIT, 'flags', index >= 0 ? TCHT_ONITEM : TCHT_NOWHERE);
                 return index >>> 0;
             }
             case TCM_ADJUSTRECT: {
                 // The pane inside a window rectangle (FALSE), or the window
                 // rectangle around a pane (TRUE): the row of tabs above it,
                 // its border and margin around it.
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return -1 >>> 0;
                 }
                 const top = ROW_TOP + rowHeight(record) + PANE_INSET;
-                const [left, upper, right, bottom] = [0, 4, 8, 12].map(offset=>
-                    guest.u32(at + offset) | 0);
+                const rect = getRect(at);
                 const sign = message.wParam !== 0 ? -1 : 1;
-                [left + sign * PANE_INSET, upper + sign * top, right - sign * PANE_INSET,
-                    bottom - sign * PANE_INSET].forEach((value, index)=>
-                    host.guest.set32(at + index * 4, value));
+                putRect(at, { left: rect.left + sign * PANE_INSET, top: rect.top + sign * top,
+                    right: rect.right - sign * PANE_INSET,
+                    bottom: rect.bottom - sign * PANE_INSET });
                 return 0;
             }
             case TCM_SETITEMEXTRA:

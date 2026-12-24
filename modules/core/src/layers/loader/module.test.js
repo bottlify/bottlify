@@ -14,6 +14,7 @@ import { createMetrics } from '../log/internal/metrics.js';
 import { openTable } from '@bottlify/cellar';
 import { readFileSync } from 'node:fs';
 import { bindImports, mapImage } from './internal/image.js';
+import { synthesiseModule } from './internal/synth.js';
 import { portOver } from '../memory/pointers.fixture.js';
 
 const IMAGE = {
@@ -624,16 +625,21 @@ test('a synthesised module\'s variables are a writable region beside its read-on
                     region.access = access;
                 }
             },
-            RegionKind: { IMAGE: 'image' },
-            Access: { READ_WRITE_EXECUTE: 'rwx', READ_EXECUTE: 'rx', READ_WRITE: 'rw' },
+            /** @param {string} name */
+            unregister: name=>void regions.splice(
+                regions.findIndex(each=>each.name === name), 1),
+            RegionKind: { IMAGE: 'image', RESERVED: 'reserved' },
+            Access: { NONE: 'none', READ_WRITE_EXECUTE: 'rwx', READ_EXECUTE: 'rx',
+                READ_WRITE: 'rw' },
         };
         const host = /** @type {any} */ ({
             requireApi: withLog({ memory }),
         });
         const loader = await loaderModule.create({}, host);
         const base = 0x70000000;
-        const placed = loader.synthesise({ name: 'MSVCRT.dll', base, exports: [
-            { name: 'exit', target: 0x2000 }, { name: '_iob', data: new Uint8Array(640) }] });
+        const placed = loader.hold({ name: 'MSVCRT.dll', base, size: 0x10000, exportsAt: ()=>({
+            exports: [{ name: 'exit', target: 0x2000 },
+                { name: '_iob', data: new Uint8Array(640) }] }) }).place();
 
         assert.deepEqual(regions.map(({ name, access })=>({ name, access })), [
             { name: 'MSVCRT.dll', access: 'rx' },
@@ -646,7 +652,7 @@ test('a synthesised module\'s variables are a writable region beside its read-on
         assert.equal(data.base + data.size, base + placed.size);
     });
 
-test('a module placed later writes the bytes it would have written at once, its span held',
+test('a module writes nothing until it is placed, its span held, and then its image, once',
     async()=>{
         /** A guest memory of a megabyte at 0x70000000, its regions and its writes. @param {string[]} log */
         const memoryWith = log=>{
@@ -689,67 +695,40 @@ test('a module placed later writes the bytes it would have written at once, its 
         const exports = ()=>[{ name: 'exit', target: 0x2000 },
             { name: 'printf', code: new Uint8Array([0x55, 0x89, 0xe5, 0xc3]) },
             { name: '_iob', data: new Uint8Array(640).fill(7) }];
-        /** @param {boolean} later */
-        const synthesised = async later=>{
-            /** @type {string[]} */
-            const log = [];
-            const memory = memoryWith(log);
-            const host = /** @type {any} */ ({
-                requireApi: withLog({ memory }) });
-            const loader = await loaderModule.create({}, host);
-            const placed = loader.synthesise({ name: 'MSVCRT.dll', base: 0x70000000,
-                exports: exports(), later });
-            return { memory, log, placed };
-        };
-        const now = await synthesised(false);
-        const other = await synthesised(false);
-        assert.equal(other.placed.place, now.placed.place);
-        assert.equal(other.placed.placed, now.placed.placed);
-        const logSize = now.log.length;
-        now.placed.place();
-        assert.equal(now.log.length, logSize);
-        const later = await synthesised(true);
-        assert.equal(later.placed.placed(), false);
-        assert.ok(later.memory.bytes.every(byte=>byte === 0), 'nothing written before placing');
-        assert.deepEqual(later.memory.regions.map(({ name, kind, size })=>({ name, kind, size })),
-            [{ name: 'MSVCRT.dll (not placed)', kind: 'reserved', size: now.placed.size }]);
-        assert.throws(()=>later.memory.register({ name: 'heap', base: 0x70001000, size: 0x1000,
-            kind: 'heap', access: 'rw' }), /overlaps/, 'its span is given to nothing else');
-        assert.equal(later.placed.addressOf('printf'), now.placed.addressOf('printf'),
-            'its addresses are known before it is placed');
-        later.placed.place();
-        later.placed.place();
-        assert.equal(later.placed.placed(), true);
-        assert.deepEqual(later.memory.bytes, now.memory.bytes, 'the same bytes, byte for byte');
-        assert.deepEqual(later.memory.regions, now.memory.regions, 'the same regions and access');
-        assert.equal(later.log.filter(line=>line === 'unregister MSVCRT.dll (not placed)').length,
-            1,
-            'placed once');
-
-        const memory = memoryWith([]);
+        const spec = { name: 'MSVCRT.dll', base: 0x70000000 };
+        const image = synthesiseModule({ ...spec, exports: exports(), entryPoint: 'exit' });
+        /** @type {string[]} */
+        const log = [];
+        const memory = memoryWith(log);
         const loader = await loaderModule.create({}, /** @type {any} */ ({
             requireApi: withLog({ memory }) }));
-        const pending = { name: 'invalid.dll', base: 0x70000000, later: true };
-        assert.throws(()=>loader.synthesise({ ...pending, exports: [],
-            headers: new Uint8Array(0x10000) }), RangeError);
-        assert.throws(()=>loader.synthesise({ ...pending, exports: [
-            { name: 'value', data: new Uint8Array(4), pointers: [{ at: 0, to: 'missing' }] },
-        ] }), /missing/);
-        assert.deepEqual(memory.regions, []);
+        const size = 0x10000;
         let calls = 0;
-        const held = loader.hold({ name: 'MSVCRT.dll', base: 0x70000000,
-            size: now.placed.size, entryPoint: now.placed.entryPoint, exportsAt: ()=>{
-                calls++;
-                assert.ok(held.placed());
-                assert.equal(held.place(), null);
-                return { exports: exports() };
-            } });
-        const place = held.place;
+        const held = loader.hold({ ...spec, size, exportsAt: ()=>{
+            calls++;
+            assert.ok(held.placed());
+            assert.equal(held.place(), null, 'one asked for as it is made is not made twice');
+            return { exports: exports(), entryPoint: 'exit' };
+        } });
         assert.equal(held.placed(), false);
-        assert.equal(place()?.size, now.placed.size);
-        assert.equal(place(), null);
+        assert.ok(memory.bytes.every(byte=>byte === 0), 'nothing written before placing');
+        assert.deepEqual(memory.regions.map(({ name, kind, size: bytes })=>({ name, kind, bytes })),
+            [{ name: 'MSVCRT.dll (not placed)', kind: 'reserved', bytes: size }]);
+        assert.throws(()=>memory.register({ name: 'heap', base: 0x70001000, size: 0x1000,
+            kind: 'heap', access: 'rw' }), /overlaps/, 'its span is given to nothing else');
+        const placed = held.place();
+        assert.equal(held.place(), null);
         assert.equal(calls, 1);
-        assert.deepEqual(memory.regions, now.memory.regions);
+        assert.deepEqual(memory.bytes.subarray(0, image.size), image.bytes);
+        assert.equal(placed?.addressOf('printf'), image.addressOf('printf'));
+        assert.equal(placed?.entryPoint, spec.base + image.entryPointRva);
+        assert.deepEqual(memory.regions.map(({ name, access })=>({ name, access })), [
+            { name: 'MSVCRT.dll', access: 'rx' }, { name: 'MSVCRT.dll .data', access: 'rw' }]);
+        assert.equal(log.filter(line=>line === 'unregister MSVCRT.dll (not placed)').length, 1);
+
+        const small = loader.hold({ name: 'large.dll', base: 0x70020000, size: 0x1000,
+            exportsAt: ()=>({ exports: [{ name: 'data', data: new Uint8Array(0x2000) }] }) });
+        assert.throws(()=>small.place(), /large\.dll came out \d+ bytes, its place holds 4096/);
     });
 
 test('an image is laid out and bound where it is mapped, no copy written there', async()=>{

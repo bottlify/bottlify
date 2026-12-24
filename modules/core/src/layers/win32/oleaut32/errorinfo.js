@@ -16,7 +16,6 @@
  */
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
-import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
 
 /** The two interfaces. */
@@ -53,58 +52,60 @@ export function createErrorInfoObjects(host){
     const { guest } = host;
 
     /**
-     * @param {string} name
+     * @param {string} name  what it sets, `Set` before it
      * @param {(state: ErrorInfoState, text: string | null) => void} set
      */
     const setter = (name, set)=>({
-        name, argBytes: 8,
+        sig: `HRESULT Set${name}(LPOLESTR sz${name})`, name: `Set${name}`,
         /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
         invoke: (object, [text])=>{
-            set(object.state, (text >>> 0) === 0 ? null : guest.wstr(wholeAddress(text), WHOLE));
+            set(object.state, text === 0 ? null : guest.wstr(text, WHOLE));
             return S_OK;
         },
     });
     /**
-     * @param {string} name
+     * @param {string} name  what it answers, `Get` before it
      * @param {(state: ErrorInfoState) => string | null} get
      */
     const getter = (name, get)=>({
-        name, argBytes: 8,
+        sig: `HRESULT Get${name}(BSTR *pBstr${name})`, name: `Get${name}`,
         /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
         invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
             const text = get(object.state);
             const bstr = text === null ? 0 : host.allocateBstr(text);
-            guest.set32(wholeAddress(out), bstr);
+            guest.setPtr(out, bstr);
             return text !== null && bstr === 0 ? E_OUTOFMEMORY : S_OK;
         },
     });
 
     const CREATE_METHODS = Object.freeze([
         ...IUNKNOWN_METHODS,
-        { name: 'SetGUID', argBytes: 8,
+        { sig: 'HRESULT SetGUID(REFGUID rguid)',
+            name: 'SetGUID',
             /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
             invoke: (object, [guid])=>{
-                if ((guid >>> 0) === 0)
+                if (guid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 object.state.guid = guest.guid(guid);
                 return S_OK;
             } },
-        setter('SetSource', (state, text)=>{
+        setter('Source', (state, text)=>{
             state.source = text;
         }),
-        setter('SetDescription', (state, text)=>{
+        setter('Description', (state, text)=>{
             state.description = text;
         }),
-        setter('SetHelpFile', (state, text)=>{
+        setter('HelpFile', (state, text)=>{
             state.helpFile = text;
         }),
-        { name: 'SetHelpContext', argBytes: 8,
+        { sig: 'HRESULT SetHelpContext(DWORD dwHelpContext)',
+            name: 'SetHelpContext',
             /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
             invoke: (object, [context])=>{
                 object.state.helpContext = context >>> 0;
@@ -114,27 +115,29 @@ export function createErrorInfoObjects(host){
 
     const ERROR_METHODS = Object.freeze([
         ...IUNKNOWN_METHODS,
-        { name: 'GetGUID', argBytes: 8,
+        { sig: 'HRESULT GetGUID(GUID *pGUID)',
+            name: 'GetGUID',
             /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
             invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setGuid(out, object.state.guid ?? '{00000000-0000-0000-0000-000000000000}');
                 return S_OK;
             } },
-        getter('GetSource', state=>state.source),
-        getter('GetDescription', state=>state.description),
-        getter('GetHelpFile', state=>state.helpFile),
-        { name: 'GetHelpContext', argBytes: 8,
+        getter('Source', state=>state.source),
+        getter('Description', state=>state.description),
+        getter('HelpFile', state=>state.helpFile),
+        { sig: 'HRESULT GetHelpContext(DWORD *pdwHelpContext)',
+            name: 'GetHelpContext',
             /** @param {{ state: ErrorInfoState }} object @param {number[]} args */
             invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.set32(wholeAddress(out), object.state.helpContext);
+                guest.set32(out, object.state.helpContext);
                 return S_OK;
             } },
     ]);

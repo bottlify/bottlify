@@ -6,10 +6,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
 import { createBackend } from './backend.js';
 import { createFakeDevice } from './internal/checked-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
+
+// The clock's numbers, which only a build with diagnostics makes, are V8's own where `now`
+// is not taken into its callers. And in the last compiler's code the sampling profiler misses
+// most of what a pass makes: a closure at each went unseen here while the heap grew by it.
+setFlagsFromString('--no-turbofan');
+setFlagsFromString('--no-maglev-inlining');
 
 /** @param {any} [options] */
 function harness(options = {}){
@@ -37,6 +44,23 @@ const target = (backend, size = 256)=>backend.createSurface({
     height: size,
     format: 'rgba8unorm',
     label: `target-${size}`,
+});
+
+test('a refused frame names its slot and the latest frame to use it', ()=>{
+    const { gpu, backend } = harness();
+    backend.beginFrame().end();
+    const first = gpu.of('createCommandEncoder')[0].descriptor;
+    assert.equal(first.label, 'frame#0');
+    assert.equal(backend.describeRefusal('invalid frame#0'), 'invalid frame#0');
+    for (let index = 1; index <= 600; index++)
+    {
+        backend.beginFrame().end();
+    }
+    const made = gpu.of('createCommandEncoder');
+    assert.equal(made[599].descriptor.label, 'frame#599');
+    assert.equal(made[600].descriptor, first);
+    assert.equal(backend.describeRefusal('invalid frame#0'), 'invalid frame#0 (last frame 600)');
+    assert.equal(backend.describeRefusal('invalid frame#1'), 'invalid frame#1');
 });
 
 test('a frame is one encoder and one submit, however many passes it has', ()=>{
@@ -110,7 +134,10 @@ test('the two halves of the viewport travel together', ()=>{
 
     const frame = backend.beginFrame();
     const pass = frame.beginPass({ target: target(backend, 256) });
-    pass.setViewport({ x: 32, y: 16, width: 64, height: 32 });
+    const rect = { x: 32, y: 16, width: 64, height: 32 };
+    pass.setViewport(rect);
+    rect.width = 8;
+    assert.throws(()=>pass.setViewport({ ...rect, height: 0 }), /positive/);
     frame.end();
 
     const last = gpu.of('setViewport').pop();
@@ -591,6 +618,39 @@ test('what an owner lets go of waits for the recording it has open, whatever ano
         }
         one.beginFrame({ cut: one.markPresent() }).end();
         assert.ok(read.every(object=>object.destroyed), 'gone once its own frame is submitted');
+        assert.deepEqual(gpu.errors, []);
+    });
+
+test('what an owner within another held waits for its own frames when the outer one ends first',
+    ()=>{
+        // A process ends with a device's frame waiting for its pipelines: the buffer was
+        // stamped by the device's count and tried against the process's, which another
+        // device had taken further.
+        const { gpu, backend } = harness();
+        const process = backend.scope();
+        const [one, other] = [process.scope(), process.scope()];
+        const [buffer, renamed] = ['kept', 'renamed'].map(label=>
+            one.createDynamicBuffer({ size: 256, usage: 0, label }));
+        const { DISCARD } = backend.LockFlags;
+        renamed.unlock(renamed.lock(0, 64, DISCARD));
+        renamed.markRead();
+        const texture = one.createSurface({ width: 4, height: 4, format: 'rgba8unorm' });
+        const read = [buffer.gpu, renamed.gpu, texture.texture];
+        renamed.unlock(renamed.lock(0, 64, DISCARD));
+        read.push(renamed.gpu);
+        for (let frame = 0; frame < 3; frame++)
+        {
+            other.beginFrame({ cut: other.markPresent() }).end();
+        }
+        const cut = one.markPresent();
+        // Begun and never cut: it holds nothing once its owner ends.
+        one.openRecording();
+        process.giveBack();
+        assert.ok(read.every(object=>!object.destroyed), 'its frame still waits');
+        one.beginFrame({ cut }).end();
+        assert.ok(read.every(object=>object.destroyed), 'gone once it is submitted');
+        // The device's own end comes after, and finds nothing.
+        one.giveBack();
         assert.deepEqual(gpu.errors, []);
     });
 
@@ -1107,13 +1167,96 @@ test('a pass begun makes its pass and nothing for its label, its viewport or its
         {
             frames();
         }
-        const bytes = await bytesAllocatedBy(frames, { within: 'webgpu/backend.js', windows: 5 })
-            + await bytesAllocatedBy(frames, { within: 'internal/viewport.js', windows: 5 });
+        const bytes = await bytesMadeIn(['webgpu/backend.js', 'internal/viewport.js'], frames,
+            { windows: 5, idle: ['internal/viewport.js'] });
         // A target's whole viewport is made once, not twice at every pass.
         assert.deepEqual(viewports.map(made=>made.size), [1, 1]);
         // Its label, two viewports with their rectangles and lists, and a record of the
-        // write, made at every pass, came to 530 to 550 bytes with its frame's share; the
-        // pass and the frame's are about 200 quiet, 385 at the most under load.
-        assert.ok(bytes / 2000 < 470, `${(bytes / 2000).toFixed(0)} bytes a pass`);
+        // write, made at every pass, came to 530 to 550 bytes with its frame's share. 19 now.
+        assert.ok(bytes / 1000 < 60, `${(bytes / 1000).toFixed(0)} bytes a pass`);
         assert.equal(backend.diagnostics().surfaceWrites.length, 600);
     });
+
+test('what a frame counted is its own, read while later frames are open or done', async()=>{
+    // Slot k of any set counts 10 + k: which frame's set was read is told by how many.
+    const { backend } = harness({ fake: {
+        occlusionSamples: (/** @type {number} */ slot)=>10 + slot } });
+    const into = target(backend, 8);
+    /** @type {(() => Promise<number[]>)[]} */
+    const counted = [];
+    for (const queries of [1, 3, 0, 2])
+    {
+        const frame = backend.beginFrame();
+        const pass = frame.beginPass({ target: into, occlusion: queries > 0 });
+        for (let k = 0; k < queries; k++)
+        {
+            pass.beginOcclusionQuery();
+            pass.endOcclusionQuery();
+        }
+        counted.push(frame.occlusionResults());
+        frame.end();
+    }
+    const open = backend.beginFrame();
+    open.beginPass({ target: into });
+    const read = await Promise.all(counted.map(one=>one()));
+    open.end();
+    assert.deepEqual(read, [[10], [10, 11, 12], [], [10, 11]]);
+});
+
+test('a pass or a frame that has ended takes no call', ()=>{
+    const { backend } = harness();
+    const into = target(backend, 8);
+    const frame = backend.beginFrame();
+    const pass = frame.beginPass({ target: into });
+    pass.draw(3);
+    frame.end();
+    assert.throws(()=>pass.draw(3));
+    assert.throws(()=>frame.beginPass({ target: into }), /already ended/);
+    assert.throws(()=>frame.end(), /already ended/);
+});
+
+test('a frame and its passes leave a bounded few bytes of the backend\'s own', async()=>{
+    const gpu = createFakeDevice({ quiet: true });
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{} });
+    const [one, two] = [target(backend, 8), target(backend, 16)];
+    const buffer = backend.createDynamicBuffer({ size: 256, usage: 0x20, label: 'vertices' });
+    const FRAMES = 200;
+    const PASSES = 10;
+    const DESCRIPTORS = [{ target: one }, { target: two }];
+    const frames = ()=>{
+        for (let n = 0; n < FRAMES; n++)
+        {
+            const frame = backend.beginFrame();
+            for (let k = 0; k < PASSES; k++)
+            {
+                const pass = frame.beginPass(DESCRIPTORS[k & 1]);
+                pass.setVertexBuffer(0, buffer);
+                pass.draw(3);
+            }
+            frame.present(one);
+            frame.end();
+        }
+    };
+    frames();
+    const bytes = await bytesMadeIn('/webgpu/backend.js', frames, { windows: 12 });
+    // An object of twenty calls a frame and one of lists a pass came to 6 KB; now 250 to 380.
+    assert.ok(bytes <= FRAMES * 500, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
+});
+
+test('a report says what a frame writes into the copies dynamic buffers keep', async()=>{
+    const { backend } = harness();
+    const { LockFlags } = backend;
+    const vertices = backend.createDynamicBuffer({ size: 1024, usage: 0, label: 'vertices' });
+    for (const length of [64, 256, 0, 128])
+    {
+        const frame = backend.beginFrame();
+        if (length > 0)
+        {
+            vertices.unlock(vertices.lock(0, length, LockFlags.DISCARD));
+        }
+        frame.end();
+    }
+    assert.deepEqual(backend.dynamicHeld().copied, { frame: 0, most: 256, total: 448, frames: 3,
+        sameOver: 0, sameOverBytes: 0 });
+});

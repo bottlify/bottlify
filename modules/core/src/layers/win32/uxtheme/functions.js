@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { struct } from '../../../system/layout.js';
 import { BITMAPINFOHEADER_LAYOUT } from '../gdi32/structs.js';
 

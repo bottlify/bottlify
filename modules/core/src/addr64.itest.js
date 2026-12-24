@@ -20,6 +20,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/addr64.exe', import.meta.url);
 
@@ -35,9 +36,13 @@ const FAILING = new Map([
     ['VirtualAlloc answers no upper half', 'a space places a large reservation past 4 GiB'],
 ]);
 
-test('a 64-bit program\'s addresses past 2 GiB and values past 4 GiB come back whole',
+for (const fixed of [false, true])
+{
+    test(`a 64-bit program's addresses past 2 GiB and values past 4 GiB come back whole${
+        fixed ? ', its image past 4 GiB' : ''}`,
     { timeout: 300000 }, async t=>{
-        const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
+        const bytes = new Uint8Array(await readFile(FIXTURE));
+        const app = await createApp({ executable: fixed ? fixedPastFourGiB(bytes) : bytes,
             memorySize: 2 ** 32 });
         t.after(()=>app.dispose());
         /** @type {string[]} */
@@ -56,3 +61,4 @@ test('a 64-bit program\'s addresses past 2 GiB and values past 4 GiB come back w
             `what fails differs from FAILING:\n${lines.join('\n')}`);
         assert.equal(code, FAILING.size, 'the exit code counts the failures');
     });
+}

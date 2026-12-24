@@ -15,8 +15,11 @@ import { createDirectMusic } from './objects.js';
 import { frameConfigurations, makeStream } from '../asi/layer3-frames.fixture.js';
 import { decodeLayer3Frame, LAYER3_STATE_BYTES } from '../asi/layer3.js';
 import { WaveStore } from './waves.js';
-import { ascii, chunk, dmsgSegment, wavFile } from './test-fixtures.js';
+import { ascii, chunk, dmsgSegment, wavFile, segmentWithWave } from './test-fixtures.js';
 import * as ids from './ids.js';
+
+const OBJECTDESC = ids.DMUS_OBJECTDESC.at(4);
+const NOTIFICATION = ids.DMUS_NOTIFICATION_PMSG.at(4);
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -181,15 +184,6 @@ async function loadWave(host, space, object, bytes){
     }
 }
 
-/** A segment's bytes with one wave, and the wave itself, ready for the loader. */
-function segmentWithWave(){
-    const samples = new Int16Array(2000);
-    const wave = wavFile(samples, { sampleRate: 1000, channels: 1 });
-    const segment = dmsgSegment([{ file: 'a.wav', time: 0 }],
-        { length: 768, tempo: { time: 0, tempo: 120 } });
-    return { segment, wave };
-}
-
 test('with no sound device - no room for the output - InitAudio and Init answer'
     + ' DSERR_NODRIVER, as the DirectSound device they make is none', async()=>{
     let device = false;
@@ -239,13 +233,13 @@ test('the loader reads a segment from memory and its wave plays through the mixe
 
     const block = space.alloc(segment.length);
     space.writeBytes(block, segment);
-    const desc = space.alloc(ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwValidData,
+    const desc = space.alloc(OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwValidData,
         ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.MEMORY);
-    space.writeGuid(desc + ids.DMUS_OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.llMemLength, segment.length);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.pbMemData, block);
+    space.writeGuid(desc + OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
+    space.writeU32(desc + OBJECTDESC.llMemLength, segment.length);
+    space.writeU32(desc + OBJECTDESC.pbMemData, block);
 
     const segmentOut = space.alloc(4);
     assert.equal(await call(loader, ids.IID_DIRECTMUSIC_LOADER8, 'GetObject',
@@ -290,13 +284,13 @@ test('a wave past a mebibyte is read into the heap, held while it decodes, then 
     const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
     const block = space.alloc(segment.length);
     space.writeBytes(block, segment);
-    const desc = space.alloc(ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwValidData,
+    const desc = space.alloc(OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwValidData,
         ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.MEMORY);
-    space.writeGuid(desc + ids.DMUS_OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.llMemLength, segment.length);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.pbMemData, block);
+    space.writeGuid(desc + OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
+    space.writeU32(desc + OBJECTDESC.llMemLength, segment.length);
+    space.writeU32(desc + OBJECTDESC.pbMemData, block);
     /** A segment loaded and played: what its wave gave the mixer. */
     const played = async()=>{
         const segmentOut = space.alloc(4);
@@ -342,13 +336,13 @@ test('GetObject reads only the fields dwValidData names', async()=>{
     // A class and a file name, and the rest of the structure as a caller's
     // stack left it: a length, a data pointer and a stream that were never
     // set, which must not be taken for a request to load from memory.
-    const desc = space.alloc(ids.DMUS_OBJECTDESC.SIZE);
-    space.writeBytes(desc, new Uint8Array(ids.DMUS_OBJECTDESC.SIZE).fill(0xcc));
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwValidData,
+    const desc = space.alloc(OBJECTDESC.SIZE);
+    space.writeBytes(desc, new Uint8Array(OBJECTDESC.SIZE).fill(0xcc));
+    space.writeU32(desc + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwValidData,
         ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.FILENAME);
-    space.writeGuid(desc + ids.DMUS_OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
-    space.writeWide(desc + ids.DMUS_OBJECTDESC.wszFileName, 'track.sgt');
+    space.writeGuid(desc + OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
+    space.writeWide(desc + OBJECTDESC.wszFileName, 'track.sgt');
 
     const out = space.alloc(4);
     assert.equal(await call(loader, ids.IID_DIRECTMUSIC_LOADER8, 'GetObject',
@@ -356,7 +350,7 @@ test('GetObject reads only the fields dwValidData names', async()=>{
     assert.notEqual(space.readU32(out), 0, 'the file beside the search directory was loaded');
 
     // Nothing valid to load by: no flag for a name, a file, memory or a stream.
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwValidData, ids.DMUS_OBJ.CLASS);
+    space.writeU32(desc + OBJECTDESC.dwValidData, ids.DMUS_OBJ.CLASS);
     assert.equal(await call(loader, ids.IID_DIRECTMUSIC_LOADER8, 'GetObject',
         [desc, 0, out]), E_INVALIDARG);
     assert.equal(space.readU32(out), 0);
@@ -650,13 +644,13 @@ async function loadedSegment(space, files, dm){
     const loader = createComObject(ids.CLSID_DIRECTMUSIC_LOADER, dm.loader());
     const block = space.alloc(segment.length);
     space.writeBytes(block, segment);
-    const desc = space.alloc(ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwValidData,
+    const desc = space.alloc(OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwSize, OBJECTDESC.SIZE);
+    space.writeU32(desc + OBJECTDESC.dwValidData,
         ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.MEMORY);
-    space.writeGuid(desc + ids.DMUS_OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.llMemLength, segment.length);
-    space.writeU32(desc + ids.DMUS_OBJECTDESC.pbMemData, block);
+    space.writeGuid(desc + OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
+    space.writeU32(desc + OBJECTDESC.llMemLength, segment.length);
+    space.writeU32(desc + OBJECTDESC.pbMemData, block);
     const segmentOut = space.alloc(4);
     assert.equal(await call(loader, ids.IID_DIRECTMUSIC_LOADER8, 'GetObject',
         [desc, 0, segmentOut]), S_OK);
@@ -690,11 +684,11 @@ test('a segment reports start, almost-end and end, and each sets the event', asy
             'GetNotificationPMsg', [pmsgOut]), S_OK);
         const message = space.readU32(pmsgOut);
         assert.notEqual(message, 0);
-        assert.equal(space.readU32(message + ids.DMUS_NOTIFICATION_PMSG.dwType),
+        assert.equal(space.readU32(message + NOTIFICATION.dwType),
             ids.DMUS_PMSGT_NOTIFICATION);
-        assert.equal(space.readU32(message + ids.DMUS_NOTIFICATION_PMSG.punkUser),
+        assert.equal(space.readU32(message + NOTIFICATION.punkUser),
             space.readU32(stateOut), 'the message names the segment state');
-        const option = space.readU32(message + ids.DMUS_NOTIFICATION_PMSG.dwNotificationOption);
+        const option = space.readU32(message + NOTIFICATION.dwNotificationOption);
         assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8,
             'FreePMsg', [message]), S_OK);
         return option;

@@ -113,13 +113,14 @@ export function createSyncNatives(host){
      * @param {(name: string | null, sd: number, inherit: boolean) => number} make
      */
     const create = (kind, out, attributes, make)=>{
-        if ((out >>> 0) === 0)
+        out = wholeAddress(out);
+        if (out === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
         // The handle's place is written first: a call that cannot answer
         // makes nothing.
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         const given = readObjectAttributes(guest, attributes);
         const walked = nameToWalk(given, false);
         if ('status' in walked)
@@ -147,7 +148,7 @@ export function createSyncNatives(host){
             // Not `make`: a create's own arguments do not apply to an object
             // that already was, and the status says it was.
             host.reference(found);
-            guest.set32(out, kernel.handles.open(kind, found));
+            guest.setPtr(out, kernel.handles.open(kind, found));
             return STATUS.OBJECT_NAME_EXISTS;
         }
         if (found)
@@ -160,7 +161,7 @@ export function createSyncNatives(host){
         {
             return STATUS.INVALID_PARAMETER;
         }
-        guest.set32(out, handle);
+        guest.setPtr(out, handle);
         return STATUS.SUCCESS;
     };
 
@@ -170,11 +171,12 @@ export function createSyncNatives(host){
      * @param {string} kind @param {number} out @param {number} access @param {number} attributes
      */
     const open = (kind, out, access, attributes)=>{
-        if ((out >>> 0) === 0)
+        out = wholeAddress(out);
+        if (out === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         const given = readObjectAttributes(guest, attributes);
         const walked = nameToWalk(given, true);
         if ('status' in walked || given === null)
@@ -201,7 +203,7 @@ export function createSyncNatives(host){
             return STATUS.ACCESS_DENIED;
         }
         host.reference(found);
-        guest.set32(out, kernel.handles.open(kind, found, granted.granted));
+        guest.setPtr(out, kernel.handles.open(kind, found, granted.granted));
         return STATUS.SUCCESS;
     };
 
@@ -371,7 +373,7 @@ export function createSyncNatives(host){
             {
                 return STATUS.TIMEOUT;
             }
-            deadline = kernel.clock.virtualTime() + ms;
+            deadline = kernel.timeNow() + ms;
         }
         if (!watchingTimeouts)
         {
@@ -384,7 +386,7 @@ export function createSyncNatives(host){
                 {
                     queue?.splice(at, 1);
                 }
-            });
+            }, pairing);
         }
         const thread = host.currentThread();
         const queue = keyed.keyed[side];
@@ -769,7 +771,7 @@ export function createSyncNatives(host){
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
                 const was = timer.signalled ? 1 : 0;
-                const due = kernel.clock.virtualTime() + dueInMs(
+                const due = kernel.timeNow() + dueInMs(
                     guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
                 const thread = host.currentThread();
                 const fired = wholeAddress(routine) === 0 || !host.queueApc ? null : ()=>{

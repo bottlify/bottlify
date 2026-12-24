@@ -10,8 +10,8 @@
  * also where the guest code goes for what it cannot do itself. Seeded
  * sequences of takes, releases, tries and another thread's readers coming and
  * going run down each; after every step the word and the try's answer must
- * agree. A sequence never waits: a word somebody waits for sends every routine
- * but the tries to the trap, which the last test holds them to.
+ * agree. A sequence never waits: what a routine does over a lock somebody waits
+ * for is `lock-code.test.js`'s.
  */
 
 import { test } from 'node:test';
@@ -19,7 +19,9 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { createSlimSync, SRW, srwCode } from './slimsync.js';
+import { createSlimSync } from './slimsync.js';
+import { SRW, srwCode } from './lock-code.js';
+import { linkedAt } from '../../../system/x86.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 
@@ -130,21 +132,28 @@ function sequence(seed){
  * (or the other thread's store) and a halt, the word read at each halt.
  *
  * @param {{ step: string, word?: number }[]} steps
- * @param {number} [initial]
- * @returns {{ word: number, answer: number, eip: number }[]}
+ * @returns {{ word: number, answer: number }[]}
  */
-function throughGuest(steps, initial = 0){
+function throughGuest(steps){
     const host = createCorkHost({ memoryBudget: testAccount(),
         engine: cork, memorySize: 64 * 1024 * 1024, trapPort: 0xb077,
         entryVector: 0x7000, initialStack: 0x300000, cork: { sliceMs: Infinity },
     });
     try
     {
-        const { code, entries } = srwCode(CODE, { acquireExclusive: TRAP,
-            releaseExclusive: TRAP, acquireShared: TRAP, releaseShared: TRAP });
-        host.writePhysical(CODE, code);
+        /** @type {Record<string, number>} */
+        const entries = {};
+        const targets = { waitExclusive: TRAP, waitShared: TRAP, wake: TRAP,
+            releaseExclusive: TRAP, releaseShared: TRAP };
+        let next = CODE;
+        for (const [name, routine] of Object.entries(srwCode(false)))
+        {
+            entries[name] = next;
+            host.writePhysical(next, linkedAt(routine, next, targets));
+            next += routine.code.length;
+        }
         host.writePhysical(TRAP, new Uint8Array([0xf4]));
-        host.writePhysical(LOCK, new Uint8Array(u32(initial)));
+        host.writePhysical(LOCK, new Uint8Array(u32(0)));
         /** @type {number[]} */
         const program = [];
         for (const { step, word } of steps)
@@ -171,7 +180,7 @@ function throughGuest(steps, initial = 0){
             const bytes = host.readPhysical(at, 4);
             return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
         };
-        /** @type {{ word: number, answer: number, eip: number }[]} */
+        /** @type {{ word: number, answer: number }[]} */
         const seen = [];
         runToHalt(host, 1000);
         for (let index = 0; index < steps.length; index++)
@@ -183,8 +192,7 @@ function throughGuest(steps, initial = 0){
             }
             const step = steps[index].step;
             seen.push({ word: read(LOCK),
-                answer: step === 'tx' || step === 'ts' ? read(ANSWER) & 0xff : 0,
-                eip: host.eip() >>> 0 });
+                answer: step === 'tx' || step === 'ts' ? read(ANSWER) & 0xff : 0 });
         }
         return seen;
     }
@@ -244,7 +252,7 @@ test('an SRW lock taken, released and tried by trap answers as its guest code do
     {
         const steps = sequence(seed);
         calls += steps.filter(({ step })=>step !== 'theirs').length;
-        const guest = throughGuest(steps).map(({ word, answer })=>({ word, answer }));
+        const guest = throughGuest(steps);
         const traps = throughTraps(steps);
         for (let index = 0; index < steps.length; index++)
         {
@@ -254,25 +262,4 @@ test('an SRW lock taken, released and tried by trap answers as its guest code do
         }
     }
     assert.ok(calls > SEEDS * STEPS / 2, `only ${calls} calls`);
-});
-
-test('a word somebody waits for sends each routine to its trap untouched, and fails a try', ()=>{
-    // Exclusive and shared, each with a waiter: no guest instruction may change
-    // the word the host hands on.
-    for (const initial of [SRW.HELD | SRW.WAITING, SRW.HELD | SRW.SHARED | SRW.WAITING,
-        SRW.HELD | 3 * SRW.SHARED | SRW.WAITING])
-    {
-        for (const step of ['ax', 'rx', 'as', 'rs'])
-        {
-            const [{ word, eip }] = throughGuest([{ step }], initial);
-            assert.equal(word, initial, `${step} over 0x${initial.toString(16)}`);
-            assert.equal(eip, TRAP + 1, `${step} over 0x${initial.toString(16)} reached the trap`);
-        }
-        for (const step of ['tx', 'ts'])
-        {
-            const [{ word, answer }] = throughGuest([{ step }], initial);
-            assert.equal(word, initial);
-            assert.equal(answer, 0, `${step} over 0x${initial.toString(16)} fails`);
-        }
-    }
 });

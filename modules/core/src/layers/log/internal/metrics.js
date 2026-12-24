@@ -5,9 +5,7 @@
  */
 
 import { NoRoom, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
-
-/** What a figure says when nothing measured it: never a zero. */
-export const NOT_MEASURED = 'not measured';
+import { heldTable } from './metric-names.js';
 
 /**
  * The registry of what the layers publish as numbers.
@@ -54,6 +52,8 @@ export const NOT_MEASURED = 'not measured';
  *     spec: { rows: number, columns: string[], counting?: string[] })
  *     => import('@bottlify/cellar').Table} table
  * @property {(sampler: () => void) => () => void} onFrame
+ *     Each registration has its own removal function. A sampler may
+ *     remove itself without skipping the next layer.
  * @property {() => void} sample
  * @property {(layer: string, name: string, made: import('@bottlify/cellar').Table) => void} adopt
  * @property {(layer: string, name: string, memory: import('@bottlify/cellar').AccountMemory)
@@ -71,17 +71,6 @@ export const NOT_MEASURED = 'not measured';
  *
  * @typedef {{ set: (pool: string, bytes: number | string) => void }} HeldPools
  */
-
-/**
- * The zones that are kinds of the run's accounts: the account, by the name the
- * cpu layer publishes it under, and the kind. Every other zone is held outside
- * them, each layer's pools in its `held` table.
- */
-export const ACCOUNTED_ZONES = Object.freeze({ guest: ['machine', 'guest'],
-    translation: ['tab', 'translation'] });
-
-/** The table a layer's pools of `zone` lie in. @param {string} zone */
-export const heldTable = zone=>`held.${zone}`;
 
 /**
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
@@ -102,8 +91,10 @@ export function createMetrics(run, refused = ()=>{}){
     const layers = new Map();
     /** @type {Map<string, Map<string, import('@bottlify/cellar').AccountMemory>>} */
     const accounts = new Map();
-    /** @type {(() => void)[]} */
-    const samplers = [];
+    /** @type {Map<() => void, () => void>} removal function -> sampler */
+    const samplers = new Map();
+    /** @param {() => void} sampler */
+    const publish = sampler=>sampler();
     /** @type {number[]} the places the tables lie in, given back by `dispose` */
     const places = [];
     /** The place the next table grows, -1 before the first; and its bytes taken. */
@@ -185,9 +176,11 @@ export function createMetrics(run, refused = ()=>{}){
          * as it runs.
          *
          * @param {string} layer @param {string[]} names
+         * @param {string[]} [counting]  those that only grow, added to and never set: a set
+         *     goes by a BigInt, an object each
          */
-        counters(layer, names){
-            const made = table(layer, 'counters', { rows: 1, columns: names });
+        counters(layer, names, counting = []){
+            const made = table(layer, 'counters', { rows: 1, columns: names, counting });
             made.use(1);
             return made;
         },
@@ -224,21 +217,13 @@ export function createMetrics(run, refused = ()=>{}){
         },
 
         onFrame(sampler){
-            samplers.push(sampler);
-            return ()=>{
-                const at = samplers.indexOf(sampler);
-                if (at >= 0)
-                {
-                    samplers.splice(at, 1);
-                }
-            };
+            const remove = ()=>{ samplers.delete(remove); };
+            samplers.set(remove, sampler);
+            return remove;
         },
 
         sample(){
-            for (const sampler of samplers)
-            {
-                sampler();
-            }
+            samplers.forEach(publish);
         },
 
         describe(){
@@ -275,7 +260,7 @@ export function createMetrics(run, refused = ()=>{}){
             used = 0;
             layers.clear();
             accounts.clear();
-            samplers.length = 0;
+            samplers.clear();
         },
     };
 }

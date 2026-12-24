@@ -58,9 +58,10 @@ function fakeHost(){
             /** @param {number} address */
             free: address=>blocks.delete(address),
         },
-        /** @param {number} entry @param {number[]} args */
-        call: (entry, args)=>{
-            calls.push({ entry, args: [...args] });
+        /** @param {number} entry @param {(number | bigint)[]} given */
+        call: (entry, given)=>{
+            const args = given.map(Number);
+            calls.push({ entry, args });
             return Promise.resolve(host.answer(entry, args));
         },
         /** @param {number} pvar */

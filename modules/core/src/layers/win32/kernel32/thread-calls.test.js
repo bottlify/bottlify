@@ -68,9 +68,9 @@ test('the walk calls each routine with (base, reason, NULL), its jumps landing r
 
 /**
  * @param {import('./thread-calls.js').ThreadCallImage[]} images
- * @param {{ room?: number }} [options]
+ * @param {{ room?: number, long?: boolean }} [options]
  */
-function machine(images, { room = Infinity } = {}){
+function machine(images, { room = Infinity, long = false } = {}){
     const memory = new Uint8Array(0x10000);
     let free = 0x1000;
     let left = room;
@@ -95,7 +95,8 @@ function machine(images, { room = Infinity } = {}){
             free += (bytes + 15) & ~15;
             return at;
         },
-        guest: guestOver(memory),
+        guest: guestOver(memory, long ? 8 : 4),
+        long,
         images: ()=>images,
         loaderLock: ()=>LOCK,
     });
@@ -176,4 +177,15 @@ test('a thread ending has somebody to tell only while some image has a routine',
     images.push({ base: 0x20000000, routines: [0x20001000] });
     assert.equal(m.calls.pending(), true);
     assert.equal(m.calls.walk(), m.calls.start() + WALK_OFFSET);
+});
+
+test('a 64-bit process\'s list holds an image past 4 GiB whole, a quadword an address', ()=>{
+    const base = 0x140000000;
+    const m = machine([{ base, routines: [base + 0x1000, base + 0x1040] },
+        { base: 0x2410000, routines: [0x2411000] }], { long: true });
+    assert.notEqual(m.calls.start(), 0);
+    const at = m.traps['<thread-calls>'].handler([DLL_THREAD_ATTACH]);
+    const view = new DataView(m.memory.buffer);
+    assert.deepEqual(Array.from({ length: 7 }, (_, i)=>Number(view.getBigUint64(at + 8 * i, true))),
+        [base + 0x1000, base, base + 0x1040, base, 0x2411000, 0x2410000, 0]);
 });

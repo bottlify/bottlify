@@ -10,7 +10,7 @@ import test from 'node:test';
 import { regionModule } from '../../modules/cork/src/region-module.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { corpus, OPTIONS } from '../lib/emit-corpus.mjs';
-import { clocks, timeLookup } from './emit-probes.mjs';
+import { countExternal } from './external-bytes.mjs';
 import { attribute, compare, margin, markerLength, sampleCompilation, stageTime }
     from './emit-stages.mjs';
 
@@ -55,35 +55,32 @@ test('a budget allows its margin and fails on a regression or absent measurement
     assert.equal(compare({ emit: 100 }, base, 0.05).length, 1);
 });
 
+test('buffers behind arrays are counted as made and copied, views are not, and none is an error',
+    async()=>{
+        const Real = globalThis.Uint8Array;
+        const { set, slice } = Object.getPrototypeOf(Real.prototype);
+        const counted = await countExternal(async()=>{
+            const made = new Uint8Array(100);
+            const view = new Uint8Array(made.buffer, 10, 50);
+            made.set(view.subarray(0, 20), 40);
+            new Uint8Array(new Uint8Array(made.buffer, 0, 30));
+            view.slice(0, 5);
+        });
+        assert.equal(counted.made, 100 + 30 + 5);
+        assert.equal(counted.copied, 20 + 30 + 5);
+        assert.equal(Object.values(counted.sites).reduce((a, b)=>a + b, 0), 190);
+        assert.equal(globalThis.Uint8Array, Real);
+        const after = Object.getPrototypeOf(Real.prototype);
+        assert.ok(after.set === set && after.slice === slice, 'the methods are back');
+        await assert.rejects(countExternal(async()=>{}), /not measured/);
+    });
+
 test('a missing stage in any sweep leaves the clock unanswered', ()=>{
     assert.equal(stageTime([2, 1, 3], 100), '20.00');
     for (const absent of [null, 0, NaN, Infinity])
     {
         assert.equal(stageTime([1, absent, 3], 100), 'not measured');
     }
-});
-
-test('lookup stops when the loan arrives and measures a miss to its return', t=>{
-    let now = 0;
-    t.mock.method(performance, 'now', ()=>now);
-    const cache = {
-        /** @param {string} key @param {number[]} shape @param {() => number} consume */
-        withFunction(key, shape, consume){
-            now += shape.length;
-            return key === 'hit' ? consume() : undefined;
-        },
-    };
-    timeLookup(/** @type {any} */ (cache));
-    const before = clocks.lookup;
-    const install = ()=>{
-        now += 20;
-        return 42;
-    };
-    assert.equal(cache.withFunction('hit', [1, 2], install), 42);
-    assert.equal(clocks.lookup - before, 2);
-    assert.equal(cache.withFunction('miss', [3], install), undefined);
-    assert.equal(clocks.lookup - before, 3);
-    assert.equal(now, 23);
 });
 
 test('compilation rejects one extra array per region', async t=>{

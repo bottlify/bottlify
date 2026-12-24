@@ -14,7 +14,8 @@
  *
  * Without `--xml` the registry is fetched at the pinned revision. A type is a letter: `i` a
  * 32-bit value (an integer, an enum, a boolean, a handle), `f` a GLfloat, `d` a GLdouble, `l` a
- * 64-bit integer, `p` a pointer or a pointer-sized integer (GLintptr, GLsizeiptr, GLsync).
+ * 64-bit integer, `p` a pointer (GLsync is one), `z` a pointer-sized integer (GLintptr,
+ * GLsizeiptr).
  * A command is `return:arguments`, `v` for a void return.
  */
 
@@ -35,7 +36,7 @@ const EXTENSION = /^GL_(ARB|KHR|EXT)_/;
 const LETTERS = /** @type {Record<string, string>} */ ({
     GLfloat: 'f', GLclampf: 'f', GLdouble: 'd', GLclampd: 'd',
     GLint64: 'l', GLuint64: 'l', GLint64EXT: 'l', GLuint64EXT: 'l',
-    GLintptr: 'p', GLsizeiptr: 'p', GLintptrARB: 'p', GLsizeiptrARB: 'p', GLsync: 'p',
+    GLintptr: 'z', GLsizeiptr: 'z', GLintptrARB: 'z', GLsizeiptrARB: 'z', GLsync: 'p',
     GLDEBUGPROC: 'p', GLDEBUGPROCARB: 'p', GLDEBUGPROCKHR: 'p', GLDEBUGPROCAMD: 'p',
     GLeglImageOES: 'p', GLeglClientBufferEXT: 'p', GLvdpauSurfaceNV: 'p',
 });
@@ -144,8 +145,8 @@ export function writeModule(registry){
         ` * ${REVISION}: do not edit.`,
         ' *',
         ' * A command is `return:arguments`, a letter each: `i` 32 bits, `f` GLfloat, `d`',
-        ' * GLdouble, `l` 64-bit integer, `p` pointer-sized, `v` no value. The versions\' and',
-        ' * extensions\' commands are space-separated names.',
+        ' * GLdouble, `l` 64-bit integer, `p` pointer, `z` pointer-sized integer, `v` no value.',
+        ' * The versions\' and extensions\' commands are space-separated names.',
         ' */',
         '',
         '/* eslint-disable max-len */',

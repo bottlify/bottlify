@@ -57,7 +57,7 @@ const IMPORTS = {
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
             'GetCurrentThread@0', 'GetSystemInfo@4', 'IsProcessorFeaturePresent@4', 'GetVersion@0',
             'VirtualAlloc@16', 'VirtualFree@12', 'VirtualQuery@12', 'GetLastError@0',
-            'SetLastError@4',
+            'SetLastError@4', 'LoadLibraryA@4',
             'CreateProcessA@40', 'GetExitCodeProcess@8', 'CloseHandle@4', 'CreateFileA@28',
             'ReadFile@20', 'GetCommandLineA@0', 'WaitForMultipleObjects@16',
             'GetModuleHandleA@4', 'GetCurrentProcessId@0', 'InitializeCriticalSection@4',
@@ -72,7 +72,10 @@ const IMPORTS = {
             'GlobalAlloc@8', 'GlobalFree@4', 'lstrlenA@4', 'lstrlenW@4', 'lstrcpyA@8',
             'EnumSystemLocalesA@8', 'IsWow64Process@8', 'GetNativeSystemInfo@4',
             'GetSystemWow64DirectoryA@8', 'GetEnvironmentVariableA@12', 'GetStartupInfoA@4',
-            'RtlUnwindEx@24',
+            'RtlUnwindEx@24', 'SetFilePointer@16', 'GetFileSize@8', 'QueryPerformanceCounter@4',
+            'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
+            'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
+            'SetUnhandledExceptionFilter@4',
         ],
     },
     'SHELL32.dll': {
@@ -143,10 +146,20 @@ const IMPORTS = {
             'glTranslated@24', 'glDepthRange@16', 'glLineWidth@4', 'glGetFloatv@8',
             'glGetDoublev@8', 'glVertexPointer@16', 'glGetPointerv@8', 'glBegin@4', 'glEnd@0',
             'glColor3f@12', 'glVertex2f@8', 'glFlush@0', 'glGetError@0',
+            'glEnableClientState@4', 'glDisableClientState@4', 'glColorPointer@16',
+            'glDrawElements@16', 'glLoadMatrixf@4', 'glGenTextures@8', 'glBindTexture@8',
+            'glTexImage2D@36', 'glGetTexImage@20',
         ],
     },
+    'DDRAW.dll': { undecorated: ['DirectDrawCreateEx@16'] },
     'D3D9.dll': {
         undecorated: ['Direct3DCreate9@4'],
+    },
+    'D3D11.dll': {
+        undecorated: ['D3D11CreateDevice@40'],
+    },
+    'D3DCOMPILER_47.dll': {
+        undecorated: ['D3DCompile@44'],
     },
     'd3dx9_26.dll': {
         undecorated: ['D3DXCreateEffect@36'],
@@ -165,11 +178,13 @@ const IMPORTS = {
             'localeconv', 'mbrtowc', '_atoi64', 'malloc', 'calloc', 'realloc', 'free', '_msize',
             'sqrt', 'pow', 'fmod', '_hypot', 'ldexp', '_jn', 'atof', 'strtod', 'fabs', 'floor',
             '_copysign', '_cabs', '_gcvt', 'sqrtf', 'powf', 'atan2f',
+            '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z',
         ],
         decorated: ['_seh_longjmp_unwind@4'],
     },
     'VCRUNTIME140.dll': {
-        undecorated: ['_CxxThrowException@8', '__CxxFrameHandler3', '__C_specific_handler'],
+        undecorated: ['_CxxThrowException@8', '__CxxFrameHandler3', '__C_specific_handler',
+            '_set_se_translator'],
     },
     'VCRUNTIME140_1.dll': {
         undecorated: ['__CxxFrameHandler4'],
@@ -188,10 +203,12 @@ const PROGRAMS = [
     { name: 'cxxeh', source: 'cxxeh.cpp', cxx: true },
     { name: 'unhandled', source: 'unhandled.cpp', cxx: true },
     { name: 'apc', source: 'apc.c', cxx: false },
+    { name: 'archive', source: 'archive.c', cxx: false },
     { name: 'processor', source: 'processor.c', cxx: false },
     { name: 'crtdata', source: 'crtdata.c', cxx: false },
     { name: 'virtual', source: 'virtual.c', cxx: false },
     { name: 'far32', source: 'far.c', cxx: false },
+    { name: 'pages32', source: 'pages.c', cxx: false },
     { name: 'spawn', source: 'spawn.c', cxx: false },
     { name: 'spawn_child', source: 'spawn_child.c', cxx: false },
     { name: 'fpuenv', source: 'fpuenv.c', cxx: false },
@@ -205,6 +222,7 @@ const PROGRAMS = [
     { name: 'windows', source: 'windows.c', cxx: false },
     { name: 'overlap', source: 'overlap.c', cxx: false },
     { name: 'effect', source: 'effect.c', cxx: false },
+    { name: 'archive64', source: 'archive.c', cxx: false, x64: true },
     { name: 'hello64', source: 'hello64.c', cxx: false, x64: true },
     { name: 'crt64', source: 'crt64.c', cxx: false, x64: true },
     { name: 'win64', source: 'win64.c', cxx: false, x64: true },
@@ -212,6 +230,7 @@ const PROGRAMS = [
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },
     { name: 'far64', source: 'far.c', cxx: false, x64: true },
+    { name: 'pages64', source: 'pages.c', cxx: false, x64: true },
     { name: 'jit64', source: 'jit64.c', cxx: false, x64: true },
     { name: 'seh64', source: 'seh64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },
@@ -221,7 +240,11 @@ const PROGRAMS = [
     { name: 'window64', source: 'window64.c', cxx: false, x64: true },
     { name: 'hook64', source: 'hook64.c', cxx: false, x64: true },
     { name: 'd3d9_64', source: 'd3d9_64.c', cxx: false, x64: true },
+    { name: 'd3d11_64', source: 'd3d11_64.c', cxx: false, x64: true },
     { name: 'gl64', source: 'gl64.c', cxx: false, x64: true },
+    // DirectDraw at both widths, from one source.
+    { name: 'ddraw', source: 'ddraw.c', cxx: false },
+    { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
     { name: 'addr64', source: 'addr64.c', cxx: false, x64: true },
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },
@@ -306,7 +329,8 @@ try
                 // Through assembly, so the exception tables can be rewritten.
                 const assembly = join(work, `${name}.s`);
                 run('clang', [...flags, '-fexceptions', '-fcxx-exceptions', '-fno-rtti',
-                    ...fh4 ? ['-DFRAME_HANDLER=__CxxFrameHandler4'] : [],
+                    ...fh4 ? ['-DFRAME_HANDLER=__CxxFrameHandler4',
+                        '-DSET_SE_TRANSLATOR="_set_se_translator"'] : [],
                     '-S', join(SOURCES, source), '-o', assembly]);
                 let text = await readFile(assembly, 'utf8');
                 if (fh4)

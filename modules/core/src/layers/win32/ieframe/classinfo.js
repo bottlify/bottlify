@@ -14,6 +14,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { GUID, struct, union } from '../../../system/layout.js';
+import { partsOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001;
@@ -44,12 +45,30 @@ const IMPL_SOURCE = 0x2;
 const MEMBERID_NIL = -1;
 
 /** ITypeInfo after IUnknown, with each method's stdcall bytes (`this` included). */
-const METHODS = /** @type {[string, number][]} */ ([['GetTypeAttr', 8], ['GetTypeComp', 8],
-    ['GetFuncDesc', 12], ['GetVarDesc', 12], ['GetNames', 20], ['GetRefTypeOfImplType', 12],
-    ['GetImplTypeFlags', 12], ['GetIDsOfNames', 16], ['Invoke', 32], ['GetDocumentation', 24],
-    ['GetDllEntry', 24], ['GetRefTypeInfo', 12], ['AddressOfMember', 16],
-    ['CreateInstance', 16], ['GetMops', 12], ['GetContainingTypeLib', 12],
-    ['ReleaseTypeAttr', 8], ['ReleaseFuncDesc', 8], ['ReleaseVarDesc', 8]]);
+const METHODS = Object.freeze([
+    'HRESULT GetTypeAttr(TYPEATTR **ppTypeAttr)',
+    'HRESULT GetTypeComp(ITypeComp **ppTComp)',
+    'HRESULT GetFuncDesc(UINT index, FUNCDESC **ppFuncDesc)',
+    'HRESULT GetVarDesc(UINT index, VARDESC **ppVarDesc)',
+    'HRESULT GetNames(MEMBERID memid, BSTR *rgBstrNames, UINT cMaxNames, UINT *pcNames)',
+    'HRESULT GetRefTypeOfImplType(UINT index, HREFTYPE *pRefType)',
+    'HRESULT GetImplTypeFlags(UINT index, INT *pImplTypeFlags)',
+    'HRESULT GetIDsOfNames(LPOLESTR *rgszNames, UINT cNames, MEMBERID *pMemId)',
+    'HRESULT Invoke(PVOID pvInstance, MEMBERID memid, WORD wFlags, DISPPARAMS *pDispParams, '
+        + 'VARIANT *pVarResult, EXCEPINFO *pExcepInfo, UINT *puArgErr)',
+    'HRESULT GetDocumentation(MEMBERID memid, BSTR *pBstrName, BSTR *pBstrDocString, '
+        + 'DWORD *pdwHelpContext, BSTR *pBstrHelpFile)',
+    'HRESULT GetDllEntry(MEMBERID memid, INVOKEKIND invKind, BSTR *pBstrDllName, '
+        + 'BSTR *pBstrName, WORD *pwOrdinal)',
+    'HRESULT GetRefTypeInfo(HREFTYPE hRefType, ITypeInfo **ppTInfo)',
+    'HRESULT AddressOfMember(MEMBERID memid, INVOKEKIND invKind, PVOID *ppv)',
+    'HRESULT CreateInstance(IUnknown *pUnkOuter, REFIID riid, PVOID *ppvObj)',
+    'HRESULT GetMops(MEMBERID memid, BSTR *pBstrMops)',
+    'HRESULT GetContainingTypeLib(ITypeLib **ppTLib, UINT *pIndex)',
+    'void ReleaseTypeAttr(TYPEATTR *pTypeAttr)',
+    'void ReleaseFuncDesc(FUNCDESC *pFuncDesc)',
+    'void ReleaseVarDesc(VARDESC *pVarDesc)',
+]);
 
 /**
  * @typedef {Object} ClassInfoHost
@@ -140,14 +159,14 @@ export function createClassInfo(host){
     return (clsid, name, doc)=>createComObject(IID_ITYPEINFO, {
         interfaces: [{
             id: IID_ITYPEINFO,
-            methods: METHODS.map(([method, argBytes])=>({
-                name: method, argBytes,
-                invoke: IMPL[method] ?? (()=>{
+            methods: METHODS.map(sig=>{
+                const { name: method } = partsOf(sig);
+                return { sig, name: method, invoke: IMPL[method] ?? (()=>{
                     host.sayOnce(`ITypeInfo::${method}`, 'the WebBrowser class\'s type is'
                         + ' described by its attributes alone: E_NOTIMPL');
                     return E_NOTIMPL;
-                }),
-            })),
+                }) };
+            }),
         }],
         state: { clsid, name, doc },
     });

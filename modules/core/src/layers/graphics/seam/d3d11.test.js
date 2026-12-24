@@ -39,7 +39,7 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);

@@ -17,7 +17,7 @@
  */
 
 import { decodeAnsi } from '../kernel32/locale.js';
-import { readInOrder, writeAt } from '../kernel32/vfs.js';
+import { readInOrder } from '../kernel32/vfs.js';
 
 /** The eight signature bytes: `SZDD` and four that spell nothing. */
 const SIGNATURE = [0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27, 0x33];
@@ -223,44 +223,26 @@ export function createExpander(put){
     return { push, end };
 }
 
-/** Unwinds the read of a source whose output the volume has no more room for. */
-const REFUSED = Symbol('no room for the output');
-
 /**
- * A file on the volume expanded into another as it is read, neither of them
- * held: the count written, or null where the volume had no room for it all.
+ * The pour (`pour-file.js`) of a file expanded as it is read, neither its bytes
+ * nor what they stand for held: answers how much of it was read, `size` for all.
  *
- * @param {import('../kernel32/vfs.js').ReadsInto & import('../kernel32/vfs.js').Writer} files
- * @param {any} input @param {number} size @param {any} output
- * @returns {number | null | Promise<number | null>}
+ * @param {import('../kernel32/vfs.js').ReadsInto} files @param {any} input @param {number} size
+ * @returns {(take: (bytes: Uint8Array) => void) => number | Promise<number>}
  */
-export function expandFile(files, input, size, output){
-    let at = 0;
-    const expander = createExpander(piece=>{
-        if (writeAt(files, output, at, piece) !== piece.length)
+export const expanded = (files, input, size)=>take=>{
+    const expander = createExpander(take);
+    /** @param {number} read */
+    const ended = read=>{
+        if (read === size)
         {
-            throw REFUSED;
+            expander.end();
         }
-        at += piece.length;
-    });
-    /** @param {unknown} e */
-    const refused = e=>{
-        if (e !== REFUSED)
-        {
-            throw e;
-        }
-        return null;
+        return read;
     };
-    try
-    {
-        const read = readInOrder(files, input, 0, size, bytes=>expander.push(bytes));
-        return typeof read === 'number' ? expander.end()
-            : read.then(()=>expander.end()).catch(refused);
-    }
-    catch (e){
-        return refused(e);
-    }
-}
+    const read = readInOrder(files, input, 0, size, bytes=>expander.push(bytes));
+    return typeof read === 'number' ? ended(read) : read.then(ended);
+};
 
 /**
  * The name a compressed file had before the tool replaced its last letter,

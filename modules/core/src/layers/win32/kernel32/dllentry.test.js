@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEntryPointCaller } from './dllentry.js';
+import { createEntryPointCaller, createGuardedCaller } from './dllentry.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const TEB = 0x7000;
@@ -21,7 +21,7 @@ function setup(){
     const log = [];
     /** @type {(answer: number) => void} */
     let answer = ()=>{};
-    const call = createEntryPointCaller({
+    const guarded = createGuardedCaller({
         register: (name, fn)=>{
             registered[name] = fn;
             return name === '<guarded-call>' ? 0x100 : 0x200;
@@ -45,6 +45,7 @@ function setup(){
         stackPointer: ()=>ESP,
         teb: ()=>TEB,
     });
+    const call = createEntryPointCaller({ call: guarded });
     return { call, words, registered, log, answer: (/** @type {number} */ value)=>answer(value) };
 }
 

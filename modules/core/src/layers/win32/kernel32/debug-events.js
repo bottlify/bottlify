@@ -329,25 +329,25 @@ export function createDebuggerFunctions(host){
     const { guest } = host;
     const { kernel } = host;
     /**
-     * The threads waiting on a debug object, each with how its event is
-     * written and what it wakes with; `win32` for WaitForDebugEvent, which
-     * says a time-out as ERROR_SEM_TIMEOUT.
+     * The threads waiting on a debug object, in the order they came, each with
+     * how its event is written and what it wakes with; `win32` for
+     * WaitForDebugEvent, which says a time-out as ERROR_SEM_TIMEOUT.
      *
-     * @type {{ thread: any, object: DebugObject,
-     *     write: (state: Uint8Array) => void, woken: number, win32: boolean }[]}
+     * @type {Map<any, { object: DebugObject,
+     *     write: (state: Uint8Array) => void, woken: number, win32: boolean }>}
      */
-    let waiting = [];
+    const waiting = new Map();
 
     // A wait that ran out of time hears nothing more: WaitForDebugEvent says
     // ERROR_SEM_TIMEOUT, the native wait answers STATUS_TIMEOUT.
     kernel.onTimeout((/** @type {any} */ thread)=>{
-        const gone = waiting.find(waiter=>waiter.thread === thread);
-        waiting = waiting.filter(waiter=>waiter.thread !== thread);
+        const gone = waiting.get(thread);
+        waiting.delete(thread);
         if (gone?.win32)
         {
             host.setLastErrorFor?.(thread, ERROR_SEM_TIMEOUT);
         }
-    });
+    }, waiting);
 
     /** @param {number} id @returns {any} the child of that id the kernel knows */
     const processOf = id=>kernel.processes.all().find(
@@ -578,14 +578,14 @@ export function createDebuggerFunctions(host){
 
     /** Hands the events there are to the threads waiting for one. */
     const serve = ()=>{
-        for (const waiter of [...waiting])
+        for (const [thread, waiter] of waiting)
         {
             const state = take(waiter.object);
             if (state)
             {
-                waiting = waiting.filter(each=>each !== waiter);
+                waiting.delete(thread);
                 waiter.write(state);
-                kernel.wake(waiter.thread, waiter.woken);
+                kernel.wake(thread, waiter.woken);
             }
         }
     };
@@ -617,9 +617,9 @@ export function createDebuggerFunctions(host){
             return expired;
         }
         const thread = host.currentThread();
-        waiting.push({ thread, object, write, woken, win32 });
+        waiting.set(thread, { object, write, woken, win32 });
         kernel.block(thread, 'debug event', timeout === INFINITE ? undefined
-            : { deadline: kernel.clock.virtualTime() + timeout, result: expired });
+            : { deadline: kernel.timeNow() + timeout, result: expired });
         return host.park(thread);
     };
 
@@ -942,7 +942,7 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.set32(out, kernel.handles.open('debug-object',
+                            guest.setPtr(out, kernel.handles.open('debug-object',
                                 { killOnClose: ((flags >>> 0) & DEBUG_KILL_ON_CLOSE) !== 0 }));
                             return STATUS_SUCCESS;
                         },

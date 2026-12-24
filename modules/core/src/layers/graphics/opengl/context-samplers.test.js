@@ -78,3 +78,21 @@ test('a sampler\'s parameters: the defaults, what it takes, and what it refuses'
     gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.TEXTURE_2D);
     assert.equal(gl.glGetError(), GL.INVALID_ENUM);
 });
+
+test('a scene reads the bound sampler until the next state change', ()=>{
+    const gl = fixture();
+    const [name] = gl.glGenSamplers(1);
+    gl.glBindSampler(0, name);
+    const bound = gl.side.boundSamplers();
+    const sampler = bound[0];
+    const colour = [1, 0.5, 0, 1];
+    gl.samplerParameter(name, GL.TEXTURE_BORDER_COLOR, colour);
+    gl.samplerParameter(name, GL.TEXTURE_BORDER_COLOR, colour);
+    gl.samplerParameter(name, GL.TEXTURE_MIN_LOD, [0.25]);
+    gl.samplerParameter(name, GL.TEXTURE_MIN_LOD, [0.25]);
+    assert.equal(sampler.parametersVersion, 2);
+    colour.fill(0);
+    assert.deepEqual(sampler.borderColour, [1, 0.5, 0, 1]);
+    gl.glBindSampler(0, 0);
+    assert.equal(bound[0], null);
+});

@@ -74,43 +74,30 @@ held already staying as it is), closed with `INACCESSIBLE` too. An access the in
 claim it and opens the page, and the instruction is made again - even where another thread has held the page
 again since, whose hold the next try waits out in turn - as it is wherever the page is open by the time
 the fault is looked at, a hold another thread let go meanwhile: no fault reaches the program, and translated
-reads, which do not test their page, are not made to test from then on.
+reads, which do not test their page, are not made to test from then on, and a region that left
+for the access keeps testing one window for several (`closedReached`).
 
 ## Translation in Bottlify
 
-- **Several translation threads, one store of functions.** A process can have several translation
+- **Several translation threads, one store.** A process can have several translation
   threads, each with a batch of its own out. A relink, a merge, and a region formed again take over
-  running regions, so they go out alone. The functions already emitted, which a relink or merge
-  takes again rather than emitting them anew, belong to the run, not to a thread: they are bodies
-  of the run's cache (Cellar) under `cork/`
-  ([`runtime/kept.js`](../../modules/cork/src/runtime/kept.js)), named by a hash of their key,
-  read in place by every thread and handed back only under their own key and shape. A region
-  with copies is kept as its two functions, which call each other by their index in the module
-  and are renumbered where they land ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js)
-  finds those indices): emitted again at every relink, they were 86 % of the garbage a relink
-  of the stand's images left. They stay
-  however long idle and, when the cache's room is wanted under its one budget, go cold to the
-  run's disk (`disk: 'run'`, this run's only) rather than away: a relink asks a chunk's functions
-  back and waits for them before it hands the chunk over (`waitsBack` in
-  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), while each look finds fewer
-  away and not 250 ms past the last that came back - a game's keeper is on the run's thread
-  and brings them back one by one - and its translator reads them in place. One look was not
-  enough: in Doom 3 3152 of a relink's 3701 regions were emitted again, their functions on the
-  disk. Dropped instead, every one was emitted again:
-  in a 512 MB bottle Doom 3's relinks emitted 2955 of 4309 regions for that. The thread
-  that writes the run's cache keeps them; a translation thread or an executor in a worker reads
-  them in place and hands what it emitted to that thread with its answer. Nothing else keeps
-  them: a runtime given no run's cache (`kept`) keeps none, and its diagnostics' `kept` says so.
-  Without them a relink emits again what was emitted: a translation thread was busy 23.3 s
-  instead of 14.6 s while a game loaded.
-  A runtime's diagnostics count, of a batch's regions, those kept, taken or not kept and why
-  (`keptBatch`), and of a relink's, those taken and why each other was emitted again
-  (`keptRelink`: never emitted in this run, not kept, context or job differs, on the run's
-  disk and not back in time, gone from the run's cache); a game report prints both. An entry holds the region's shape and what the
-  emitter answered as tagged values with zigzag LEB128 integers
-  ([`runtime/values.js`](../../modules/cork/src/runtime/values.js)), read back without a text to
-  parse, each text decoded once (a hit makes 6.0 KB of garbage where JSON made 7.5): exact for a 64-bit program's addresses past 4 GiB, and on the stand's images 17.3 KB
-  an entry where Float64 numbers and JSON made it 19.8 KB.
+  running regions, so they go out alone. A relink or a merge emits nothing it need not: it takes
+  each region's function out of the module the region's batch was stored in, read by the
+  translating thread where the store keeps its records in the run's cache
+  ([`runtime/stored-functions.js`](../../modules/cork/src/runtime/stored-functions.js)). The
+  region's record must say the same bytes, the same variant and the same emitting options
+  (`options`, a hash of all of them); anything else is emitted. A region with copies is two
+  functions, which call each other by their index in the module and are renumbered where they land
+  ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js) finds those indices). A module is
+  inflated once for all its regions, one at a time, so a relink gathers its regions by module.
+  Records gone to the disk are asked back first (`waitsStored` in
+  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), a chunk waiting no longer than
+  250 ms past the last that came. A second copy of each function was kept in the run's cache for
+  this before, uncompressed: 243 MiB of a Doom 3 level. A store whose records do not lie there
+  (`recordIndex`, `nameOf`), or none, leaves a relink to emit its regions again.
+  A runtime's diagnostics say whence a relink's functions came (`relinkHow`: taken, or emitted
+  and why) and how long relinks were held for records on the disk (`relinkWaits`); a game report
+  prints them.
 - **A translation's working tables lie in the run's memory.** Forming and emitting a region
   works in typed tables a translating thread takes from one range of the run's memory
   ([`emit/workspace.js`](../../modules/cork/src/emit/workspace.js)), opened and closed as
@@ -126,7 +113,15 @@ reads, which do not test their page, are not made to test from then on.
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading.
+  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
+  the functions a program entered lately before it hands such a module over
+  ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
+  compile each at its first call, between two frames of a program already running the code.
+  The others stay so: half of what a game holds is not entered again. A stored
+  batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
+  (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
+  Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
+  `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
   They count over the last completed sweep interval and the current one. With sweeps off
   (`coldMs = 0`), they accumulate until relink.
@@ -176,6 +171,19 @@ reads, which do not test their page, are not made to test from then on.
   (a compiler's helper, the C runtime's `memcpy`, `memset`, `strlen`, `sqrt` linked into the
   program) is formed as what the function does, and made as it is where that cannot be done whole
   ([cork's dictionary](../cork/how-it-works.md#functions-cork-knows-by-their-bytes)).
+- **A new region is formed where it is emitted.** One no store holds is formed by the translator
+  ([`first-batch.js`](../../modules/cork/src/runtime/first-batch.js)), its callees with it, and the
+  engine's thread takes it by its summary as it takes a stored one, only where the bytes there
+  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). What decides
+  its extent the translator reads in the run's memory with nothing locked, while the program runs:
+  the page flags, the marks of code that ran, the pages of the stacks, and the engine's tables of
+  entries and of what each region holds
+  ([`held-reader.js`](../../modules/cork/src/runtime/held-reader.js)). One of them read wrong makes
+  a region larger or smaller than it need be, never one that answers otherwise. Batches out at once
+  claim the entries they form ([`claims.js`](../../modules/cork/src/runtime/claims.js)): a later one
+  waits till those sent before have formed theirs, and gives way where they have its address. The
+  engine's thread forms where there is no translator, no memory shared with one, a block profile
+  is taken, or `formsApart` is `false`.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
@@ -189,10 +197,8 @@ reads, which do not test their page, are not made to test from then on.
   nothing. A run that meets a stored region's entry takes it by that summary without forming
   it: the bytes are hashed as the record names them, and the region is formed only when
   something asks for an instruction of it, or when the record is refused. A record with no
-  summary is formed as the record says and taken when the bytes hash the same. The summary
-  lies apart after the record's header, read as text and parsed only for the record taken
-  (`summaryOfShape`): a lookup reads many records it does not take, and parsing every
-  summary was 6.7 % of the engine thread's garbage in Doom 3. The engine thread forms a region
+  summary is formed as the record says and taken when the bytes hash the same. The summary is
+  words, read where they are needed: nothing of a record looked up and not taken is parsed. The engine thread forms a region
   without instruction records ([`region.js`](../../modules/cork/src/region.js) `records`): each
   instruction is decoded into one record rewritten by the next, and its blocks keep where their
   instructions start and what they are (x87, through esp, a call, MMX, what it does to the x87
@@ -209,11 +215,12 @@ reads, which do not test their page, are not made to test from then on.
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
   regions to that map when it flushes, to the map as the store holds it then, and writes it back
   only when it adds a 64th of it: a tool a game starts many times a run would otherwise write the
-  whole map each time. A stored region lives in its batch's module; a batch no instance of
-  which runs here is taken unless the step wants under half of its regions and the rest is more
-  than `leaveBatchBytes` (64 KiB) of wasm; otherwise
-  the regions wanted are made again here, alone (`takesBatch`): one region taken with a batch of
-  hundreds held all of them. A batch module is read where the store keeps it (`withRecord`) and
+  whole map each time. A stored region lives in its batch's module, and one region taken with a
+  batch of hundreds would hold all of them: from a batch no instance of which runs here, the
+  regions a step wants are cut out into a module of their own, nothing emitted
+  ([`cut-module.js`](../../modules/cork/src/runtime/cut-module.js)), until the cuts have cost
+  what the batch would, each with the 16 KiB a module costs beside its wasm (`moduleBytes`);
+  then the batch is taken whole (`takeModule`). A batch module is read where the store keeps it (`withRecord`) and
   compiled inside that read, its bytes never copied out - where the work is bounded (an executor
   in a worker), off the thread a share at a call, read again as its compile starts; one moved
   to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they
@@ -264,12 +271,31 @@ reads, which do not test their page, are not made to test from then on.
   read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
   at the first entry flat addressing does not reproduce, the flat regions go as code written
   over does, every executor follows at its next slice, and regions read the table from then on,
-  the addressing a part of each translation's store key. Outside
+  the addressing a part of each translation's store key. A 32-bit process may ask for its memory
+  as one run of the run's memory (`flatSpace`): each frame then lies as far past
+  its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
+  frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
+  closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
+  own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
+  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
+  has its page there, a read is one compare with how far the run's memory reaches, a word each
+  executor's state page holds (`runTop`), and tests no page. It tests them once one may
+  be away: the program mapped one page at two addresses, mapped a file longer than 16 MiB (a
+  shorter one is read as it is mapped), or the RAM ran short - until every page is back, a few times
+  a run; for good once the program closed memory it had committed. An access to a page that lies
+  elsewhere is the interpreter's; a program that leaves it two million instructions so within a
+  second has its code read the frame table from then on - at once where that memory has no place in
+  the run, after five seconds of it where frames are kept from theirs by what others have there,
+  as those come home once it is gone ([`run-strays.js`](../../modules/core/src/layers/cpu/internal/run-strays.js)).
+  The journal says so, and the diagnostics why and how the frames lay (`runLeft`, `runHomes`). The host
+  sees the RAM from the run on, a place in it the guest's own address. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
-  code lies on a thread's stack (`looseStacks`); once code is translated there, every region checks
-  those too. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
+  code lies on a thread's stack (`looseStacks`), and in one run while no frame may lie elsewhere,
+  since a program's stack may lie in any memory of its own; once code is translated there, every region checks
+  those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
+  code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
   hold would not stop such a store. In long mode such an access through rsp takes rsp's low half, without the test of
   the 4 GiB window.
   When the program writes where translated code lies on a page, the region exits. The first such
@@ -290,7 +316,12 @@ reads, which do not test their page, are not made to test from then on.
   translation is done on the engine thread, where nothing else waits on time (the share of the
   thread a worker's batches may take is the machine's, and there is no worker). What is
   translated, and so every count of a run, is then the program's alone, and the time a run took
-  tells how fast the machine was.
+  tells how fast the machine was. In a whole run the program's own clocks, its threads' turns and
+  its waits go by it too, and a fetch takes 5 ms of the guest's time: on one executor and one
+  process the run is the same to the instruction, a race between its threads included
+  ([`repeatable-run.itest.js`](../../modules/core/src/repeatable-run.itest.js)), and another
+  `quantum` is another run that repeats. What the program draws at random and what an earlier run
+  kept are the machine's still.
 - **Several executors of a process.** How many a run gets, when they open, what the program is
   told of its processors and what an affinity mask means are in
   [`core/configuration.md`](../core/configuration.md#cpu) (`cpu.cores`, `cpu.eager`).
@@ -307,7 +338,7 @@ reads, which do not test their page, are not made to test from then on.
     record, `claimRelink`), and each first moves its regions whose records name a module another
     relinked to that module, read from the store under the key of its bytes
     (`relinkedElsewhere`), and relinks only the rest. The module is taken as a store hit's is
-    (`takesBatch`). V8 keeps one compiled module for the same bytes alive in another worker of
+    (`takeModule`). V8 keeps one compiled module for the same bytes alive in another worker of
     the process: in Chrome 159 a second worker compiled them in 18-24 ms rather than 64-69.
     An executor that does not come to a relink of its own (one that trails the other through
     the same code takes the other's batches as new code, and is never quiet for `relinkQuiet`)
@@ -397,10 +428,9 @@ reads, which do not test their page, are not made to test from then on.
     executor in one run takes its regions from the store in the next.
   - **Writes into code, unfinished routines.** The page flags and the code bounds are the
     process's, so a write on any executor into code any of them translated is found: the finder
-    drops its own translations and notes the range in Cellar's journal of many writers, in the
-    process's memory, and every other executor drops its own at its next slice (where a record
-    is lost, those whose bytes no longer hash as they were formed: a writer gone never holds a
-    reader up) ([`cork/src/runtime/shared-code.js`](../../modules/cork/src/runtime/shared-code.js)). A
+    drops its own translations and marks the page for every other executor, in the process's
+    memory, each of which drops its own at its next slice. A page waits once however often it is
+    written, so an executor asleep through a load finds the pages written and no more ([`cork/src/runtime/shared-code.js`](../../modules/cork/src/runtime/shared-code.js)). A
     run that ends inside one of the host's routines no slice ends inside (a command record
     reserved and not yet finished) goes on to the routine's end first, on any executor
     (`unbroken.js`): taken off there, the thread would hold back every record after it until it

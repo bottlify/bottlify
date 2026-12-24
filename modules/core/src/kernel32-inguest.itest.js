@@ -303,8 +303,9 @@ function buildTlsExe(){
     });
 }
 
-/** RTL_CRITICAL_SECTION's fields. */
+/** RTL_CRITICAL_SECTION's fields, and LockCount where it is held and one thread waits. */
 const CS = { LOCK_COUNT: 4, RECURSION_COUNT: 8, OWNING_THREAD: 12 };
+const ONE_WAITS = 0xfffffffa;
 const SECTION_TURNS = 64;
 
 /**
@@ -371,8 +372,7 @@ function buildSectionRaceExe(){
  * refused) and then enters it: the second waits in the host, the count says
  * one thread is queued, and nothing past its entry runs until the main
  * thread -- which meanwhile takes it once more by trying -- leaves it for the
- * last time, which hands the section over, with the structure naming the new
- * owner before it runs.
+ * last time, which wakes the second to take it.
  */
 function buildSectionHandoffExe(){
     return buildExe({
@@ -394,15 +394,15 @@ function buildSectionHandoffExe(){
                 // Until the worker waits: at once on one processor, whenever its
                 // own gets to it on several.
                 'waiting', [0x6a, 0x01], call('Sleep'),
-                compare('section', 1, CS.LOCK_COUNT), { jump: JNE, to: 'waiting' },
+                compare('section', ONE_WAITS, CS.LOCK_COUNT), { jump: JNE, to: 'waiting' },
                 check(1), compare('tried', 0), { jump: JNE, to: 'fail' },
                 check(2), compare('reached', 1), { jump: JNE, to: 'fail' },
                 check(3), compare('inside', 0), { jump: JNE, to: 'fail' },
-                check(4), compare('section', 1, CS.LOCK_COUNT), { jump: JNE, to: 'fail' },
+                check(4), compare('section', ONE_WAITS, CS.LOCK_COUNT), { jump: JNE, to: 'fail' },
                 // The owner's own try is a recursion, counted as the entry would be.
                 check(5), push('section'), call('TryEnterCriticalSection'),
                 [0x3d, ...u32(1)], { jump: JNE, to: 'fail' },
-                check(6), compare('section', 2, CS.LOCK_COUNT), { jump: JNE, to: 'fail' },
+                check(6), compare('section', ONE_WAITS, CS.LOCK_COUNT), { jump: JNE, to: 'fail' },
                 compare('section', 2, CS.RECURSION_COUNT), { jump: JNE, to: 'fail' },
                 push('section'), call('LeaveCriticalSection'),
                 push('section'), call('LeaveCriticalSection'),
@@ -573,9 +573,8 @@ test('three threads share a section with recursion and the count comes out exact
         assert.equal(sections.entered, passes, 'every entry ran the guest\'s fast path');
         assert.equal(sections.left, passes);
         assert.ok(sections.waits > 0, 'some entries found it held and waited in the host');
-        assert.equal(sections.handoffs, sections.waits, 'and each waiter was handed it');
+        assert.equal(sections.wakes + sections.handoffs, sections.waits, 'each ended by one wake');
         assert.equal(sections.queued, 0);
-        assert.equal(sections.owed, 0);
     });
 
 test(`the calls a few instructions long answer in the guest as the host does`,
@@ -593,13 +592,13 @@ test(`the calls a few instructions long answer in the guest as the host does`,
         assert.equal(crossed['KERNEL32.dll!lstrcmpA'], 1, 'lstrcmpA stays the host\'s');
     });
 
-test(`a thread waiting for a section waits in the host and is handed it`,
+test(`a thread waiting for a section waits in the host and is woken to take it`,
     { timeout: 60000 }, async()=>{
         const { code, sections } = await run(buildSectionHandoffExe());
         assert.equal(code, 0, 'the number of the first check that failed');
         assert.equal(sections.waits, 1, 'the second thread waited once');
         assert.equal(sections.wakes, 1, 'the main thread\'s leave woke it');
-        assert.equal(sections.handoffs, 1);
+        assert.deepEqual([sections.lost, sections.handoffs], [0, 0]);
         assert.equal(sections.queued, 0);
         // The worker's loader lock as it started is the fourth.
         assert.equal(sections.entered, 4,

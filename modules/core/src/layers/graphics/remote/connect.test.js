@@ -5,11 +5,12 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
-import { connectGraphicsWorker, lendBackend } from './connect.js';
-import { SAID_STRINGS, createSender, sharedNow } from './channel.js';
-import { KIND, createRingMemory, openRingIn, openRingOut, ringsAt } from './ring.js';
-import { WAIT } from './wire.js';
+import { connectGraphicsWorker, lendBackend, lentOf } from './connect.js';
+import { SAID_STRINGS, sharedNow } from './channel.js';
+import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
@@ -26,6 +27,13 @@ import { createLinkMemory, linkBytes } from '@bottlify/cellar';
 const testRun = await lendingOver(0x50000, 0x10000, 16);
 /** What a test's roots placed and gave back: once each, whichever connection ends first. */
 const givenBack = new Set();
+
+/**
+ * Answers a root's first fence, as the worker does once it played what came before.
+ *
+ * @param {any} places @param {any} [run]
+ */
+const playedAll = (places, run = testRun.run)=>tell({ places }, { type: 'fenced', serial: 1 }, run);
 
 /**
  * Record control calls in tests of the sender alone. Tests of both ends
@@ -48,7 +56,36 @@ function testConnection(options){
                 /** @type {any} */ (options.worker).posted.push({ type: method, ...fields });
             },
         }) };
-    return connectGraphicsWorker({ ...options, link });
+    const end = connectGraphicsWorker({ ...options, link });
+    const { dispose, root: make } = end;
+    /** The roots made through this end, of a worker others may share. @type {any[]} */
+    const made = [];
+    end.root = (...asked)=>{
+        const { posted } = /** @type {any} */ (options.worker);
+        const before = posted.length;
+        try
+        {
+            return make(...asked);
+        }
+        finally
+        {
+            // One refused here is the worker's all the same.
+            made.push(...posted.slice(before).filter((/** @type {any} */ one)=>
+                one.type === 'root' && one.places));
+        }
+    };
+    end.dispose = ()=>{
+        const gone = dispose();
+        for (const root of made.splice(0))
+        {
+            if (!root.ended)
+            {
+                playedAll(root.places, options.run);
+            }
+        }
+        return gone;
+    };
+    return end;
 }
 
 /**
@@ -62,8 +99,8 @@ const connectIn = options=>{
         framesAt: ()=>testRun.frames, ramInRun: ()=>true, holdPages: ()=>({ lend: -1 }),
         ...options });
     const dispose = end.dispose;
-    end.dispose = ()=>{
-        dispose();
+    end.dispose = async()=>{
+        await dispose();
         const worker = /** @type {any} */ (options.worker);
         for (const root of worker?.posted?.filter((/** @type {any} */ one)=>one.type === 'root')
             ?? [])
@@ -104,9 +141,10 @@ async function delivered(){
  * Says `message` on a root's ring back, as its played side in the worker would.
  *
  * @param {any} root  the `root` message the worker was sent @param {any} message
+ * @param {any} [run]  the run its rings lie in
  */
-function tell(root, message){
-    const { replies } = ringsAt(testRun.run.memory, root.places);
+function tell(root, message, run = testRun.run){
+    const { replies } = ringsAt(run.memory, root.places);
     const back = openRingOut(replies, { strings: SAID_STRINGS });
     back.writer.value(message, ()=>undefined);
     back.publish(KIND.VALUE, 0);
@@ -155,7 +193,7 @@ function fakeDevice(){
     };
 }
 
-test('a frame the worker found no room for in the run\'s cache is a loss here', ()=>{
+test('a frame the worker found no room for in the run\'s cache is a loss here', async()=>{
     const worker = fakeWorker();
     /** @type {any[][]} */
     const said = [];
@@ -164,10 +202,62 @@ test('a frame the worker found no room for in the run\'s cache is a loss here', 
     end.root('d3d9', ()=>({}), { guest: programMemory() });
     worker.answer({ type: 'unshown', message: 'a frame of 64 bytes found no room' });
     assert.deepEqual(said, [['graphics', 'a frame of 64 bytes found no room', 'loss']]);
-    end.dispose();
+    await end.dispose();
 });
 
-test('a frame the worker sends back is presented as one drawn here, its texture kept', ()=>{
+test('a bitmap reads its own timing before acknowledgement, even if presentation fails',
+    async t=>{
+        const worker = fakeWorker();
+        /** @type {(event: { data: any }) => void} */
+        let receive = ()=>{};
+        worker.addEventListener = (type, listener)=>{ receive = listener; };
+        let refuse = false;
+        const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{
+            if (refuse)
+            {
+                throw new Error('display stopped');
+            }
+        } });
+        t.after(()=>end.dispose());
+        const { buffer, at } = worker.posted.find(message=>message.type === 'showing');
+        const shown = openShown(buffer, at);
+        const bitmap = { width: 2, height: 2, close(){} };
+        const frame = { type: 'frame', bitmap, frameIndex: 4, format: 'bgra8unorm', serial: 1 };
+        const now = sharedNow();
+        shown.sent(1, now - 7, now - 10, { count: 1, ms: 7.126, maxMs: 6, early: 2 });
+        receive({ data: frame });
+        assert.equal(shown.serial(), 1);
+        shown.sent(2, now, now - 20, { count: 2, ms: 15, maxMs: 8, early: 3 });
+        const taken = end.diagnostics().handoff;
+        assert.equal(taken?.waitedMs, 3);
+        assert.ok((taken?.thereMs ?? 0) >= 7);
+        assert.deepEqual(taken?.back, { count: 1, ms: 7.13, maxMs: 6, early: 2 });
+        refuse = true;
+        assert.throws(()=>receive({ data: { ...frame, serial: 2 } }), /display stopped/);
+        assert.equal(shown.serial(), 2, 'the sender can still advance');
+    });
+
+test('a bitmap arrives without a copy of the message fields', async t=>{
+    const worker = fakeWorker();
+    /** @type {(event: { data: any }) => void} */
+    let receive = ()=>{};
+    worker.addEventListener = (type, listener)=>{ receive = listener; };
+    const device = fakeDevice();
+    let seen = 0;
+    device.queue.copyExternalImageToTexture = ()=>0;
+    const end = connectIn({ worker, device, presentTo: frame=>{ seen = frame.frameIndex; } });
+    t.after(()=>end.dispose());
+    const event = { data: { type: 'frame', source: 3, frameIndex: 0, format: 'bgra8unorm',
+        bitmap: { width: 2, height: 2, close: ()=>{} }, dropped: 0, waitedMs: 0 } };
+    const made = await bytesPerCall(()=>{
+        event.data.frameIndex++;
+        receive(event);
+    });
+    assert.equal(seen, event.data.frameIndex);
+    assert.ok(made < 24, `${made} bytes a bitmap`);
+});
+
+test('a frame the worker sends back is presented as one drawn here, its texture kept', async()=>{
     const worker = fakeWorker();
     const device = fakeDevice();
     /** @type {any[]} */
@@ -185,12 +275,12 @@ test('a frame the worker sends back is presented as one drawn here, its texture 
     assert.equal(shown[0].surface.format, 'bgra8unorm');
     assert.deepEqual(device.calls.map(call=>call[0]), ['writeTexture', 'copyExternal']);
     assert.ok(closed, 'the picture is given back once copied');
-    end.dispose();
+    await end.dispose();
     assert.ok(device.calls.includes('destroy'));
 });
 
 test('a frame\'s way from the worker is timed: waiting there, coming here, shown, said taken',
-    ()=>{
+    async()=>{
         const worker = fakeWorker();
         const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
         /** @param {Record<string, any>} times */
@@ -206,11 +296,11 @@ test('a frame\'s way from the worker is timed: waiting there, coming here, shown
         assert.ok((handoff?.thereMs ?? 0) >= 7, 'from when it went to when it came');
         assert.ok((handoff?.showMs ?? -1) >= 0);
         assert.deepEqual(handoff?.back, { count: 1, ms: 2, maxMs: 2 });
-        end.dispose();
+        await end.dispose();
     });
 
 test('a frame shown is said taken where the worker reads it, its bell rung, and nothing posted',
-    ()=>{
+    async()=>{
         const worker = fakeWorker();
         const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
         try
@@ -232,15 +322,15 @@ test('a frame shown is said taken where the worker reads it, its bell rung, and 
             const second = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
             assert.equal(worker.posted.filter(message=>message.type === 'showing').length, 1,
                 'a second process on the worker shares the place, as it shares the picture');
-            second.dispose();
+            await second.dispose();
         }
         finally
         {
-            end.dispose();
+            await end.dispose();
         }
     });
 
-test('a frame the worker counted is presented with no picture, and nothing is drawn', ()=>{
+test('a frame the worker counted is presented with no picture, and nothing is drawn', async()=>{
     const worker = fakeWorker();
     const device = fakeDevice();
     /** @type {any[]} */
@@ -250,16 +340,18 @@ test('a frame the worker counted is presented with no picture, and nothing is dr
     worker.answer({ type: 'frame', frameIndex: 9, source: 3 });
     assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 }]);
     assert.deepEqual(device.calls, [], 'no texture made or written');
-    end.dispose();
+    await end.dispose();
 });
 
 test('a picture this thread\'s device refuses has the worker send bytes from the next frame on',
-    ()=>{
+    async()=>{
         const worker = fakeWorker();
         const device = fakeDevice();
         const refusal = Object.assign(new Error('External image state is not valid'),
             { name: 'InvalidStateError' });
-        device.queue.copyExternalImageToTexture = ()=>{
+        let external = /** @type {any} */ (null);
+        device.queue.copyExternalImageToTexture = source=>{
+            external = source;
             throw refusal;
         };
         /** @type {any[]} */
@@ -272,6 +364,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         worker.answer({ type: 'frame', bitmap, frameIndex: 1, format: 'bgra8unorm' });
         assert.equal(shown.length, 0, 'the refused frame is not shown');
         assert.ok(closed, 'and its picture is given back');
+        assert.equal(external.source, null, 'the queue input releases the refused bitmap');
         const told = worker.posted.filter(message=>message.type !== 'showing');
         assert.deepEqual(told.map(message=>message.type), ['frames']);
         assert.equal(told[0].frames, 'pixels');
@@ -280,7 +373,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         assert.deepEqual(shown.map(frame=>frame.frameIndex), [2]);
         assert.equal(worker.posted.filter(message=>message.type === 'frames').length, 1,
             'asked once');
-        end.dispose();
+        await end.dispose();
     });
 
 /**
@@ -313,7 +406,7 @@ function linkedWorker(){
 }
 
 test('on the run\'s link a frame read back comes as its place in the run\'s memory and is read'
-    + ' there, where frames are said taken is told there, and nothing is posted', ()=>{
+    + ' there, where frames are said taken is told there, and nothing is posted', async()=>{
     const worker = fakeWorker();
     const device = fakeDevice();
     const linked = linkedWorker();
@@ -366,13 +459,13 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
     }
     finally
     {
-        end.dispose();
+        await end.dispose();
         linked.worker.close();
     }
 });
 
 test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown are each a loss'
-    + ' here', ()=>{
+    + ' here', async()=>{
     const worker = fakeWorker();
     const linked = linkedWorker();
     /** @type {any[][]} */
@@ -396,13 +489,13 @@ test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown
     }
     finally
     {
-        end.dispose();
+        await end.dispose();
         linked.worker.close();
     }
 });
 
 test('on the run\'s link the GPU lost with more made before it than the link gathers is said'
-    + ' whole', ()=>{
+    + ' whole', async()=>{
     const worker = fakeWorker();
     const linked = linkedWorker();
     /** @type {string[]} */
@@ -419,7 +512,7 @@ test('on the run\'s link the GPU lost with more made before it than the link gat
     }
     finally
     {
-        end.dispose();
+        await end.dispose();
         linked.worker.close();
     }
 });
@@ -435,8 +528,10 @@ test('on the run\'s link a lending root is told of the guest\'s memory grown as 
         testRun.ram.length);
     const end = connectIn({ worker, link: linked.link, sharedMemory: ram,
         memoryGrown: listener=>growth.push(listener) });
-    t.after(()=>{
-        end.dispose();
+    t.after(async()=>{
+        const gone = end.dispose();
+        playedAll(root.places);
+        await gone;
         linked.worker.close();
     });
     end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
@@ -456,7 +551,7 @@ test('on the run\'s link a lending root is told of the guest\'s memory grown as 
     assert.deepEqual(worker.posted.filter(posted=>posted.type === 'memory'), [], 'none posted');
 });
 
-test('two processes on one graphics worker show its frame once, and say so once', ()=>{
+test('two processes on one graphics worker show its frame once, and say so once', async()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const shown = [];
@@ -478,16 +573,16 @@ test('two processes on one graphics worker show its frame once, and say so once'
     assert.equal(taken.bell.seen() - rung, 1, 'the worker is told once, so it sends the next once');
     worker.answer({ type: 'lost', reason: 'unknown' });
     assert.equal(lost, 2, 'every process loses what it drew there');
-    child.dispose();
+    await child.dispose();
     frame(2);
     assert.deepEqual(shown, ['child', 'parent'], 'once the child is gone the parent shows them');
     assert.equal(taken.serial(), 2);
-    parent.dispose();
+    await parent.dispose();
     frame(3);
     assert.equal(shown.length, 2, 'nothing listens once both are gone');
 });
 
-test('a process that drew on the worker shows its frames over one that did not', ()=>{
+test('a process that drew on the worker shows its frames over one that did not', async()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const shown = [];
@@ -505,52 +600,34 @@ test('a process that drew on the worker shows its frames over one that did not',
     }
     finally
     {
-        helper.dispose();
-        game.dispose();
+        // The game first: the helper's would give back what the game still lends from.
+        await game.dispose();
+        await helper.dispose();
     }
 });
 
-test('the worker\'s GPU going away is told, and a root is made over two rings of its own', ()=>{
-    const worker = fakeWorker();
-    let lost = 0;
-    const end = connectIn({ worker, lost: ()=>lost++ });
-    worker.answer({ type: 'lost', reason: 'unknown' });
-    assert.equal(lost, 1);
-    const root = end.root('d3d9', (/** @type {any} */ services)=>({
-        services,
-        Hello: ()=>0,
-    }), { vertexShaderVersion: { major: 2, minor: 0 }, guest: portOver(new Uint8Array(0x10000)),
-        gamma: { applies: ()=>true, set(){} } });
-    assert.equal(root.Hello(), 0);
-    const message = worker.posted.find(posted=>posted.type === 'root');
-    assert.equal(message.api, 'd3d9');
-    assert.equal(message.rings, undefined);
-    assert.equal(message.places.length, 2);
-    assert.deepEqual(message.options, { vertexShaderVersion: { major: 2, minor: 0 },
-        gamma: true, pointerSize: 4 },
-    'what crosses is the plain part, whether the ramp shows and the process\'s width');
-    end.dispose();
-});
-
-test('a present waits only once the played side owes more than its bound', async()=>{
-    const sender = createSender({ rings: {
-        calls: createRingMemory({ capacity: 1 << 16, align: 8 }),
-        replies: createRingMemory({ capacity: 1 << 16, align: 8 }) },
-    serve: false, framesAhead: 1 });
-    assert.equal(sender.called(WAIT.PACED, 'Present'), undefined);
-    const held = sender.called(WAIT.PACED, 'Present');
-    assert.ok(held instanceof Promise, 'the second present waits for the first');
-    let released = false;
-    held.then(()=>{
-        released = true;
+test('the worker\'s GPU going away is told, and a root is made over two rings of its own',
+    async()=>{
+        const worker = fakeWorker();
+        let lost = 0;
+        const end = connectIn({ worker, lost: ()=>lost++ });
+        worker.answer({ type: 'lost', reason: 'unknown' });
+        assert.equal(lost, 1);
+        const root = end.root('d3d9', (/** @type {any} */ services)=>({
+            services,
+            Hello: ()=>0,
+        }), { vertexShaderVersion: { major: 2, minor: 0 }, guest: portOver(new Uint8Array(0x10000)),
+            gamma: { applies: ()=>true, set(){} } });
+        assert.equal(root.Hello(), 0);
+        const message = worker.posted.find(posted=>posted.type === 'root');
+        assert.equal(message.api, 'd3d9');
+        assert.equal(message.rings, undefined);
+        assert.equal(message.places.length, 2);
+        assert.deepEqual(message.options, { vertexShaderVersion: { major: 2, minor: 0 },
+            gamma: true, pointerSize: 4 },
+        'what crosses is the plain part, whether the ramp shows and the process\'s width');
+        await end.dispose();
     });
-    await Promise.resolve();
-    assert.equal(released, false);
-    sender.receive({ type: 'presented', count: 1 });
-    await held;
-    assert.ok(released);
-    assert.equal(sender.sent().batches, 2, 'each present sends what was written before it');
-});
 
 test('a worker that cannot join never opens a device', async()=>{
     const worker = fakeWorker();
@@ -601,7 +678,7 @@ test('the run opens a device on its link and ends a refused or silent worker', a
     assert.match(lost.reason ?? '', /device lost/);
 });
 
-test('a frame the worker\'s GPU refused is said, with how often it was', ()=>{
+test('a frame the worker\'s GPU refused is said, with how often it was', async()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const said = [];
@@ -611,12 +688,13 @@ test('a frame the worker\'s GPU refused is said, with how often it was', ()=>{
     worker.answer({ type: 'refused', message: 'Invalid CommandBuffer', seen: 256 });
     assert.deepEqual(said, ['graphics: the GPU refused a frame: Invalid CommandBuffer',
         'graphics: the GPU refused a frame: Invalid CommandBuffer (x256)']);
-    end.dispose();
+    await end.dispose();
 });
 
-test('the worker\'s phase totals are summed over the roots that said them', async()=>{
+test('the worker\'s phase totals are summed over the roots that said them', async t=>{
     const worker = fakeWorker();
     const end = connectIn({ worker });
+    t.after(()=>end.dispose());
     const services = { guest: portOver(new Uint8Array(0x10000)),
         gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
@@ -635,11 +713,27 @@ test('the worker\'s phase totals are summed over the roots that said them', asyn
     tell(roots[2], { type: 'diagnostics', diagnostics: {} });
     await delivered();
 
+    const cells = new Float64Array(9);
+    const sample = publishFigures({
+        metrics: /** @type {any} */ ({
+            counters: ()=>({
+                /** @param {number} _row @param {number} at @param {number} value */
+                set(_row, at, value){ cells[at] = value; },
+            }),
+            table: ()=>({ use(){} }),
+        }),
+        intern: ()=>0,
+        shown: ()=>null,
+        figures: ()=>assert.fail('a remote device never needs a local call'),
+        worker: ()=>end.measurements(),
+    });
+    const made = await bytesPerCall(sample);
+    assert.deepEqual([...cells], [0, 0, 0, 0, 0, 1, 4, 11000000, 5000000]);
+    assert.ok(made < 24, `${made} bytes a three-root frame sample`);
     assert.deepEqual(end.diagnostics().phases, {
         'batch-read': { count: 4, ms: 16, selfMs: 11 },
         'batch-sweep': { count: 2, ms: 5 },
     });
-    end.dispose();
 });
 
 test('each root goes with the run\'s frame bound, and the roots\' holds are summed', async()=>{
@@ -671,11 +765,11 @@ test('each root goes with the run\'s frame bound, and the roots\' holds are summ
     }
     finally
     {
-        end.dispose();
+        await end.dispose();
     }
 });
 
-test('a root goes without a frame bound where the run named none', ()=>{
+test('a root goes without a frame bound where the run named none', async()=>{
     const worker = fakeWorker();
     const end = connectIn({ worker });
     end.root('d3d9', (/** @type {any} */ given)=>({ given }),
@@ -687,7 +781,7 @@ test('a root goes without a frame bound where the run named none', ()=>{
     }
     finally
     {
-        end.dispose();
+        await end.dispose();
     }
 });
 
@@ -721,7 +815,7 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
                 length: ram.length } : null, `${root.api}: the RAM where it lends`);
             assert.equal(Boolean(root.lending), holds, `${root.api} lends where pages are held`);
         }
-        end.dispose();
+        await end.dispose();
     }
 });
 
@@ -759,7 +853,7 @@ test('a RAM that is a memory of its own, not the run\'s, is never lent: its root
         }
         finally
         {
-            end.dispose();
+            await end.dispose();
         }
     }
 });
@@ -801,11 +895,45 @@ test('a root\'s rings, their doorbell and where frames are said taken lie in the
     }
     finally
     {
-        end.dispose();
+        await end.dispose();
     }
 });
 
-test('a lost device is said as a loss with WebGPU\'s reason and message', ()=>{
+test('a live connection stops sampling a root whose rings the worker gave back', async t=>{
+    const worker = fakeWorker();
+    const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
+    const end = testConnection({ worker, run, sharedMemory: ()=>ram, framesAt: ()=>frames,
+        ramInRun: ()=>true, holdPages: ()=>({ lend: -1 }) });
+    t.after(()=>run.close());
+    end.root('d3d9', ()=>({}), { guest: programMemory() });
+    const root = worker.posted.find(posted=>posted.type === 'root');
+    const row = end.measurements()[0].sample;
+    assert.ok(row);
+    row[FRAME.FRAMES] = 7;
+    markWorkerFrame(end.measurements());
+    assert.equal(row[FRAME.START_FRAMES], 7);
+    const rings = ringsAt(run.memory, root.places);
+    root.ended = true;
+    openRingIn(rings.calls, ()=>{}).close();
+    openRingOut(rings.replies).close();
+    await delivered();
+    for (const at of root.places)
+    {
+        run.give(at);
+    }
+    // A new owner need not leave the old frame count negative.
+    row.fill(42);
+    row[FRAME.FRAMES] = 11;
+    markWorkerFrame(end.measurements());
+    assert.equal(row[FRAME.START_FRAMES], 42);
+    assert.equal(end.diagnostics().phases, null);
+    await end.dispose();
+    assert.equal(end.measurements()[0].sample, null);
+    markWorkerFrame(end.measurements());
+    assert.equal(row[FRAME.START_FRAMES], 42);
+});
+
+test('a lost device is said as a loss with WebGPU\'s reason and message', async()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const said = [];
@@ -817,7 +945,7 @@ test('a lost device is said as a loss with WebGPU\'s reason and message', ()=>{
     assert.equal(lost, 1);
     assert.deepEqual(said,
         ['graphics loss: the GPU device was lost (unknown): D3D12 device removed']);
-    end.dispose();
+    await end.dispose();
 });
 
 test('a root that keeps something in the run\'s cache owns names of its own there and lets go of '
@@ -843,7 +971,7 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
         assert.equal(new Set(prefixes.slice(0, 4)).size, 4, 'four roots, four owners');
         assert.ok(prefixes.slice(0, 3).every(prefix=>/^texels\/\d+\/$/.test(prefix)));
         assert.equal(run.figures().served, 4);
-        end.dispose();
+        await end.dispose();
     }
     finally
     {
@@ -890,7 +1018,7 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
     });
     calls.drain();
     assert.deepEqual(records.at(-1), [KIND.MARK, 1], 'its mark after what was sent before');
-    end.dispose();
+    await end.dispose();
     assert.ok(calls.closed(), 'gone, its rings are closed');
     const other = openRingIn(ringsAt(over.run.memory, roots[1].places).calls, ()=>{});
     assert.ok(other.closed());
@@ -920,7 +1048,7 @@ test('the backend joins the cache by place on the graphics link', async t=>{
 // A frame a time: what a copy into the frame texture is handed is made with the texture, and
 // the queue reads it before it returns - nothing made for a frame on its way.
 test('frames of one size hand the queue the same records, the source and layout filled again',
-    ()=>{
+    async()=>{
         const worker = fakeWorker();
         const device = fakeDevice();
         /** @type {any[][]} */
@@ -944,5 +1072,20 @@ test('frames of one size hand the queue the same records, the source and layout 
         assert.equal(seen[0][3], seen[1][3], 'one extent');
         assert.equal(seen[2][1], seen[0][2], 'the write\'s destination is the copy\'s');
         assert.deepEqual([...seen[0][3]], [2, 2]);
-        end.dispose();
+        await end.dispose();
     });
+
+test('what two roots lent is summed, and of their claims\' waits the longest is kept with the'
+    + ' bytes it was for', ()=>{
+    const waits = (/** @type {number[]} */ ...[count, ms, msPeak, msPeakBytes])=>({ count, ms,
+        msPeak, msPeakBytes });
+    const sender = (/** @type {number} */ lent, /** @type {any} */ waitedFor)=>({ lentBy: ()=>({
+        unlocked: lent * 10 }), lender: /** @type {any} */ ({ diagnostics: ()=>({ lent,
+        waitedFor }) }) });
+    assert.deepEqual(lentOf([
+        sender(3, { read: waits(2, 9, 7, 64), room: waits(0, 0, 0, 0) }),
+        { lentBy: ()=>({}), lender: null },
+        sender(4, { read: waits(1, 8, 8, 4096), room: waits(1, 5, 5, 16) }),
+    ]), { lent: 7, lentBytes: 70,
+        waitedFor: { read: waits(3, 17, 8, 4096), room: waits(1, 5, 5, 16) } });
+});

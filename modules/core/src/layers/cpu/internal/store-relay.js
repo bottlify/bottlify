@@ -15,10 +15,9 @@
  * can instead lay an immutable module in STORE_SPACE for the executors.
  */
 
-import { reportingWrites, writeInput } from './store-writes.js';
-import { framing } from './record-frame.js';
+import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { fileNameOf, plainWriter } from './translation-store.js';
+import { asFramed, fileNameOf } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -26,19 +25,10 @@ import { fileNameOf, plainWriter } from './translation-store.js';
  */
 export const STORE_SPACE = 'translations';
 
-/**
- * The names of the run's cache the translator's emitted functions are kept
- * under (`KeptStore`), and how: they stay however long idle - one is read
- * again only at a relink, long after it was written - and when their room is
- * wanted they go cold to the run's disk, not away: made again, each cost the
- * translator its emitting and its garbage at every relink. This run's only.
- */
-export const KEPT_SPACE = 'cork';
 /** A room asked for a record whose room another executor holds: its write is under way. */
 export const UNDER_WAY = -2;
-
-export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay'),
-    disk: /** @type {const} */ ('run') });
+/** What a read answers where the cache holds no such record. */
+const ABSENT = Symbol('absent');
 
 /**
  * The process's side: the link's handlers (target `store`) that answer one
@@ -51,12 +41,11 @@ export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay'),
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
  *     space?: import('../../cache/module.js').CacheSpace,
- *     kept?: import('../../cache/module.js').CacheSpace,
  *     failed: (detail: string) => void }} options
  *     `failed`: a record the store did not write, or could not read - the
  *     executor translates the region again, and the run is told (a loss)
  */
-export function answerStoreAsks({ store, space, kept, failed }){
+export function answerStoreAsks({ store, space, failed }){
     // A relay that lays records for its executors lays every one: a store that cannot
     // is refused here, not copied for them.
     if (space !== undefined && store !== null && (typeof store.layRecord !== 'function'
@@ -76,8 +65,7 @@ export function answerStoreAsks({ store, space, kept, failed }){
     const noRoom = key=>failed(`the translation store did not write ${key}: no room in the`
         + ' run\'s cache');
     /**
-     * A module and a function can have the same key. Keep their outstanding
-     * reservations separate until the executor finishes or is gone.
+     * The rooms an executor was given and has not finished, until it does or is gone.
      * @param {import('../engine.js').TranslationStore['roomFor']} reserve
      */
     const reservations = reserve=>{
@@ -118,7 +106,6 @@ export function answerStoreAsks({ store, space, kept, failed }){
         };
     };
     const modules = reservations(store?.roomFor?.bind(store));
-    const functions = reservations(kept?.room);
     /**
      * A record as the store hands it: a copy, the caller's own.
      *
@@ -151,14 +138,11 @@ export function answerStoreAsks({ store, space, kept, failed }){
         /** The rooms the executor did not finish, let go of: called once it is gone. */
         end(){
             modules.end();
-            functions.end();
         },
         handlers: {
             failed,
             room: modules.room,
             recorded: modules.recorded,
-            keepRoom: functions.room,
-            kept: functions.recorded,
             /** Only the process can reserve a body in the executor's cache.
              * @param {string} key @param {string} room */
             async inflate(key, room){
@@ -245,14 +229,14 @@ export function answerStoreAsks({ store, space, kept, failed }){
 }
 
 /**
- * The executor asks the process for room synchronously while it borrows
- * a function. Other requests can wait for the process's next turn.
+ * The executor's side: what its translator reads and writes of the store, asked of the
+ * process, which answers at its next turn.
  *
  * @param {{ call: (method: string, args: any[]) => Promise<any>,
- *     ask: (method: string, args: any[]) => number,
  *     tell: (method: string, args: any[]) => void }} link
+ * @param {import('../engine.js').RecordFrames} frames
  */
-export function storeClient({ ask: request, call, tell }){
+export function storeClient({ call, tell }, frames){
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
@@ -260,16 +244,9 @@ export function storeClient({ ask: request, call, tell }){
      * process's store keeps its records: only its key and place cross the link. Null
      * before the executor is joined to that cache.
      *
-     * @type {((key: string, bytes: Uint8Array) => Promise<void>) | null}
+     * @type {((key: string, bytes: Uint8Array, framed?: Uint8Array) => Promise<void>) | null}
      */
     let record = null;
-    /**
-     * The translator's emitted functions as this executor reads them, and the
-     * run's cache passed on to its translation workers (`kept`).
-     * @type {{ read: ReturnType<typeof joinedSpace>,
-     *     joined: import('../../cache/module.js').Joined } | null}
-     */
-    let functions = null;
     /** How the records asked for came: from the cache unasked, from it once laid there, or copied. */
     const counts = { cacheHits: 0, cachePut: 0, copied: 0, copiedBytes: 0,
         reads: 0, borrowedBytes: 0, inflatedBytes: 0, refused: 0 };
@@ -339,6 +316,7 @@ export function storeClient({ ask: request, call, tell }){
     const store = {
         // Made for this executor's runtime, the only one its thread has.
         alone: true,
+        lent: true,
         get: key=>ask(key, false, bytes=>bytes),
         // A record read in place lies in the run's cache once this executor or
         // another asked for it: read there, the process not asked; else asked
@@ -358,9 +336,11 @@ export function storeClient({ ask: request, call, tell }){
         put(key, bytes, options){
             if (record !== null)
             {
-                return record(key, bytes);
+                return record(key, bytes, options?.framed);
             }
-            write('put', [key, bytes, options]);
+            // A view of the run's memory would cross as its place, which the caller gives
+            // back before the process reads it.
+            write('put', [key, writeInput(store, 'put', bytes), neededBy(options)]);
             return Promise.resolve();
         },
         append(key, bytes){
@@ -380,7 +360,6 @@ export function storeClient({ ask: request, call, tell }){
             {
                 return;
             }
-            functions = { read: joinedSpace(joined, KEPT_SPACE), joined };
             if (!records)
             {
                 cache = joinedSpace(joined, STORE_SPACE);
@@ -389,8 +368,8 @@ export function storeClient({ ask: request, call, tell }){
             const reader = joinedReader(joined);
             const scratch = cacheSpace(reader, STORE_SPACE);
             const { memory } = joined.shared;
-            record = async(key, bytes)=>{
-                const frame = await framing(bytes);
+            record = async(key, bytes, framed)=>{
+                const frame = framed ? asFramed(framed) : frames.framing(bytes);
                 // A link closed meanwhile writes nothing: the run is ending.
                 const at = await call('room', [key, frame.length]).catch(()=>-1);
                 writeRoom(memory, at, frame.length, frame.write, 'recorded', key);
@@ -403,8 +382,15 @@ export function storeClient({ ask: request, call, tell }){
              * @param {(bytes: Uint8Array, lent: boolean) => T} take */
             const inflated = async(key, take)=>{
                 const room = prefix + sequence++;
-                if (!await call('inflate', [key, room]).catch(()=>false))
+                try
                 {
+                    if (!await call('inflate', [key, room]))
+                    {
+                        return null;
+                    }
+                }
+                catch {
+                    // A link closed meanwhile is a miss.
                     return null;
                 }
                 try
@@ -420,78 +406,55 @@ export function storeClient({ ask: request, call, tell }){
                     tell('release', [room]);
                 }
             };
+            /** The record under `name` as the cache holds it, `ABSENT` where it does not.
+             * @template T @param {string} name @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
+            const read = (name, key, take)=>{
+                let found = false;
+                let compressed = false;
+                const result = reader.with(name, body=>{
+                    found = true;
+                    if (body[0] !== 0)
+                    {
+                        compressed = true;
+                        return null;
+                    }
+                    counts.reads++;
+                    counts.borrowedBytes += body.length - 1;
+                    return take(body.subarray(1), true);
+                });
+                return compressed ? inflated(key, take) : found ? result ?? null : ABSENT;
+            };
+            /** @template T @param {string} name @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {Promise<T | null>} */
+            const warmed = async(name, key, take)=>{
+                if (!await call('warm', [key]).catch(()=>false))
+                {
+                    return null;
+                }
+                counts.cachePut++;
+                const result = read(name, key, take);
+                return result === ABSENT ? null : result;
+            };
             /** @template T @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
              * @returns {T | null | Promise<T | null>} */
             const current = (key, take)=>{
                 const name = records + fileNameOf(key);
-                let found = false;
-                const read = ()=>{
-                    let compressed = false;
-                    const result = reader.with(name, body=>{
-                        found = true;
-                        if (body[0] !== 0)
-                        {
-                            compressed = true;
-                            return null;
-                        }
-                        counts.reads++;
-                        counts.borrowedBytes += body.length - 1;
-                        return take(body.subarray(1), true);
-                    });
-                    return compressed ? inflated(key, take) : result ?? null;
-                };
-                const result = read();
-                if (found)
+                const result = read(name, key, take);
+                if (result === ABSENT)
                 {
-                    counts.cacheHits++;
-                    return result;
+                    return warmed(name, key, take);
                 }
-                return call('warm', [key]).catch(()=>false).then(ready=>{
-                    if (!ready)
-                    {
-                        return null;
-                    }
-                    counts.cachePut++;
-                    return read();
-                });
+                counts.cacheHits++;
+                return result;
             };
             store.readCurrent = current;
             store.withRecord = current;
-        },
-        /**
-         * The run's cache as this executor's translator keeps its functions in
-         * it (`KeptStore`). After joining it reads and writes in place, with
-         * the process reserving and committing each function.
-         *
-         * @returns {import('../engine.js').KeptStore | null}
-         */
-        kept(){
-            if (functions === null)
-            {
-                return null;
-            }
-            const { read, joined } = functions;
-            const { memory } = joined.shared;
-            /**
-             * Cork lends the builder's bytes only until this call returns.
-             * Ask for the final body while the loan holds, even for a small function.
-             * @param {string} name @param {number} length
-             * @param {(into: Uint8Array) => void} writeBody
-             */
-            const fill = (name, length, writeBody)=>{
-                const at = request('keepRoom', [name, length]);
-                return writeRoom(memory, at, length, writeBody, 'kept', name);
-            };
-            return {
-                space: {
-                    with: (name, take)=>read.space.with(name, take),
-                    fill,
-                    put: (name, bytes)=>fill(name, bytes.length, plainWriter(bytes)),
-                },
-                prefix: `${KEPT_SPACE}/`,
-                join: ()=>joined,
-            };
+            store.recordIndex = joined.shared;
+            store.nameOf = key=>records + fileNameOf(key);
+            store.warm = key=>call('warm', [key]).catch(()=>false);
         },
     };
 }

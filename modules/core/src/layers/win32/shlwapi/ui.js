@@ -11,7 +11,7 @@
  * what these did.
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { passedOn, wholeAddress } from '../common/pointers.js';
 import { signedAll } from '../../../system/signature.js';
 
 const MF_BYPOSITION = 0x400;
@@ -58,6 +58,8 @@ const OS_YES = new Map([[1, [0x400, Infinity]], [3, [0x400, 0x600]], [7, [0x500,
  * @property {(address: number) => void} [free]
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
  *     [library]
+ * @property {(library: string, use: (exports: any) => any) => any} [arrived]  One a call
+ *     may wait for
  */
 
 /**
@@ -66,6 +68,9 @@ const OS_YES = new Map([[1, [0x400, Infinity]], [3, [0x400, 0x600]], [7, [0x500,
  */
 export function createUiFunctions(host, { A, W }){
     const { guest } = host;
+    /** Another library for a call that may wait for it. */
+    const arrived = host.arrived ?? ((/** @type {string} */ name,
+        /** @type {(exports: any) => any} */ use)=>use(host.library?.(name)));
     /**
      * One of another library's calls, or null without it.
      *
@@ -317,11 +322,11 @@ export function createUiFunctions(host, { A, W }){
             ['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHSendMessageBroadcast${suffix}`]: {
                 argBytes: 12,
                 /** @param {number[]} args */
-                handler: (/** @type {number[]} */ [message, wParam, lParam])=>scratch(8, at=>{
+                handler: (/** @type {number[]} */ args)=>scratch(8, at=>{
                 // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
                     guest.fill(at, 0, 8);
-                    user32(`SendMessageTimeout${suffix}`, [HWND_BROADCAST, message, wParam, lParam,
-                        SMTO_ABORTIFHUNG, 15000, at]);
+                    user32(`SendMessageTimeout${suffix}`, passedOn([HWND_BROADCAST, 0, 0, 0,
+                        SMTO_ABORTIFHUNG, 15000, at], args, { 1: 0, 2: 1, 3: 2 }));
                     return guest.u32(at);
                 }, 0),
             } }), {})),
@@ -371,12 +376,12 @@ export function createUiFunctions(host, { A, W }){
         /** The major version of the shell, shell32's DllGetVersion's. */
         GetUIVersion: {
             sig: 'DWORD GetUIVersion(void)',
-            handler: ()=>scratch(20, at=>{
+            handler: ()=>arrived('SHELL32.dll', (/** @type {any} */ shell32)=>scratch(20, at=>{
                 guest.fill(at, 0, 20);
                 guest.set32(at, 20);
-                call('SHELL32.dll', 'DllGetVersion', [at]);
+                shell32?.DllGetVersion?.handler([at]);
                 return guest.u32(at + 4);
-            }, 0),
+            }, 0)),
         },
 
         /**

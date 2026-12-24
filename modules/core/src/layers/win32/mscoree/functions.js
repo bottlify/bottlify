@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { FRAMEWORK_V4, SHIM_IMPLEMENTATION } from './names.js';
+
 /**
  * mscoree - the .NET runtime's shim, as Windows 7 and later carry it in the
  * system folder. It holds no runtime: every export is the same-named export of
@@ -27,11 +29,6 @@ const CLASS_E_CLASSNOTAVAILABLE = 0x80040111;
 const S_OK = 0;
 /** What ends a process whose runtime is missing (A247). */
 export const STATUS_DLL_NOT_FOUND = 0xc0000135;
-
-/** The one directory every .NET Framework 4.x installs into, under InstallRoot. */
-export const FRAMEWORK_V4 = 'v4.0.30319';
-/** The shim's implementation, in that directory. */
-export const SHIM_IMPLEMENTATION = 'mscoreei.dll';
 
 /**
  * How an export answers when there is no runtime: an HRESULT, BOOL or BOOLEAN,

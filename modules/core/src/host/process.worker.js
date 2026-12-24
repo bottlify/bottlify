@@ -23,15 +23,20 @@
  * journal, diagnostics and layouts return on the link.
  */
 
+// Its machine's layers with it: this worker builds one at once.
+import { haveMachine } from '../layers/index.js';
+import * as machine from '../layers/machine.js';
 import { fileBytes } from '../layers/loader/internal/pe.js';
 import { programInPlaceOf } from '../layers/win32/programs/table.js';
 import { programFile } from '../process/libraries.js';
+import { recordFramesOf } from '../process/system-host.js';
 import { plainOf } from '../process/report.js';
 import { publishResult } from '../process/result.js';
 import { memoryRefused } from '../process/memories.js';
 import { createApp } from '../app.js';
 import { bufferReaching, joined } from '@bottlify/cellar';
 import { askSystem, remoteSystem } from '../system-link.js';
+import { createSharedViews } from '../layers/win32/kernel32/shared-views.js';
 import { linkSide } from '../system/run-link.js';
 import { translatorInbox } from '../system/translator-loans.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
@@ -47,6 +52,8 @@ import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+
+haveMachine(machine);
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {
@@ -272,7 +279,10 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     // place by every process standing on the drive.
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
-    const system = remoteSystem(ask, handlers, link, volumeKept, windowCells, start.objectNames);
+    const system = { ...remoteSystem(ask, handlers, link, volumeKept, windowCells,
+        start.objectNames),
+    // Views of one section or file agree among the processes on this thread.
+    sharedViews: createSharedViews(here) };
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
     handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>
@@ -387,6 +397,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             const replacement = programInPlaceOf(file);
             options.executable = replacement ? fileBytes(replacement) : file;
         }
+        // The run's store, kept by the system's thread, its records read in place here.
+        const recordFrames = records && options.cork?.config?.store === 'run'
+            ? await recordFramesOf(options.cork) : null;
         app = await createApp({
             ...options,
             // The run's memory as this worker opened it.
@@ -417,13 +430,12 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
                 serve: cacheOwners.serve, room: cacheOwners.room, pageFile: cacheOwners.pageFile },
             cork: { ...options.cork, config: { ...options.cork?.config,
-                // The run's store, kept by the system's thread.
                 store: options.cork?.config?.store === 'run'
                     ? remoteStore({ rooms: link, ask: (method, args)=>ask('store', method, args),
                         call: (method, args)=>link.call('store', method, args),
                         tell: (method, args)=>tell('store', method, args),
                         post: toRun ?? undefined }, undefined,
-                    records ? { ...recordsIn(cacheReader, records),
+                    records && recordFrames ? { ...recordsIn(cacheReader, records, recordFrames),
                         recordIndex: cache.shared } : null,
                     detail=>tell('events', 'emit', ['divergence', { api: 'cork', detail }]))
                     : options.cork?.config?.store,

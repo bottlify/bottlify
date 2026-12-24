@@ -40,6 +40,7 @@
  */
 
 import { wholeAddress } from '../../system/address.js';
+import { partsOf } from '../../system/signature.js';
 
 /** IID_IUnknown. Every object answers to it. */
 export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
@@ -52,6 +53,43 @@ export const IUNKNOWN_METHODS = Object.freeze([
     Object.freeze({ name: 'AddRef', sig: 'ULONG AddRef(void)', builtin: 'addRef' }),
     Object.freeze({ name: 'Release', sig: 'ULONG Release(void)', builtin: 'release' }),
 ]);
+
+/**
+ * An interface's methods by their signatures, each with what answers it; one with nothing keeps
+ * its place. An implementation under a name the interface does not have is refused, for it would
+ * answer nobody: a derived interface's is narrowed first (`handlersOf`).
+ *
+ * @template M
+ * @param {string} id @param {readonly string[]} signatures  after IUnknown's three
+ * @param {Record<string, M>} implemented  by name
+ * @returns {{ sig: string, name: string, method: M | undefined }[]}
+ */
+export function methodsBy(id, signatures, implemented){
+    const methods = signatures.map(sig=>{
+        const { name } = partsOf(sig);
+        return { sig, name, method: implemented[name] };
+    });
+    const names = new Set(methods.map(({ name })=>name));
+    const stray = Object.keys(implemented).filter(name=>!names.has(name));
+    if (stray.length > 0)
+    {
+        throw new Error(`COM: ${id} has no ${stray.join(', ')}, and what is under that name`
+            + ' answers nobody');
+    }
+    return methods;
+}
+
+/**
+ * Of a derived interface's implementation, what its base has.
+ *
+ * @template M
+ * @param {readonly string[]} signatures  the base's @param {Record<string, M>} derived
+ * @returns {Record<string, M>}
+ */
+export function handlersOf(signatures, derived){
+    const names = new Set(signatures.map(sig=>partsOf(sig).name));
+    return Object.fromEntries(Object.entries(derived).filter(([name])=>names.has(name)));
+}
 
 /**
  * IUnknown with its counts kept at their traps, for an interface marked
@@ -272,7 +310,7 @@ export const countedByTheObject = ({ api })=>({
  *        Whether an object answers to a declared interface now: one
  *        interface list can serve objects that do not all answer to all of
  *        it. Not asked for IID_IUnknown.
- * @param {(api: any, id: string) => boolean} [deps.answers]
+ * @param {(api: any, id: string, through?: string) => boolean} [deps.answers]
  *        Whether QueryInterface answers an interface the object is published
  *        as: an object may answer less (an effect handed out as ID3D10Effect
  *        is asked for it in vain).
@@ -371,10 +409,15 @@ export function createComPublisher({ publishInterface, unpublishInterface,
                     : { id, sharedWith: answer.id, methods: adaptedTable(answer) };
             },
             ...answers === undefined ? {} : {
-                /** What QueryInterface answers for `id`. @param {string} id */
-                queryFor: (/** @type {string} */ id)=>(answers(api, id)
-                    ? adapter.interfaceFor(id)
-                    : null),
+                /**
+                 * What QueryInterface answers for `id`.
+                 *
+                 * @param {string} id @param {string} [through]  the interface asked through
+                 */
+                queryFor: (/** @type {string} */ id, /** @type {string} */ through)=>(
+                    answers(api, id, through)
+                        ? adapter.interfaceFor(id)
+                        : null),
             },
             /**
              * What QueryInterface answers for an interface it has not: its

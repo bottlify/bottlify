@@ -17,6 +17,8 @@
  * alpha, and its AND mask is not read.
  */
 
+import { PngError, readPng } from '../../media/internal/png.js';
+
 /**
  * @typedef {Object} CursorPicture
  * @property {number} width
@@ -164,12 +166,42 @@ export function ddbToBgra(width, height, depth, and, xor, colour = null){
     return out;
 }
 
+/** The first dword of a PNG file: an entry of an icon since Windows Vista may be one. */
+const PNG = 0x474e5089;
+
+/**
+ * The image of one icon or cursor entry, a PNG or a DIB with its mask; null for one this
+ * cannot read.
+ *
+ * @param {ImageBytes} bytes
+ * @returns {{ width: number, height: number, bgra: Uint8Array } | null}
+ */
+export function iconImage(bytes){
+    const view = fieldsOf(bytes);
+    if (view.byteLength < 4 || view.getUint32(0, true) !== PNG)
+    {
+        return dibToBgra(bytes);
+    }
+    try
+    {
+        const { width, height, bgra } = readPng(bytes instanceof Uint8Array ? bytes
+            : Uint8Array.from({ length: view.byteLength }, (_, at)=>view.getUint8(at)));
+        return { width, height, bgra };
+    }
+    catch (e){
+        if (e instanceof PngError)
+        {
+            return null;
+        }
+        throw e;
+    }
+}
+
 /**
  * The image of one icon or cursor entry: a BITMAPINFOHEADER whose height
  * counts both masks, a colour table for 8 bits or fewer, the XOR bitmap and
  * the AND mask, both bottom row first. Null for a form it cannot read -- a
- * PNG-compressed entry, a compression, a depth -- which the page then shows
- * as its own cursor.
+ * compression, a depth -- which the page then shows as its own cursor.
  *
  * @param {ImageBytes} bytes
  * @returns {{ width: number, height: number, bgra: Uint8Array } | null}
@@ -328,7 +360,7 @@ function directoryPicture(bytes, size, type){
     {
         return null;
     }
-    const picture = dibToBgra(bytes.subarray(offset, offset + length));
+    const picture = iconImage(bytes.subarray(offset, offset + length));
     return picture
         ? { ...picture, hotSpot: { x: view.getUint16(chosen + 4, true),
             y: view.getUint16(chosen + 6, true) } }
@@ -367,8 +399,8 @@ function firstFrame(bytes, from, to, tag, view){
 
 /**
  * The id of the image a group directory (RT_GROUP_CURSOR or RT_GROUP_ICON)
- * offers at the size asked for -- the deepest of those -- or its first
- * image when none is that size; null for an empty or short directory.
+ * offers nearest the size asked for, the deepest of those; null for an empty
+ * or short directory.
  *
  * @param {ImageBytes} bytes @param {boolean} cursor @param {number} size
  * @returns {number | null}
@@ -384,6 +416,7 @@ export function groupImageId(bytes, cursor, size){
     /** @type {number | null} */
     let chosen = null;
     let chosenDepth = -1;
+    let away = Infinity;
     for (let index = 0; index < count; index++)
     {
         const at = GROUP_HEADER_SIZE + index * GROUP_ENTRY_SIZE;
@@ -392,14 +425,12 @@ export function groupImageId(bytes, cursor, size){
         const width = cursor ? view.getUint16(at, true) : view.getUint8(at) || MAX_SIDE;
         const depth = view.getUint16(at + 6, true);
         const id = view.getUint16(at + 12, true);
-        if (index === 0)
-        {
-            chosen = id;
-        }
-        if (width === size && depth > chosenDepth)
+        const off = Math.abs(width - size);
+        if (off < away || (off === away && depth > chosenDepth))
         {
             chosen = id;
             chosenDepth = depth;
+            away = off;
         }
     }
     return chosen;

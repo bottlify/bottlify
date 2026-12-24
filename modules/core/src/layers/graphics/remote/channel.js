@@ -24,16 +24,12 @@
  *                      its longer view sent by message, which the receiver
  *                      waits for before it reads on
  * Receiver to sender: a guest address and read-back bytes (`KIND.WRITE_BACK`),
+ *                     a played frame (`KIND.PRESENT`), its clocks and optional device figures,
  *                     or a value (`KIND.VALUE`):
  *                      { type: 'answer', serial, answer, outs, counts? }
  *                      { type: 'fenced', serial }      every record before a FENCE played
  *                      { type: 'blockCompression', took }  what the played device took of
  *                                                      DXT blocks (`blockTexturesOn`), once
- *                      { type: 'presented', count, times?, phases?, figures? }
- *                                                      a present played: the frames' times
- *                                                      (`WorkerFrameTimes`), where the thread's
- *                                                      time went (`WorkerPhases`) and the
- *                                                      played device's figures (`figures.js`)
  *                      { type: 'counts', counts }      occlusion counts the GPU has just
  *                                                      given, sent unasked
  *                      { type: 'diagnostics', diagnostics, phases?, latency? }
@@ -51,11 +47,12 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
+import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
 import { grantWrites, requestWrites } from './read-back.js';
-import { KIND, openRingIn, openRingOut } from './ring.js';
+import { FRAME, KIND, LAST_FRAME_COLUMNS, SAMPLE_WORDS, openRingIn, openRingOut } from './ring.js';
 
 /** What a value said back is written with: nothing in it is a device's object. */
 const NO_REF = ()=>undefined;
@@ -87,6 +84,8 @@ const LENT_GAP_MS = 0.25;
 
 /** How long a fence waits for the played side: a claim's limit (`openLender`). */
 const FENCE_MS = 10_000;
+/** How long a process that ends waits for its last frames to be drawn. */
+const LEAVE_MS = 2000;
 
 /**
  * Where the played side's thread spent its time, cumulative since it started:
@@ -100,16 +99,6 @@ const FENCE_MS = 10_000;
  *     'batch-sweep': { count: number, ms: number } }} WorkerPhases
  */
 
-/**
- * The played side's frames, summed since it began and sent with every present:
- * how many finished, how long from their presenting call until their work was
- * on the queue, the GPU's own share after that (`latency.js`), and how long
- * the worker spent reading and playing batches. A reader places them in its
- * own frames by the difference between two readings.
- *
- * @typedef {{ frames: number, toQueueMs: number, gpuMs: number, replayMs: number }}
- *     WorkerFrameTimes
- */
 /**
  * The bound on the frames the played side's GPU may still be drawing
  * (`latency.js`), as it stood: a present that queued one past it waited for
@@ -224,13 +213,14 @@ function ownViews(value){
  *     where the played side reads guest memory in place: the lender's options
  *     (`lending.js`), its losses said as the sender's
  * @param {() => void} [options.whileFull]  what this thread serves while the ring of calls
- *     has no room in a test driving both sides in one thread
+ *     has no room, or a fence waits, in a test driving both sides in one thread
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
+ * @param {number} [options.leaveMs]  how long `finish` waits for the played side
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
@@ -258,7 +248,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      *     heldMs: number, backMs: number }>}
      */
     const waits = new Map();
-    /** @param {string} name @param {number} since */
     /**
      * @param {string} name @param {number} since
      * @param {{ queued?: number, held?: number, back?: number }} [parts]  where an
@@ -307,25 +296,92 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let presents = 0;
     /** Closed by this side (`close`): nothing it is told is handed on after. */
     let ended = false;
+    /** Looks again whether `finish` waits any longer. @type {(() => void) | null} */
+    let leaving = null;
     let presented = 0;
-    /** @type {{ count: number, release: () => void }[]} */
-    const held = [];
+    /**
+     * A present waiting for the played side, and the one after it: linked rather than listed,
+     * since a list emptied every frame is made again every frame.
+     *
+     * @typedef {{ count: number, name: string, said: string, since: number, result: any,
+     *     settle: (result: any) => void, next: Held | null }} Held
+     */
+    /** The first and the last waiting. @type {Held | null} */
+    let first = null;
+    /** @type {Held | null} */
+    let last = null;
+    /** Let go of, to be filled again. @type {Held | null} */
+    let passed = null;
+    /** What settles the promise made last. @type {(result: any) => void} */
+    let settling = ()=>{};
+    const settles = (/** @type {(result: any) => void} */ resolve)=>{
+        settling = resolve;
+    };
+    /**
+     * The promise made last settled with `result` once `count` presents are done.
+     *
+     * @param {number} count @param {string} name @param {any} result
+     */
+    const hold = (count, name, result)=>{
+        const one = passed ?? { count, name: '', said: '', since: 0, result, settle: settling,
+            next: null };
+        passed = one.next;
+        if (one.name !== name)
+        {
+            one.name = name;
+            one.said = `${name} (held)`;
+        }
+        one.count = count;
+        one.since = now();
+        one.result = result;
+        one.settle = settling;
+        one.next = null;
+        if (last)
+        {
+            last.next = one;
+        }
+        else
+        {
+            first = one;
+        }
+        last = one;
+    };
+    /** Those held for no more than `done` presents go on. @param {number} done */
+    const letPass = done=>{
+        while (first !== null && first.count <= done)
+        {
+            const one = first;
+            first = one.next;
+            if (first === null)
+            {
+                last = null;
+            }
+            waited(one.said, one.since);
+            one.settle(one.result);
+            one.result = undefined;
+            one.next = passed;
+            passed = one;
+        }
+    };
     /** What the played side's diagnostics said last. @type {any} */
     let diagnostics = null;
-    /** Where the played side's time went, as it said last. @type {WorkerPhases | null} */
-    let phases = null;
     /** How far its GPU ran behind, as it said last. @type {FrameLatencyState | null} */
     let latency = null;
     /** What the worker's device held, as it said last (`ledger.js`). @type {any} */
     let gpuMemory = null;
     /** What the worker's device took of DXT blocks (`blockTexturesOn`), as it said. @type {any} */
     let blockCompression = null;
-    /** The played side's frame times as of its last present (`WorkerFrameTimes`). */
-    /** @type {WorkerFrameTimes | null} */
-    let frameTimes = null;
-    /** The played device's figures as of its last present (`figures.js`). */
-    /** @type {import('../figures.js').FrameFigures | null} */
-    let deviceFigures = null;
+    // The worker can give its rings back before this thread hears they closed.
+    // Only the sender reads and writes this row, so its place goes with it.
+    // If the run is full the frame must still release its caller.
+    const sampleAt = run?.place(8 * SAMPLE_WORDS, { wait: false }) ?? -1;
+    const sample = !run ? new Float64Array(SAMPLE_WORDS)
+        : sampleAt < 0 ? null : new Float64Array(run.memory.buffer, sampleAt, SAMPLE_WORDS);
+    if (sample)
+    {
+        sample.fill(0);
+        sample[FRAME.BATCHES] = sample[FRAME.FRAMES] = sample[FRAME.DRAWS] = -1;
+    }
     let failure = /** @type {string | null} */ (null);
     /** The diagnostics asked for, and those the played side has answered. */
     let asked = 0;
@@ -412,12 +468,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         // What publishing the batch cost the program's thread.
         sent.ms += now() - sentAt;
     };
+    /** @param {number} gap  How long a batch or a pending lend may wait. */
+    const elapsed = gap=>now() - sentAt >= gap;
     const due = ()=>{
         if (!pending)
         {
             return;
         }
-        if (gapMs <= 0 || now() - sentAt >= gapMs)
+        if (gapMs <= 0 || elapsed(gapMs))
         {
             flush();
             return;
@@ -425,13 +483,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         if (!timed)
         {
             timed = true;
-            timer(()=>{
-                timed = false;
-                if (pending)
-                {
-                    flush();
-                }
-            }, gapMs);
+            timer(gapOver, gapMs);
+        }
+    };
+    const gapOver = ()=>{
+        timed = false;
+        if (pending)
+        {
+            flush();
         }
     };
     const soon = ()=>{
@@ -467,6 +526,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             case 'fenced':
                 fenced = Math.max(fenced, message.serial);
+                leaving?.();
                 break;
             // Said once, as the played side is made.
             case 'blockCompression':
@@ -474,7 +534,20 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 break;
             case 'diagnostics':
                 diagnostics = message.diagnostics;
-                phases = message.phases ?? null;
+                if (sample && !message.phases)
+                {
+                    sample[FRAME.BATCHES] = -1;
+                }
+                if (sample && message.phases)
+                {
+                    const read = message.phases['batch-read'];
+                    sample[FRAME.BATCHES] = read.count;
+                    const sweep = message.phases['batch-sweep'];
+                    sample[FRAME.READ] = read.ms;
+                    sample[FRAME.SELF] = read.selfMs;
+                    sample[FRAME.SWEEPS] = sweep.count;
+                    sample[FRAME.SWEEP] = sweep.ms;
+                }
                 latency = message.latency ?? null;
                 gpuMemory = message.gpuMemory ?? null;
                 told++;
@@ -485,17 +558,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 {
                     listener(message.counts);
                 }
-                break;
-            case 'presented':
-                presented = message.count;
-                frameTimes = message.times ?? frameTimes;
-                phases = message.phases ?? phases;
-                deviceFigures = message.figures ?? deviceFigures;
-                while (held.length > 0 && held[0].count <= presented)
-                {
-                    /** @type {{ release: () => void }} */ (held.shift()).release();
-                }
-                on.presented?.(presented);
                 break;
             case 'place':
                 if (!failure)
@@ -545,6 +607,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             grants?.finish();
         }
         failure ??= message;
+        leaving?.();
         hear();
         on.failed?.(failure);
         const error = new Error(`remote: the played device stopped: ${failure}`);
@@ -553,15 +616,67 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             call.fail(error);
         }
         waiting.clear();
-        while (held.length > 0)
-        {
-            /** @type {{ release: () => void }} */ (held.shift()).release();
-        }
+        letPass(Infinity);
     };
     /** What the played side says back reads into values of their own: they outlive the record. */
     const replies = createReader({ ref: NO_REF, service: NO_REF, owned: true });
-    const back = openRingIn(rings.replies, (kind, buffer, start, length)=>{
-        if (kind === KIND.VALUE)
+    const back = openRingIn(rings.replies, (kind, buffer, start, length, _number, _time, words)=>{
+        if (kind === KIND.PRESENT)
+        {
+            const at = start - words.byteOffset;
+            if (length < 8)
+            {
+                throw new RangeError('remote: a short present');
+            }
+            const flags = words.getUint32(at + 4, true);
+            const bytes = 8 + (flags & 1 ? 40 : 0) + (flags & 2 ? 24 : 0);
+            if (flags > 3 || flags === 2 || length < bytes)
+            {
+                throw new RangeError('remote: a short frame clock');
+            }
+            // Reject the whole record before changing any part of the last good sample.
+            if (length > bytes && length !== bytes + 24
+                && length !== bytes + 24 + LAST_FRAME_COLUMNS.length * 8)
+            {
+                throw new RangeError('remote: wrong size of device figures');
+            }
+            if (sample && (flags & 1))
+            {
+                sample[FRAME.BATCHES] = words.getFloat64(at + 8, true);
+                sample[FRAME.READ] = words.getFloat64(at + 16, true);
+                sample[FRAME.SELF] = words.getFloat64(at + 24, true);
+                sample[FRAME.SWEEPS] = words.getFloat64(at + 32, true);
+                sample[FRAME.SWEEP] = words.getFloat64(at + 40, true);
+            }
+            if (sample && (flags & 2))
+            {
+                sample[FRAME.FRAMES] = words.getFloat64(at + 48, true);
+                sample[FRAME.QUEUE] = words.getFloat64(at + 56, true);
+                sample[FRAME.GPU] = words.getFloat64(at + 64, true);
+                sample[FRAME.REPLAY] = sample[FRAME.READ];
+            }
+            if (sample && length > bytes)
+            {
+                const end = at + bytes;
+                sample[FRAME.DRAWS] = words.getFloat64(end, true);
+                sample[FRAME.GPU_FRAMES] = words.getFloat64(end + 8, true);
+                sample[FRAME.DEVICE] = words.getFloat64(end + 16, true);
+                sample[FRAME.HAS_LAST] = length > bytes + 24 ? 1 : 0;
+                if (sample[FRAME.HAS_LAST])
+                {
+                    for (let i = 0; i < LAST_FRAME_COLUMNS.length; i++)
+                    {
+                        sample[FRAME.LAST + i] = words.getFloat64(end + 24 + i * 8, true);
+                    }
+                }
+            }
+            received.presented = (received.presented ?? 0) + 1;
+            presented = words.getUint32(at, true);
+            lender?.played();
+            letPass(presented);
+            on.presented?.(presented);
+        }
+        else if (kind === KIND.VALUE)
         {
             receive(replies.value(buffer, length, start));
         }
@@ -583,16 +698,42 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
+    /** Asks the played side to say once it has played everything so far. */
+    const askFence = ()=>{
+        const number = ++fences;
+        writer.u8(OP.FENCE);
+        writer.u32(number);
+        flush();
+        return number;
+    };
+
+    // Each promise is made apart from `called`: a closure there has every call, waited for or
+    // not, make a context for it.
+    /** The answer to the call of `number`. @param {number} number @param {string} name */
+    const answerTo = (number, name)=>{
+        const since = now();
+        return new Promise((resolve, reject)=>waiting.set(number, {
+            settle: (reply, parts)=>{
+                waited(name, since, parts);
+                resolve(reply);
+            },
+            fail: reject,
+        }));
+    };
 
     return {
         writer,
         lender,
+        get sample(){
+            return ended || failure ? null : sample;
+        },
 
         /**
          * @param {number} wait @param {string} name
+         * @param {any} [result]  what a paced call answers once it is let on
          * @returns {any}
          */
-        called(wait, name){
+        called(wait, name, result){
             if (failure)
             {
                 throw new Error(`remote: the played device stopped: ${failure}`);
@@ -615,19 +756,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 writer.u32(number);
                 recordEnded();
                 flush();
-                const since = now();
-                return new Promise((resolve, reject)=>waiting.set(number, {
-                    settle: (reply, parts)=>{
-                        waited(name, since, parts);
-                        resolve(reply);
-                    },
-                    fail: reject,
-                }));
+                return answerTo(number, name);
             }
-            if (wait !== WAIT.ANSWER)
-            {
-                recordEnded();
-            }
+            recordEnded();
             if (wait === WAIT.PACED)
             {
                 presents++;
@@ -637,17 +768,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 {
                     return undefined;
                 }
-                const since = now();
-                return new Promise(resolve=>held.push({ count: owed,
-                    release: ()=>{
-                        waited(`${name} (held)`, since);
-                        resolve(0);
-                    } }));
+                const passing = new Promise(settles);
+                hold(owed, name, result);
+                return passing;
             }
             // Lent bytes are claimed when the program locks them again, often
             // the next frame: the batch goes at once, so the played side has
             // read them by then rather than the claim copying them.
-            if (lender?.unsent() && now() - sentAt >= LENT_GAP_MS)
+            if (lender?.unsent() && elapsed(LENT_GAP_MS))
             {
                 flush();
                 return undefined;
@@ -659,7 +787,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             if (gapMs > 0 && ++unchecked >= CHECKED_EVERY)
             {
                 unchecked = 0;
-                if (now() - sentAt >= gapMs)
+                if (elapsed(gapMs))
                 {
                     flush();
                     return undefined;
@@ -680,15 +808,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * for on this thread, a loss said past `FENCE_MS`. Never inside a record.
          */
         fence(){
-            const number = ++fences;
-            writer.u8(OP.FENCE);
-            writer.u32(number);
-            flush();
+            const number = askFence();
             const started = now();
             const deadline = started + FENCE_MS;
             sent.fences++;
             for (;;)
             {
+                whileFull?.();
                 const seen = back.seen();
                 back.drain();
                 if (fenced >= number || failure || ended)
@@ -751,8 +877,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             });
         },
 
-        receive,
-
         /** Sends what the turn has made so far. */
         flush,
 
@@ -784,6 +908,38 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         /** Takes what the played side has said and not been read yet. */
         take: ()=>back.drain(),
 
+        /**
+         * Ends both rings once the played side has played everything recorded: what it plays
+         * with - this process's cache, its memory - has to outlive that. One that does not in
+         * `leaveMs` is left, and said.
+         *
+         * @returns {Promise<void>}
+         */
+        async finish(){
+            if (serve && !ended && !failure)
+            {
+                const number = askFence();
+                const late = await new Promise(resolve=>{
+                    const limit = timerAt(deadlineOf(leaveMs), ()=>resolve(true));
+                    leaving = ()=>{
+                        if (fenced >= number || failure || ended)
+                        {
+                            limit.clear();
+                            resolve(false);
+                        }
+                    };
+                    leaving();
+                });
+                leaving = null;
+                if (late)
+                {
+                    on.divergence?.('graphics', 'the graphics worker did not finish what the'
+                        + ' process drew before it ended: its last frames may be lost', 'loss');
+                }
+            }
+            this.close();
+        },
+
         /** Ends both rings: the played side ends the root, and nothing more comes back. */
         close(){
             if (ended)
@@ -793,6 +949,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             // Before the rings: the played side gives its places back once they close.
             grants?.finish();
             ended = true;
+            if (sampleAt >= 0)
+            {
+                run?.give(sampleAt);
+            }
             hear();
             lender?.close();
             back.close();
@@ -919,11 +1079,12 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          */
         answers: ()=>`${told}/${asked}`,
 
-        /** Where the played side's time went, as it said with its last present or diagnostics; null before. */
-        phases: ()=>phases,
-
-        /** The played device's figures as of its last present (`figures.js`), or null. */
-        figures: ()=>deviceFigures,
+        /** An owned snapshot for diagnostics only. */
+        phases: ()=>ended || failure || !sample || sample[FRAME.BATCHES] < 0 ? null : {
+            'batch-read': { count: sample[FRAME.BATCHES], ms: sample[FRAME.READ],
+                selfMs: sample[FRAME.SELF] },
+            'batch-sweep': { count: sample[FRAME.SWEEPS], ms: sample[FRAME.SWEEP] },
+        },
 
         /**
          * How far the played side's GPU ran behind its presents, as it said
@@ -944,9 +1105,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          */
         buffers: ()=>(Array.isArray(diagnostics?.buffers) ? diagnostics.buffers : null),
 
-        /** The played side's frame times as of its last present, or null. */
-        frameTimes: ()=>frameTimes,
-
         /** The calls waited on, by name, with the milliseconds they took. */
         waits: ()=>Object.fromEntries([...waits].map(([name, sum])=>[name, {
             count: sum.count, ms: Math.round(sum.ms), maxMs: Math.round(sum.maxMs),
@@ -961,7 +1119,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
  * starts when that thread did.
  */
 const shared = ()=>(typeof performance === 'undefined' ? Date.now()
-    : performance.timeOrigin + performance.now());
+    : ORIGIN + performance.now());
+/** When this thread's clock started: read once, each reading is a number on the heap. */
+const ORIGIN = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
 export { shared as sharedNow };
 
 /** @typedef {ReturnType<typeof import('./direct3d.js').playedDirect3D>} Played */
@@ -982,8 +1142,8 @@ export { shared as sharedNow };
  * @param {() => FrameLatencyState} [options.latency]  the bound the played device's
  *     presents wait on, where it has one
  * @param {() => any} [options.gpuMemory]  what the worker's device holds (`ledger.js`)
- * @param {() => { frames: number, toQueueMs: number, gpuMs: number }} [options.times]
- *     the finished frames' time so far (`latency.js`), sent with every present
+ * @param {(write: (value: number) => void) => void} [options.times]
+ *     writes frames, time to queue and GPU time, in order (`latency.js`)
  * @param {(() => void) | null} [options.whileFull]  what this thread serves while the ring
  *     back has no room: nothing on the graphics thread, whose sender reads it on its own; a
  *     test driving both sides in one thread reads it there
@@ -1047,12 +1207,12 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** @type {WorkerPhases} */
     const phases = { 'batch-read': { count: 0, ms: 0, selfMs: 0 },
         'batch-sweep': { count: 0, ms: 0 } };
-    /** @returns {WorkerPhases | undefined} */
-    const phasesNow = ()=>(import.meta.BOTTLIFY_DIAGNOSTICS !== false
-        ? { 'batch-read': { ...phases['batch-read'] }, 'batch-sweep': { ...phases['batch-sweep'] } }
-        : undefined);
-    /** Presents finish in their order, whatever order their answers settle in. */
-    let presents = Promise.resolve();
+    const measured = import.meta.BOTTLIFY_DIAGNOSTICS !== false;
+    /** Presents finish in their order, whatever order their answers settle in.
+     * @type {Promise<void> | null} */
+    let presents = null;
+    let outstanding = 0;
+    let immediate = 0;
 
     /** @param {any} call @param {any} answered @param {number} queued @param {number} began */
     const reply = (call, answered, queued, began)=>{
@@ -1073,71 +1233,135 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
     };
 
+    // Count and flags, then five phase words and three latency words where
+    // measured. A device can append three totals and its last frame in the
+    // order of the log's own columns.
+    const shown = ()=>{
+        if (failed || say.closed())
+        {
+            return;
+        }
+        const writer = say.writer;
+        try
+        {
+            writer.u32(++presented);
+            writer.u32(measured ? times ? 3 : 1 : 0);
+            if (measured)
+            {
+                const read = phases['batch-read'];
+                const sweep = phases['batch-sweep'];
+                writer.f64(read.count);
+                writer.f64(read.ms);
+                writer.f64(read.selfMs);
+                writer.f64(sweep.count);
+                writer.f64(sweep.ms);
+                times?.(writer.f64);
+            }
+            const figures = played.figures?.();
+            if (figures)
+            {
+                writer.f64(figures.draws);
+                writer.f64(figures.gpuFrames);
+                writer.f64(figures.gpuMs);
+                if (figures.last)
+                {
+                    for (let i = 0; i < LAST_FRAME_COLUMNS.length; i++)
+                    {
+                        writer.f64(figures.last[LAST_FRAME_COLUMNS[i]]);
+                    }
+                }
+            }
+            say.publish(KIND.PRESENT, shared());
+        }
+        catch (e){
+            fail(e);
+        }
+    };
+    const complete = ()=>{
+        if (--outstanding === 0)
+        {
+            presents = null;
+        }
+        shown();
+    };
     /** @param {any} held  what the played present holds its caller on, if anything */
     const present = held=>{
-        const done = held instanceof Promise ? held : Promise.resolve();
-        presents = presents.then(()=>done).then(()=>{
-            presented++;
-            // The few numbers a live view reads ride on the message every
-            // present sends anyway, so nobody has to ask the worker for them.
-            post({ type: 'presented', count: presented,
-                times: import.meta.BOTTLIFY_DIAGNOSTICS !== false && times
-                    ? { ...times(), replayMs: phases['batch-read'].ms } : undefined,
-                phases: phasesNow(), figures: played.figures?.() ?? undefined });
-        }, fail);
+        if (!presents && !(held instanceof Promise))
+        {
+            immediate++;
+            return;
+        }
+        outstanding++;
+        const done = presents ? presents.then(()=>held) : held;
+        presents = done.then(complete, fail);
     };
 
     /**
-     * Plays a batch: the `length` bytes at `start` of the buffer -- the
-     * ring's, or a borrowed gather range -- sent at `sentAt`. `give` is told once
-     * nothing played from it views its bytes any longer; answers whether
-     * that was before this returned.
+     * The batch being played, one at a time: the reading waits for it where an answer still
+     * views its bytes. `queued` and `began`, for what an answer says of its time; `taking`
+     * until `playBatch` returns, and `given` once nothing played from it views its bytes.
+     */
+    const batch = { queued: 0, taking: false, given: false };
+    /** @param {any} call  the reader's, filled again by the next record */
+    const playCall = call=>{
+        if (call.op === OP.FENCE)
+        {
+            post({ type: 'fenced', serial: call.serial });
+            return undefined;
+        }
+        // A call the caller waits for may be answered later, filling
+        // its arguments then: they must outlive the batch's bytes.
+        if (call.wait !== WAIT.NONE && call.a)
+        {
+            ownViews(call.a);
+        }
+        const began = call.wait === WAIT.ANSWER ? shared() : 0;
+        const answer = played.play(call);
+        if (call.m === 'diagnostics')
+        {
+            post({ type: 'diagnostics', diagnostics: crossable(answer),
+                phases: measured ? phases : undefined, latency: latency?.(),
+                gpuMemory: gpuMemory?.() });
+        }
+        else if (call.wait === WAIT.ANSWER)
+        {
+            reply(call, answer, batch.queued, began);
+        }
+        else if (call.wait === WAIT.PACED)
+        {
+            present(answer);
+        }
+        return !failed;
+    };
+    const batchSpent = ()=>{
+        batch.given = true;
+        if (!batch.taking)
+        {
+            calls.resume();
+        }
+    };
+
+    /**
+     * Plays a batch: the `length` bytes at `start` of the buffer - the ring's, or a borrowed
+     * gather range - sent at `sentAt`. Answers whether nothing played from it views its bytes
+     * any longer; where something does, the reading goes on (`resume`) once it does not.
      *
      * @param {ArrayBufferLike} buffer @param {number} start @param {number} length
      * @param {number | undefined} sentAt
-     * @param {() => void} give
      * @returns {boolean}
      */
-    const playBatch = (buffer, start, length, sentAt, give)=>{
+    const playBatch = (buffer, start, length, sentAt)=>{
         if (failed)
         {
-            give();
             return true;
         }
         const arrived = shared();
-        const queued = typeof sentAt === 'number' ? arrived - sentAt : 0;
-        let given = false;
+        batch.queued = typeof sentAt === 'number' ? arrived - sentAt : 0;
+        batch.given = false;
+        batch.taking = true;
         try
         {
-            const swept = played.read(buffer, call=>{
-                if (call.op === OP.FENCE)
-                {
-                    post({ type: 'fenced', serial: call.serial });
-                    return;
-                }
-                // A call the caller waits for may be answered later, filling
-                // its arguments then: they must outlive the batch's bytes.
-                if (call.wait !== WAIT.NONE && call.a)
-                {
-                    ownViews(call.a);
-                }
-                const began = shared();
-                const answer = played.play(call);
-                if (call.m === 'diagnostics')
-                {
-                    post({ type: 'diagnostics', diagnostics: crossable(answer),
-                        phases: phasesNow(), latency: latency?.(), gpuMemory: gpuMemory?.() });
-                }
-                else if (call.wait === WAIT.ANSWER)
-                {
-                    reply(call, answer, queued, began);
-                }
-                else if (call.wait === WAIT.PACED)
-                {
-                    present(answer);
-                }
-                return !failed;
-            }, length, start);
+            const swept = played.read(buffer, playCall, length, start);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
                 const ms = shared() - arrived;
@@ -1155,11 +1379,16 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         catch (e){
             fail(e);
         }
-        played.spent(buffer, ()=>{
-            given = true;
-            give();
-        });
-        return given;
+        // The last call's timing includes this batch. Finish these before
+        // letting a later batch into the reader.
+        while (immediate > 0)
+        {
+            immediate--;
+            shown();
+        }
+        played.spent(buffer, batchSpent);
+        batch.taking = false;
+        return batch.given;
     };
 
     /** The root's ring of calls, read as its records come. */
@@ -1173,15 +1402,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return true;
         }
         seen(buffer, start, length);
-        let taking = true;
-        const now = playBatch(buffer, start, length, sentAt, ()=>{
-            if (!taking)
-            {
-                calls.resume();
-            }
-        });
-        taking = false;
-        return now;
+        return playBatch(buffer, start, length, sentAt);
     }, run);
     const serving = serve ? calls.serve() : Promise.resolve();
 

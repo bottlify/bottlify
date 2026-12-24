@@ -26,6 +26,7 @@
  */
 
 import { guestFields } from '../../../system/port.js';
+import { struct } from '../../../system/layout.js';
 import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { EXPLICIT_ACCESS, TRUSTEE, createDescriptorCodec } from './descriptors.js';
 import { probedNatives } from '../ntdll/probe.js';
@@ -57,6 +58,9 @@ const STATUS_INVALID_HANDLE = 0xc0000008;
 const STATUS_NO_TOKEN = 0xc000007c;
 const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
 const STATUS_ACCESS_DENIED = 0xc0000022;
+/** A success that says some of the privileges asked for are not the token's. */
+const STATUS_NOT_ALL_ASSIGNED = 0x106;
+const STATUS_INVALID_PARAMETER = 0xc000000d;
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -73,6 +77,7 @@ const SAFER_LEVELS = new Set([0, 0x1000, 0x10000, 0x20000, SAFER_LEVELID_FULLYTR
 const SAFER_TOKEN_NULL_IF_EQUAL = 0x1;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NO_TOKEN = 1008;
+const ERROR_NOT_ALL_ASSIGNED = 1300;
 const ERROR_NO_SUCH_PRIVILEGE = 1313;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_UNKNOWN_REVISION = 1305;
@@ -203,13 +208,39 @@ const TokenIntegrityLevel = 25;
 const TokenLogonSid = 28;
 const TokenIsAppContainer = 29;
 
+/** The statuses the native token calls answer for the errors their bodies do. */
+const STATUS_OF_ERROR = new Map([[ERROR_INVALID_HANDLE, STATUS_INVALID_HANDLE],
+    [ERROR_NO_TOKEN, STATUS_NO_TOKEN],
+    [ERROR_INSUFFICIENT_BUFFER, STATUS_BUFFER_TOO_SMALL],
+    [ERROR_NOT_ALL_ASSIGNED, STATUS_NOT_ALL_ASSIGNED]]);
+
+/** CreateRestrictedToken's flag that leaves a token SeChangeNotifyPrivilege alone. */
+const DISABLE_MAX_PRIVILEGE = 0x1;
+
 /** TOKEN_ELEVATION_TYPE: an account with no split token, as with UAC off. */
 const TokenElevationTypeDefault = 1;
 const ERROR_NO_SUCH_LOGON_SESSION = 1312;
 const ERROR_BAD_LENGTH = 24;
 
-/** SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED. */
-const PRIVILEGE_ON = 0x3;
+/** A privilege's attributes in a TOKEN_PRIVILEGES. */
+const SE_PRIVILEGE_ENABLED_BY_DEFAULT = 0x1;
+const SE_PRIVILEGE_ENABLED = 0x2;
+const SE_PRIVILEGE_REMOVED = 0x4;
+const PRIVILEGE_ON = SE_PRIVILEGE_ENABLED_BY_DEFAULT | SE_PRIVILEGE_ENABLED;
+/** PRIVILEGE_SET's Control: every privilege in it is needed, not any one. */
+const PRIVILEGE_SET_ALL_NECESSARY = 1;
+/** LUID_AND_ATTRIBUTES, and where the array of them begins in each structure. */
+const LUID_AND_ATTRIBUTES = struct([['LOW', 'u32'], ['HIGH', 'u32'],
+    ['ATTRIBUTES', 'u32']]).at(4);
+const TOKEN_PRIVILEGES_LIST = 4;
+const PRIVILEGE_SET_LIST = 8;
+/**
+ * The key the table carries `(name) => 'missing' | 'held' | 'enabled'` under:
+ * how the calling thread's token has a privilege, for the calls that need one.
+ */
+export const PRIVILEGE_STATE = Symbol('privilegeState');
+/** The key it carries the reading of a descriptor's DACL under, for authz.dll. */
+export const DESCRIPTOR_RIGHTS = Symbol('descriptorRights');
 /**
  * The privileges an administrator's token holds, and which of them are on
  * from the start: change-notify, as on every token, and the ones an
@@ -224,6 +255,10 @@ const HELD_PRIVILEGES = [
     'SeChangeNotifyPrivilege', 'SeRemoteShutdownPrivilege', 'SeUndockPrivilege',
     'SeManageVolumePrivilege', 'SeImpersonatePrivilege', 'SeCreateGlobalPrivilege',
 ];
+/** The ones Windows Vista added to an elevated administrator's. */
+const HELD_SINCE_VISTA = ['SeIncreaseWorkingSetPrivilege', 'SeTimeZonePrivilege',
+    'SeCreateSymbolicLinkPrivilege'];
+const VISTA = 6;
 const PRIVILEGES_ON = new Set(['SeChangeNotifyPrivilege', 'SeImpersonatePrivilege',
     'SeCreateGlobalPrivilege']);
 
@@ -318,6 +353,11 @@ const SACL_SECURITY_INFORMATION = 0x8;
 const LABEL_SECURITY_INFORMATION = 0x10;
 /** SE_OBJECT_TYPE of a service, whose security is the service manager's. */
 const SE_SERVICE = 2;
+const SE_REGISTRY_KEY = 4;
+const SE_REGISTRY_WOW64_32KEY = 12;
+/** @param {number} type */
+const isKeyType = type=>(type >>> 0) === SE_REGISTRY_KEY
+    || (type >>> 0) === SE_REGISTRY_WOW64_32KEY;
 /** Every standard and specific right: what GENERIC_ALL comes to on any object. */
 const ALL_RIGHTS = 0x001fffff;
 
@@ -832,9 +872,13 @@ export const accountNamed = written=>{
  * @property {(handle: number, wanted: number) => Uint8Array | null} [serviceSecurity]
  *           A service handle's descriptor, self-relative with the parts asked
  *           for, or null for a handle that is not one.
+ * @property {() => import('./descriptors.js').KeySecurity} [keySecurity]
+ *           A registry key's security, the registry's to keep.
  * @property {() => any} [currentThread]
  *           The calling thread, whose impersonation token SetThreadToken and
  *           ImpersonateSelf set. Absent, every caller is one thread.
+ * @property {number} [windows]  The Windows' major version, which says what
+ *           privileges its administrator holds. Default: 5.
  * @property {(handle: number) => 'none' | 'unknown' | 'client'} [pipeClient]
  *           What a named pipe's server end knows of its client (`PIPE_CLIENT`).
  */
@@ -967,6 +1011,62 @@ export function createTokenFunctions(host){
                 aceBytes(ACCESS_ALLOWED_ACE_TYPE, 0, GENERIC_ALL, sidBytes(sid))));
     };
 
+    /**
+     * The privileges of each token opened from a process, by the process, as
+     * `defaultDacls` is; a token made from another carries its own copy.
+     *
+     * @type {Map<unknown, Map<number, number>>}
+     */
+    const processPrivileges = new Map();
+
+    /**
+     * @param {any} token @returns {Map<number, number>} its privileges by
+     *   number, each with its attributes: what AdjustTokenPrivileges changes
+     */
+    const privilegesOf = token=>{
+        const own = token?.privileges ?? processPrivileges.get(token?.process);
+        if (own)
+        {
+            return own;
+        }
+        const first = new Map([...HELD_PRIVILEGES,
+            ...(host.windows ?? 5) >= VISTA ? HELD_SINCE_VISTA : []].map(name=>[
+            PRIVILEGES.get(name) ?? 0, PRIVILEGES_ON.has(name) ? PRIVILEGE_ON : 0]));
+        processPrivileges.set(token?.process, first);
+        return first;
+    };
+
+    /** A new token made from one: what is changed on either is its own. @param {any} token */
+    const copyOf = token=>({ ...token, privileges: new Map(privilegesOf(token)) });
+
+    /** @param {number} list @param {number} at @returns {{ number: number, attributes: number }} */
+    const privilegeAt = (list, at)=>{
+        const entry = list + at * LUID_AND_ATTRIBUTES.SIZE;
+        // A LUID with a high half is no privilege there is.
+        return { number: guest.u32(entry + LUID_AND_ATTRIBUTES.HIGH) === 0
+            ? guest.u32(entry + LUID_AND_ATTRIBUTES.LOW) : -1,
+        attributes: guest.u32(entry + LUID_AND_ATTRIBUTES.ATTRIBUTES) };
+    };
+
+    /**
+     * TOKEN_PRIVILEGES: the count, then each one's LUID and attributes.
+     *
+     * @param {Iterable<[number, number]>} list
+     */
+    const privilegeBytes = list=>{
+        const entries = [...list];
+        const bytes = new Uint8Array(TOKEN_PRIVILEGES_LIST
+            + LUID_AND_ATTRIBUTES.SIZE * entries.length);
+        const view = new DataView(bytes.buffer);
+        view.setUint32(0, entries.length, true);
+        entries.forEach(([number, attributes], index)=>{
+            const at = TOKEN_PRIVILEGES_LIST + index * LUID_AND_ATTRIBUTES.SIZE;
+            view.setUint32(at + LUID_AND_ATTRIBUTES.LOW, number, true);
+            view.setUint32(at + LUID_AND_ATTRIBUTES.ATTRIBUTES, attributes, true);
+        });
+        return bytes;
+    };
+
     /** The LUID TokenStatistics names each token by, given out on first ask. */
     const tokenIds = new WeakMap();
     let nextTokenId = 0x20000;
@@ -1017,17 +1117,7 @@ export function createTokenFunctions(host){
             case TokenSessionId:
                 return { fixed: dwordBytes(token?.sessionId ?? 0), sids: [] };
             case TokenPrivileges:
-            {
-                const fixed = new Uint8Array(4 + 12 * HELD_PRIVILEGES.length);
-                const view = new DataView(fixed.buffer);
-                view.setUint32(0, HELD_PRIVILEGES.length, true);
-                HELD_PRIVILEGES.forEach((name, at)=>{
-                    view.setUint32(4 + at * 12, PRIVILEGES.get(name) ?? 0, true);
-                    view.setUint32(4 + at * 12 + 8, PRIVILEGES_ON.has(name) ? PRIVILEGE_ON : 0,
-                        true);
-                });
-                return { fixed, sids: [] };
-            }
+                return { fixed: privilegeBytes(privilegesOf(token)), sids: [] };
             // TOKEN_DEFAULT_DACL: the pointer, and the ACL after it unless it is null.
             case TokenDefaultDacl:
             {
@@ -1053,7 +1143,7 @@ export function createTokenFunctions(host){
                 view.setUint32(32, 1024, true);
                 view.setUint32(36, 1024 - (defaultDaclOf(token)?.length ?? 0), true);
                 view.setUint32(40, GROUP_SIDS.length + 1, true);
-                view.setUint32(44, HELD_PRIVILEGES.length, true);
+                view.setUint32(44, privilegesOf(token).size, true);
                 view.setUint32(48, tokenIdOf(token), true);
                 return { fixed, sids: [] };
             }
@@ -1790,29 +1880,70 @@ export function createTokenFunctions(host){
     };
 
     /**
-     * AdjustTokenPrivileges' body, answering an error code.
+     * AdjustTokenPrivileges' body, answering an error code: ERROR_NOT_ALL_ASSIGNED
+     * where the token does not hold one it was asked to change, the others changed.
+     * PreviousState lists the ones that changed, as they were; with no room for
+     * them nothing changes.
      *
-     * @param {number} token @param {number} newState @param {number} previous
-     * @param {number} returnLength
+     * @param {number} handle @param {number} disableAll @param {number} newState
+     * @param {number} length @param {number} previous @param {number} returnLength
      */
-    const adjustPrivileges = (token, newState, previous, returnLength)=>{
-        if (!isToken(token))
+    const adjustPrivileges = (handle, disableAll, newState, length, previous, returnLength)=>{
+        const token = tokenNamed(handle);
+        if (!token)
         {
             return ERROR_INVALID_HANDLE;
         }
-        if ((newState >>> 0) === 0 && (previous >>> 0) !== 0)
+        const every = disableAll !== 0;
+        if (!every && wholeAddress(newState) === 0)
         {
             return ERROR_INVALID_PARAMETER;
         }
-        if ((returnLength >>> 0) !== 0)
+        const held = privilegesOf(token);
+        const asked = every ? [...held.keys()].map(number=>({ number, attributes: 0 }))
+            : Array.from({ length: guest.u32(newState) }, (_, at)=>
+                privilegeAt(wholeAddress(newState) + TOKEN_PRIVILEGES_LIST, at));
+        const next = new Map(held);
+        for (const { number, attributes } of asked)
         {
-            guest.set32(returnLength, 4);
+            const old = next.get(number);
+            if (old === undefined)
+            {
+                continue;
+            }
+            if ((attributes & SE_PRIVILEGE_REMOVED) !== 0)
+            {
+                next.delete(number);
+                continue;
+            }
+            next.set(number, old & ~SE_PRIVILEGE_ENABLED | attributes & SE_PRIVILEGE_ENABLED);
         }
-        if ((previous >>> 0) !== 0)
+        if (wholeAddress(previous) !== 0)
         {
-            guest.set32(previous, 0);
+            const before = [...held].filter(([number, attributes])=>
+                next.get(number) !== attributes);
+            const needed = TOKEN_PRIVILEGES_LIST + LUID_AND_ATTRIBUTES.SIZE * before.length;
+            if (wholeAddress(returnLength) !== 0)
+            {
+                guest.set32(wholeAddress(returnLength), needed);
+            }
+            if (needed > (length >>> 0))
+            {
+                return ERROR_INSUFFICIENT_BUFFER;
+            }
+            guest.set32(wholeAddress(previous), before.length);
+            before.forEach(([number, attributes], index)=>{
+                const at = wholeAddress(previous) + TOKEN_PRIVILEGES_LIST
+                    + index * LUID_AND_ATTRIBUTES.SIZE;
+                guest.set32(at + LUID_AND_ATTRIBUTES.LOW, number);
+                guest.set32(at + LUID_AND_ATTRIBUTES.HIGH, 0);
+                guest.set32(at + LUID_AND_ATTRIBUTES.ATTRIBUTES, attributes);
+            });
         }
-        return ERROR_SUCCESS;
+        const all = asked.every(({ number })=>held.has(number));
+        held.clear();
+        next.forEach((attributes, number)=>held.set(number, attributes));
+        return all ? ERROR_SUCCESS : ERROR_NOT_ALL_ASSIGNED;
     };
 
     const codec = createDescriptorCodec(guest);
@@ -1959,8 +2090,50 @@ export function createTokenFunctions(host){
 
     /** @param {number} code @returns {number} the status a native call answers it with */
     const statusOf = code=>(code === ERROR_SUCCESS ? STATUS_SUCCESS
-        : code === ERROR_INVALID_HANDLE ? STATUS_INVALID_HANDLE
-            : code === ERROR_NO_TOKEN ? STATUS_NO_TOKEN : STATUS_ACCESS_VIOLATION);
+        : STATUS_OF_ERROR.get(code) ?? STATUS_ACCESS_VIOLATION);
+
+    /** What an object with no DACL, or a null one, grants: every right there is. */
+    const EVERY_RIGHT = -1;
+    /**
+     * The rights a DACL grants whoever `member` says a SID means: EVERY_RIGHT with
+     * no DACL, null for what is no ACL. The first word on a right decides it.
+     *
+     * @param {NonNullable<ReturnType<typeof anyDescriptor>>} held
+     * @param {(sid: Uint8Array | SidFields) => boolean} member
+     * @param {number[]} map  What each generic right is for the object.
+     * @returns {number | null}
+     */
+    const rightsBy = (held, member, map)=>{
+        const dacl = held.part(SD.DACL);
+        if ((held.control & SE_DACL_PRESENT) === 0 || dacl === 0)
+        {
+            return EVERY_RIGHT;
+        }
+        const aces = acesOf(dacl);
+        if (aces === null)
+        {
+            return null;
+        }
+        let allowed = 0;
+        let denied = 0;
+        for (const ace of aces)
+        {
+            if (ace.type > ACCESS_DENIED_ACE_TYPE || ace.sid === null || !member(ace.sid))
+            {
+                continue;
+            }
+            const rights = mapGeneric(ace.mask, map);
+            if (ace.type === ACCESS_ALLOWED_ACE_TYPE)
+            {
+                allowed |= rights & ~denied;
+            }
+            else
+            {
+                denied |= rights & ~allowed;
+            }
+        }
+        return allowed >>> 0;
+    };
 
     /**
      * The access an object's DACL grants a token, as both AccessCheck (a
@@ -2004,44 +2177,15 @@ export function createTokenFunctions(host){
         }
         const map = [0, 4, 8, 12].map(offset=>guest.u32(mapping + offset));
         const wanted = mapGeneric(desired >>> 0, map);
-        const control = held.control;
-        const dacl = held.part(SD.DACL);
-        let allowed = 0;
-        let denied = 0;
-        if ((control & SE_DACL_PRESENT) === 0 || dacl === 0)
+        const rights = rightsBy(held, isTokenMember, map);
+        if (rights === null)
         {
-            // Everything the object's rights come to, and anything asked for
-            // by name besides.
-            allowed = (map[3] | wanted & ~MAXIMUM_ALLOWED) >>> 0;
+            return { code: ERROR_INVALID_ACL };
         }
-        else
-        {
-            const aces = acesOf(dacl);
-            if (aces === null)
-            {
-                return { code: ERROR_INVALID_ACL };
-            }
-            for (const ace of aces)
-            {
-                // An audit or alarm ACE says what to record, not who is let in.
-                if (ace.type > ACCESS_DENIED_ACE_TYPE || ace.sid === null
-                    || !isTokenMember(ace.sid))
-                {
-                    continue;
-                }
-                // What an ACE already allowed stays allowed, as the DACL is
-                // read in order and the first word on a right decides it.
-                const rights = mapGeneric(ace.mask, map);
-                if (ace.type === ACCESS_ALLOWED_ACE_TYPE)
-                {
-                    allowed |= rights & ~denied;
-                }
-                else
-                {
-                    denied |= rights & ~allowed;
-                }
-            }
-        }
+        // Everything the object's rights come to, and anything asked for by
+        // name besides, where no DACL says otherwise.
+        const allowed = rights === EVERY_RIGHT ? (map[3] | wanted & ~MAXIMUM_ALLOWED) >>> 0
+            : rights;
         const asked = (wanted & MAXIMUM_ALLOWED) !== 0 ? (wanted & ~MAXIMUM_ALLOWED) : wanted;
         const ok = (asked & ~allowed) === 0 && (wanted === MAXIMUM_ALLOWED ? allowed !== 0 : true);
         const answer = (wanted & MAXIMUM_ALLOWED) !== 0 ? allowed >>> 0 : asked;
@@ -2139,6 +2283,27 @@ export function createTokenFunctions(host){
             storeParts(object, parts, wanted);
         },
 
+        /** @type {import('./descriptors.js').DescriptorRights} */
+        [DESCRIPTOR_RIGHTS]: {
+            sidAt,
+            isToken,
+            /** The generic rights are the caller's to have mapped: none are here. */
+            granted: (descriptor, member)=>{
+                const held = anyDescriptor(descriptor);
+                const rights = held && rightsBy(held, member, [0, 0, 0, 0]);
+                return rights === null ? null : rights >>> 0;
+            },
+        },
+
+        /** @param {string} name @returns {'missing' | 'held' | 'enabled'} */
+        [PRIVILEGE_STATE]: name=>{
+            const token = impersonating.get(callingThread()) ?? { process: CURRENT_PROCESS };
+            const attributes = privilegesOf(token).get(/** @type {number} */ (
+                PRIVILEGES.get(name)));
+            return attributes === undefined ? 'missing'
+                : (attributes & SE_PRIVILEGE_ENABLED) !== 0 ? 'enabled' : 'held';
+        },
+
         [TOKEN_NATIVES]: probedNatives({
             RtlAreAllAccessesGranted: accessesGranted(true),
             RtlAreAnyAccessesGranted: accessesGranted(false),
@@ -2172,8 +2337,13 @@ export function createTokenFunctions(host){
             NtAdjustPrivilegesToken: {
                 argBytes: 24,
                 /** @param {number[]} args */
-                handler: ([token, , newState, , previous, returnLength])=>
-                    statusOf(adjustPrivileges(token, newState, previous, returnLength)),
+                handler: ([token, disableAll, newState, length, previous, returnLength])=>{
+                    // DisableAllPrivileges is a BOOLEAN here, a byte.
+                    const code = adjustPrivileges(token, disableAll & 0xff, newState, length,
+                        previous, returnLength);
+                    return code === ERROR_INVALID_PARAMETER ? STATUS_INVALID_PARAMETER
+                        : statusOf(code);
+                },
             },
 
             /**
@@ -2286,8 +2456,8 @@ export function createTokenFunctions(host){
                             level = guest.u32(qos + 4);
                         }
                     }
-                    guest.set32(out, host.handles.open('token', {
-                        ...token,
+                    guest.setPtr(out, host.handles.open('token', {
+                        ...copyOf(token),
                         impersonationLevel: (type >>> 0) === TOKEN_IMPERSONATION ? level >>> 0
                             : undefined,
                     }));
@@ -2643,7 +2813,8 @@ export function createTokenFunctions(host){
                 }
                 const bytes = (type >>> 0) === SE_SERVICE
                     ? host.serviceSecurity?.(handle >>> 0, wanted >>> 0) ?? null
-                    : kernelDescriptor(handle, wanted >>> 0);
+                    : isKeyType(type) ? host.keySecurity?.().describe(handle, wanted >>> 0) ?? null
+                        : kernelDescriptor(handle, wanted >>> 0);
                 if (bytes === null)
                 {
                     return ERROR_INVALID_HANDLE;
@@ -2668,7 +2839,7 @@ export function createTokenFunctions(host){
         },
 
         /**
-         * The parts given become the kernel object's; a service's are taken
+         * The parts given become the kernel object's or the key's; a service's are taken
          * and kept nowhere, as the service manager here keeps none.
          */
         SetSecurityInfo: {
@@ -2681,8 +2852,9 @@ export function createTokenFunctions(host){
                 {
                     return ERROR_SUCCESS;
                 }
-                const object = kernelObject(handle);
-                if (object === null)
+                const key = isKeyType(type);
+                const object = key ? null : kernelObject(handle);
+                if (!key && object === null)
                 {
                     return ERROR_INVALID_HANDLE;
                 }
@@ -2693,6 +2865,11 @@ export function createTokenFunctions(host){
                 const parts = { control: SE_DACL_PRESENT | SE_SACL_PRESENT,
                     owner: sidAt(owner) ?? undefined, group: sidAt(group) ?? undefined,
                     dacl: aclOf(wholeAddress(dacl)), sacl: aclOf(wholeAddress(sacl)) };
+                if (object === null)
+                {
+                    return host.keySecurity?.().keep(handle, wanted >>> 0, parts)
+                        ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+                }
                 storeParts(object, parts, wanted >>> 0);
                 return ERROR_SUCCESS;
             },
@@ -2822,7 +2999,7 @@ export function createTokenFunctions(host){
             /** @param {number[]} args */
             handler: ([threadPointer, tokenHandle])=>{
                 const thread = wholeAddress(threadPointer) === 0 ? callingThread()
-                    : threadNamed(guest.u32(threadPointer));
+                    : threadNamed(guest.ptr(threadPointer));
                 if (thread === null)
                 {
                     return fail(ERROR_INVALID_HANDLE);
@@ -2856,8 +3033,8 @@ export function createTokenFunctions(host){
             sig: 'BOOL ImpersonateSelf(SECURITY_IMPERSONATION_LEVEL ImpersonationLevel)',
             /** @param {number[]} args */
             handler: ([level])=>{
-                impersonating.set(callingThread(),
-                    { process: CURRENT_PROCESS, impersonationLevel: level >>> 0 });
+                impersonating.set(callingThread(), { ...copyOf({ process: CURRENT_PROCESS }),
+                    impersonationLevel: level >>> 0 });
                 return 1;
             },
         },
@@ -2884,8 +3061,8 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_CANNOT_IMPERSONATE);
                 }
-                impersonating.set(callingThread(),
-                    { process: CURRENT_PROCESS, impersonationLevel: SECURITY_IMPERSONATION });
+                impersonating.set(callingThread(), { ...copyOf({ process: CURRENT_PROCESS }),
+                    impersonationLevel: SECURITY_IMPERSONATION });
                 return 1;
             },
         },
@@ -2940,8 +3117,9 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, host.handles.open('token', {
+                guest.setPtr(out, host.handles.open('token', {
                     process: token.process,
+                    privileges: copyOf(token).privileges,
                     impersonationLevel: level >>> 0,
                 }));
                 return 1;
@@ -2968,8 +3146,8 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, host.handles.open('token', {
-                    ...token,
+                guest.setPtr(out, host.handles.open('token', {
+                    ...copyOf(token),
                     impersonationLevel: (type >>> 0) === TOKEN_IMPERSONATION ? level >>> 0
                         : undefined,
                 }));
@@ -2989,7 +3167,8 @@ export function createTokenFunctions(host){
                 + 'DWORD RestrictedSidCount, PSID_AND_ATTRIBUTES SidsToRestrict, '
                 + 'PHANDLE NewTokenHandle)',
             /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [existing, , disableCount, disable, , , , , out])=>{
+            handler: (/** @type {number[]} */ [existing, flags, disableCount, disable,
+                deleteCount, deleted, , , out])=>{
                 const token = tokenNamed(existing);
                 if (!token)
                 {
@@ -3010,8 +3189,23 @@ export function createTokenFunctions(host){
                     }
                     disabled.push(sid);
                 }
-                guest.set32(out, host.handles.open('token', {
-                    ...token, disabled: [...token.disabled ?? [], ...disabled],
+                const restricted = copyOf(token);
+                if ((flags & DISABLE_MAX_PRIVILEGE) !== 0)
+                {
+                    for (const number of [...restricted.privileges.keys()])
+                    {
+                        if (number !== PRIVILEGES.get('SeChangeNotifyPrivilege'))
+                        {
+                            restricted.privileges.delete(number);
+                        }
+                    }
+                }
+                for (let at = 0; at < (deleteCount >>> 0); at++)
+                {
+                    restricted.privileges.delete(privilegeAt(wholeAddress(deleted), at).number);
+                }
+                guest.setPtr(out, host.handles.open('token', {
+                    ...restricted, disabled: [...token.disabled ?? [], ...disabled],
                 }));
                 return 1;
             },
@@ -3072,10 +3266,10 @@ export function createTokenFunctions(host){
                 if (((flags >>> 0) & SAFER_TOKEN_NULL_IF_EQUAL) !== 0
                     && held.level === SAFER_LEVELID_FULLYTRUSTED)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return 1;
                 }
-                guest.set32(out, host.handles.open('token',
+                guest.setPtr(out, host.handles.open('token',
                     { ...token, saferLevel: held.level }));
                 return 1;
             },
@@ -3160,7 +3354,7 @@ export function createTokenFunctions(host){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 impersonating.set(callingThread(), token.impersonationLevel === undefined
-                    ? { ...token, impersonationLevel: SECURITY_IMPERSONATION } : token);
+                    ? { ...copyOf(token), impersonationLevel: SECURITY_IMPERSONATION } : token);
                 return 1;
             },
         },
@@ -3299,29 +3493,27 @@ export function createTokenFunctions(host){
                 + 'PTOKEN_PRIVILEGES NewState, DWORD BufferLength, '
                 + 'PTOKEN_PRIVILEGES PreviousState, PDWORD ReturnLength)',
             /** @param {number[]} args */
-            handler: ([token, , newState, , previous, returnLength])=>{
-                const code = adjustPrivileges(token, newState, previous, returnLength);
-                if (code !== ERROR_SUCCESS)
-                {
-                    return fail(code);
-                }
-                host.setLastError(ERROR_SUCCESS);
-                return 1;
+            handler: ([token, disableAll, newState, length, previous, returnLength])=>{
+                const code = adjustPrivileges(token, disableAll, newState, length, previous,
+                    returnLength);
+                // Some of them not held is a success all the same, and the last error says it.
+                return fail(code, code === ERROR_SUCCESS || code === ERROR_NOT_ALL_ASSIGNED
+                    ? 1 : 0);
             },
         },
 
         /**
-         * Held, every one: the same administrator's token AdjustTokenPrivileges
-         * grants everything on. Each privilege in the set (12 bytes past the
-         * count and the control word: its LUID and its attributes) is marked
-         * SE_PRIVILEGE_USED_FOR_ACCESS, as the check marks the ones it found.
+         * Whether the privileges in the set are enabled on the token: every
+         * one, or any one, as the set's Control asks. Each found is marked
+         * SE_PRIVILEGE_USED_FOR_ACCESS.
          */
         PrivilegeCheck: {
             sig: 'BOOL PrivilegeCheck(HANDLE ClientToken, PPRIVILEGE_SET RequiredPrivileges, '
                 + 'LPBOOL pfResult)',
             /** @param {number[]} args */
             handler: ([token, set, result])=>{
-                if (!isToken(token))
+                const object = tokenNamed(token);
+                if (!object)
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
@@ -3329,14 +3521,23 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_NOACCESS);
                 }
-                const count = guest.u32(set);
+                const count = guest.u32(wholeAddress(set));
+                const list = wholeAddress(set) + PRIVILEGE_SET_LIST;
+                const held = privilegesOf(object);
+                let found = 0;
                 for (let at = 0; at < count; at++)
                 {
-                    const attributes = wholeAddress(set) + 8 + 12 * at + 8;
-                    const old = guest.u32(attributes);
-                    guest.set32(attributes, old | SE_PRIVILEGE_USED_FOR_ACCESS);
+                    const { number, attributes } = privilegeAt(list, at);
+                    if (((held.get(number) ?? 0) & SE_PRIVILEGE_ENABLED) !== 0)
+                    {
+                        found++;
+                        guest.set32(list + at * LUID_AND_ATTRIBUTES.SIZE
+                            + LUID_AND_ATTRIBUTES.ATTRIBUTES,
+                        attributes | SE_PRIVILEGE_USED_FOR_ACCESS);
+                    }
                 }
-                guest.set32(result, 1);
+                const all = (guest.u32(wholeAddress(set) + 4) & PRIVILEGE_SET_ALL_NECESSARY) !== 0;
+                guest.set32(wholeAddress(result), (all ? found === count : found > 0) ? 1 : 0);
                 host.setLastError(ERROR_SUCCESS);
                 return 1;
             },

@@ -18,8 +18,10 @@ import {
     TB_ADDBUTTONSA, TB_INSERTBUTTONA, TB_DELETEBUTTON, TB_BUTTONCOUNT, TB_GETBUTTON,
     TB_GETITEMRECT, TB_COMMANDTOINDEX, TB_ISBUTTONENABLED, TB_ISBUTTONCHECKED,
     TB_ISBUTTONPRESSED, TB_CHECKBUTTON, TB_ENABLEBUTTON, TB_SETPARENT, TB_GETSTATE,
-    TB_HITTEST, TB_REPLACEBITMAP, TB_GETBUTTONINFOA, TB_SETBUTTONINFOA, createToolbarProcedure,
+    TB_AUTOSIZE, TBSTATE_WRAP, TB_HITTEST, TB_REPLACEBITMAP, TB_GETBUTTONINFOA,
+    TB_SETBUTTONINFOA, createToolbarProcedure,
 } from './toolbar.js';
+import { CCS_NODIVIDER, CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_TOP } from './placement.js';
 import { wideControl } from './wide.fixture.js';
 
 /** The fixture over the graphics layer's drawing engine. */
@@ -359,4 +361,122 @@ test('in a 64-bit process TBADDBITMAP and TBREPLACEBITMAP are read block the wid
     guest.set32(block + 32, 4);
     await control.send(TB_REPLACEBITMAP, 0, block);
     assert.deepEqual(loaded.at(-1), [MODULE, 0x66], 'the old bitmap found, the new one loaded');
+});
+
+test('TB_AUTOSIZE puts a toolbar along its parent\'s top edge as tall as its rows', async()=>{
+    const context = setupBars();
+    const parent = await context.makeParent();
+    const { width } = context.clientSize(parent);
+    /** @param {number} style @param {number[]} place @returns {Promise<any>} */
+    const sized = async(style, place)=>{
+        const { hwnd } = await toolbar(context, style, [{ command: 100 }, { command: 101,
+            state: TBSTATE_ENABLED | TBSTATE_WRAP }, { command: 102 }], place);
+        await context.send([hwnd, TB_AUTOSIZE, 0, 0]);
+        return context.recordOf(hwnd);
+    };
+    // Two rows of 22, a margin of 2 above and below, a divider of 2: a one-row toolbar of
+    // standard buttons is 28 tall.
+    const top = await sized(CCS_TOP, [0, 0, 0, 0]);
+    assert.deepEqual([top.x, top.y, top.width, top.height], [0, 0, width, 50]);
+    const plain = await sized(CCS_TOP | CCS_NODIVIDER, [0, 0, 10, 10]);
+    assert.equal(plain.height, 48);
+    const kept = await sized(CCS_TOP | CCS_NOPARENTALIGN, [5, 60, 90, 10]);
+    assert.deepEqual([kept.x, kept.y, kept.width, kept.height], [5, 60, 90, 50]);
+    const fixed = await sized(CCS_TOP | CCS_NORESIZE, [5, 60, 90, 10]);
+    assert.deepEqual([fixed.x, fixed.y, fixed.width, fixed.height], [5, 60, 90, 10]);
+});
+
+test('in a 64-bit process TBBUTTON and TBBUTTONINFO carry an item\'s own number and text whole',
+    async()=>{
+        const { guest, send, putWide } = wideControl(createToolbarProcedure);
+        const [TB_ADDBUTTONSW, TB_GETBUTTONINFOW, TB_SETBUTTONINFOW] = [0x444, 0x43f, 0x440];
+        const [AT, TEXT, BACK] = [0x3_2000_0000, 0x3_2100_0000, 0x3_2200_0000];
+        const DATA = 0x1_4000_0010;
+        // TBBUTTON at 64 bits: iBitmap, idCommand, the state and style, dwData at 16, iString at
+        // 24, 32 bytes.
+        await send(TB_BUTTONSTRUCTSIZE, 32, 0);
+        [0, 1].forEach(index=>{
+            guest.set32s(AT + index * 32, [index, 100 + index]);
+            guest.set8(AT + index * 32 + 8, TBSTATE_ENABLED);
+            guest.setPtr(AT + index * 32 + 16, DATA + index);
+            guest.setPtr(AT + index * 32 + 24, TEXT);
+        });
+        putWide(TEXT, 'Copy');
+        assert.equal(await send(TB_ADDBUTTONSW, 2, AT), 1);
+        assert.equal(await send(TB_GETBUTTON, 1, BACK), 1);
+        assert.deepEqual([guest.i32(BACK), guest.i32(BACK + 4), guest.u8(BACK + 8),
+            guest.ptr(BACK + 16)], [1, 101, TBSTATE_ENABLED, DATA + 1]);
+        // TBBUTTONINFO: lParam at 24, pszText at 32, cchText at 40, 48 bytes; TBIF_TEXT, _LPARAM.
+        guest.set32s(BACK, [48, 0x12]);
+        guest.setPtr(BACK + 32, TEXT + 0x100);
+        guest.set32(BACK + 40, 16);
+        assert.equal(await send(TB_GETBUTTONINFOW, 101, BACK), 1);
+        assert.deepEqual([guest.ptr(BACK + 24), guest.wstr(TEXT + 0x100, 64)], [DATA + 1, 'Copy']);
+        guest.setPtr(BACK + 24, DATA + 9);
+        assert.equal(await send(TB_SETBUTTONINFOW, 100, BACK), 1);
+        assert.equal(await send(TB_GETBUTTON, 0, AT), 1);
+        assert.equal(guest.ptr(AT + 16), DATA + 9);
+        guest.set32(BACK, 32);
+        assert.equal(await send(TB_SETBUTTONINFOW, 100, BACK), 0, 'a 32-bit size');
+    });
+
+test('in a 64-bit process a toolbar\'s notifications are laid out for it', async()=>{
+    /** @type {(number | string)[][]} */
+    const heard = [];
+    const TIP = 0x3_2100_0000;
+    const { guest, send, putWide, record } = wideControl(createToolbarProcedure,
+        (_hwnd, message, wParam, lParam)=>{
+            if (message !== 0x4e)
+            {
+                return 0;
+            }
+            // NMHDR at 64 bits: hwndFrom, idFrom at 8, code at 16, 24 bytes.
+            const code = guest.i32(lParam + 16);
+            if (code === -713)
+            {
+                heard.push(['hot', guest.ptr(lParam), guest.ptr(lParam + 8), guest.i32(lParam + 24),
+                    guest.i32(lParam + 28), guest.u32(lParam + 32)]);
+            }
+            else if (code === -718)
+            {
+                // NMTBGETINFOTIPA: pszText, cchTextMax, iItem, lParam at 40.
+                heard.push(['tip', guest.i32(lParam + 32), guest.i32(lParam + 36),
+                    guest.ptr(lParam + 40)]);
+                guest.setBytes(guest.ptr(lParam + 24), new TextEncoder().encode('Copies\0'));
+            }
+            else if (code === -805)
+            {
+                // NMCBEENDEDITA: fChanged, iNewSelection, szText, iWhy.
+                heard.push(['edit', wParam, guest.i32(lParam + 24), guest.i32(lParam + 28),
+                    guest.cstr(lParam + 32, 260), guest.i32(lParam + 32 + 260)]);
+            }
+            else
+            {
+                heard.push(['ask', wParam, code]);
+            }
+            return 0;
+        });
+    const [AT, INFO] = [0x3_2000_0000, 0x3_2200_0000];
+    guest.set32s(AT, [0, 100, TBSTATE_ENABLED]);
+    guest.setPtr(AT + 16, 0x1_4000_0010);
+    guest.setPtr(AT + 24, 0);
+    await send(TB_ADDBUTTONSA, 1, AT);
+    record.style = TBSTYLE_FLAT;
+    await send(0x400 + 72, 0, 0);
+    assert.deepEqual(heard.splice(0), [['hot', record.hwnd, record.id, 0, 100, 0]]);
+    // A tooltip asks with NMTTDISPINFOW: idFrom the command, lpszText at 24, szText at 32.
+    guest.setPtr(INFO + 8, 100);
+    guest.set32(INFO + 16, -530);
+    guest.setPtr(INFO + 24, INFO + 32);
+    await send(0x4e, 100, INFO);
+    assert.deepEqual(heard.splice(0), [['tip', 1024, 100, 0x1_4000_0010], ['ask', 100, -520]]);
+    assert.equal(guest.ptr(INFO + 24), INFO + 32);
+    assert.equal(guest.wstr(INFO + 32, 64), 'Copies');
+    // A combo box's CBEN_ENDEDITW, for an owner that takes ANSI.
+    guest.setPtr(TIP + 8, 7);
+    guest.set32s(TIP + 16, [-806, 0, 1, 3]);
+    putWide(TIP + 32, 'typed');
+    guest.set32(TIP + 32 + 520, 2);
+    await send(0x4e, 7, TIP);
+    assert.deepEqual(heard, [['edit', 7, 1, 3, 'typed', 2]]);
 });

@@ -6,14 +6,19 @@
 
 /**
  * How many bytes a function allocates a call, for a test that holds a hot
- * path to making no garbage, as two figures. `heap`: V8's sampling heap
- * profiler, the objects collected meanwhile included, over many calls, less
- * what the same loop makes around an empty function, the least of three
- * samples. `buffers`: the backing stores of ArrayBuffers and typed arrays,
+ * path to making no garbage, as two figures. `heap`: what the JS heap grew by
+ * between the collections about and within a run of calls, to the byte, less
+ * what the same loop makes around an empty function, the least of three. Not
+ * V8's sampling profiler: each reading of it collects the whole heap, V8 drops
+ * optimised code after that, and a body that made 264 bytes read 350 to 640.
+ * `buffers`: the backing stores of ArrayBuffers and typed arrays,
  * which live outside the JS heap - the sampler sees a 3 MiB Uint8Array as its
  * header of a few hundred bytes - read as the growth of
  * `process.memoryUsage().arrayBuffers` across each call between forced
  * collections, less the same around the empty function, the least of three.
+ * An awaited call's heap is the sampler's still, which can leave out what only node makes
+ * (`heapSites`, `host`): up to 24.22 its test runner hooks every promise, and a budget held on
+ * one build and not on the next.
  * Both are estimates: a test bounds them with room for noise, never
  * asks for an exact zero. A figure that cannot be read is an error, not 0.
  */
@@ -23,40 +28,89 @@ import { PerformanceObserver } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers/promises';
 import v8 from 'node:v8';
 import vm from 'node:vm';
+import { heapSites } from '../lib/heap-sites.mjs';
+
+// Compiled on this thread: a call is measured once V8 has optimised it, and on a busy machine
+// its compiling threads were done in the middle of the rounds, or after them - a path that
+// makes nothing read 32 to 100 bytes a call in a full suite, and none alone.
+v8.setFlagsFromString('--no-concurrent-recompilation');
+// Every object made in the nursery, whose bytes are read exactly: an old space's are read a
+// page at a time (`growth`), and V8 moves a site there once what it made has lived long.
+v8.setFlagsFromString('--no-allocation-site-pretenuring');
 
 /** Bytes between two samples: small, so a few bytes a call still show. */
 const INTERVAL = 64;
 
 /**
- * Sum of the sampled bytes of `profile`'s tree.
- * @param {any} node
- * @returns {number}
- */
-const total = node=>node.selfSize
-    + node.children.reduce((/** @type {number} */ sum, /** @type {any} */ child)=>sum + total(child), 0);
-
-/**
+ * The JS heap an awaited `body` allocates over `calls` calls, each promise awaited before the next.
+ *
  * @param {Session} session @param {() => void | Promise<unknown>} body @param {number} calls
- * @param {boolean} awaited  each call's promise awaited before the next
  * @returns {Promise<number>}
  */
-async function sampled(session, body, calls, awaited){
+async function sampled(session, body, calls){
     await session.post('HeapProfiler.startSampling', { samplingInterval: INTERVAL,
         includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     for (let i = 0; i < calls; i++)
     {
-        if (awaited)
-        {
-            await body();
-        }
-        else
-        {
-            body();
-        }
+        await body();
     }
     const { profile } = await session.post('HeapProfiler.stopSampling');
-    return total(profile.head);
+    return heapSites(profile, { host: false }).total;
 }
+
+/** @typedef {import('node:v8').GCProfilerResult['statistics'][number]['beforeGC']} State */
+
+/**
+ * What the heap grew by from the end of one collection to the start of the next, space by
+ * space. V8 counts an old space's open page as used whole and takes it back outside any
+ * collection: a space that shrank made nothing, not less than nothing.
+ *
+ * @param {State} after @param {State} before
+ */
+const growth = (after, before)=>before.heapSpaceStatistics.reduce((sum, space, i)=>sum
+    + Math.max(0, space.spaceUsedSize - after.heapSpaceStatistics[i].spaceUsedSize), 0);
+
+/**
+ * The JS heap `body` allocates over `calls` calls, to the byte: what the heap grew by from
+ * each collection to the next, a collection of the nursery forced on either side of the calls.
+ * Read from the collector's records alone: beside `getHeapStatistics`, a collection past the
+ * last reading was counted as freed and never as made, a whole nursery (1 MB). No full one is
+ * forced: V8 drops optimised code after it, and the body would be measured cold.
+ *
+ * @param {() => void | Promise<unknown>} body @param {number} calls
+ */
+function allocated(body, calls){
+    const gc = collector();
+    const collections = new v8.GCProfiler();
+    collections.start();
+    gc({ type: 'minor' });
+    for (let i = 0; i < calls; i++)
+    {
+        body();
+    }
+    gc({ type: 'minor' });
+    const { statistics } = /** @type {import('node:v8').GCProfilerResult} */ (collections.stop());
+    if (statistics.length < 2)
+    {
+        throw new Error(`heap bytes not measured: ${statistics.length} collections recorded of `
+            + 'the two forced');
+    }
+    let made = 0;
+    for (let i = 1; i < statistics.length; i++)
+    {
+        made += growth(statistics[i - 1].afterGC, statistics[i].beforeGC);
+    }
+    return made;
+}
+
+/** The heap is read this many times, and up to the second while a call still makes a byte. */
+const ROUNDS = 3;
+/**
+ * Closures made anew, as each test's are, have the code compiled for the last ones thrown
+ * away: a path that makes nothing read 120 bytes a call through its warming and three rounds,
+ * the numbers uncompiled code puts on the heap, in 27 runs of 132.
+ */
+const MOST_ROUNDS = 12;
 
 /** The buffer bytes are read over this many calls at most. */
 const BUFFER_CALLS = 1000;
@@ -70,12 +124,15 @@ const ENOUGH = 16;
 /** Milliseconds to wait for the gc entries of an attempt's last calls. */
 const GC_ENTRY_DELAY = 50;
 
-/** @type {(() => void) | null} */
+/** @typedef {(options?: { type: 'minor' }) => void} Collect */
+
+/** @type {Collect | null} */
 let collect = null;
 
 /**
- * A full collection, synchronous but for the sweep of the backing stores it frees.
- * @returns {() => void}
+ * A full collection, synchronous but for the sweep of the backing stores it frees, or the
+ * nursery's alone (`minor`).
+ * @returns {Collect}
  */
 function collector(){
     if (!collect)
@@ -83,7 +140,7 @@ function collector(){
         v8.setFlagsFromString('--expose-gc');
         collect = vm.runInNewContext('gc');
     }
-    return /** @type {() => void} */ (collect);
+    return /** @type {Collect} */ (collect);
 }
 
 /** Milliseconds between two readings of the count while a sweep settles. */
@@ -93,7 +150,7 @@ const SWEEP_DELAY = 2;
  * A forced collection and the sweep of the backing stores it freed, which
  * finishes on another thread after the collection returns: the count is
  * read until it stops falling.
- * @param {() => void} gc
+ * @param {Collect} gc
  */
 async function settled(gc){
     gc();
@@ -278,14 +335,25 @@ async function measured(body, empty, calls, awaited, withBuffers = true){
             await body();
             await empty();
         }
-        // The least of three: the sampler counts every allocation of the
-        // thread, and work another test left running only ever adds to it.
+        // Awaited, one round each unread: the engine compiles the loop again as it is read,
+        // and a promise its last tier drops would be missing on one side alone.
+        if (awaited)
+        {
+            await sampled(session, empty, calls);
+            await sampled(session, body, calls);
+        }
+        const heapOf = (/** @type {() => void | Promise<unknown>} */ of)=>(awaited
+            ? sampled(session, of, calls) : allocated(of, calls));
+        // The least of the rounds: every allocation of the thread is counted, and
+        // work another test left running only ever adds to it. Three where they find
+        // nothing; more where they do, as V8 may have yet to compile the body again.
         let around = Infinity;
         let made = Infinity;
-        for (let round = 0; round < 3; round++)
+        const most = awaited ? ROUNDS : MOST_ROUNDS;
+        for (let round = 0; round < ROUNDS || (round < most && made - around > calls); round++)
         {
-            around = Math.min(around, await sampled(session, empty, calls, awaited));
-            made = Math.min(made, await sampled(session, body, calls, awaited));
+            around = Math.min(around, await heapOf(empty));
+            made = Math.min(made, await heapOf(body));
         }
         if (!withBuffers)
         {

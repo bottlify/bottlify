@@ -542,9 +542,12 @@ const pair = (processor, mode)=>{
                 },
             },
             divergence: (api, detail)=>divergences.push(detail),
-            present: frame=>presented.push(`${frame.width}x${frame.height} `
-                + (gpu ? '' : digest(host.readPhysical(frame.buffer >>> 0,
-                    frame.pitch * frame.height)))),
+            present: frame=>{
+                assert.equal(typeof frame === 'number', gpu !== null);
+                presented.push(typeof frame === 'number' ? `context ${frame}`
+                    : `${frame.width}x${frame.height} ` + digest(
+                        host.readPhysical(frame.buffer >>> 0, frame.pitch * frame.height)));
+            },
             ...(backend ? {
                 backend: ()=>backend,
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
@@ -1578,12 +1581,9 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
 }
 
 /**
- * glBufferData orphans the store it replaces: a draw made before it reads the old
- * contents, though the GPU has not read them yet and the new store may be the old one's
- * room again (`Held.again`, a size within half of it). One frame and one ring run draw
- * from a vertex and an index buffer, redefine each at the same size, at half of it (the
- * edge the room is kept at) and just under (made anew), and rewrite part of it; every
- * draw is given, at its submit, the bytes a program of that draw alone is given.
+ * A draw before glBufferData must still read the old bytes at submission.
+ * Compare each draw alone with the whole run, including a large definition
+ * followed by two small ones that give back its room.
  */
 for (const mode of /** @type {const} */ (['device', 'worker']))
 {
@@ -1591,9 +1591,12 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
         + `${mode === 'device' ? 'on a device' : 'through a graphics worker'}`, async()=>{
         const SIZE = VERTICES * VERTEX_BYTES;
         /** @param {number} size @param {number} fill @returns {Step} */
-        const vertices = (size, fill)=>({ on: 0, ring: 'glBufferDataARB',
-            args: [GL.ARRAY_BUFFER, size, DATA[0], GL.DYNAMIC_DRAW], budget: WHOLE,
-            data: vertexBytes(fill).subarray(0, size) });
+        const vertices = (size, fill)=>{
+            const data = new Uint8Array(size);
+            data.set(vertexBytes(fill).subarray(0, size));
+            return { on: 0, ring: 'glBufferDataARB',
+                args: [GL.ARRAY_BUFFER, size, DATA[0], GL.DYNAMIC_DRAW], budget: WHOLE, data };
+        };
         /** @param {number} fill @returns {Step} */
         const indices = fill=>({ on: 0, ring: 'glBufferDataARB',
             args: [GL.ELEMENT_ARRAY_BUFFER, INDICES * 2, DATA[0], GL.STATIC_DRAW],
@@ -1623,7 +1626,7 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
             [rewrite, drawArrays],
             [vertices(SIZE / 2, 3), drawArrays],
             [rewrite, drawArrays],
-            [vertices(SIZE, 4), drawArrays],
+            [vertices(SIZE * 4, 4), drawArrays],
             [vertices(SIZE / 2 - 32, 5), drawArrays],
             [vertices(SIZE, 6), indices(11), drawElements],
         ];

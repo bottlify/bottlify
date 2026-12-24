@@ -63,7 +63,9 @@ function setup(pointerSize = 4){
                 return true;
             },
             onTimeout: (/** @type {(thread: any) => void} */ handler)=>timeouts.push(handler),
-            clock: { virtualTime: ()=>now },
+            timeNow: ()=>now,
+            // As last credited: behind, and no deadline is counted from it.
+            clock: { virtualTime: ()=>now - 3 },
             createTimer: ()=>({}),
             /**
              * @param {any} timer @param {number} due @param {number} period

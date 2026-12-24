@@ -36,6 +36,15 @@ export function writeInput(store, method, bytes){
 }
 
 /**
+ * A put's options as they cross a link: the framed record stays, as its view would cross as
+ * a place given back before it is read, and the bytes are framed where they arrive.
+ *
+ * @param {{ needs?: string, framed?: Uint8Array } | undefined} options
+ */
+export const neededBy = options=>(options?.needs === undefined ? undefined
+    : { needs: options.needs });
+
+/**
  * A refused record never left the sender. Keep the report small enough to
  * cross the same link even when there is no arena space left.
  * @param {(method: string, args: any[]) => void} send

@@ -82,11 +82,11 @@ export function carriedTo(played, options = {}){
         ...senderOptions });
     /** The sender as a recording writes to it, each send played at once unless held. */
     const transport = Object.create(sender, {
-        called: { value: (/** @type {number} */ wait, /** @type {string} */ name)=>{
-            const answer = sender.called(wait, name);
+        called: { value: /** @type {typeof sender.called} */ ((wait, name, result)=>{
+            const answer = sender.called(wait, name, result);
             after();
             return answer;
-        } },
+        }) },
         recorded: { value: ()=>{
             sender.recorded();
             after();

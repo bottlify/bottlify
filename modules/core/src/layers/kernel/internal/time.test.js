@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createClock } from './time.js';
+import { createClock, createHostClock } from './time.js';
 
 /** A host clock we control, so intervals are exact rather than approximate. */
 function fakeHostClock(){
@@ -25,6 +25,53 @@ test('the guest clock advances with the guest', ()=>{
     clock.advance(16);
     clock.advance(16);
     assert.equal(clock.virtualTime(), 32);
+});
+
+test('all mirrors read the same uptime and date through a host clock adjustment', ()=>{
+    const host = fakeHostClock();
+    const clock = createClock({ now: host.now, date: host.now });
+    const first = clock.reading();
+    assert.equal(first[0], 0);
+    assert.equal(first[1], 1000);
+    let mirrors = 0;
+    for (let at = 0; at < 2; at++)
+    {
+        clock.whenMoved(times=>{
+            assert.equal(times, first);
+            assert.equal(times[0], clock.virtualTime());
+            assert.equal(times[1], clock.wallClock());
+            mirrors++;
+        });
+    }
+    clock.advance(0.75);
+    assert.equal(first[1], 1000.75);
+    host.pass(30_000);
+    clock.advance(100);
+    assert.equal(first[0], 100.75);
+    assert.equal(first[1], 31_000);
+    assert.equal(mirrors, 4);
+});
+
+test('each wall interval moves the guest once, capped except for an intentional wait', ()=>{
+    const host = fakeHostClock();
+    const clock = createClock({ now: host.now });
+    host.pass(30);
+    const credit = clock.creditFrom(host.now, 250);
+    /** @type {number[]} */
+    const told = [];
+    clock.whenMoved(()=>told.push(clock.virtualTime()));
+    host.pass(3.125);
+    credit();
+    host.pass(4);
+    credit();
+    credit();
+    host.pass(2000);
+    credit();
+    host.pass(2000);
+    credit(Infinity);
+    host.pass(-10);
+    credit();
+    assert.deepEqual(told, [3.125, 7.125, 257.125, 2257.125]);
 });
 
 test('time spent in our code is credited to the guest', ()=>{
@@ -107,3 +154,47 @@ test('a wait nobody has to sit through is skipped, but never past real time', ()
     assert.equal(clock.diagnostics().overtaken, 1, 'and says it refused');
     assert.equal(clock.diagnostics().skippedMs, 40);
 });
+
+test('the machine\'s clock has fractions of a millisecond and is not set back with the date', t=>{
+    const { now } = createHostClock(()=>null);
+    const at = now();
+    assert.ok(at > Date.UTC(2026, 0), 'milliseconds since 1970');
+    t.mock.method(Date, 'now', ()=>0);
+    let last = at;
+    let finer = false;
+    for (let looks = 0; looks < 1e7 && !finer; looks++)
+    {
+        const next = now();
+        assert.ok(next >= last);
+        finer = next > last && next - last < 1;
+        last = next;
+    }
+    assert.ok(finer, 'two answers less than a millisecond apart');
+});
+
+test('the guest\'s date is the host\'s again after a sleep not counted, or a date set',
+    ()=>{
+        const host = { counter: 1_000_000, date: 1_000_000 };
+        const clock = createClock({ now: ()=>host.counter, date: ()=>host.date });
+        /** @param {number} counted @param {number} [slept] */
+        const pass = (counted, slept = 0)=>{
+            host.counter += counted;
+            host.date += counted + slept;
+            clock.advance(counted);
+        };
+        assert.equal(clock.wallClock(), 1_000_000);
+        pass(500, 900);
+        assert.equal(clock.wallClock(), 1_000_500, 'under a second off: carried by guest time');
+        pass(200, 3_600_000);
+        assert.equal(clock.wallClock(), host.date, 'an hour asleep');
+        assert.equal(clock.virtualTime(), 700, 'which no counter has');
+        pass(150);
+        assert.equal(clock.wallClock(), host.date, 'and on from there');
+        pass(200, -86_400_000);
+        assert.equal(clock.wallClock(), host.date, 'the date set back a day');
+        assert.equal(clock.virtualTime(), 1050, 'the counters never back');
+        const alone = createClock({ now: ()=>host.counter });
+        host.date += 10_000;
+        alone.advance(500);
+        assert.equal(alone.wallClock(), host.counter + 500, 'with no date to hold to');
+    });

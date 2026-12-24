@@ -45,7 +45,7 @@ export function debugEntryPoints(h){
 
     /** @param {number} address @param {number} length  negative: to its terminator */
     const textAt = (address, length)=>{
-        if ((address >>> 0) === 0)
+        if (wholeAddress(address) === 0)
         {
             return null;
         }
@@ -109,13 +109,14 @@ export function debugEntryPoints(h){
             return;
         }
         const kept = text.slice(0, Math.max(0, (size | 0) - 1));
-        if ((size | 0) > 0 && (out >>> 0) !== 0)
+        if ((size | 0) > 0 && wholeAddress(out) !== 0)
         {
             guest.setBytes(wholeAddress(out), bytesOf(kept));
         }
-        if ((lengthOut >>> 0) !== 0)
+        if (wholeAddress(lengthOut) !== 0)
         {
-            guest.set32s(wholeAddress(lengthOut), [(out >>> 0) === 0 ? text.length : kept.length]);
+            guest.set32s(wholeAddress(lengthOut),
+                [wholeAddress(out) === 0 ? text.length : kept.length]);
         }
     };
 
@@ -123,21 +124,21 @@ export function debugEntryPoints(h){
     const plain = {
         glDebugMessageControl: ([source, type, severity, count, ids, enabled])=>call(context=>
             context.glDebugMessageControl(source >>> 0, type >>> 0, severity >>> 0,
-                (count | 0) > 0 && (ids >>> 0) !== 0 ? readTyped('ui', ids, count | 0) : [],
+                (count | 0) > 0 && wholeAddress(ids) !== 0 ? readTyped('ui', ids, count | 0) : [],
                 (enabled & 0xff) !== 0)),
         glDebugMessageCallback: ([entry, parameter])=>answer(current()?.debugMessageCallback(
-            entry >>> 0, parameter >>> 0)),
+            wholeAddress(entry), wholeAddress(parameter))),
         glGetDebugMessageLog: ([count, size, sources, types, ids, severities, lengths, log])=>{
             const context = current();
             const messages = context?.glGetDebugMessageLog(Math.max(0, count | 0),
-                (log >>> 0) !== 0 ? size | 0 : null);
+                wholeAddress(log) !== 0 ? size | 0 : null);
             if (!messages)
             {
                 return 0;
             }
             /** @param {number} address @param {(m: any) => number} pick */
             const fill = (address, pick)=>{
-                if ((address >>> 0) !== 0 && messages.length > 0)
+                if (wholeAddress(address) !== 0 && messages.length > 0)
                 {
                     guest.set32s(wholeAddress(address), messages.map(pick));
                 }
@@ -147,7 +148,7 @@ export function debugEntryPoints(h){
             fill(ids, m=>m.id);
             fill(severities, m=>m.severity);
             fill(lengths, m=>m.text.length + 1);
-            if ((log >>> 0) !== 0 && messages.length > 0)
+            if (wholeAddress(log) !== 0 && messages.length > 0)
             {
                 const joined = messages.map(
                     (/** @type {import('./context-debug.js').DebugMessage} */ m)=>bytesOf(m.text));
@@ -168,9 +169,9 @@ export function debugEntryPoints(h){
         glGetObjectLabel: ([identifier, name, size, length, out])=>call(context=>answerLabel(
             context.glGetObjectLabel(identifier >>> 0, name >>> 0), size, length, out)),
         glObjectPtrLabel: ([sync, length, label])=>answer(current()?.glObjectLabel(SYNC_FENCE,
-            sync >>> 0, textAt(label, length))),
+            wholeAddress(sync), textAt(label, length))),
         glGetObjectPtrLabel: ([sync, size, length, out])=>call(context=>answerLabel(
-            context.glGetObjectLabel(SYNC_FENCE, sync >>> 0), size, length, out)),
+            context.glGetObjectLabel(SYNC_FENCE, wholeAddress(sync)), size, length, out)),
     };
 
     /** @type {Record<string, (args: number[]) => number | Promise<number>>} */

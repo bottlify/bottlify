@@ -7,8 +7,9 @@
 /**
  * The x86-64 code the engine writes itself, run: the process's start-up
  * (`loader/internal/init.js`), what a thread's start and end tell the
- * libraries (`win32/kernel32/thread-calls.js`) and the code a callback starts
- * at (`bridge/internal/callback.js`). Each is decoded by cork's decoder and
+ * libraries (`win32/kernel32/thread-calls.js`), the code a callback starts
+ * at (`bridge/internal/callback.js`) and the loop of a thread that calls a
+ * program's routines (`win32/common/job-loop.js`). Each is decoded by cork's decoder and
  * stepped here over a sparse memory, the few instructions they use, so the
  * x64 convention is checked where a routine is entered -- its arguments in
  * RCX, RDX, R8 and R9, RSP eight past a multiple of 16 with the return
@@ -23,6 +24,7 @@ import {
     DLL_THREAD_ATTACH, DLL_THREAD_DETACH, LONG_WALK_OFFSET, longThreadCallsCode,
 } from './layers/win32/kernel32/thread-calls.js';
 import { LONG_CALL_CODE, createCallbacks } from './layers/bridge/internal/callback.js';
+import { ENDED, RAN, RUN, jobLoopCode } from './layers/win32/common/job-loop.js';
 
 const RAX = 0;
 const RCX = 1;
@@ -41,8 +43,8 @@ const SEGMENT_GS = 5;
  * A routine the stepped code calls, answered here: what it saw on entry,
  * and what it answers in RAX.
  *
- * @typedef {(seen: { rcx: number, rdx: number, r8: number, r9: number, rsp: number })
- *     => number} Routine
+ * @typedef {(seen: { rcx: number, rdx: number, r8: number, r9: number, rsp: number,
+ *     xmm: bigint[] }) => number} Routine
  */
 
 /**
@@ -90,9 +92,10 @@ class Memory {
  * @param {Map<number, Routine>} options.routines
  * @param {Set<number>} options.stops
  * @param {number} [options.gsBase]  where GS points: the thread's block
+ * @param {bigint[]} [options.xmm]  the low quadwords of the XMM registers, changed in place
  * @returns {number} where it stopped
  */
-function step({ memory, rip, r, routines, stops, gsBase = 0 }){
+function step({ memory, rip, r, routines, stops, gsBase = 0, xmm = new Array(16).fill(0n) }){
     let zero = false;
     /** @param {any} operand */
     const address = operand=>Number((operand.base >= 0 ? r[operand.base] : 0n)
@@ -158,11 +161,24 @@ function step({ memory, rip, r, routines, stops, gsBase = 0 }){
             case 'xor':
                 write(first, read(first) ^ read(second));
                 break;
+            case 'cmp':
+                zero = read(first) === read(second);
+                break;
+            case 'lea':
+                write(first, BigInt(address(second)));
+                break;
+            case 'movq':
+                assert.equal(first.kind, 'xmm');
+                xmm[first.reg] = memory.read(address(second), 8);
+                break;
             case 'test':
                 zero = (read(first) & read(second)) === 0n;
                 break;
             case 'je':
                 rip = zero ? first.target : next;
+                break;
+            case 'jne':
+                rip = zero ? next : first.target;
                 break;
             case 'push':
                 push(read(first));
@@ -191,12 +207,13 @@ function step({ memory, rip, r, routines, stops, gsBase = 0 }){
                 // As the routine finds them: its return address pushed.
                 const rsp = Number(r[RSP]) - 8;
                 r[RAX] = BigInt(routine({ rcx: Number(r[RCX]), rdx: Number(r[RDX]),
-                    r8: Number(r[R8]), r9: Number(r[R9]), rsp }) >>> 0);
+                    r8: Number(r[R8]), r9: Number(r[R9]), rsp, xmm: [...xmm] }) >>> 0);
                 // What a callee may spend.
                 for (const volatile of [RCX, RDX, R8, R9, 10, 11])
                 {
                     r[volatile] = 0xdead0000dead0000n;
                 }
+                xmm.fill(0xdead0000dead0000n, 0, 6);
                 break;
             }
             default:
@@ -209,6 +226,15 @@ function step({ memory, rip, r, routines, stops, gsBase = 0 }){
 
 /** @returns {bigint[]} */
 const registers = ()=>new Array(16).fill(0n);
+
+/**
+ * Images' routines as the trap lists them: a routine and its image's base, a quadword each, as
+ * a program with no relocations lies past 4 GiB; then zero.
+ *
+ * @param {Memory} memory @param {number} at @param {[number, number][]} pairs
+ */
+const listed = (memory, at, pairs)=>[...pairs.flat(), 0]
+    .forEach((address, i)=>memory.write(at + 8 * i, 8, BigInt(address)));
 
 test('a 64-bit process starts up in the x64 convention, and enters the program as it came', ()=>{
     const memory = new Memory();
@@ -269,12 +295,7 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
     const trap = 0x2000100;
     const lock = { address: 0x600000, enter: 0x2000030, leave: 0x2000040 };
     const table = 0x700000;
-    // Two images' routines, as the trap lists them: [routine, base]..., 0.
-    memory.write(table, 4, 0x3001000n);
-    memory.write(table + 4, 4, 0x3000000n);
-    memory.write(table + 8, 4, 0x3101000n);
-    memory.write(table + 12, 4, 0x3100000n);
-    memory.write(table + 16, 4, 0n);
+    listed(memory, table, [[0x3001000, 0x3000000], [0x140001000, 0x140000000]]);
     memory.place(at, longThreadCallsCode({ at, trap, lock }));
 
     /** @type {string[]} */
@@ -291,7 +312,7 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
         [lock.leave, ()=>(calls.push('leave'), 0)],
         [trap, ({ rcx })=>(calls.push(`list ${rcx}`), table)],
         [0x3001000, told],
-        [0x3101000, told],
+        [0x140001000, told],
     ]);
     // The kernel's x64 frame: the return address, home space above it.
     const r = registers();
@@ -307,7 +328,7 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
     assert.equal(Number(r[RSP]), top, 'and the stack the thread was made with');
     assert.equal(Number(memory.read(top, 8)), 0x100000, 'its return address untouched');
     assert.deepEqual(calls, ['enter', `list ${DLL_THREAD_ATTACH}`,
-        `0x3000000 ${DLL_THREAD_ATTACH} 0`, `0x3100000 ${DLL_THREAD_ATTACH} 0`, 'leave']);
+        `0x3000000 ${DLL_THREAD_ATTACH} 0`, `0x140000000 ${DLL_THREAD_ATTACH} 0`, 'leave']);
 });
 
 test('a 64-bit thread\'s end walks the list and keeps the registers a callee keeps', ()=>{
@@ -315,9 +336,7 @@ test('a 64-bit thread\'s end walks the list and keeps the registers a callee kee
     const at = 0x20000;
     const trap = 0x2000100;
     const table = 0x700000;
-    memory.write(table, 4, 0x3001000n);
-    memory.write(table + 4, 4, 0x3000000n);
-    memory.write(table + 8, 4, 0n);
+    listed(memory, table, [[0x3001000, 0x3000000]]);
     memory.place(at, longThreadCallsCode({ at, trap, lock: null }));
 
     /** @type {string[]} */
@@ -377,7 +396,9 @@ test('a callback in a 64-bit process enters its routine in the x64 convention', 
     // Past 4 GiB, where a 64-bit program keeps its image at its own base: the
     // routine reached whole, not its low dword (audit b6).
     const entry = 0x140001230;
-    const args = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+    // The fourth a double, as IPin::NewSegment's rate is: its bits.
+    const rate = 0x3ff8000000000000n;
+    const args = [0x11, 0x22, 0x33, rate, 0x55, 0x66];
     // Not aligned, on purpose: the frame is.
     const resting = 0x2ff7f4;
     void callbacks.call({ thread: worker, entry, args, stackAtRest: resting });
@@ -393,17 +414,59 @@ test('a callback in a 64-bit process enters its routine in the x64 convention', 
     // Whatever RAX held before: the routine comes off the frame.
     r[RAX] = 0xfeedface00001230n;
     r[RSP] = BigInt(esp);
-    const reached = step({ memory, rip: eip, r, routines: new Map(), stops: new Set([entry]) });
+    const xmm = new Array(16).fill(0n);
+    const reached = step({ memory, rip: eip, r, routines: new Map(), stops: new Set([entry]),
+        xmm });
     assert.equal(reached, entry, 'the routine reached whole');
     assert.equal(r[RAX], BigInt(entry));
     const seen = { rcx: Number(r[RCX]), rdx: Number(r[RDX]), r8: Number(r[R8]),
         r9: Number(r[R9]), rsp: Number(r[RSP]) };
-    assert.deepEqual([seen.rcx, seen.rdx, seen.r8, seen.r9], [0x11, 0x22, 0x33, 0x44],
+    assert.deepEqual([seen.rcx, seen.rdx, seen.r8, r[R9]], [0x11, 0x22, 0x33, rate],
         'the first four in RCX, RDX, R8 and R9');
+    assert.deepEqual(xmm.slice(0, 4), [0x11n, 0x22n, 0x33n, rate], 'and in XMM0 to XMM3');
     assert.equal(seen.rsp % 16, 8, 'RSP eight past a multiple of 16');
     assert.equal(Number(memory.read(seen.rsp, 8)), sentinel, 'the sentinel to return to');
     assert.equal(Number(memory.read(seen.rsp + 0x28, 8)), 0x55, 'the fifth past the home space');
     assert.equal(Number(memory.read(seen.rsp + 0x30, 8)), 0x66);
     assert.ok(seen.rsp + 0x38 + 8 <= resting, 'and a spare quadword below the resting stack');
     assert.equal(Number(memory.read(seen.rsp + 8, 8)), 0x11, 'the home space holds the four');
+});
+
+test('a loop\'s routine is entered in the x64 convention, and its thread returns at the end', ()=>{
+    const [at, trap, routine] = [0x20000, 0x2000100, 0x140001230];
+    const rate = 0x3ff8000000000000n;
+    // Four arguments in registers, three past the home space.
+    const args = [0x1_0000_0011n, 0x22n, 0x33n, rate, 0x55n, 0x66n, 0x1_0000_0077n];
+    const memory = new Memory();
+    memory.place(at, jobLoopCode(trap, args.length, 8));
+    /** @type {number[][]} */
+    const asked = [];
+    const answers = [RUN, 0, ENDED];
+    let calls = 0;
+    /** @type {Map<number, Routine>} */
+    const routines = new Map([
+        [trap, ({ rcx, rdx, r8 })=>{
+            // What a routine answered is told with RAN alone.
+            asked.push(rdx === RAN ? [rdx, r8] : [rdx]);
+            [BigInt(routine), ...args].forEach((value, i)=>memory.write(rcx + 8 * i, 8, value));
+            return answers[asked.length - 1];
+        }],
+        [routine, ({ rsp, xmm, ...seen })=>{
+            calls++;
+            assert.deepEqual([seen.rcx, seen.rdx, seen.r8, seen.r9],
+                args.slice(0, 4).map(Number));
+            assert.deepEqual(xmm.slice(0, 4), args.slice(0, 4));
+            assert.deepEqual([0, 1, 2].map(i=>memory.read(rsp + 40 + 8 * i, 8)), args.slice(4));
+            return 0x80004005;
+        }],
+    ]);
+    const r = registers();
+    const top = 0x90008;
+    r[RSP] = BigInt(top);
+    memory.write(top, 8, 0x100000n);
+    assert.equal(step({ memory, rip: at, r, routines, stops: new Set([0x100000]) }), 0x100000);
+    assert.equal(Number(r[RSP]), top + 8, 'having taken only its return address');
+    assert.equal(calls, 1, 'a wake calls nothing');
+    assert.deepEqual(asked, [[RAN, 0], [RAN, 0x80004005], [0]],
+        'told what happened last, and what the routine answered');
 });

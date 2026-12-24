@@ -82,7 +82,7 @@ export function createProgramFunctions(host){
         };
         /** @param {string} library @param {string} name @param {number[]} args */
         const call = async(library, name, args)=>{
-            const entry = host.exports(library)?.[name];
+            const entry = (await host.exports(library))?.[name];
             if (!entry)
             {
                 throw new Error(`${library}!${name}, which a system program calls, is not here`);

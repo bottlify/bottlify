@@ -55,7 +55,7 @@ function fakeHost({ arena = 0 } = {}){
     /** @type {number[]} */
     const sleeps = [];
     /** What the engine was handed to keep the clock block current. */
-    /** @type {(() => void)[]} */
+    /** @type {((times?: ArrayLike<number>) => void)[]} */
     const refreshes = [];
     let free = 0x2000;
     const clock = { uptimeMs: 0, wallMs: 0 };
@@ -95,7 +95,7 @@ function fakeHost({ arena = 0 } = {}){
                 assert.ok(free <= bytes.length, 'the fixture arena is big enough');
                 return at;
             },
-            /** @param {() => void} refresh */
+            /** @param {(times?: ArrayLike<number>) => void} refresh */
             publishClock: refresh=>refreshes.push(refresh),
         },
     };
@@ -673,6 +673,44 @@ test('a 64-bit thread\'s slots are quadwords, at 0x1480 in its block, its last e
     assert.equal(host.view.getBigUint64(blocks.first + slot * 8, true), 0n);
 });
 
+test('each clock a program asks by a call answers the time now, not as last credited', ()=>{
+    const { host, u64 } = setup();
+    const fns = createProcessFunctions({ ...host, now: ()=>1000, systemTimeMs: ()=>0,
+        timeNow: ()=>1012, wallNow: ()=>12 });
+    /** @param {string} name */
+    const written = name=>{
+        fns[name].handler([0x500]);
+        return u64(0x500);
+    };
+    assert.equal(fns.GetTickCount.handler([]), 1012);
+    assert.equal(fns.GetTickCount64.handler([]), 1012);
+    assert.equal(written('GetSystemTimeAsFileTime'), FILETIME_AT_UNIX_EPOCH + 120_000n);
+    assert.equal(written('GetSystemTimePreciseAsFileTime'), FILETIME_AT_UNIX_EPOCH + 120_000n);
+    assert.equal(written('QueryUnbiasedInterruptTime'), 10_120_000n);
+    assert.equal(written('QueryUnbiasedInterruptTimePrecise'), 10_120_000n);
+    assert.equal(written('QueryPerformanceCounter'), 1_012_000_000n);
+});
+
+test('a restart registered is read back until it is taken away', ()=>{
+    const { host, fns } = setup();
+    const [LINE, OUT, SIZE, FLAGS] = [0x300, 0x500, 0x200, 0x204];
+    const settings = ()=>fns.GetApplicationRestartSettings.handler([0xffffffff, OUT, SIZE, FLAGS])
+        >>> 0;
+    host.guest.set32(SIZE, 32);
+    assert.equal(settings(), 0x80070490, 'HRESULT_FROM_WIN32(ERROR_NOT_FOUND)');
+    host.guest.writeWide(LINE, '/restored');
+    assert.equal(fns.RegisterApplicationRestart.handler([LINE, 0x10]) >>> 0, 0x80070057);
+    assert.equal(fns.RegisterApplicationRestart.handler([LINE, 9]), 0);
+    assert.equal(settings(), 0);
+    assert.deepEqual([host.guest.wstr(OUT, 64), host.guest.u32(SIZE), host.guest.u32(FLAGS)],
+        ['/restored', 10, 9]);
+    host.guest.set32(SIZE, 4);
+    assert.equal(settings(), 0x8007007a, 'HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)');
+    assert.equal(host.guest.u32(SIZE), 10, 'the room it needs');
+    assert.equal(fns.UnregisterApplicationRestart.handler([]), 0);
+    assert.equal(settings(), 0x80070490);
+});
+
 test('GetTickCount64 answers the milliseconds whole, past the dword GetTickCount wraps at', ()=>{
     const { host, fns, registers } = setup();
     host.clock.uptimeMs = 0x1_2345_6789 + 0.5;
@@ -1055,10 +1093,10 @@ for (const words of [false, true])
         // The block moves only when the engine says the clock did, which is what
         // makes the two answers agree: guest time does not pass while the guest is
         // the one running.
-        host.clock.uptimeMs = 2500;
         assert.equal(host.view.getUint32(block + CLOCK.TICKS, true), 1500);
-        host.refreshes[0]();
+        host.refreshes[0]([2500, 100000]);
         assert.equal(host.view.getUint32(block + CLOCK.TICKS, true), 2500);
+        host.clock.uptimeMs = 2500;
         assert.equal(host.view.getBigUint64(block + CLOCK.COUNTER, true), 2_500_000_000n,
             'a gigahertz of ticks: a million for every millisecond credited');
         fns.QueryPerformanceCounter.handler([out]);
@@ -1212,6 +1250,13 @@ test('GetModuleHandleEx takes a reference unless told not to, and finds a module
         assert.equal(held.length, 1, 'and no reference taken');
         assert.equal(fns.GetModuleHandleExW.handler([4 | 1, IMAGE_BASE + 4, OUT]), 1);
         assert.deepEqual(held[1], [IMAGE_BASE, true], 'pinned');
+        for (const flags of [8, 3])
+        {
+            host.view.setUint32(OUT, 0xdeadbeef, true);
+            assert.equal(fns.GetModuleHandleExA.handler([flags, 0, OUT]), 0);
+            assert.equal(fns.GetLastError.handler(), 87, `flags ${flags}`);
+            assert.equal(host.view.getUint32(OUT, true), 0, 'and says no module');
+        }
         assert.equal(fns.GetModuleHandleExA.handler([4, 0x123, OUT]), 0, 'an address in no module');
         assert.equal(host.view.getUint32(OUT, true), 0);
         assert.equal(fns.GetLastError.handler(), ERROR_MOD_NOT_FOUND);

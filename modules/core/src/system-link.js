@@ -198,6 +198,8 @@ export function systemHandlers(system, askBack, attached){
             fetch: (/** @type {any[]} */ needed)=>system.bundle?.fetch(needed),
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>
                 system.bundle?.bring?.(space, name),
+            refusal: (/** @type {string} */ space, /** @type {string} */ name)=>
+                system.bundle?.refusal?.(space, name) ?? null,
         },
         windows: {
             ...answering(system.windows, WINDOWS),
@@ -261,6 +263,8 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
      * @type {Map<number, any>}
      */
     const endpoints = new Map();
+    /** Blocks this process asked back and has not looked for since. @type {Set<string>} */
+    const awaited = new Set();
     return {
         // Joined across a link: the run's session is saved by the thread that
         // holds its volume (`openSession`).
@@ -374,7 +378,14 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
                 ask('bundle', 'fetch', [needed]);
             },
             /** @param {string} space @param {string} name */
-            bring: (space, name)=>tell('bundle', 'bring', [space, name]),
+            bring(space, name){
+                awaited.add(`${space}${name}`);
+                return call('bundle', 'bring', [space, name]);
+            },
+            // Asked of the run only for one asked back before.
+            /** @param {string} space @param {string} name */
+            refusal: (space, name)=>(awaited.delete(`${space}${name}`)
+                ? ask('bundle', 'refusal', [space, name]) ?? null : null),
             /** @param {string} space @param {string} name */
             bringNow: (space, name)=>{
                 ask('bundle', 'bring', [space, name]);

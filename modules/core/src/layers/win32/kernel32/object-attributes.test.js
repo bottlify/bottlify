@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
-import { nativeNameOf, readObjectAttributes } from './object-attributes.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
+import { OBJ_OPENIF, nativeNameOf, readObjectAttributes } from './object-attributes.js';
 import { createNamedObjects } from './named-objects.js';
 
 test('a Win32 name lives in its session\'s object directory, or the global one', ()=>{
@@ -41,4 +41,24 @@ test('an empty name with no buffer is read as empty, its buffer never touched', 
     } }, 0x10);
     assert.equal(read?.name, '');
     assert.equal(read?.invalid, 0);
+});
+
+testAtWidths('the structure is laid out at the width of the process it is read in', width=>{
+    const memory = new Uint8Array(0x200);
+    const guest = guestOver(memory, width);
+    const [OBJECT, NAME, TEXT] = [0x20, 0x80, 0x100];
+    const path = '\\BaseNamedObjects\\it';
+    guest.set32(OBJECT, 6 * width);
+    guest.setPtr(OBJECT + width, 0x44);
+    guest.setPtr(OBJECT + 2 * width, NAME);
+    guest.set32(OBJECT + 3 * width, OBJ_OPENIF);
+    guest.setPtr(OBJECT + 4 * width, 0x180);
+    guest.set16(NAME, path.length * 2);
+    guest.setPtr(NAME + width, TEXT);
+    guest.setText(TEXT, path, true);
+    assert.deepEqual(readObjectAttributes(guest, OBJECT),
+        { root: 0x44, name: path, attributes: OBJ_OPENIF, security: 0x180, invalid: 0 });
+    // The other width's Length is no structure of this one's.
+    guest.set32(OBJECT, 6 * (12 - width));
+    assert.equal(readObjectAttributes(guest, OBJECT)?.invalid, 0xc000000d);
 });

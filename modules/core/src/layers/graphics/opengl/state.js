@@ -78,17 +78,6 @@ const GEOMETRY_LIMITS = [
  */
 export const TEXTURE_UNITS = GLSL_LIMITS.combinedTextureImageUnits;
 
-/**
- * Whether a current value (a colour, a normal, a coordinate) already holds these, by
- * `Object.is` as a query reads them back: one set again unchanged is kept, not made anew,
- * as readers keep the list they were handed and a frame sets the same one per vertex.
- *
- * @param {readonly number[]} values @param {number} a @param {number} b @param {number} c
- * @param {number} [d]  absent for a value of three
- */
-export const holdsValues = (values, a, b, c, d)=>Object.is(values[0], a)
-    && Object.is(values[1], b) && Object.is(values[2], c) && Object.is(values[3], d);
-
 /** How many texture coordinate sets there are (GL_MAX_TEXTURE_COORDS). */
 export const TEXTURE_COORDS = GLSL_LIMITS.textureCoords;
 
@@ -1242,6 +1231,21 @@ export function resolveStateDefault(entry, inputs){
 }
 
 /**
+ * A state's values in a list of any values rather than of doubles, which one made of a number
+ * past the small integers is (a mask of all ones): each read of those makes the number again.
+ *
+ * @param {ArrayLike<number>} values @returns {number[]}
+ */
+export function stateList(values){
+    const list = /** @type {any[]} */ (new Array(values.length).fill(null));
+    for (let k = 0; k < values.length; k++)
+    {
+        list[k] = values[k];
+    }
+    return list;
+}
+
+/**
  * @typedef {Object} StateRecord
  * @property {'bool' | 'int' | 'enum' | 'float'} kind
  * @property {number[]} values
@@ -1259,7 +1263,7 @@ export function createDefaultState(inputs){
     {
         state.set(entry.query, {
             kind: entry.kind,
-            values: resolveStateDefault(entry, inputs),
+            values: stateList(resolveStateDefault(entry, inputs)),
             normalised: entry.normalised,
         });
     }
@@ -1296,20 +1300,22 @@ export function settleDrawableState(state, inputs){
  * @returns {number[]}
  */
 export function readState(record, as){
+    // A list of its own: a record's may be a typed one, which a setter writes again.
+    const values = [...record.values];
     if (as === 'bool')
     {
-        return record.values.map(value=>(value !== 0 ? 1 : 0));
+        return values.map(value=>(value !== 0 ? 1 : 0));
     }
     if (as === 'float')
     {
-        return [...record.values];
+        return values;
     }
     if (record.kind !== 'float')
     {
         // Already integral. Not masked to a signed word: a program reads a
         // full write mask back as 0xffffffff, and truncating it to -1 makes
         // the comparison it does next fail.
-        return [...record.values];
+        return values;
     }
-    return record.values.map(value=>Math.round(record.normalised ? value * INT_MAX : value));
+    return values.map(value=>Math.round(record.normalised ? value * INT_MAX : value));
 }

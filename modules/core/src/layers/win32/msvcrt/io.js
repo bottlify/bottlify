@@ -34,6 +34,7 @@ import {
     O_U16TEXT, O_U8TEXT, O_UNICODE, O_WTEXT, TextOutput, decodeUnits, encodingOf,
     foldUnits, markIn, markOf, textOfUnits, unitsOf, unmarkedEncodingOf,
 } from './widetext.js';
+import { CRITICAL_SECTION } from '../kernel32/lock-code.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bytesOfUnits } from '../common/utf16.js';
 import { fieldOf, struct, widthOf, write } from '../../../system/layout.js';
@@ -79,11 +80,6 @@ const INVALID_HANDLE_VALUE = -1;
  * place: a pointer per block of 32, then the first block.
  */
 const IOINFO = Object.freeze({ BLOCK: 32, BLOCKS: MAX_DESCRIPTORS / 32 });
-
-/** winnt.h's RTL_CRITICAL_SECTION, which each entry holds. */
-const CRITICAL_SECTION = struct([['DebugInfo', 'ptr'], ['LockCount', 'i32'],
-    ['RecursionCount', 'i32'], ['OwningThread', 'handle'], ['LockSemaphore', 'handle'],
-    ['SpinCount', 'ptr']]);
 
 /**
  * An entry starts with the handle (an intptr_t), `wxflag`, three bytes of

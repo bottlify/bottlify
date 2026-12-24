@@ -33,5 +33,6 @@ test('a region entered inside its own loop has an entry at its entry', ()=>{
     assert.ok(result.ok);
     const built = result.region;
     const cut = new Set(built.cut);
-    assert.ok(built.labels.some(([start, label])=>start === 0x4011a0 && !cut.has(label)));
+    assert.ok(Array.from(built.labels).some((start, i, all)=>
+        i % 2 === 0 && start === 0x4011a0 && !cut.has(all[i + 1])));
 });

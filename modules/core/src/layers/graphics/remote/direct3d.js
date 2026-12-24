@@ -112,7 +112,7 @@ export function recordedDirect3D(factory, services, transport){
         renderedElsewhere: true,
         allocate: (/** @type {number} */ bytes)=>{
             const address = guest(Math.max(bytes, 1));
-            recording?.allocated(address, Math.max(bytes, 1));
+            recording?.allocated(address, bytes);
             return address;
         },
         free: (/** @type {number} */ address)=>{
@@ -133,10 +133,18 @@ export function recordedDirect3D(factory, services, transport){
         // what was sent.
         drawsFrom: (/** @type {any} */ buffer, /** @type {number} */ from, /** @type {number} */ to)=>
             recording?.drawsFrom(buffer, from, to),
+        // What the played side's processor reads of guest memory to make a draw
+        // (`reportProcessorReads`), sent with it.
+        drawReads: (/** @type {number} */ address, /** @type {number} */ length)=>
+            recording?.read(address, length),
+        playedFirst: ()=>recording?.playedFirst(),
         // A buffer moved off a storage (`d3d8/storages.js`): the program may
         // write there again once what was lent of it is claimed.
-        leftStorage: (/** @type {number} */ address, /** @type {number} */ length)=>
-            recording?.claim(address, length),
+        /** @param {number} address @param {number} length @param {any} buffer */
+        leftStorage(address, length, buffer){
+            recording?.moved(buffer);
+            recording?.claim(address, length);
+        },
         // What the device writes there the played side is told of.
         guest: createPort(observed(memory, {
             writing: (address, length)=>recording?.writing(address, length),
@@ -293,13 +301,14 @@ export function playedDirect3D(factory, services){
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
+        tookIn: memory.tookIn,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
     }), { write: services.writeBack, borrower: services.borrower,
-        pointerSize: services.pointerSize });
+        pointerSize: services.pointerSize, takesIn: true });
     const { root } = played;
     return {
         ...played,
@@ -363,7 +372,11 @@ export function playedAtOnce(played, { lent, calls }){
     return {
         writer,
         lender,
-        called: wait=>playAll(wait),
+        called(wait, _name, result){
+            const back = playAll(wait);
+            return wait === WAIT.PACED && back instanceof Promise
+                ? back.then(()=>result) : back;
+        },
         recorded: ()=>{
             playAll();
         },

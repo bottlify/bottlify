@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { guestOver, splitGuestOver } from '../common/guest.fixture.js';
-import { announceSteamClient, createSteamclientFunctions, steamClientDll, steamFilesOf }
-    from './functions.js';
+import { announceSteamClient, steamClientDll } from './client.js';
+import { createSteamclientFunctions, steamFilesOf } from './functions.js';
 import { INTERFACES } from './interfaces.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';

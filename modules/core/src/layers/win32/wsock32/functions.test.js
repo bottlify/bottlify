@@ -467,7 +467,7 @@ test('gethostbyaddr names the loopback with this host, and getservbyname reads t
     assert.equal(fx.call('getservbyname', [NAME, NAME2]), 0, 'not listed for udp');
     assert.equal(fx.call('WSAGetLastError', []), 11004, 'WSANO_DATA');
     assert.notEqual(fx.call('getservbyname', [NAME, 0]), 0, 'any protocol');
-    assert.deepEqual([fx.winsock.ordinals.wsock32[51], fx.winsock.ordinals.wsock32[55]],
+    assert.deepEqual([numbered(WSOCK32_ORDINALS)[51], numbered(WSOCK32_ORDINALS)[55]],
         ['gethostbyaddr', 'getservbyname'], 'and both resolve by ordinal');
 });
 
@@ -490,7 +490,7 @@ test('getservbyport finds a service by its port in network order', ()=>{
     assert.equal(fx.call('getservbyport', [0x1500, NAME2]), 0, 'ftp is not listed for udp');
     assert.equal(fx.call('WSAGetLastError', []), 11004, 'WSANO_DATA');
     assert.equal(fx.call('getservbyport', [0x3930, 0]), 0, 'port 12345 is no service');
-    assert.deepEqual([fx.winsock.ordinals.wsock32[56], fx.winsock.ordinals.ws2_32[56]],
+    assert.deepEqual([numbered(WSOCK32_ORDINALS)[56], numbered(WS2_32_ORDINALS)[56]],
         ['getservbyport', 'getservbyport']);
 });
 
@@ -557,48 +557,23 @@ test('a connection accepted by AcceptEx is not one that immediately hung up', as
     assert.equal(fx.read(OUT, 7), 'welcome');
 });
 
-test('every ordinal offered names a function this library has', ()=>{
-    // A program that imports by number gets no name in its import table at all,
-    // so an ordinal pointing at nothing is a call that binds and then jumps into
-    // nowhere, with nothing anywhere to say what it was.
-    const fx = fixture();
-    for (const [library, table] of Object.entries(fx.winsock.ordinals))
-    {
-        for (const [ordinal, name] of Object.entries(table))
-        {
-            assert.ok(name in fx.winsock.sockets
-                || library === 'wsock32' && name in fx.winsock.extensions,
-            `${library} ordinal ${ordinal} names ${name}, which is not implemented`);
-        }
-    }
-});
+/** A library's numbers, whichever is asked for. @param {any} table @returns {Record<number, string>} */
+const numbered = table=>table;
 
-test('an ordinal whose function does not exist is not offered at all', ()=>{
-    // The reference table records what each number is, including entries this
-    // does not implement. What is exported is the intersection, computed rather
-    // than maintained, so the two cannot drift apart.
-    const fx = fixture();
-    for (const [library, reference] of /** @type {[string, Record<string, string>][]} */ ([
-        ['wsock32', WSOCK32_ORDINALS], ['ws2_32', WS2_32_ORDINALS]]))
+test('the numbers programs import sockets by name functions there are', ()=>{
+    // The tables record what each number is, some of it not implemented: an
+    // export is made of the function, and takes its number from here.
+    const { sockets, extensions } = fixture().winsock;
+    // wsock32 forwards three of mswsock's extensions by number too.
+    const exported = { ...sockets, ...extensions };
+    // The 1.1 window-message resolver is imported by number by audio middleware of the era.
+    for (const [ordinal, name] of /** @type {[number, string][]} */ ([[52, 'gethostbyname'],
+        [103, 'WSAAsyncGetHostByName'], [108, 'WSACancelAsyncRequest'], [1141, 'AcceptEx'],
+        [1142, 'GetAcceptExSockaddrs']]))
     {
-        const offered = /** @type {Record<string, string>} */ (
-            /** @type {any} */ (fx.winsock.ordinals)[library]);
-        // wsock32 forwards three of mswsock's extensions by number too.
-        const exported = library === 'wsock32'
-            ? { ...fx.winsock.sockets, ...fx.winsock.extensions } : fx.winsock.sockets;
-        assert.deepEqual(Object.keys(offered), Object.keys(reference)
-            .filter(ordinal=>reference[ordinal] in exported),
-        `${library} offers exactly the reference entries that exist`);
+        assert.equal(numbered(WSOCK32_ORDINALS)[ordinal], name);
+        assert.ok(name in exported, name);
     }
-    assert.equal(fx.winsock.ordinals.wsock32[52], 'gethostbyname',
-        'while what does exist survives');
-    // The 1.1 window-message resolver is imported by number by audio
-    // middleware of the era, so its two ordinals are offered.
-    assert.equal(fx.winsock.ordinals.wsock32[103], 'WSAAsyncGetHostByName');
-    assert.equal(fx.winsock.ordinals.wsock32[108], 'WSACancelAsyncRequest');
-    assert.equal(fx.winsock.ordinals.wsock32[1141], 'AcceptEx',
-        'the extensions of mswsock, which wsock32 forwards by number');
-    assert.equal(fx.winsock.ordinals.wsock32[1142], 'GetAcceptExSockaddrs');
 });
 
 test('the two libraries disagree about three ordinals, and only those three', ()=>{
@@ -622,7 +597,7 @@ test('the ordinals a real program imports all resolve', ()=>{
         19, 20, 21, 23, 52, 57, 111, 115, 116, 151];
     for (const ordinal of imported)
     {
-        const name = fx.winsock.ordinals.wsock32[ordinal];
+        const name = numbered(WSOCK32_ORDINALS)[ordinal];
         assert.ok(name, `ordinal ${ordinal} resolves to nothing`);
         assert.ok(name in fx.winsock.sockets, `ordinal ${ordinal} names ${name}`);
     }
@@ -1601,8 +1576,8 @@ test('getprotobyname and getprotobynumber read the protocol file, and wsock32 #5
     assert.equal(fx.call('getprotobyname', [cstring(fx, TEXT, 'sctp')]), 0);
     assert.equal(fx.call('WSAGetLastError'), WSANO_DATA);
     assert.equal(fx.call('getprotobynumber', [132]), 0);
-    assert.equal(fx.winsock.ordinals.wsock32[53], 'getprotobyname');
-    assert.equal(fx.winsock.ordinals.wsock32[54], 'getprotobynumber');
+    assert.equal(numbered(WSOCK32_ORDINALS)[53], 'getprotobyname');
+    assert.equal(numbered(WSOCK32_ORDINALS)[54], 'getprotobynumber');
 });
 
 test('TransmitFile sends the head, the file through ReadFile, and the tail as one', async()=>{

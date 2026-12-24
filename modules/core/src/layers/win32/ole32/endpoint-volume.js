@@ -98,11 +98,11 @@ export function createEndpointVolume(host){
         methods: [
             { sig: 'HRESULT RegisterControlChangeNotify(IAudioEndpointVolumeCallback *pNotify)',
                 name: 'RegisterControlChangeNotify', invoke: (_, [notify])=>{
-                    if ((notify >>> 0) === 0)
+                    if (notify === 0)
                     {
                         return E_POINTER;
                     }
-                    state.listeners.push(notify >>> 0);
+                    state.listeners.push(notify);
                     if (!toldOfListeners)
                     {
                         toldOfListeners = true;
@@ -113,11 +113,11 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT UnregisterControlChangeNotify(IAudioEndpointVolumeCallback *pNotify)',
                 name: 'UnregisterControlChangeNotify', invoke: (_, [notify])=>{
-                    if ((notify >>> 0) === 0)
+                    if (notify === 0)
                     {
                         return E_POINTER;
                     }
-                    const at = state.listeners.indexOf(notify >>> 0);
+                    const at = state.listeners.indexOf(notify);
                     if (at < 0)
                     {
                         return E_NOTFOUND;
@@ -127,7 +127,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetChannelCount(UINT *pnChannelCount)',
                 name: 'GetChannelCount', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -147,7 +147,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetMasterVolumeLevel(float *pfLevelDB)',
                 name: 'GetMasterVolumeLevel', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -156,7 +156,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetMasterVolumeLevelScalar(float *pfLevel)',
                 name: 'GetMasterVolumeLevelScalar', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -177,7 +177,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetChannelVolumeLevel(UINT nChannel, float *pfLevelDB)',
                 name: 'GetChannelVolumeLevel', invoke: (_, [channel, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -190,7 +190,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetChannelVolumeLevelScalar(UINT nChannel, float *pfLevel)',
                 name: 'GetChannelVolumeLevelScalar', invoke: (_, [channel, out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -215,7 +215,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetMute(BOOL *pbMute)',
                 name: 'GetMute', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -224,7 +224,7 @@ export function createEndpointVolume(host){
                 } },
             { sig: 'HRESULT GetVolumeStepInfo(UINT *pnStep, UINT *pnStepCount)',
                 name: 'GetVolumeStepInfo', invoke: (_, [current, count])=>{
-                    if ((current >>> 0) === 0 || (count >>> 0) === 0)
+                    if (current === 0 || count === 0)
                     {
                         return E_POINTER;
                     }
@@ -238,7 +238,7 @@ export function createEndpointVolume(host){
                 invoke: ()=>step(-1) },
             { sig: 'HRESULT QueryHardwareSupport(DWORD *pdwHardwareSupportMask)',
                 name: 'QueryHardwareSupport', invoke: (_, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
@@ -248,7 +248,7 @@ export function createEndpointVolume(host){
             { sig: 'HRESULT GetVolumeRange(float *pflVolumeMindB, float *pflVolumeMaxdB, '
                   + 'float *pflVolumeIncrementdB)',
             name: 'GetVolumeRange', invoke: (_, [min, max, increment])=>{
-                if ((min >>> 0) === 0 || (max >>> 0) === 0 || (increment >>> 0) === 0)
+                if (min === 0 || max === 0 || increment === 0)
                 {
                     return E_POINTER;
                 }

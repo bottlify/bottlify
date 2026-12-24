@@ -86,7 +86,7 @@ const XRGB32 = Object.freeze({
     redMask: 0xff0000, greenMask: 0xff00, blueMask: 0xff, alphaMask: 0,
 });
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);
@@ -479,9 +479,9 @@ test('IDirect3D3 is a query away from IDirectDraw4, and keeps the object alive w
         assert.equal(h.release(again.pointer), 1);
 
         const seventh = h.query(d3d, IID_IDirect3D7);
-        assert.equal(seventh.hr, DD_OK);
-        assert.equal(model.refCount('IDirectDraw4'), 1, 'IDirect3D7 counts elsewhere');
-        h.release(seventh.pointer);
+        assert.equal(seventh.hr >>> 0, 0x80004002,
+            'an older Direct3D gives no newer one (Wine\'s refcount test_d3d_ifaces)');
+        assert.equal(model.refCount('IDirectDraw4'), 1);
         assert.equal(h.release(d3d), 0);
         h.assertAllReleased();
     });
@@ -1781,3 +1781,17 @@ test('TransformVertices carries points onto the viewport, and says which planes 
         h.release(ddraw);
         h.assertAllReleased();
     });
+
+test('a texture with a palette is loaded only into one that has a palette', ()=>{
+    // Wine's d3d TextureLoadTest.
+    const h = seamed();
+    const ddraw = h.create4();
+    const [source, dest] = [h.surface(ddraw, DDSCAPS_TEXTURE), h.surface(ddraw, DDSCAPS_TEXTURE)];
+    const [from, to] = [source, dest].map(at=>h.query(at, IID_IDirect3DTexture2).pointer);
+    const load = ()=>h.box.call(to, slot(IDIRECT3DTEXTURE2_SLOTS, 'Load'), [from]) >>> 0;
+    const palette = { entries: new Array(256).fill(0), setEntries(){} };
+    Object.defineProperty(h.publisher.objectAt(source), 'palette', { value: palette });
+    assert.equal(load(), 0x8876023c, 'DDERR_NOPALETTEATTACHED');
+    Object.defineProperty(h.publisher.objectAt(dest), 'palette', { value: palette });
+    assert.equal(load(), D3D_OK);
+});

@@ -78,13 +78,12 @@ export const threadIdOf = thread=>{
  */
 
 /**
- * @typedef {Object} MessageFilter
- * @property {number | null} hwnd  A window handle, or ANY_WINDOW.
- * @property {number} first        Lowest message accepted; 0 with `last` means all.
- * @property {number} last
- * @property {boolean} remove      Whether retrieving it takes it out of the queue.
- * @property {number | null} [thread]  Whose queue is looked in; null for every
- *     thread's. Left out, the queue of the thread running.
+ * What a retrieval takes: `hwnd`, a window's or ANY_WINDOW; `first` to `last`, both 0 for all;
+ * `thread`, whose queue, null for every thread's and absent for the one running; `program`, a
+ * program's own call, given a quit whatever else it filters by, where a loop of ours is not.
+ *
+ * @typedef {{ hwnd: number | null, first: number, last: number, remove: boolean,
+ *     thread?: number | null, program?: boolean }} MessageFilter
  */
 
 /** WM_TIMER, which is synthesised rather than queued -- see `timers` below. */
@@ -240,6 +239,8 @@ function inputChange(message, wParam){
 
 /**
  * @param {Object} [options]
+ * @param {() => number} [options.timeNow]  `now` brought up to the host's clock: what a
+ *        timer's due time is counted from.
  * @param {() => number} [options.now]
  *        The guest's clock, in milliseconds. A timer is due against the clock
  *        the program itself reads, never the host's.
@@ -255,7 +256,7 @@ function inputChange(message, wParam){
  *        thread is gone the timer is too.
  */
 export function createMessageQueue(options = {}){
-    const { now = ()=>0, keyState = ()=>0, currentThread = ()=>null } = options;
+    const { now = ()=>0, timeNow = now, keyState = ()=>0, currentThread = ()=>null } = options;
     /** @type {(import('./structs.js').MessageFields & { unicode?: boolean })[]} */
     const pending = [];
     /**
@@ -1165,39 +1166,34 @@ export function createMessageQueue(options = {}){
         fromInput: entry=>input.has(entry),
 
         /**
-         * The messages posted and not yet taken, oldest first: what a
-         * retrieval looks through before its filter, to settle where a
-         * mouse message goes. A copy, so settling one does not move the
-         * walk under itself.
-         *
-         * @param {number | null} [thread]  Whose; the running thread's if left out.
+         * Settle up to the first match. Stop before calling the guest,
+         * which can change the queue.
+         * @template T
+         * @param {number | null} thread @param {MessageFilter} filter
+         * @param {(entry: import('./structs.js').MessageFields,
+         *     filter: MessageFilter, state: T) => boolean} needsGuest
+         * @param {T} state
          */
-        queued: thread=>{
-            const asking = whose(thread);
-            return pending.filter(entry=>belongs(entry, asking));
-        },
-
-        /**
-         * Whether anything posted waits for a thread, asked before `queued`
-         * copies it: a game's loop looks at an empty queue hundreds of
-         * thousands of times a second.
-         *
-         * @param {number | null} [thread]  Whose; the running thread's if left out.
-         */
-        hasQueued: thread=>{
+        toPlace(thread, filter, needsGuest, state){
             const asking = whose(thread);
             for (let at = 0; at < pending.length; at++)
             {
-                if (belongs(pending[at], asking))
+                const entry = pending[at];
+                if (!belongs(entry, asking))
                 {
-                    return true;
+                    continue;
+                }
+                if (needsGuest(entry, filter, state))
+                {
+                    return entry;
+                }
+                if (accepts(entry, filter))
+                {
+                    break;
                 }
             }
-            return false;
+            return null;
         },
-
-        /** Whether a retrieval's filter takes a message. */
-        accepts,
 
         /**
          * Registers a hot key, or replaces the registration this `hwnd` and
@@ -1381,11 +1377,11 @@ export function createMessageQueue(options = {}){
             // Set again, it keeps its place among the timers due with it.
             if (was)
             {
-                timerDeadlines.move(timer.slot, now() + period);
+                timerDeadlines.move(timer.slot, timeNow() + period);
             }
             else
             {
-                timerDeadlines.add(now() + period, timer.slot);
+                timerDeadlines.add(timeNow() + period, timer.slot);
             }
         },
 
@@ -1458,11 +1454,11 @@ export function createMessageQueue(options = {}){
             // Asked again, it keeps its place among the messages due with it.
             if (was)
             {
-                laterDeadlines.move(entry.slot, now() + delay);
+                laterDeadlines.move(entry.slot, timeNow() + delay);
             }
             else
             {
-                laterDeadlines.add(now() + delay, entry.slot);
+                laterDeadlines.add(timeNow() + delay, entry.slot);
             }
         },
 
@@ -1488,13 +1484,47 @@ export function createMessageQueue(options = {}){
             // A loop rather than findIndex, and the filter copied only where
             // it names no thread: an empty queue is looked at hundreds of
             // thousands of times a second, and each look's garbage counts.
+            // What was posted comes before the input: the character a key makes is
+            // taken before the next key, however fast the keys came.
             let index = -1;
             for (let at = 0; at < pending.length; at++)
             {
-                if (belongs(pending[at], asking) && accepts(pending[at], filter))
+                const fromInput = input.has(pending[at]);
+                if ((index >= 0 && fromInput) || !belongs(pending[at], asking)
+                    || !accepts(pending[at], filter))
                 {
-                    index = at;
+                    continue;
+                }
+                index = at;
+                if (!fromInput)
+                {
                     break;
+                }
+            }
+            // The quit is the last of the posted messages, as GetQueueStatus counts it
+            // (QS_POSTMESSAGE, msg.c test_queue_status): before the input, a paint and a
+            // timer. A program's own call is given it whatever it filters by (PeekMessage).
+            const quitting = index < 0 || input.has(pending[index]) ? quitFor(asking) : null;
+            if (quitting !== null)
+            {
+                const quit = {
+                    hwnd: 0,
+                    message: WM_QUIT,
+                    wParam: quitting[1] >>> 0,
+                    lParam: 0,
+                    time: 0,
+                    x: 0,
+                    y: 0,
+                };
+                if (filter.program || accepts(quit, filter))
+                {
+                    if (filter.remove)
+                    {
+                        quits.delete(quitting[0]);
+                        retrieved++;
+                        last = quit;
+                    }
+                    return quit;
                 }
             }
             if (index >= 0)
@@ -1516,35 +1546,6 @@ export function createMessageQueue(options = {}){
                     pumped.set(entry.message, (pumped.get(entry.message) ?? 0) + 1);
                 }
                 return entry;
-            }
-            // Nothing posted: the quit, which is one of the posted messages
-            // as GetQueueStatus counts them (QS_POSTMESSAGE, msg.c
-            // test_queue_status), and so comes before what is made up only
-            // when nothing else waits -- a window's paint, then a due timer.
-            // A window that never validates itself would otherwise keep its
-            // program from ever seeing the quit.
-            const quitting = quitFor(asking);
-            if (quitting !== null)
-            {
-                const quit = {
-                    hwnd: 0,
-                    message: WM_QUIT,
-                    wParam: quitting[1] >>> 0,
-                    lParam: 0,
-                    time: 0,
-                    x: 0,
-                    y: 0,
-                };
-                if (accepts(quit, filter))
-                {
-                    if (filter.remove)
-                    {
-                        quits.delete(quitting[0]);
-                        retrieved++;
-                        last = quit;
-                    }
-                    return quit;
-                }
             }
             // A window with an area to paint is made up now, then a due
             // timer. Not removed, because retrieval does not paint: the area
@@ -1633,8 +1634,17 @@ export function createMessageQueue(options = {}){
         purge(hwnd){
             for (let index = pending.length - 1; index >= 0; index--)
             {
-                if (pending[index].hwnd === (hwnd >>> 0))
+                const entry = pending[index];
+                if (entry.hwnd === (hwnd >>> 0))
                 {
+                    // A key of the keyboard's has no window until it is taken: it waits on for
+                    // the one with the focus then.
+                    if (input.has(entry) && entry.message >= WM_KEYFIRST
+                        && entry.message <= WM_KEYLAST)
+                    {
+                        entry.hwnd = 0;
+                        continue;
+                    }
                     pending.splice(index, 1);
                 }
             }

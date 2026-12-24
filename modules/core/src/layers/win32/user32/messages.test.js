@@ -210,6 +210,16 @@ test('a timer becomes a message only once it is due', ()=>{
     });
 });
 
+test('a timer is as long as asked from when it was set, not from the last credit', ()=>{
+    const clock = { at: 0 };
+    const queue = createMessageQueue({ now: ()=>clock.at, timeNow: ()=>clock.at += 3 });
+    queue.setTimer(0x40, 1, 50, 0);
+    clock.at = 52;
+    assert.equal(queue.peek(ALL), null);
+    clock.at = 53;
+    assert.ok(queue.peek(ALL));
+});
+
 test('a due timer does not hand out the same tick for ever', ()=>{
     const { clock, queue } = timed();
     queue.setTimer(0x40, 1, 50, 0);
@@ -259,14 +269,19 @@ test('a timer killed before its tick leaves the next one due when it is due', ()
     assert.equal(queue.peek(ALL)?.wParam, 2);
 });
 
-test('whether anything posted waits is said without taking it', ()=>{
+test('placing messages stops at the first match and leaves the queue intact', ()=>{
     const queue = createMessageQueue();
-    assert.equal(queue.hasQueued(null), false);
-    queue.post({ hwnd: 0x40, message: 0x400, wParam: 0, lParam: 0 });
-    assert.equal(queue.hasQueued(null), true);
-    assert.equal(queue.hasQueued(null), true, 'asking twice takes nothing');
-    assert.ok(queue.peek(ALL));
-    assert.equal(queue.hasQueued(null), false);
+    const filter = { ...ALL, first: 0x401, last: 0x401 };
+    const needsGuest = (/** @type {{ message: number }} */ entry,
+        /** @type {unknown} */ _filter, /** @type {number} */ kind)=>entry.message === kind;
+    for (const message of [0x400, 0x401, 0x402])
+    {
+        queue.post({ hwnd: 0x40, message, wParam: 0, lParam: 0 });
+    }
+    assert.equal(queue.toPlace(null, filter, needsGuest, 0x400)?.message, 0x400);
+    assert.equal(queue.toPlace(null, filter, needsGuest, 0x402), null);
+    assert.equal(queue.peek(ALL)?.message, 0x400);
+    assert.equal(queue.toPlace(null, filter, needsGuest, 0x401)?.message, 0x401);
 });
 
 /** A queue whose pump is run by one thread or another, as a test says. */
@@ -849,4 +864,29 @@ test('modal calls wake only on a paint or send for their own thread', ()=>{
     stop();
     queue.sent(7);
     assert.equal(count, 3);
+});
+
+test('what a program posts is taken before the input waiting, each in its own order', ()=>{
+    // GetMessage's documented order: posted messages, then input. A character TranslateMessage
+    // posts so comes before the next key, however fast the keys were pressed.
+    const [WM_CHAR, WM_APP] = [0x0102, 0x8000];
+    const queue = createMessageQueue();
+    /** A key by the input layer, which says where the pointer was. @param {number} key */
+    const press = key=>queue.post({ hwnd: 1, message: WM_KEYDOWN, wParam: key, lParam: 0, x: 0,
+        y: 0 });
+    /** @param {number} message @param {number} wParam */
+    const post = (message, wParam)=>queue.post({ hwnd: 1, message, wParam, lParam: 0 });
+    press(0x45);
+    press(0x0d);
+    const take = (/** @type {any} */ filter = {})=>{
+        const entry = queue.peek({ hwnd: null, first: 0, last: 0, remove: true, ...filter });
+        return entry && [entry.message, entry.wParam];
+    };
+    assert.deepEqual(take(), [WM_KEYDOWN, 0x45]);
+    post(WM_CHAR, 0x65);
+    post(WM_APP, 1);
+    assert.deepEqual(take({ first: WM_KEYDOWN, last: WM_KEYDOWN, remove: false }),
+        [WM_KEYDOWN, 0x0d], 'a filter for the key finds it past them');
+    assert.deepEqual([take(), take(), take(), take()],
+        [[WM_CHAR, 0x65], [WM_APP, 1], [WM_KEYDOWN, 0x0d], null]);
 });

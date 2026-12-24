@@ -35,12 +35,12 @@ const DIALOGPROC = 0x402000;
 const MODULE_BASE = 0x400000;
 const HINSTANCE = 0x400000;
 
-function fakeMemory(size = 0x14000){
+function fakeMemory(size = 0x14000, width = /** @type {4 | 8} */ (4)){
     const bytes = new Uint8Array(size);
     return {
         bytes,
         /** The handlers' guest, over the same bytes. */
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, width),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -93,12 +93,12 @@ function fakeHandles(){
  *           call?: (entry: number, args: number[], thread?: unknown) => any,
  *           unattended?: boolean, answer?: (dialog: any) => number | Promise<number>,
  *           bitmapFromDib?: (info: number, bits: number) => number,
- *           memorySize?: number }} [options]
+ *           memorySize?: number, width?: 4 | 8 }} [options]
  */
 function setup({ resources = {}, dispatch = ()=>0, allocate, call, unattended, answer,
-    bitmapFromDib, memorySize } = {})
+    bitmapFromDib, memorySize, width = /** @type {4 | 8} */ (4) } = {})
 {
-    const memory = fakeMemory(memorySize);
+    const memory = fakeMemory(memorySize, width);
     const queue = createMessageQueue();
     const fns = createWindowFunctions({
         guest: memory.guest,
@@ -123,7 +123,7 @@ function setup({ resources = {}, dispatch = ()=>0, allocate, call, unattended, a
         /** @param {number} instance @param {number} type @param {number | string} name */
         findResource: (instance, type, name)=>(
             instance === HINSTANCE && `${type}:${name}` in resources
-                ? { rva: resources[`${type}:${name}`], size: 0, codePage: 0, language: 0 }
+                ? { rva: resources[`${type}:${name}`], size: 0x40, codePage: 0, language: 0 }
                 : null),
         /** @param {number} instance */
         moduleBase: instance=>(instance === HINSTANCE ? MODULE_BASE : 0),
@@ -195,14 +195,15 @@ function writer(memory, base){
  * @param {{ id: number, x: number, y: number, cx: number, cy: number, style?: number,
  *           className?: string, ordinal?: number, title?: string, titleOrdinal?: number,
  *           data?: number[] }[]} controls
- * @param {{ style?: number, menu?: string, title?: string, x?: number, y?: number }} [options]
+ * @param {{ style?: number, menu?: string, className?: string, title?: string, x?: number,
+ *     y?: number }} [options]
  */
 function putTemplate(memory, controls, options = {}){
     const template = writer(memory, TEMPLATE);
     template.u32(options.style ?? 0).u32(0).u16(controls.length);
     template.u16((options.x ?? 10) & 0xffff).u16((options.y ?? 20) & 0xffff).u16(40).u16(20);
     template.sz(options.menu ?? '');
-    template.sz('');
+    template.sz(options.className ?? '');
     template.sz(options.title ?? 'Dialog');
     if (((options.style ?? 0) & DS_SETFONT) !== 0)
     {
@@ -1131,6 +1132,29 @@ test('WM_INITDIALOG carries the parameter the caller passed', ()=>{
     assert.equal(queue.depth(), 0, 'and nothing was left posted for a loop to find');
 });
 
+test('a dialog has the menu its template names, its client area the size the template asks', ()=>{
+    // MENUITEMTEMPLATE: version and offset, then one item, MF_END, with its id and text.
+    const [RT_MENU, MENU] = [4, 0x13000];
+    const { memory, fns } = setup({ resources: { [`${RT_MENU}:Main`]: MENU - MODULE_BASE } });
+    [0, 0, 0x80, 9, 0x4f, 0x4b, 0].forEach((word, at)=>
+        memory.guest.set16(MENU + at * 2, word));
+    /** @param {string} [menu] */
+    const client = menu=>{
+        putTemplate(memory, [], { style: 0x00c00000, menu });
+        const dialog = fns.CreateDialogIndirectParamA.handler([HINSTANCE, TEMPLATE, 0, DIALOGPROC,
+            0]);
+        assert.notEqual(dialog, 0);
+        fns.GetClientRect.handler([dialog, OUT]);
+        return { menu: fns.GetMenu.handler([dialog]), size: [memory.guest.i32(OUT + 8),
+            memory.guest.i32(OUT + 12)] };
+    };
+    const [bare, barred] = [client(), client('Main')];
+    assert.equal(bare.menu, 0);
+    assert.equal(fns.GetMenuItemID.handler([barred.menu, 0]), 9);
+    assert.deepEqual(barred.size, bare.size, 'the bar is added to the window');
+    assert.equal(client('None').menu, 0, 'a menu the module has not');
+});
+
 test('an extended template is read with its own layout, font block and item ids', ()=>{
     // Every field past the signature sits somewhere else: the style comes
     // after the extended style, the font carries a weight and a charset, an
@@ -1354,6 +1378,71 @@ test('DefDlgProcA hands a message to the dialog procedure first, as a dialog cla
     assert.equal(fns.DefDlgProcA.handler([dialog, WM_CTLCOLORDLG, 0, dialog]), 0,
         'an unhandled colour message is the default\'s, a brush where there is a painter');
     assert.deepEqual(asked, [WM_APP_MESSAGE, WM_APP_MESSAGE + 1, WM_CTLCOLORDLG]);
+});
+
+test('a template\'s own class makes the dialog: its procedure, its extra bytes past the dialog\'s',
+    ()=>{
+        // PuTTY's configuration box: a class of its own, two LONG_PTRs past DLGWINDOWEXTRA.
+        const OWNPROC = 0x404000;
+        const WM_APP_MESSAGE = 0x0500;
+        /** @type {[number, number][]} */
+        const asked = [];
+        /** @type {ReturnType<typeof setup> | null} */
+        let context = null;
+        context = setup({
+            dispatch: (wndProc, message)=>{
+                asked.push([wndProc, message.message]);
+                return wndProc !== OWNPROC ? 1 : context?.fns.DefDlgProcA.handler(
+                    [message.hwnd, message.message, message.wParam, message.lParam]) ?? 0;
+            },
+        });
+        const { memory, fns } = context;
+        const make = ()=>fns.CreateDialogIndirectParamA.handler([HINSTANCE, TEMPLATE, 0,
+            DIALOGPROC, 0]);
+        putTemplate(memory, [], { className: 'OwnBox' });
+        assert.equal(make(), 0, 'a class nobody registered makes no dialog');
+        const [CLASS_STRUCT, CLASS_NAME] = [0x10800, 0x10900];
+        memory.putString(CLASS_NAME, 'OwnBox');
+        memory.writeMemory(CLASS_STRUCT, new Uint8Array(new Uint32Array([
+            0, OWNPROC, 0, 30 + 8, HINSTANCE, 0, 0, 0, 0, CLASS_NAME]).buffer));
+        fns.RegisterClassA.handler([CLASS_STRUCT]);
+        const dialog = make();
+        assert.notEqual(dialog, 0);
+        fns.SetWindowLongA.handler([dialog, 30, 0x12345678]);
+        assert.equal(fns.GetWindowLongA.handler([dialog, 30]), 0x12345678);
+        asked.length = 0;
+        fns.SendMessageA.handler([dialog, WM_APP_MESSAGE, 0, 0]);
+        assert.deepEqual(asked, [[OWNPROC, WM_APP_MESSAGE], [DIALOGPROC, WM_APP_MESSAGE]],
+            'its own procedure first, which hands on to the dialog\'s');
+    });
+
+test('a 64-bit dialog keeps its answer, its procedure and the program\'s word apart', ()=>{
+    // winuser.h under _WIN64: DWLP_MSGRESULT 0, DWLP_DLGPROC 8, DWLP_USER 16.
+    const WM_APP_MESSAGE = 0x0500;
+    /** @type {any} */
+    let fns = null;
+    let heard = 0;
+    const { memory, fns: made } = setup({
+        width: 8,
+        dispatch: (wndProc, message)=>{
+            heard += wndProc === DIALOGPROC && message.message === WM_APP_MESSAGE ? 1 : 0;
+            fns?.SetWindowLongPtrA.handler([message.hwnd, 0, 0x55]);
+            return 1;
+        },
+    });
+    fns = made;
+    putTemplate(memory, []);
+    const dialog = fns.CreateDialogIndirectParamA.handler([HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0]);
+    const long = (/** @type {number} */ index)=>
+        BigInt(fns.GetWindowLongPtrA.handler([dialog, index]));
+    assert.equal(long(8), BigInt(DIALOGPROC));
+    fns.SetWindowLongPtrA.handler([dialog, 16, 0x1_0000_2000]);
+    for (let turn = 1; turn <= 2; turn++)
+    {
+        assert.equal(fns.SendMessageA.handler([dialog, WM_APP_MESSAGE, 0, 0]), 0x55);
+        assert.equal(heard, turn, 'its answer has not written over its procedure');
+    }
+    assert.equal(long(16), 0x1_0000_2000n);
 });
 
 test('DefDlgProcA(WM_SETFOCUS) passes the focus to the first control that stops Tab', ()=>{

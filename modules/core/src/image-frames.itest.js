@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import * as engine from '../../cork/src/index.js';
 import { BLOCK, RAM, blocksOf, host as hostOf } from './image-frames.fixture.js';
+import { testAccount } from './layers/cpu/testing.fixture.js';
 import { parsePe } from './layers/loader/internal/pe.js';
 import { imageLayout } from './layers/loader/internal/image.js';
 import { layOutWhole } from './layers/loader/internal/lay-out-whole.fixture.js';
@@ -333,5 +334,335 @@ for (const seed of [2, 3])
         assert.ok(brought.length > 0, 'waited for');
         assert.deepEqual(brought, [...new Set(brought)], 'each block once');
         assert.deepEqual(warmed, [], 'not also asked to come later');
+    });
+}
+
+// A host call reads a view's clean frame where it lies while memory is short: the frame is let
+// go of under it, and its page is not given to another before the call has ended.
+for (const bits of [32, 64])
+{
+    test(`a clean frame let go of while a host call reads it keeps its bytes (${bits}-bit)`,
+        async()=>{
+            const size = 72 << 20;
+            const file = new Uint8Array(size);
+            const words = new Uint32Array(file.buffer);
+            for (let k = 0; k < words.length; k++)
+            {
+                words[k] = Math.imul(k, 0x9e3779b1);
+            }
+            const base = 0x20000000;
+            const run = await createMemory({ memory: { hot: RAM } });
+            const { cacheSpace } = blocksOf(file);
+            const first = host({ run, cacheSpace, memorySize: 2 * size,
+                ...bits === 64 ? { bits, space: 2 ** 34 } : {} });
+            assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks',
+                prefix: 'f/', firstBlock: 0, blockSize: BLOCK, size },
+            layout: { base, size, runs: [[0, 0, size]], delta: 0, relocations: null,
+                imageBaseAt: -1, width: 4, writable: [] } }), true);
+            assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+            // mov dx, 0x1234; out dx, eax; hlt
+            first.writePhysical(0x20000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
+            const frames = first.frames();
+            let taken = 0;
+            let whole = false;
+            /** @param {any} _ @param {number} _offset @param {Uint8Array} bytes */
+            const reading = (_, _offset, bytes)=>{
+                assert.equal(frames.evictNow(base, 0x10000), 1, 'let go of');
+                while (frames.fault((base >>> 16) + 1 + taken) === 'ok')
+                {
+                    taken++;
+                }
+                whole = Buffer.compare(bytes, file.subarray(0, 0x10000)) === 0;
+            };
+            first.onTrap(()=>first.foldPhysical(base, 0x10000, reading, undefined));
+            if (bits === 64)
+            {
+                first.writeReg64('rip', 0x20000n);
+            }
+            else
+            {
+                first.writeReg32('eip', 0x20000);
+            }
+            first.runSlice(100);
+            assert.ok(taken > 100, `${taken} frames took every page that was free`);
+            assert.equal(whole, true, 'the bytes it reads are still the file\'s');
+        });
+}
+
+// What the process is charged of its RAM is the frames that hold bytes of its own: a file's
+// clean frames are the file's, and one the program or a host call writes is charged from then
+// on, on whichever executor. Compared after each step with Cellar's count of the frames.
+for (const bits of [32, 64])
+{
+    const views = [0x20000000, 0x28000000, 0x30000000];
+    const FRAMES = 12;
+    const size = FRAMES * 0x10000;
+    /** @param {Record<string, any>} [config] */
+    const setUp = async(config = {})=>{
+        const run = await createMemory({ memory: { hot: RAM } });
+        const file = new Uint8Array(size).fill(7);
+        const { cacheSpace } = blocksOf(file);
+        const memoryBudget = testAccount();
+        const shared = { run, cacheSpace, memoryBudget,
+            ...bits === 64 ? { bits, space: 2 ** 34 } : {}, ...config };
+        const first = host(shared);
+        const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+        const machine = first.machineMemory().used;
+        /** @param {number} at @param {[number, number][]} [writable] */
+        const map = (at, writable = [])=>first.mapFile(at, at + size, { place: { space: 'blocks',
+            prefix: 'f/', firstBlock: 0, blockSize: BLOCK, size },
+        layout: { base: at, size, runs: [[0, 0, size]], delta: 0, relocations: null,
+            imageBaseAt: -1, width: 4, writable } });
+        /** @param {string} step */
+        const agree = step=>{
+            const { backed, uncharged } = first.frames().figures();
+            const held = (backed - uncharged) * 0x10000;
+            assert.equal(first.ramGiven().given, held, `${step}: charged as the frames held`);
+            assert.equal(other.ramGiven().given, held, `${step}: on the other executor too`);
+            assert.equal(first.machineMemory().used - machine, held, `${step}: of the machine`);
+            return held / 0x10000;
+        };
+        return { first, other, map, agree, run, shared };
+    };
+
+    test(`a view mapped, unmapped and mapped again, and two views over one frame of a file, are`
+        + ` charged as the frames held (${bits}-bit)`, async()=>{
+        const { first, other, map, agree } = await setUp();
+        const [one, two] = views;
+        for (const round of ['first', 'again'])
+        {
+            assert.equal(map(one), true);
+            assert.equal(agree(`${round}: mapped`), 0);
+            assert.equal(map(two), true);
+            assert.equal(first.readPhysical(one, 1)[0], 7);
+            assert.equal(other.readPhysical(two, 1)[0], 7);
+            assert.equal(agree(`${round}: one frame of the file in two views`), 0);
+            first.writePhysical(one + 5, Uint8Array.of(1));
+            assert.equal(agree(`${round}: written in one`), 1);
+            other.writePhysical(two + 5, Uint8Array.of(2));
+            other.writePhysical(two + 9, Uint8Array.of(2));
+            assert.equal(agree(`${round}: and in the other, on another executor`), 2);
+            first.own(one + 0x1f000, one + 0x31000);
+            assert.equal(agree(`${round}: made writable`), 5);
+            first.frames().evictNow(one, size);
+            first.frames().settle();
+            assert.equal(agree(`${round}: let go of`), 5);
+            first.unback(one, one + size);
+            assert.equal(agree(`${round}: one unmapped`), 1);
+            first.unback(two, two + size);
+            assert.equal(agree(`${round}: both unmapped`), 0);
+        }
+    });
+
+    test(`a view larger than the RAM left is mapped where it is the file's, and refused where`
+        + ` its frames are the program's (${bits}-bit)`, async()=>{
+        const { first, map, agree } = await setUp({ ramLimit: 4 * 0x10000 });
+        assert.equal(map(views[0]), true);
+        assert.equal(map(views[1], [[0, size]]), false);
+        assert.equal(agree('refused'), 0);
+        assert.equal(map(views[1], [[0x18000, 0x38000]]), true, 'three frames of its own');
+        assert.equal(agree('some writable'), 3);
+        assert.equal(first.back(views[2], views[2] + 0x20000), false);
+        assert.equal(first.back(views[2], views[2] + 0x10000), true);
+        // A write into a clean frame cannot be refused: it is counted past the limit.
+        first.writePhysical(views[0], Uint8Array.of(1));
+        assert.equal(agree('past the limit'), 5);
+    });
+
+    test(`views unmapped and mapped again while another thread makes their frames its own are`
+        + ` charged as the frames held (${bits}-bit)`, { timeout: 60_000 }, async()=>{
+        const { first, map, agree, run, shared } = await setUp();
+        const said = new Int32Array(new SharedArrayBuffer(8));
+        const worker = new Worker(new URL('./image-owning.worker.fixture.js', import.meta.url));
+        // One that throws ends the waits below, which nothing else would.
+        const threw = new Promise((_, reject)=>worker.once('error', reject));
+        threw.catch(()=>{});
+        await run.attach(worker, { extra: { views, frames: FRAMES, said: said.buffer,
+            engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
+            memory: first.wasmMemory(),
+            config: { ...shared, run: undefined, cacheSpace: undefined, executor: 1,
+                slotAt: first.slotAt() } } });
+        try
+        {
+            const up = /** @type {any} */ (Atomics).waitAsync(said, 0, 0).value;
+            await Promise.race([up, threw]);
+            let least = 0;
+            const until = performance.now() + 3000;
+            for (let turn = 0; performance.now() < until; turn++)
+            {
+                const at = views[turn % views.length];
+                assert.equal(map(at), true);
+                const before = Atomics.load(said, 1);
+                while (Atomics.load(said, 1) - before < turn % 40);
+                first.unback(at, at + size);
+                least = Math.min(least, first.ramGiven().given);
+            }
+            assert.equal(least, 0, 'never charged less than nothing');
+            for (const at of views)
+            {
+                map(at);
+            }
+            Atomics.store(said, 0, 2);
+            await /** @type {any} */ (Atomics).waitAsync(said, 0, 2).value;
+            assert.ok(Atomics.load(said, 1) > 1000, `${said[1]} ranges made its own`);
+            // A frame made its own as its view went may be counted in the one mapped there next.
+            const { backed, uncharged } = first.frames().figures();
+            assert.ok(first.ramGiven().given >= (backed - uncharged) * 0x10000, 'none missed');
+            for (const at of views)
+            {
+                first.unback(at, at + size);
+            }
+            assert.equal(agree('all unmapped'), 0);
+        }
+        finally
+        {
+            await worker.terminate();
+        }
+    });
+
+    test(`random maps, writes and unmaps are charged as the frames held (${bits}-bit)`, async()=>{
+        for (let seed = 1; seed <= 12; seed++)
+        {
+            const { first, other, map, agree } = await setUp({ ramLimit: 40 * 0x10000 });
+            let state = seed;
+            const pick = (/** @type {number} */ n)=>{
+                state = Math.imul(state, 0x41c64e6d) + 12345 & 0x7fffffff;
+                return (state >>> 8) % n;
+            };
+            /** What stands at each address: a view, frames of the program's, or nothing. */
+            const stands = views.map(()=>false);
+            for (let step = 0; step < 150; step++)
+            {
+                const k = pick(views.length);
+                const at = views[k];
+                const from = at + pick(FRAMES - 1) * 0x10000;
+                const on = pick(2) ? first : other;
+                const what = stands[k] ? pick(8) : 8 + pick(3);
+                if (what < 3)
+                {
+                    on.writePhysical(from + pick(0x8000), new Uint8Array(1 + pick(0x7000)));
+                }
+                else if (what === 3)
+                {
+                    on.own(from, Math.min(at + size, from + pick(4 * 0x10000)));
+                }
+                else if (what === 4)
+                {
+                    first.frames().evictNow(at, size);
+                    first.frames().settle();
+                }
+                else if (what === 5)
+                {
+                    on.readPhysical(from, 0x100);
+                }
+                else if (what === 6 && pick(3) === 0)
+                {
+                    // Part of it, as a program lets go of pages it committed: then the rest.
+                    first.unback(from, from + 0x20000);
+                    agree(`seed ${seed}, step ${step}: part of a view let go of`);
+                    first.unback(at, at + size);
+                    stands[k] = false;
+                }
+                else if (what < 8)
+                {
+                    first.unback(at, at + size);
+                    stands[k] = false;
+                }
+                else if (what === 8)
+                {
+                    stands[k] = first.back(at, at + size);
+                }
+                else
+                {
+                    stands[k] = map(at, what === 9 ? [] : [[from - at, from - at + 0x10000]]);
+                }
+                agree(`seed ${seed}, step ${step}: ${what}`);
+            }
+        }
+    });
+}
+
+// A file's clean frame costs no commit; the write that makes it the program's needs one. A write
+// is not refused for want of it, and what it wrote is not lost: it goes past the limit, said.
+for (const bits of [32, 64])
+{
+    for (const by of ['a host call', 'a host call on another executor'])
+    {
+        test(`a clean frame written by ${by} with no commit left keeps what was written, and is`
+            + ` not made writable (${bits}-bit)`, async()=>{
+            const size = 0x20000;
+            const base = 0x20000000;
+            const hot = 64 << 20;
+            // No page file: what may be committed is the RAM.
+            const run = await createMemory({ memory: { hot, limit: hot } });
+            const { cacheSpace } = blocksOf(new Uint8Array(size).fill(7));
+            /** @type {string[]} */
+            const losses = [];
+            const shared = { run, cacheSpace, memorySize: RAM, onLoss: (/** @type {string} */ detail)=>
+                losses.push(detail), ...bits === 64 ? { bits, space: 2 ** 34 } : {} };
+            const first = host(shared);
+            const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+            assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks', prefix: 'f/',
+                firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size,
+                runs: [[0, 0, size]], delta: 0, relocations: null, imageBaseAt: -1, width: 4,
+                writable: [] } }), true);
+            assert.equal(first.readPhysical(base, 1)[0], 7, 'here and clean');
+            // Promised and not touched, so the RAM has pages and only the commit is out.
+            let full = 0x30000000;
+            while (first.frames().map(full, 0x10000, { deferred: true }) === 'ok')
+            {
+                full += 0x10000;
+            }
+            // What can be refused is: VirtualProtect's, before the page is opened.
+            assert.equal(first.own(base + 0x10000, base + 0x11000), false);
+            (by === 'a host call' ? first : other).writePhysical(base + 5, Uint8Array.of(0x5a));
+            assert.equal(first.readPhysical(base + 5, 1)[0], 0x5a, 'written');
+            first.frames().evictNow(base, 0x10000);
+            first.frames().settle();
+            assert.equal(first.readPhysical(base + 5, 1)[0], 0x5a, 'still there once let go of');
+            assert.equal(first.readPhysical(base + 6, 1)[0], 7);
+            assert.equal(first.frames().unmap(0x30000000, full - 0x30000000), true);
+            assert.equal(first.own(base + 0x10000, base + 0x11000), true, 'with commit again');
+            assert.deepEqual(losses, []);
+        });
+    }
+}
+
+// The answer is this call's own: another executor's write that goes past the limit meanwhile
+// says nothing of a page there was commit for.
+for (const bits of [32, 64])
+{
+    test(`a page there is commit for is made writable while another executor's write goes past the`
+        + ` limit (${bits}-bit)`, async()=>{
+        const size = 0x30000;
+        const base = 0x20000000;
+        const run = await createMemory({ memory: { hot: RAM, limit: RAM } });
+        const { cacheSpace } = blocksOf(new Uint8Array(size).fill(7));
+        const shared = { run, cacheSpace, memorySize: RAM,
+            ...bits === 64 ? { bits, space: 2 ** 34 } : {} };
+        const first = host(shared);
+        const other = host({ ...shared, executor: 1, slotAt: first.slotAt() });
+        assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks', prefix: 'f/',
+            firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size, runs: [[0, 0, size]],
+            delta: 0, relocations: null, imageBaseAt: -1, width: 4, writable: [] } }), true);
+        const frames = first.frames();
+        let full = 0x30000000;
+        while (frames.map(full, 0x10000, { deferred: true }) === 'ok')
+        {
+            full += 0x10000;
+        }
+        // Commit for one frame, which VirtualProtect's page takes; the other's write is then past.
+        assert.equal(frames.unmap(full - 0x10000, 0x10000), true);
+        const own = frames.own;
+        const over = frames.figures().overCommit;
+        frames.own = (/** @type {any[]} */ ...args)=>{
+            const owned = own(...args);
+            frames.own = own;
+            other.writePhysical(base + 0x20000, Uint8Array.of(1));
+            return owned;
+        };
+        assert.equal(first.own(base, base + 0x1000), true);
+        assert.ok(frames.figures().overCommit > over, 'the other write did go past the limit');
+        assert.equal(first.own(base + 0x10000, base + 0x11000), false, 'and now there is none');
     });
 }

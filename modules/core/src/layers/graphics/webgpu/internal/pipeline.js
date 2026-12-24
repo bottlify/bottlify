@@ -730,9 +730,12 @@ export function createPipelineCache(options){
     const log = createBuildLog();
 
     return {
-        /** @param {PipelineState} state @returns {Promise<any>} */
-        get(state){
-            const key = pipelineKey(state);
+        /**
+         * @param {PipelineState} state
+         * @param {string} [key]  the state's `pipelineKey`, for a caller that keeps it
+         * @returns {Promise<any>}
+         */
+        get(state, key = pipelineKey(state)){
             const existing = pipelines.get(key);
             if (existing)
             {

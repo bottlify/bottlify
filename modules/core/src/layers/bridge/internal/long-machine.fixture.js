@@ -14,6 +14,7 @@
 import { Convention } from './conventions.js';
 import { createParking } from './parking.js';
 import { createDispatcher } from './dispatch.js';
+import { wholeAddress } from '../../../system/address.js';
 import { shapeOf } from '../../../system/signature.js';
 
 /** Where the stack is: the return address at RSP, the fifth slot at RSP + 0x28. */
@@ -81,8 +82,12 @@ export function callLong(method, object, machine){
         ...declared.quadwords ? { quadwords: declared.quadwords } : {},
         ...declared.floats ? { floats: declared.floats } : {},
         ...declared.structs ? { structs: declared.structs } : {},
+        ...declared.addresses ? { addresses: declared.addresses } : {},
+        ...declared.sizes ? { sizes: declared.sizes } : {},
+        ...declared.numbers ? { numbers: declared.numbers } : {},
         /** @param {number[]} args */
-        handler: args=>method.invoke?.(object, args.slice(1)) ?? 0 });
+        handler: args=>method.invoke?.(object, args.map((value, at)=>(
+            declared.addresses?.includes(at) ? wholeAddress(value) : value)).slice(1)) ?? 0 });
     dispatcher.dispatch(1);
     return Number(BigInt.asIntN(32, /** @type {bigint} */ (r.get('rax'))));
 }

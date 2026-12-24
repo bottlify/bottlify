@@ -31,6 +31,7 @@ import { E_INVALIDARG, E_NOT_SUFFICIENT_BUFFER, E_OUTOFMEMORY, E_POINTER, S_OK, 
 import { parseGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { VARIANT, setScalarVariant } from '../common/variant.js';
 
 export const MF_E_ATTRIBUTENOTFOUND = 0xc00d36e6 | 0;
 export const MF_E_INVALIDTYPE = 0xc00d36bd | 0;
@@ -58,9 +59,6 @@ export const IID_IMFATTRIBUTES = '{2CD2D921-C447-44A7-A13C-4ADABFC247E3}';
  *
  * @typedef {{ vt: number, value: any }} Item
  */
-
-/** A PROPVARIANT's bytes. */
-const PROPVARIANT_SIZE = 16;
 
 /**
  * Two values the same: of one type and one value, an interface by its
@@ -116,6 +114,9 @@ export function matches(ours, theirs, type){
 export function createAttributes(kit, host){
     const { u32, putU32s, u64, putU64, f64, putF64, guidAt, putGuid, wideString,
         taskCopy } = kit;
+    const { guest } = host;
+    /** A PROPVARIANT, laid out as a VARIANT is. */
+    const V = VARIANT.at(guest.pointerSize);
 
     /**
      * The value a PROPVARIANT holds, as the store keeps it, or null for a
@@ -125,31 +126,55 @@ export function createAttributes(kit, host){
      * @returns {Item | null}
      */
     const itemAt = at=>{
-        const vt = u32(at) & 0xffff;
+        const vt = guest.u16(at + V.vt);
+        const value = at + V.value;
         switch (vt)
         {
             case TYPE.UINT32:
-                return { vt, value: u32(at + 8) };
+                return { vt, value: u32(value) };
             case TYPE.UINT64:
-                return { vt, value: u64(at + 8) };
+                return { vt, value: u64(value) };
             case TYPE.DOUBLE:
-                return { vt, value: f64(at + 8) };
+                return { vt, value: f64(value) };
             case TYPE.GUID:
-                return u32(at + 8) === 0 ? null : { vt, value: guidAt(u32(at + 8)) };
+                return guest.ptr(value) === 0 ? null : { vt, value: guidAt(guest.ptr(value)) };
             case TYPE.STRING:
-                return u32(at + 8) === 0 ? null : { vt, value: wideString(u32(at + 8)) };
+                return guest.ptr(value) === 0 ? null : { vt, value: wideString(guest.ptr(value)) };
             case TYPE.BLOB: {
-                const count = u32(at + 8);
+                const count = u32(at + V.cElems);
                 // A copy: the store keeps the blob past the call.
                 const bytes = count === 0 ? new Uint8Array(0)
-                    : host.guest.snapshot(u32(at + 12), count);
+                    : guest.snapshot(guest.ptr(at + V.pElems), count);
                 return { vt, value: bytes };
             }
             case TYPE.IUNKNOWN:
-                return { vt, value: u32(at + 8) };
+                return { vt, value: guest.ptr(value) };
             default:
                 return null;
         }
+    };
+
+    /**
+     * What a PROPVARIANT holds given back, as PropVariantClear gives it: task memory, or a
+     * reference.
+     *
+     * @param {number} at @param {any} thread
+     */
+    const letGo = (at, thread)=>{
+        const vt = guest.u16(at + V.vt);
+        if (vt === TYPE.GUID || vt === TYPE.STRING)
+        {
+            host.heap.free(guest.ptr(at + V.value));
+        }
+        else if (vt === TYPE.BLOB)
+        {
+            host.heap.free(guest.ptr(at + V.pElems));
+        }
+        else if (vt === TYPE.IUNKNOWN)
+        {
+            return kit.release(guest.ptr(at + V.value), thread);
+        }
+        return undefined;
     };
 
     /**
@@ -160,46 +185,38 @@ export function createAttributes(kit, host){
      * @returns {number | Promise<number>}
      */
     const putItem = (at, item, thread)=>{
-        const bytes = new Uint8Array(PROPVARIANT_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint16(0, item.vt, true);
+        const to = wholeAddress(at);
+        /** @type {number | bigint} */
+        let bits = 0;
         switch (item.vt)
         {
             case TYPE.UINT32:
             case TYPE.IUNKNOWN:
-                view.setUint32(8, item.value >>> 0, true);
-                break;
             case TYPE.UINT64:
-                view.setBigUint64(8, item.value, true);
+                bits = item.value;
                 break;
             case TYPE.DOUBLE:
-                view.setFloat64(8, item.value, true);
+                bits = new BigUint64Array(Float64Array.of(item.value).buffer)[0];
                 break;
             case TYPE.GUID:
-            case TYPE.STRING: {
-                const copy = taskCopy(item.vt === TYPE.GUID
-                    ? /** @type {Uint8Array} */ (parseGuid(item.value)) : utf16z(item.value));
-                if (copy === 0)
+            case TYPE.STRING:
+            case TYPE.BLOB:
+                bits = taskCopy(item.vt === TYPE.BLOB ? item.value : item.vt === TYPE.STRING
+                    ? utf16z(item.value) : /** @type {Uint8Array} */ (parseGuid(item.value)));
+                if (bits === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                view.setUint32(8, copy, true);
                 break;
-            }
-            case TYPE.BLOB: {
-                const copy = taskCopy(item.value);
-                if (copy === 0)
-                {
-                    return E_OUTOFMEMORY;
-                }
-                view.setUint32(8, item.value.length, true);
-                view.setUint32(12, copy, true);
-                break;
-            }
             default:
                 break;
         }
-        host.guest.setBytes(wholeAddress(at), bytes);
+        setScalarVariant(guest, to, item.vt, item.vt === TYPE.BLOB ? 0 : bits);
+        if (item.vt === TYPE.BLOB)
+        {
+            guest.set32(to + V.cElems, item.value.length);
+            guest.setPtr(to + V.pElems, Number(bits));
+        }
         const taken = item.vt === TYPE.IUNKNOWN ? kit.addRef(item.value, thread) : undefined;
         return taken ? taken.then(()=>S_OK) : S_OK;
     };
@@ -274,7 +291,9 @@ export function createAttributes(kit, host){
             return own.state.items;
         }
         return drive((function* (){
-            const scratch = wholeAddress(host.heap.allocate(4 + 16 + PROPVARIANT_SIZE));
+            // The count, a key, and a value where a pointer is aligned.
+            const scratch = wholeAddress(host.heap.allocate(24 + V.SIZE));
+            const [key, value] = [scratch + 4, scratch + 24];
             /** @type {Map<string, Item>} */
             const found = new Map();
             try
@@ -286,27 +305,14 @@ export function createAttributes(kit, host){
                 const count = u32(scratch);
                 for (let i = 0; i < count; i++)
                 {
-                    host.guest.fill(scratch + 20, 0, PROPVARIANT_SIZE);
+                    guest.fill(value, 0, V.SIZE);
                     if ((yield kit.guest(thread, pointer, ATTRIBUTES_SLOT.GetItemByIndex,
-                        [i, scratch + 4, scratch + 20])) !== 0)
+                        [i, key, value])) !== 0)
                     {
                         continue;
                     }
-                    const item = itemAt(scratch + 20) ?? { vt: TYPE.EMPTY, value: null };
-                    found.set(guidAt(scratch + 4), item);
-                    const vt = u32(scratch + 20) & 0xffff;
-                    if (vt === TYPE.GUID || vt === TYPE.STRING)
-                    {
-                        host.heap.free(u32(scratch + 28));
-                    }
-                    else if (vt === TYPE.BLOB)
-                    {
-                        host.heap.free(u32(scratch + 32));
-                    }
-                    else if (vt === TYPE.IUNKNOWN)
-                    {
-                        yield kit.release(u32(scratch + 28), thread);
-                    }
+                    found.set(guidAt(key), itemAt(value) ?? { vt: TYPE.EMPTY, value: null });
+                    yield letGo(value, thread);
                 }
                 return found;
             }
@@ -340,7 +346,7 @@ export function createAttributes(kit, host){
         }
         return drive((function* (){
             yield kit.guest(thread, pointer, ATTRIBUTES_SLOT.DeleteAllItems, []);
-            const scratch = wholeAddress(host.heap.allocate(16 + PROPVARIANT_SIZE));
+            const scratch = wholeAddress(host.heap.allocate(16 + V.SIZE));
             try
             {
                 for (const [key, item] of items)
@@ -353,21 +359,8 @@ export function createAttributes(kit, host){
                     }
                     yield kit.guest(thread, pointer, ATTRIBUTES_SLOT.SetItem,
                         [scratch, scratch + 16]);
-                    // What putItem made for the copy -- task memory, a
-                    // reference -- is the copy's to give back, as a
-                    // PropVariantClear would.
-                    if (item.vt === TYPE.GUID || item.vt === TYPE.STRING)
-                    {
-                        host.heap.free(u32(scratch + 24));
-                    }
-                    else if (item.vt === TYPE.BLOB)
-                    {
-                        host.heap.free(u32(scratch + 28));
-                    }
-                    else if (item.vt === TYPE.IUNKNOWN)
-                    {
-                        yield kit.release(item.value, thread);
-                    }
+                    // What putItem made for the copy is the copy's to give back.
+                    yield letGo(scratch + 16, thread);
                 }
                 return S_OK;
             }
@@ -394,7 +387,7 @@ export function createAttributes(kit, host){
         {
             return item;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }
@@ -411,7 +404,7 @@ export function createAttributes(kit, host){
                 {
                     return MF_E_ATTRIBUTENOTFOUND;
                 }
-                return (out >>> 0) === 0 ? S_OK : putItem(out, item, host.callerThread?.());
+                return out === 0 ? S_OK : putItem(out, item, host.callerThread?.());
             } },
         { sig: 'HRESULT GetItemType(REFGUID key, MF_ATTRIBUTE_TYPE *type)',
             name: 'GetItemType', invoke: (object, [key, out])=>{
@@ -425,7 +418,7 @@ export function createAttributes(kit, host){
             } },
         { sig: 'HRESULT CompareItem(REFGUID key, REFPROPVARIANT value, BOOL *result)',
             name: 'CompareItem', invoke: (object, [key, value, out])=>{
-                const given = (value >>> 0) === 0 ? null : itemAt(value);
+                const given = value === 0 ? null : itemAt(value);
                 putU32s(out, [given && sameItem(object.state.items.get(guidAt(key)),
                     given) ? 1 : 0]);
                 return S_OK;
@@ -437,7 +430,7 @@ export function createAttributes(kit, host){
             {
                 return E_INVALIDARG;
             }
-            if ((theirs >>> 0) === 0 || (out >>> 0) === 0)
+            if (theirs === 0 || out === 0)
             {
                 return E_POINTER;
             }
@@ -466,7 +459,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((length >>> 0) !== 0)
+                if (length !== 0)
                 {
                     putU32s(length, [item.value.length]);
                 }
@@ -474,7 +467,7 @@ export function createAttributes(kit, host){
                 {
                     return E_NOT_SUFFICIENT_BUFFER;
                 }
-                host.guest.writeWide(wholeAddress(buffer), item.value);
+                guest.writeWide(buffer, item.value);
                 return S_OK;
             } },
         { sig: 'HRESULT GetAllocatedString(REFGUID key, LPWSTR *value, UINT32 *length)',
@@ -484,7 +477,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -493,8 +486,8 @@ export function createAttributes(kit, host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                putU32s(out, [copy]);
-                if ((length >>> 0) !== 0)
+                guest.setPtr(out, copy);
+                if (length !== 0)
                 {
                     putU32s(length, [item.value.length]);
                 }
@@ -516,9 +509,9 @@ export function createAttributes(kit, host){
                 }
                 if (item.value.length > 0)
                 {
-                    host.guest.setBytes(wholeAddress(buffer), item.value);
+                    guest.setBytes(buffer, item.value);
                 }
-                if ((written >>> 0) !== 0)
+                if (written !== 0)
                 {
                     putU32s(written, [item.value.length]);
                 }
@@ -531,7 +524,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -540,8 +533,8 @@ export function createAttributes(kit, host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                putU32s(out, [copy]);
-                if ((size >>> 0) !== 0)
+                guest.setPtr(out, copy);
+                if (size !== 0)
                 {
                     putU32s(size, [item.value.length]);
                 }
@@ -554,7 +547,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((item.value >>> 0) === 0)
+                if (item.value === 0)
                 {
                     return MF_E_INVALIDTYPE;
                 }
@@ -562,7 +555,7 @@ export function createAttributes(kit, host){
             } },
         { sig: 'HRESULT SetItem(REFGUID key, REFPROPVARIANT value)',
             name: 'SetItem', invoke: (object, [key, value])=>{
-                const item = (value >>> 0) === 0 ? null : itemAt(value);
+                const item = value === 0 ? null : itemAt(value);
                 const thread = host.callerThread?.();
                 if (!item || !HELD.has(item.vt))
                 {
@@ -604,27 +597,28 @@ export function createAttributes(kit, host){
             name: 'SetDouble', invoke: setter(TYPE.DOUBLE, ([, low, high])=>kit.double(low,
                 high)) },
         { sig: 'HRESULT SetGUID(REFGUID key, REFGUID value)',
-            name: 'SetGUID', invoke: (object, args)=>((args[1] >>> 0) === 0 ? E_POINTER
+            name: 'SetGUID', invoke: (object, args)=>(args[1] === 0 ? E_POINTER
                 : setter(TYPE.GUID, ([, value])=>guidAt(value))(object, args)) },
         { sig: 'HRESULT SetString(REFGUID key, LPCWSTR value)',
-            name: 'SetString', invoke: (object, args)=>((args[1] >>> 0) === 0
+            name: 'SetString', invoke: (object, args)=>(args[1] === 0
                 ? E_POINTER : setter(TYPE.STRING, ([, value])=>wideString(value))(object, args)) },
         { sig: 'HRESULT SetBlob(REFGUID key, const UINT8 *buffer, UINT32 size)',
             // A copy: the store keeps the blob past the call.
             name: 'SetBlob', invoke: setter(TYPE.BLOB, ([, buffer, size])=>
                 ((size >>> 0) === 0 ? new Uint8Array(0)
-                    : host.guest.snapshot(wholeAddress(buffer), size >>> 0))) },
+                    : guest.snapshot(buffer, size >>> 0))) },
         { sig: 'HRESULT SetUnknown(REFGUID key, IUnknown *value)',
-            name: 'SetUnknown', invoke: setter(TYPE.IUNKNOWN, ([, value])=>value >>> 0) },
+            name: 'SetUnknown', invoke: setter(TYPE.IUNKNOWN, ([, value])=>value) },
         /**
          * Every call on the store
          * is one host call already, which nothing else runs inside.
          */
         { sig: 'HRESULT LockStore(void)', name: 'LockStore', invoke: ()=>S_OK },
-        { name: 'UnlockStore', argBytes: 4, invoke: ()=>S_OK },
+        { sig: 'HRESULT UnlockStore(void)',
+            name: 'UnlockStore', invoke: ()=>S_OK },
         { sig: 'HRESULT GetCount(UINT32 *count)',
             name: 'GetCount', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -639,15 +633,15 @@ export function createAttributes(kit, host){
                 {
                     return E_INVALIDARG;
                 }
-                if ((key >>> 0) !== 0)
+                if (key !== 0)
                 {
                     putGuid(key, entry[0]);
                 }
-                return (out >>> 0) === 0 ? S_OK : putItem(out, entry[1], host.callerThread?.());
+                return out === 0 ? S_OK : putItem(out, entry[1], host.callerThread?.());
             } },
         { sig: 'HRESULT CopyAllItems(IMFAttributes *destination)',
             name: 'CopyAllItems', invoke: (object, [destination])=>{
-                if ((destination >>> 0) === 0)
+                if (destination === 0)
                 {
                     return E_POINTER;
                 }

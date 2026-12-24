@@ -172,6 +172,10 @@ export function assemble(parts){
  * @param {boolean} [options.dll]  A library: its entry point is DllMain.
  * @param {boolean} [options.largeAddressAware]  A 32-bit image linked /LARGEADDRESSAWARE:
  *        given addresses past 2 GiB.
+ * @param {number} [options.reserve]  Bytes of its address space a 32-bit program reserves
+ *        before its own first instruction: what it is given after lies past them, as in a
+ *        game that loaded a level. A browser's V8 makes a number above 2^30 on the heap at
+ *        each call it is handed to, so a path that works by address costs garbage there alone.
  * @param {boolean} [options.dynamicBase]  Linked for ASLR (DLL characteristics DYNAMIC_BASE).
  * @param {2 | 3} [options.subsystem]  2: a window program (/SUBSYSTEM:WINDOWS); a console
  *        program, 3, otherwise.
@@ -195,7 +199,13 @@ export function assemble(parts){
  * @returns {Uint8Array}
  */
 export function buildExe(options){
-    const { imports, data = {}, exports = [], codeSize = 0x40, code, bits = 32 } = options;
+    const { data = {}, exports = [], codeSize = 0x40, code, bits = 32, reserve = 0 } = options;
+    if (reserve > 0 && (bits !== 32 || options.dll))
+    {
+        throw new Error('a reserve is a 32-bit program\'s');
+    }
+    const imports = reserve > 0 ? { ...options.imports, 'KERNEL32.dll': [...new Set([
+        ...options.imports['KERNEL32.dll'] ?? [], 'VirtualAlloc'])] } : options.imports;
     const imageBase = options.imageBase ?? IMAGE_BASE;
     const pointer = bits === 64 ? 8 : 4;
     const TLS_DIRECTORY_SIZE = tlsDirectorySize(pointer);
@@ -380,6 +390,16 @@ export function buildExe(options){
         },
         code: offset=>va(offset),
     }));
+    // The program's first instructions where it reserves: then on to its own.
+    const firstAt = reserve > 0 ? text.length : 0;
+    if (reserve > 0)
+    {
+        // VirtualAlloc(NULL, reserve, MEM_RESERVE, PAGE_NOACCESS)
+        text.push(0x6a, 0x01).push(0x68).u32(0x2000).push(0x68).u32(reserve).push(0x6a, 0x00)
+            .push(0xff, 0x15).u32(iatEntryVa('VirtualAlloc'));
+        const back = -(text.length + 5);
+        text.push(0xe9).u32(back >>> 0); // jmp to the code's start
+    }
     if (text.length > codeSize)
     {
         throw new Error(`code is ${text.length} bytes, past its ${codeSize}-byte budget`);
@@ -528,7 +548,7 @@ export function buildExe(options){
     head.u16(bits === 64 ? 0x020b : 0x010b);
     head.u8(0).u8(0); // linker version
     head.u32(rawSize).u32(0).u32(0); // sizes of code / initialized / uninitialized data
-    head.u32(SECTION_RVA); // AddressOfEntryPoint
+    head.u32(SECTION_RVA + firstAt); // AddressOfEntryPoint
     head.u32(SECTION_RVA); // BaseOfCode
     if (bits === 64)
     {
@@ -1165,6 +1185,7 @@ export function buildTriangleExe(){
     const D3DFVF_XYZRHW_DIFFUSE = 0x004 | 0x040;
     const VERTEX_STRIDE = 20;
     const WS_OVERLAPPEDWINDOW = 0x00cf0000;
+    const WS_VISIBLE = 0x10000000;
 
     // Vtable indices, counting IUnknown's three, exactly as the headers declare
     // them. A wrong index here calls a different method with these arguments,
@@ -1298,12 +1319,13 @@ export function buildTriangleExe(){
                 0x68, ...u32(at('wndclass')),
                 0xff, 0x15, ...u32(iat('RegisterClassA')),
 
-                // CreateWindowExA(0, className, title, WS_OVERLAPPEDWINDOW,
-                //                 0, 0, width, height, 0, 0, 0, 0)
+                // CreateWindowExA(0, className, title, WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                //                 0, 0, width, height, 0, 0, 0, 0): a present into a
+                // hidden window shows nothing.
                 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
                 ...push(TRIANGLE_SCREEN.height), ...push(TRIANGLE_SCREEN.width),
                 0x6a, 0x00, 0x6a, 0x00,
-                ...push(WS_OVERLAPPEDWINDOW),
+                ...push(WS_OVERLAPPEDWINDOW | WS_VISIBLE),
                 ...push(at('title')),
                 ...push(at('className')),
                 0x6a, 0x00,

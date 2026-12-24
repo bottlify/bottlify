@@ -35,15 +35,17 @@ const RESOLVE = DATA + 0x8000;
 /** @param {Uint8Array} memory @param {number} fn @param {number[]} args */
 const resolveCall = (memory, fn, args)=>{
     const view = new DataView(memory.buffer, memory.byteOffset);
-    const guest = { u8: (/** @type {number} */ at)=>memory[at],
-        u32: (/** @type {number} */ at)=>view.getUint32(at, true) };
+    const u32 = (/** @type {number} */ at)=>view.getUint32(at, true);
+    // The table's place in the block says how wide this case's slots are.
+    const guest = { u8: (/** @type {number} */ at)=>memory[at], u32, ptr: u32,
+        pointerBytes: u32(BLOCK + 13 * 8) === RESOLVE ? 8 : 4 };
     return fn === RESOLVE ? /** @type {any} */ (sources).Resolve(guest, args[0], args[1]) : 0;
 };
 const HANDED = { host: ()=>0x8876086c, call: resolveCall };
 
 const SELF = DATA;
 const BLOCK = DATA + 0x10;
-const CLOCK = DATA + 0x40;
+const CLOCK = DATA + 0xf0;
 const VERSIONS = DATA + 0x80;
 const ARENA = DATA + 0x100;
 const RECORDS = 16;
@@ -62,24 +64,24 @@ const POINTERS = DATA + 0x4100;
  * random.
  *
  * @param {() => number} next
- * @param {4 | 8} [pointer]  the process's pointer: the block the word that far past the
- *     interface, the pointer-array setters' pointers that wide
+ * @param {4 | 8} [w]  the process's pointer: every slot of a record, and the pointer-array
+ *     setters' pointers
  * @returns {Uint8Array}
  */
-function layout(next, pointer = 4){
+function layout(next, w = 4){
     const bytes = new Uint8Array(0x4400);
     const view = new DataView(bytes.buffer);
     const put = (/** @type {number} */ at, /** @type {number} */ value)=>
         view.setUint32(at - DATA, value >>> 0, true);
-    put(SELF + pointer, BLOCK);
+    put(SELF + w, BLOCK);
     put(BLOCK, next() % 6 === 0 ? 1 : 0);
-    put(BLOCK + 4, ARENA);
-    put(BLOCK + 8, RECORDS * 32);
-    put(BLOCK + 12, CLOCK);
+    put(BLOCK + w, ARENA);
+    put(BLOCK + 2 * w, RECORDS * 8 * w);
+    put(BLOCK + 3 * w, CLOCK);
     put(CLOCK, next());
     for (let i = 0; i < RECORDS; i++)
     {
-        const record = ARENA + i * 32;
+        const record = ARENA + i * 8 * w;
         const type = [1, 2, 3, 3, 3, 4, 5, 7, 9, 10, 0xffffffff][next() % 11];
         const cls = [0, 1, 1, 2, 3, 4, 5][next() % 7];
         const rows = next() % 6;
@@ -87,7 +89,7 @@ function layout(next, pointer = 4){
         const elements = next() % 3 === 0 ? next() % 6 : 0;
         const size = 4 * (next() % 40);
         [type, cls, rows, columns, elements, size, STORES + i * 0x100, VERSIONS + i * 4]
-            .forEach((value, k)=>put(record + k * 4, value));
+            .forEach((value, k)=>put(record + k * w, value));
     }
     for (let at = INPUT; at < INPUT + 0x100; at += 4)
     {
@@ -95,7 +97,7 @@ function layout(next, pointer = 4){
     }
     for (let k = 0; k < 8; k++)
     {
-        put(POINTERS + pointer * k, next() % 8 === 0 ? 0 : INPUT + 16 * (next() % 8));
+        put(POINTERS + w * k, next() % 8 === 0 ? 0 : INPUT + 16 * (next() % 8));
     }
     // The table, as effect.js's nameTable lays it out, or none; and where Resolve is.
     const names = [...KNOWN, ...UNKNOWN];
@@ -104,26 +106,30 @@ function layout(next, pointer = 4){
             bytes[TEXTS + 32 * i + k - DATA] = c.charCodeAt(0);
         });
     });
-    put(BLOCK + 48, next() % 6 === 0 ? 0 : NAMES);
-    put(BLOCK + 52, RESOLVE);
+    put(BLOCK + 12 * w, next() % 6 === 0 ? 0 : NAMES);
+    put(BLOCK + 13 * w, RESOLVE);
     put(NAMES, 7);
     KNOWN.forEach((name, i)=>{
         let slot = fnv1aLowBytes(name) & 7;
-        while (view.getUint32(NAMES + 4 + 12 * slot + 8 - DATA, true) !== 0)
+        while (view.getUint32(NAMES + (3 + 3 * slot) * w - DATA, true) !== 0)
         {
             slot = (slot + 1) & 7;
         }
-        [fnv1aLowBytes(name), TEXTS + 32 * i, ARENA + 32 * (next() % RECORDS)]
-            .forEach((value, k)=>put(NAMES + 4 + 12 * slot + 4 * k, value));
+        [fnv1aLowBytes(name), TEXTS + 32 * i, ARENA + 8 * w * (next() % RECORDS)]
+            .forEach((value, k)=>put(NAMES + (1 + 3 * slot + k) * w, value));
     });
     return bytes;
 }
 
-/** A handle: a record, mostly, else one off a record, outside the arena, or null. @param {() => number} next */
-const handleOf = next=>{
+/**
+ * A handle: a record, mostly, else one off a record, outside the arena, or null.
+ *
+ * @param {() => number} next @param {4 | 8} [w]
+ */
+const handleOf = (next, w = 4)=>{
     const pick = next() % 12;
-    return pick < 6 ? ARENA + (next() % RECORDS) * 32 : pick === 6 ? ARENA + 4
-        : pick === 7 ? ARENA + RECORDS * 32 : pick === 8 ? 0
+    return pick < 6 ? ARENA + (next() % RECORDS) * 8 * w : pick === 6 ? ARENA + 4
+        : pick === 7 ? ARENA + RECORDS * 8 * w : pick === 8 ? 0
             : TEXTS + 32 * (next() % (KNOWN.length + UNKNOWN.length));
 };
 
@@ -171,7 +177,7 @@ test('the setters in a 64-bit process answer, write and date as their JavaScript
         // Resolve's x86-64 where the block points, as a 64-bit process places it.
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, layout(next, 8)],
             [RESOLVE, /** @type {any} */ (COMPILED.Resolve.at(64)).code]]);
-        const h = handleOf(next);
+        const h = handleOf(next, 8);
         const pointer = next() % 8 === 0 ? 0 : INPUT;
         const count = next() % 8;
         const word = next();

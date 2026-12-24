@@ -24,9 +24,12 @@
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
-import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
+import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
+    from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
+import { NumberList } from '../internal/number-list.js';
+import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { createPort } from '../../../system/port.js';
@@ -157,15 +160,15 @@ function partOf(args){
  * @typedef {{ address: number, length: number | null, readOnly?: boolean }} Locked
  */
 
+/** @typedef {import('../webgpu/internal/changed.js').PageMarks} Pages */
 /**
- * What was last lent of a dynamic buffer a draw read, or of a buffer an
- * unlock lent whole, where the engine's write watch says what changes: its
- * address then and its length, the watch over its writes since, and the pages
- * written that have not been lent whole since.
+ * What was last lent of a dynamic buffer a draw read, or of a buffer an unlock lent whole:
+ * its address then and its length, the engine's watch over its writes since, the pages not
+ * lent whole since they were written (`dirty`, what was lent of them in `parts`), and those
+ * a move left the played side without (`stale`, `sentTo`).
  *
- * @typedef {{ base: number, length: number,
- *     watch: { take: (address: number, length: number) => number[] },
- *     dirty: import('../webgpu/internal/changed.js').PageMarks }} Sent
+ * @typedef {{ base: number, length: number, dirty: Pages, parts?: Map<number, number[]>,
+ *     stale?: Pages, watch: { take: (address: number, length: number) => number[] } }} Sent
  */
 
 /**
@@ -269,6 +272,9 @@ function refsTo(target, count){
 
 /** No arguments to look through. */
 const NOTHING = /** @type {readonly unknown[]} */ (Object.freeze([]));
+
+/** What a promise whose answer nobody reads is ended with. */
+const NOTHING_DONE = ()=>{};
 
 /** The objects found to be a device's: one never stops being one. @type {WeakSet<object>} */
 const DEVICE_OBJECTS = new WeakSet();
@@ -400,7 +406,7 @@ function visit(value, bind){
  *
  * @typedef {Object} Transport
  * @property {ReturnType<typeof import('./wire.js').createWriter>} writer
- * @property {(wait: number, name: string) => any} called
+ * @property {(wait: number, name: string, result?: any) => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held
@@ -448,7 +454,8 @@ function visit(value, bind){
  */
 
 /** The time on the clock every thread shares. */
-const sharedNow = ()=>performance.timeOrigin + performance.now();
+const sharedNow = ()=>ORIGIN + performance.now();
+const ORIGIN = performance.timeOrigin;
 
 /**
  * The recording side: a proxy of the root object the program is given, whose
@@ -488,29 +495,30 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     lends (`Transport.lender`): the memory layer's hold of pages from the program's
  *     stores. Everything a call hands the played side is then lent where it lies and held
  *     until the played side has read it
- * @returns {{ root: any, allocated: (address: number, bytes: number) => void,
+ * @returns {{ root: any, allocated: (address: number, bytes?: number) => void,
  *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
  *     settled: () => Promise<void> | null,
  *     wrote: (address: number, length: number) => void,
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
+ *     playedFirst: () => void,
+ *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
- *     twin: (work: () => void) => void,
  *     adopt: (object: object) => void }}
- *     `allocated` and `freed` are told every allocation the recorded device
- *     makes and gives back, `writing` every write it is about to make into guest
- *     memory and `wrote` every one it made, by address and length (the
+ *     `allocated` records each allocation answer, including zero. For storage
+ *     the device can lock, pass its byte count and call `freed` on release.
+ *     `writing` sees every write about to be made into guest memory and
+ *     `wrote` every one made, by address and length (the
  *     recording reads the bytes itself, so an access through a port it
  *     observes makes nothing); `settled` is when every answer
  *     asked for so far has come, null when none is outstanding;
  *     and `read` -- by a device that reads the program's memory at the call
  *     rather than through its locks -- every read, whose bytes the played
- *     device is sent ahead of the call; `drawsFrom` the bytes of a dynamic
+ *     device is sent ahead of the call; `playedFirst` has the call being made
+ *     return only once it is played; `drawsFrom` the bytes of a dynamic
  *     buffer a draw reads, of which what the program wrote since they were
- *     last sent goes ahead of the call;
- *     `twin` runs `work`, writes the call makes that its played twin makes in its own
- *     memory the same, and sends none of them;
+ *     last sent goes ahead of the call; `moved` a buffer put on another of its storages;
  *     `outward` is a value of the device's
  *     as the caller is given it; `adopt` numbers an object of another model,
  *     unwrapped, as the next the played side binds -- what the call just
@@ -530,7 +538,7 @@ export function createRecording(options){
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
      *
-     * @param {number} address @param {number} length @param {number[]} into
+     * @param {number} address @param {number} length @param {NumberList} into
      * @param {string} kind @param {boolean} [ahead]
      */
     const lendRange = (address, length, into, kind, ahead = false)=>{
@@ -538,18 +546,20 @@ export function createRecording(options){
         if (bytes < length)
         {
             refused();
-            into.push(address, length, READ_IN_PLACE);
+            into.push(address);
+            into.push(length);
+            into.push(READ_IN_PLACE);
         }
         checking()?.sent(address, length);
         return bytes;
     };
 
-    /** @param {number[]} ranges @param {number[]} into @param {string} kind */
+    /** @param {NumberList} ranges @param {NumberList} into @param {string} kind */
     const lendHeld = (ranges, into, kind)=>{
         let bytes = 0;
         for (let at = 0; at < ranges.length; at += 2)
         {
-            bytes += lendRange(ranges[at], ranges[at + 1], into, kind);
+            bytes += lendRange(ranges.at(at), ranges.at(at + 1), into, kind);
         }
         if (bytes > 0)
         {
@@ -557,7 +567,7 @@ export function createRecording(options){
         }
     };
 
-    /** @param {number} address @param {number} length @param {number[]} into @param {string} kind */
+    /** @param {number} address @param {number} length @param {NumberList} into @param {string} kind */
     const lendBefore = (address, length, into, kind)=>{
         const bytes = lendRange(address, length, into, kind, true);
         if (bytes > 0)
@@ -581,9 +591,10 @@ export function createRecording(options){
      * be lent.
      *
      * @param {number} wait @param {string} name
+     * @param {any} [result]  what a paced call's promise settles with
      */
-    const called = (wait, name)=>{
-        const answer = transport.called(wait, name);
+    const called = (wait, name, result = undefined)=>{
+        const answer = transport.called(wait, name, result);
         if (fenceDue)
         {
             fenceDue = false;
@@ -600,7 +611,7 @@ export function createRecording(options){
      */
     const lentAhead = (address, length, kind)=>{
         const lent = aheadLent;
-        lent.length = 0;
+        lent.clear();
         if (!lendBefore(address, length, lent, kind))
         {
             // No record is open here: what was lent goes, the played side catches up,
@@ -608,7 +619,7 @@ export function createRecording(options){
             // Refused still (past the stash, pages that cannot be held), the next
             // call fences.
             writeLent(lent);
-            lent.length = 0;
+            lent.clear();
             fenceDue = false;
             transport.fence();
             if (!lendBefore(address, length, lent, kind))
@@ -623,24 +634,20 @@ export function createRecording(options){
     /**
      * The lends made outside a call and inside one, each its address, length and slot,
      * kept from call to call: a call makes no array of them.
-     *
-     * @type {number[]}
      */
-    const aheadLent = [];
-    /** @type {number[]} */
-    const shippedLent = [];
-    /** @type {number[]} */
-    const callLent = [];
+    const aheadLent = new NumberList();
+    const shippedLent = new NumberList();
+    const callLent = new NumberList();
     /**
      * Lends made outside any call, as a record of their own.
      *
-     * @param {number[]} lent  address, length and slot each
+     * @param {NumberList} lent  address, length and slot each
      */
     const writeLent = lent=>{
         let count = 0;
         for (let at = 2; at < lent.length; at += 3)
         {
-            count += lent[at] === READ_IN_PLACE ? 0 : 1;
+            count += lent.at(at) === READ_IN_PLACE ? 0 : 1;
         }
         if (count === 0)
         {
@@ -650,11 +657,11 @@ export function createRecording(options){
         writer.u32(count);
         for (let at = 0; at < lent.length; at += 3)
         {
-            if (lent[at + 2] !== READ_IN_PLACE)
+            if (lent.at(at + 2) !== READ_IN_PLACE)
             {
-                writer.address(lent[at]);
-                writer.u32(lent[at + 1]);
-                writer.whole(lent[at + 2]);
+                writer.address(lent.at(at));
+                writer.u32(lent.at(at + 1));
+                writer.whole(lent.at(at + 2));
             }
         }
         transport.recorded();
@@ -701,8 +708,6 @@ export function createRecording(options){
         }
         return reply;
     };
-    /** Writes the played call makes the same in its own memory: none is sent while above 0. */
-    let twinned = 0;
     /** @type {WeakMap<object, number>} */
     const numbers = new WeakMap([[root, 0]]);
     let next = 1;
@@ -737,16 +742,11 @@ export function createRecording(options){
     const blocks = { starts: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
     // Nested device calls belong to the outer record. Keep its addresses
     // and its address/length pairs across calls, never views into guest memory.
-    /** @type {number[]} */
-    const allocs = [];
-    /** @type {number[]} */
-    const writes = [];
-    /** @type {number[]} */
-    const reads = [];
-    /** @type {number[]} */
-    const drawn = [];
-    /** @type {number[]} */
-    const handed = [];
+    const allocs = new NumberList();
+    const writes = new NumberList();
+    const reads = new NumberList();
+    const drawn = new NumberList();
+    const handed = new NumberList();
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
     let depth = 0;
     /**
@@ -776,6 +776,28 @@ export function createRecording(options){
      * @type {WeakMap<object, Map<number, object>>}
      */
     const storageKeys = new WeakMap();
+    /** The buffers moved since a call last read or sent them. @type {WeakSet<object>} */
+    const moved = new WeakSet();
+    /**
+     * What was sent of the storage a buffer is on, if anything is known of it. The played
+     * side has one copy on the GPU of all a buffer's storages: after a move it holds none of
+     * this one's, and the draws after bring all they reach of it again.
+     *
+     * @param {any} buffer @returns {Sent | undefined}
+     */
+    const sentTo = buffer=>{
+        const sent = sentOf.get(storageOf(buffer));
+        if (sent === undefined || sent.base !== buffer.base)
+        {
+            return undefined;
+        }
+        if (moved.delete(buffer))
+        {
+            sent.parts?.clear();
+            sent.stale = pageMarksOf(sent.base, sent.length, true);
+        }
+        return sent;
+    };
     /** @param {any} buffer @returns {object} */
     const storageOf = buffer=>{
         const base = buffer.base;
@@ -805,35 +827,16 @@ export function createRecording(options){
      * game's draws on the engine thread, and the played side compared them
      * again.
      *
-     * A lend marks its whole pages written on the played side, which then reads all the
-     * call reaches of them: a page sent in part before is sent again with its rest.
-     *
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
-     * @param {number[]} into
+     * @param {NumberList} into
      */
     const changedIn = (sent, from, to, into)=>{
-        const tracked = /** @type {any} */ (sent);
-        const parted = tracked.parts?.size > 0;
-        let count = writtenSpans(tracked, sent.base, sent.length, from, to);
-        if (parted && count > 0)
-        {
-            for (let index = 0; index < count; index += 2)
-            {
-                const last = Math.floor((sent.base + WRITTEN_SPANS[index + 1] - 1) / 4096);
-                for (let page = Math.floor((sent.base + WRITTEN_SPANS[index]) / 4096);
-                    page <= last; page++)
-                {
-                    tracked.dirty.add(page);
-                    tracked.parts.delete(page);
-                }
-            }
-            count = writtenSpans(tracked, sent.base, sent.length, from, to);
-        }
+        const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
         for (let index = 0; index < count; index += 2)
         {
-            into.push(sent.base + WRITTEN_SPANS[index],
-                WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
+            into.push(sent.base + WRITTEN_SPANS[index]);
+            into.push(WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
         }
     };
 
@@ -870,12 +873,12 @@ export function createRecording(options){
 
     /**
      * An argument as the recorded device takes it: its own objects rather than
-     * their proxies, one level into an array - a new one, or `into` where the
+     * their proxies, one level into an array - a new one, or one of `lists` where the
      * device reads the list for the call alone (a run's, `RUN_LIST`).
      *
-     * @param {any} value @param {any[] | null} [into] @returns {any}
+     * @param {any} value @param {any[][] | null} [lists] @returns {any}
      */
-    const unwrap = (value, into = null)=>{
+    const unwrap = (value, lists = null)=>{
         const object = raws.get(value);
         if (object)
         {
@@ -894,8 +897,7 @@ export function createRecording(options){
         {
             return value;
         }
-        const out = into ?? new Array(value.length);
-        out.length = value.length;
+        const out = lists ? sizedList(lists, value.length) : new Array(value.length);
         for (let index = 0; index < value.length; index++)
         {
             const one = value[index];
@@ -904,11 +906,11 @@ export function createRecording(options){
         return out;
     };
     /**
-     * A run's list of objects as its device takes it, one a depth of calls: the
+     * A run's list of objects as its device takes it, the lists of each depth of calls: the
      * device reads it for the run alone (`runCommands`), and a list made a run
      * was a frame's garbage, a slot a record of the run.
      *
-     * @type {any[][]}
+     * @type {any[][][]}
      */
     const runLists = [];
     /**
@@ -1010,6 +1012,10 @@ export function createRecording(options){
      * A single pending range belongs to its owner as soon as the lock is
      * removed. Only a second address needs an index (levels or rectangles).
      * @typedef {Locked | Map<number, number | null>} Pending
+     *
+     * An object unlocked bytes may wait on (`keyOf`, none for `UNNAMED`), whether it is a
+     * state block, and the ranges that wait on it.
+     * @typedef {{ key: object | null, applies: boolean, ranges: Pending | null }} Named
      */
 
     /**
@@ -1024,18 +1030,55 @@ export function createRecording(options){
      * ring was half of one title's engine thread.
      */
     const pending = {
-        /** Each waiting object's ranges, by where they begin. @type {Map<object, Pending>} */
-        byOwner: new Map(),
-        /** The object each range waits on. @type {Map<number, object>} */
+        /** What ranges wait on. @type {Set<Named>} */
+        waiting: new Set(),
+        /** What each range waits on. @type {Map<number, Named>} */
         owners: new Map(),
         /** Only partial locks need an index to find them at free. @type {Map<number, Set<number>>} */
         offsets: new Map(),
-        /** The surfaces among the objects: every call that may read reads them. @type {Set<object>} */
+        /** The surfaces among them: every call that may read reads them. @type {Set<Named>} */
         surfaces: new Set(),
     };
 
     /** What an object's unlocked bytes wait on. @param {object} object */
     const keyOf = object=>containerOf.get(object) ?? object;
+
+    /**
+     * What each object, by itself or by its proxy, is to the bytes that wait: one look for
+     * each of the thousands of objects a run of the ring names, a texture's levels its own.
+     * @type {WeakMap<object, Named>}
+     */
+    const named = new WeakMap();
+    /** What waits on nothing: a value that is no object of the device's. @type {Named} */
+    const UNNAMED = { key: null, applies: false, ranges: null };
+
+    /** @param {object} key  `keyOf` an object @returns {Named} */
+    const namedKey = key=>{
+        let found = named.get(key);
+        if (found === undefined)
+        {
+            found = { key, applies: typeof (/** @type {any} */ (key).Apply) === 'function',
+                ranges: null };
+            named.set(key, found);
+        }
+        return found;
+    };
+
+    /** @param {object} value  an object of the device's, its proxy, or anything else @returns {Named} */
+    const nameOf = value=>{
+        let found = named.get(value);
+        if (found === undefined)
+        {
+            const own = raws.get(value) ?? value;
+            if (own === value && !numbers.has(value))
+            {
+                return UNNAMED;
+            }
+            found = namedKey(keyOf(own));
+            named.set(value, found);
+        }
+        return found;
+    };
 
     /**
      * Whether bytes waiting on this are a texture's, which the device that
@@ -1047,8 +1090,8 @@ export function createRecording(options){
      */
     const isTexture = key=>typeof (/** @type {any} */ (key).base) !== 'number';
 
-    /** @param {object} key @param {Locked} range */
-    const pend = (key, range)=>{
+    /** @param {Named} on @param {Locked} range */
+    const pend = (on, range)=>{
         const { address, length } = range;
         const found = blockAt(address);
         if (found < 0)
@@ -1067,23 +1110,24 @@ export function createRecording(options){
             }
             offsets.add(address);
         }
-        const previous = was === undefined ? undefined : pending.byOwner.get(was);
+        const previous = was?.ranges;
         const held = previous instanceof Map ? previous.get(address) : previous?.length;
         if (held !== undefined)
         {
             range.length = held === null || length === null ? null : Math.max(held, length);
         }
-        if (was !== undefined && was !== key)
+        if (was !== undefined && was !== on)
         {
             unpend(was, address);
         }
-        const ranges = was === key ? previous : pending.byOwner.get(key);
+        const { ranges } = on;
         if (!ranges)
         {
-            pending.byOwner.set(key, range);
-            if (!isTexture(key))
+            on.ranges = range;
+            pending.waiting.add(on);
+            if (!isTexture(/** @type {object} */ (on.key)))
             {
-                pending.surfaces.add(key);
+                pending.surfaces.add(on);
             }
         }
         else if (ranges instanceof Map)
@@ -1092,22 +1136,22 @@ export function createRecording(options){
         }
         else if (ranges.address === address)
         {
-            pending.byOwner.set(key, range);
+            on.ranges = range;
         }
         else
         {
             const many = new Map();
             many.set(ranges.address, ranges.length);
             many.set(address, range.length);
-            pending.byOwner.set(key, many);
+            on.ranges = many;
         }
-        pending.owners.set(address, key);
+        pending.owners.set(address, on);
     };
 
-    /** @param {object} key @param {number} address */
-    const unpend = (key, address)=>{
+    /** @param {Named} on @param {number} address */
+    const unpend = (on, address)=>{
         pending.owners.delete(address);
-        const ranges = pending.byOwner.get(key);
+        const { ranges } = on;
         if (ranges instanceof Map)
         {
             ranges.delete(address);
@@ -1116,8 +1160,14 @@ export function createRecording(options){
                 return;
             }
         }
-        pending.byOwner.delete(key);
-        pending.surfaces.delete(key);
+        emptied(on);
+    };
+
+    /** Nothing waits on it any more. @param {Named} on */
+    const emptied = on=>{
+        on.ranges = null;
+        pending.waiting.delete(on);
+        pending.surfaces.delete(on);
     };
 
     /**
@@ -1137,37 +1187,14 @@ export function createRecording(options){
         {
             for (const address of offsets)
             {
-                const key = pending.owners.get(address);
-                if (key)
+                const on = pending.owners.get(address);
+                if (on)
                 {
-                    unpend(key, address);
+                    unpend(on, address);
                 }
             }
             pending.offsets.delete(base);
         }
-    };
-
-    /** @param {any} value */
-    const isBlock = value=>typeof (raws.get(value) ?? value)?.Apply === 'function';
-
-    /**
-     * A command that applies a state block can bind textures the run never
-     * names. Direct3D 8 can apply one by token alone.
-     *
-     * @param {any} target @param {any[]} args
-     */
-    const appliesBlock = (target, args)=>{
-        for (let index = 0; index < args.length; index++)
-        {
-            const arg = args[index];
-            if (Array.isArray(arg) ? arg.some(isBlock) : isBlock(arg))
-            {
-                return true;
-            }
-        }
-        return typeof target.appliesStateBlocks === 'function'
-            && (args[0] instanceof Uint8Array || args[0] instanceof GuestSpan)
-            && target.appliesStateBlocks(args[0]) === true;
     };
 
     /**
@@ -1192,44 +1219,53 @@ export function createRecording(options){
         return out.desc?.Pool === D3DPOOL_SYSTEMMEM;
     };
 
+    /**
+     * Whether a run applies a state block it names by its token alone.
+     *
+     * @param {any} target @param {any} records
+     */
+    const appliesByToken = (target, records)=>typeof target.appliesStateBlocks === 'function'
+        && (records instanceof Uint8Array || records instanceof GuestSpan)
+        && target.appliesStateBlocks(records) === true;
+
     /** The selected owners' ranges, in lend order. @type {Pending[]} */
     const shipping = [];
 
+    /** What `shipPending` leaves on this side. @type {object | null} */
+    let selecting = null;
+
     /**
-     * Removing the owner as it is selected also handles repeated arguments
-     * and textures named both by the call and by a bound stage.
+     * Emptying it as it is selected also handles repeated arguments and textures named both
+     * by the call and by a bound stage.
      *
-     * @param {object} owner @param {object | null} except
+     * @param {Named} on
      */
-    const selectPending = (owner, except)=>{
-        const held = owner === except ? undefined : pending.byOwner.get(owner);
-        if (held)
+    const selectPending = on=>{
+        const { ranges } = on;
+        if (ranges !== null && on.key !== selecting)
         {
-            shipping.push(held);
-            pending.byOwner.delete(owner);
-            pending.surfaces.delete(owner);
+            shipping.push(ranges);
+            emptied(on);
         }
     };
 
-    /**
-     * What `shipPending` leaves on this side, and its walks of a map's keys and of a set
-     * or a device's stage bindings (`boundTextures`, a map or a list): made once, as an
-     * iterator or a closure made at every draw was its garbage.
-     *
-     * @type {object | null}
-     */
-    let selecting = null;
-    /** @param {unknown} _ @param {object} owner */
-    const selectKey = (_, owner)=>selectPending(owner, selecting);
-    /** @param {object} owner */
-    const selectBound = owner=>selectPending(owner, selecting);
-
-    /** @param {any} value @param {object | null} except */
-    const selectArgument = (value, except)=>{
-        if (value !== null && typeof value === 'object')
+    /** @param {object | null | undefined} texture  of a device's stage */
+    const selectBound = texture=>{
+        if (texture)
         {
-            selectPending(keyOf(raws.get(value) ?? value), except);
+            selectPending(nameOf(texture));
         }
+    };
+
+    /** @param {any} value @returns {boolean} whether it is a state block */
+    const selectArgument = value=>{
+        if (value === null || typeof value !== 'object')
+        {
+            return false;
+        }
+        const on = nameOf(value);
+        selectPending(on);
+        return on.applies;
     };
 
     /** @param {number | null} length @param {number} address */
@@ -1255,7 +1291,9 @@ export function createRecording(options){
 
     /**
      * Lend surfaces first, then the call's own resources and those bound for
-     * drawing. When the bindings cannot be known, lend all pending resources.
+     * drawing. When the bindings cannot be known, lend all pending resources: a command that
+     * applies a state block can bind textures the run never names, and Direct3D 8 can apply
+     * one by token alone.
      *
      * @param {any} target @param {string} name @param {any[]} args
      * @param {object | null} except  A system-memory source copied on this side.
@@ -1264,38 +1302,33 @@ export function createRecording(options){
         const run = name === RUN;
         const draws = run || name.startsWith('Draw');
         const bound = draws ? target.boundTextures : null;
-        const all = draws && (!bound || (run && appliesBlock(target, args)));
-        shippedLent.length = 0;
+        let all = draws && (!bound || (run && appliesByToken(target, args[0])));
+        shippedLent.clear();
         selecting = except;
         try
         {
-            if (all)
-            {
-                pending.byOwner.forEach(selectKey);
-            }
-            else
-            {
-                pending.surfaces.forEach(selectBound);
-            }
             if (!all)
             {
-                selectPending(keyOf(target), except);
+                pending.surfaces.forEach(selectPending);
+                selectPending(nameOf(target));
                 for (let index = 0; index < args.length; index++)
                 {
                     const arg = args[index];
-                    if (Array.isArray(arg))
+                    if (!Array.isArray(arg))
                     {
-                        for (let k = 0; k < arg.length; k++)
-                        {
-                            selectArgument(arg[k], except);
-                        }
+                        all = selectArgument(arg) || all;
+                        continue;
                     }
-                    else
+                    for (let k = 0; k < arg.length; k++)
                     {
-                        selectArgument(arg, except);
+                        all = selectArgument(arg[k]) || all;
                     }
                 }
                 bound?.forEach(selectBound);
+            }
+            if (all && draws)
+            {
+                pending.waiting.forEach(selectPending);
             }
             for (let index = 0; index < shipping.length; index++)
             {
@@ -1453,8 +1486,7 @@ export function createRecording(options){
 
     /** @param {any} target @param {Locked[]} ranges */
     const handOver = (target, ranges)=>{
-        const previous = sentOf.get(storageOf(target));
-        const sent = previous?.base === target.base ? previous : undefined;
+        const sent = sentTo(target);
         if (!sent)
         {
             sentWhole(target, ranges);
@@ -1476,7 +1508,8 @@ export function createRecording(options){
                     continue;
                 }
             }
-            handed.push(range.address, extent);
+            handed.push(range.address);
+            handed.push(extent);
         }
     };
 
@@ -1687,23 +1720,31 @@ export function createRecording(options){
 
     /**
      * `applied` with the argument at `index` as the device takes it, copied
-     * from `args` the first time one differs; a run's list into `list`.
+     * from `args` the first time one differs; a run's list into one of `lists`.
      *
      * @param {any[]} applied @param {any[]} args @param {number} index
-     * @param {any[] | null} [list]
+     * @param {any[][] | null} [lists]
      */
-    const unwrapInto = (applied, args, index, list = null)=>{
+    const unwrapInto = (applied, args, index, lists = null)=>{
         const arg = args[index];
         if (arg === null || typeof arg !== 'object')
         {
             return applied;
         }
-        const own = unwrap(arg, list);
+        const own = unwrap(arg, lists);
         if (own === arg)
         {
             return applied;
         }
-        const copy = applied === args ? args.slice() : applied;
+        let copy = applied;
+        if (applied === args)
+        {
+            copy = listOf(ownLists, args.length);
+            for (let at = 0; at < args.length; at++)
+            {
+                copy[at] = args[at];
+            }
+        }
         copy[index] = own;
         return copy;
     };
@@ -1820,6 +1861,8 @@ export function createRecording(options){
         const counting = name === 'addRef' || name === 'release';
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
+        /** What it reads the program's memory for, asked by its name once. */
+        const reading = readsAs?.(name) ?? 'other';
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /** @type {number | undefined} */
@@ -1828,9 +1871,14 @@ export function createRecording(options){
         const kind = `${name}:${/** @type {any} */ (target).type ?? ''}`;
         const sites = sitesByMethod.get(kind) ?? sitesByMethod.set(kind, []).get(kind)
             ?? [];
-        /** @type {(...args: any[]) => any} */
-        const call = (...args)=>{
-            const count = args.length;
+        /**
+         * The call made of its arguments in `args`, a list kept for the next call (`listOf`):
+         * what outlives the call takes a copy, and is made in a function of its own, since a
+         * closure here has every call make a context for it.
+         *
+         * @param {any[]} args @param {number} count @returns {any}
+         */
+        const make = (args, count)=>{
             if (resetting && depth === 0)
             {
                 sendCrossings();
@@ -1843,7 +1891,7 @@ export function createRecording(options){
                     ? readbacks.get(unwrap(args[0])) : undefined;
             if (filling)
             {
-                return filling.then(()=>call(...args));
+                return madeAfter(filling, call, args.slice());
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
@@ -1909,7 +1957,7 @@ export function createRecording(options){
                 !== 'function' && args[0] !== null && typeof args[0] === 'object'
                 ? keyOf(raws.get(args[0]) ?? args[0]) : null;
             const source = raw && inSystemMemory(raw) ? raw : null;
-            if (pending.byOwner.size > 0 && !quiet)
+            if (pending.waiting.size > 0 && !quiet)
             {
                 shipPending(target, name, args, source);
             }
@@ -1951,7 +1999,7 @@ export function createRecording(options){
                 }
                 applied = unwrapInto(applied, args, index);
             }
-            handed.length = 0;
+            handed.clear();
             if (unlocking)
             {
                 // What a lock taken to read let the program see is the device's
@@ -1964,10 +2012,10 @@ export function createRecording(options){
                 const ranges = nested ? NO_RANGES : lockedRanges(target, part);
                 if (deferring)
                 {
-                    const key = keyOf(target);
+                    const on = namedKey(keyOf(target));
                     for (const range of ranges)
                     {
-                        pend(key, range);
+                        pend(on, range);
                     }
                     if (ranges.length > 0)
                     {
@@ -1989,10 +2037,10 @@ export function createRecording(options){
                 }
                 unlocked.length = 0;
             }
-            allocs.length = 0;
-            writes.length = 0;
-            reads.length = 0;
-            drawn.length = 0;
+            allocs.clear();
+            writes.clear();
+            reads.clear();
+            drawn.clear();
             depth++;
             let result;
             let failed = true;
@@ -2005,10 +2053,10 @@ export function createRecording(options){
             {
                 depth--;
                 const lent = callLent;
-                lent.length = 0;
+                lent.clear();
                 if (reads.length)
                 {
-                    lendHeld(reads, lent, readsAs?.(name) ?? 'other');
+                    lendHeld(reads, lent, reading);
                 }
                 if (!failed)
                 {
@@ -2034,7 +2082,7 @@ export function createRecording(options){
                     writer.u32(allocs.length);
                     for (let index = 0; index < allocs.length; index++)
                     {
-                        writer.address(allocs[index]);
+                        writer.address(allocs.at(index));
                     }
                 }
                 if (replies)
@@ -2050,9 +2098,9 @@ export function createRecording(options){
                     writer.u32(lent.length / 3);
                     for (let at = 0; at < lent.length; at += 3)
                     {
-                        writer.address(lent[at]);
-                        writer.u32(lent[at + 1]);
-                        writer.whole(lent[at + 2]);
+                        writer.address(lent.at(at));
+                        writer.u32(lent.at(at + 1));
+                        writer.whole(lent.at(at + 2));
                     }
                 }
                 // Which calls the batches are made of, for a report; a batch
@@ -2082,9 +2130,13 @@ export function createRecording(options){
                 if (level)
                 {
                     const levels = levelsOf.get(target) ?? new Map();
-                    levels.set(partOf(args), raws.get(level) ?? level);
+                    const own = raws.get(level) ?? level;
+                    levels.set(partOf(args), own);
                     levelsOf.set(target, levels);
-                    containerOf.set(raws.get(level) ?? level, target);
+                    containerOf.set(own, target);
+                    // It may have been named before, as a render target the device had.
+                    named.delete(own);
+                    named.delete(level);
                 }
             }
             // A lock taken to read is marked so whatever the answer: a render
@@ -2094,14 +2146,20 @@ export function createRecording(options){
             // what the part held when it was made, and a managed texture's
             // first upload takes its system copy whatever the locks said -- a
             // program that fills a level under D3DLOCK_READONLY is drawn with
-            // what it wrote on Windows. That first one goes as a write.
+            // what it wrote on Windows. That first one goes as a write. A buffer's never
+            // does: its device takes nothing at the unlock of a lock to read, and bytes
+            // lent to it then would be noted as sent.
             const readOnly = locking && readOnlyLock(args)
-                && (sentParts.get(target)?.has(partOf(args)) === true
+                && (name === 'Lock' || sentParts.get(target)?.has(partOf(args)) === true
                     || typeof (/** @type {any} */ (result))?.then === 'function');
             if (readOnly)
             {
                 const locks = lockedAt.get(target) ?? new Map();
-                locks.set(partOf(args), { address: 0, length: 0, readOnly });
+                // Inside a lock to write of the same part, that one's bytes are still owed.
+                if (!locks.has(partOf(args)))
+                {
+                    locks.set(partOf(args), { address: 0, length: 0, readOnly });
+                }
                 lockedAt.set(target, locks);
             }
             if (making || (locking && !readOnly))
@@ -2148,8 +2206,8 @@ export function createRecording(options){
             }
             if (paced)
             {
-                const held = called(WAIT.PACED, name);
-                return held instanceof Promise ? held.then(()=>result) : result;
+                const held = called(WAIT.PACED, name, result);
+                return held instanceof Promise ? held : result;
             }
             if (name === 'Issue')
             {
@@ -2185,26 +2243,7 @@ export function createRecording(options){
             if (name === 'GetRenderTargetData' && applied[1])
             {
                 const into = applied[1];
-                const filled = Promise.resolve(ask(name))
-                    .then(()=>{}, ()=>{});
-                // A texture's level is read through its texture as well; the
-                // copies back are answered in order, so the last one asked is
-                // the one to wait for.
-                const filledNow = [into, into.container].filter(
-                    one=>one !== null && typeof one === 'object');
-                for (const one of filledNow)
-                {
-                    readbacks.set(one, filled);
-                }
-                filled.then(()=>{
-                    for (const one of filledNow)
-                    {
-                        if (readbacks.get(one) === filled)
-                        {
-                            readbacks.delete(one);
-                        }
-                    }
-                });
+                fillLater(into, Promise.resolve(ask(name)).then(NOTHING_DONE, NOTHING_DONE));
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             // A copy out of a render target is queued as GetRenderTargetData
@@ -2217,27 +2256,7 @@ export function createRecording(options){
             if (name === 'CopyRects' && applyMoves && copiesBack(applied[3]))
             {
                 const into = applied[3];
-                const filled = Promise.resolve(ask(name)).then(played=>{
-                    if (played.answer === 0)
-                    {
-                        applyMoves(played.outs[5]?.moves ?? []);
-                    }
-                }, ()=>{});
-                const filledNow = [into, into.container].filter(
-                    one=>one !== null && typeof one === 'object');
-                for (const one of filledNow)
-                {
-                    readbacks.set(one, filled);
-                }
-                filled.then(()=>{
-                    for (const one of filledNow)
-                    {
-                        if (readbacks.get(one) === filled)
-                        {
-                            readbacks.delete(one);
-                        }
-                    }
-                });
+                fillLater(into, movesLater(ask(name), applyMoves));
                 // The copies are made when the pixels come; made now, they
                 // would copy what the target's memory held before.
                 if (args[5] && typeof args[5] === 'object')
@@ -2250,61 +2269,187 @@ export function createRecording(options){
             }
             if (name === 'GetData' && /** @type {any} */ (target)?.type === D3DQUERYTYPE_OCCLUSION)
             {
-                const asking = { reply: /** @type {PlayedAnswer | null} */ (null), beside: false,
-                    sentAt: timed ? performance.now() : 0, cameAt: 0 };
-                counts.set(target, asking);
-                // Its answer is told (`whenCounted`) as it comes, a count or
-                // null for one to ask for again: a caller may poll it without
-                // asking here.
-                /** @type {any} */ (target).countsLater = true;
-                const asked = timed ? waiting.get(target) : undefined;
-                if (asked)
-                {
-                    asked.asks++;
-                    asked.events.push(['ask', sharedNow(), asked.polls]);
-                }
-                Promise.resolve(ask(name)).then(played=>{
-                    asking.cameAt = timed ? performance.now() : 0;
-                    asked?.events.push(['came', sharedNow(), asked.polls, played.answer]);
-                    // Still this measurement's; an answer that is not a count
-                    // yet is asked again at the next poll.
-                    if (counts.get(target) === asking)
-                    {
-                        if (played.answer === 0)
-                        {
-                            asking.reply = played;
-                            /** @type {any} */ (target).whenCounted?.(
-                                /** @type {any} */ (played.outs[0])?.value ?? 0);
-                        }
-                        else
-                        {
-                            counts.delete(target);
-                            /** @type {any} */ (target).whenCounted?.(null);
-                        }
-                    }
-                    takeCounts(target, played.counts, asking.sentAt, asking.cameAt);
-                }, ()=>{
-                    if (counts.get(target) === asking)
-                    {
-                        counts.delete(target);
-                        /** @type {any} */ (target).whenCounted?.(null);
-                    }
-                });
+                askCount(target, name);
                 return S_FALSE;
             }
-            /** @param {PlayedAnswer} played */
-            const take = played=>{
-                for (let index = 0; index < args.length; index++)
-                {
-                    copyOut(args[index], played.outs[index]);
-                }
-                return played.answer;
-            };
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
                 ask(name));
-            return reply instanceof Promise ? reply.then(take) : take(reply);
+            return reply instanceof Promise ? tookLater(reply, args.slice())
+                : took(args, reply);
+        };
+        // Its arguments by name: `arguments`, or a rest of them, is a list a browser's V8 makes
+        // at every call. One left out at the end and one given as undefined are the same here.
+        /** @type {(...args: any[]) => any} */
+        const call = (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15,
+            more)=>
+        {
+            if (more !== undefined)
+            {
+                throw new RangeError(`remote: ${name} given more than ${GIVEN.length} arguments`);
+            }
+            GIVEN[0] = a0;
+            GIVEN[1] = a1;
+            GIVEN[2] = a2;
+            GIVEN[3] = a3;
+            GIVEN[4] = a4;
+            GIVEN[5] = a5;
+            GIVEN[6] = a6;
+            GIVEN[7] = a7;
+            GIVEN[8] = a8;
+            GIVEN[9] = a9;
+            GIVEN[10] = a10;
+            GIVEN[11] = a11;
+            GIVEN[12] = a12;
+            GIVEN[13] = a13;
+            GIVEN[14] = a14;
+            GIVEN[15] = a15;
+            let count = GIVEN.length;
+            while (count > 0 && GIVEN[count - 1] === undefined)
+            {
+                count--;
+            }
+            const args = listOf(argLists, count);
+            for (let index = 0; index < count; index++)
+            {
+                args[index] = GIVEN[index];
+                GIVEN[index] = undefined;
+            }
+            nested++;
+            try
+            {
+                return make(args, count);
+            }
+            finally
+            {
+                // Nothing of the caller's is held past its call.
+                args.fill(null);
+                ownLists[nested]?.[count]?.fill(null);
+                nested--;
+            }
         };
         return call;
+    };
+
+    /**
+     * The arguments of the calls being made and what the device is given of them, a list for
+     * each depth of a call within a call and each count: a list a call was the engine's most
+     * for a run of commands. @type {any[][][]}
+     */
+    const argLists = [];
+    /** @type {any[][][]} */
+    const ownLists = [];
+    /** The arguments of the call being made, until its list has them. @type {any[]} */
+    const GIVEN = new Array(16).fill(undefined);
+    let nested = 0;
+    /** @param {any[][][]} lists @param {number} count @returns {any[]} */
+    const listOf = (lists, count)=>(lists[nested] ??= [])[count] ??= new Array(count).fill(null);
+
+    /**
+     * A call made again once `filling` has ended.
+     *
+     * @param {Promise<any>} filling @param {(...args: any[]) => any} call @param {any[]} args
+     */
+    const madeAfter = (filling, call, args)=>filling.then(()=>call(...args));
+
+    /**
+     * What the played device answered, in the structures the caller handed over.
+     *
+     * @param {any[]} args @param {PlayedAnswer} played
+     */
+    const took = (args, played)=>{
+        for (let index = 0; index < args.length; index++)
+        {
+            copyOut(args[index], played.outs[index]);
+        }
+        return played.answer;
+    };
+    /** @param {Promise<PlayedAnswer>} reply @param {any[]} args */
+    const tookLater = (reply, args)=>reply.then(played=>took(args, played));
+
+    /**
+     * A copy back from the GPU made once its answer comes.
+     *
+     * @param {PlayedAnswer | Promise<PlayedAnswer>} reply
+     * @param {(moves: any[]) => void} apply
+     */
+    const movesLater = (reply, apply)=>Promise.resolve(reply).then(played=>{
+        if (played.answer === 0)
+        {
+            apply(played.outs[5]?.moves ?? []);
+        }
+    }, NOTHING_DONE);
+
+    /**
+     * A surface a copy back fills until `filled`, and the texture its level is read through
+     * as well: copies back are answered in order, so the last one asked is the one to wait for.
+     *
+     * @param {any} into @param {Promise<any>} filled
+     */
+    const fillLater = (into, filled)=>{
+        const filledNow = [into, into.container].filter(
+            one=>one !== null && typeof one === 'object');
+        for (const one of filledNow)
+        {
+            readbacks.set(one, filled);
+        }
+        filled.then(()=>{
+            for (const one of filledNow)
+            {
+                if (readbacks.get(one) === filled)
+                {
+                    readbacks.delete(one);
+                }
+            }
+        });
+    };
+
+    /**
+     * An occlusion query's count asked for: told (`whenCounted`) as it comes, and answered
+     * from here to every poll after.
+     *
+     * @param {any} target @param {string} name
+     */
+    const askCount = (target, name)=>{
+        const asking = { reply: /** @type {PlayedAnswer | null} */ (null), beside: false,
+            sentAt: timed ? performance.now() : 0, cameAt: 0 };
+        counts.set(target, asking);
+        // Its answer is told (`whenCounted`) as it comes, a count or
+        // null for one to ask for again: a caller may poll it without
+        // asking here.
+        /** @type {any} */ (target).countsLater = true;
+        const asked = timed ? waiting.get(target) : undefined;
+        if (asked)
+        {
+            asked.asks++;
+            asked.events.push(['ask', sharedNow(), asked.polls]);
+        }
+        Promise.resolve(ask(name)).then(played=>{
+            asking.cameAt = timed ? performance.now() : 0;
+            asked?.events.push(['came', sharedNow(), asked.polls, played.answer]);
+            // Still this measurement's; an answer that is not a count
+            // yet is asked again at the next poll.
+            if (counts.get(target) === asking)
+            {
+                if (played.answer === 0)
+                {
+                    asking.reply = played;
+                    /** @type {any} */ (target).whenCounted?.(
+                        /** @type {any} */ (played.outs[0])?.value ?? 0);
+                }
+                else
+                {
+                    counts.delete(target);
+                    /** @type {any} */ (target).whenCounted?.(null);
+                }
+            }
+            takeCounts(target, played.counts, asking.sentAt, asking.cameAt);
+        }, ()=>{
+            if (counts.get(target) === asking)
+            {
+                counts.delete(target);
+                /** @type {any} */ (target).whenCounted?.(null);
+            }
+        });
     };
 
     /**
@@ -2416,13 +2561,17 @@ export function createRecording(options){
             {
                 allocs.push(address);
             }
+            if (!address || bytes === undefined)
+            {
+                return;
+            }
             let at = blocks.starts.length;
             while (at > 0 && blocks.starts[at - 1] > address)
             {
                 at--;
             }
             blocks.starts.splice(at, 0, address);
-            blocks.ends.splice(at, 0, address + bytes);
+            blocks.ends.splice(at, 0, address + Math.max(bytes, 1));
         },
         freed(address){
             const found = blockAt(address);
@@ -2440,26 +2589,12 @@ export function createRecording(options){
             return unanswered.size === 0 ? null
                 : Promise.allSettled([...unanswered]).then(()=>{});
         },
-        twin(work){
-            twinned++;
-            try
-            {
-                work();
-            }
-            finally
-            {
-                twinned--;
-            }
-        },
         wrote(address, length){
-            if (depth > 0 && twinned > 0)
-            {
-                return;
-            }
             if (depth > 0)
             {
                 // Shipped when the call ends, before anything else runs: the bytes where they lie.
-                writes.push(address, length);
+                writes.push(address);
+                writes.push(length);
                 return;
             }
             lentAhead(address, length, 'writes');
@@ -2474,9 +2609,8 @@ export function createRecording(options){
             {
                 return;
             }
-            const key = storageOf(buffer);
-            const sent = sentOf.get(key);
-            if (!sent || sent.base !== base)
+            const sent = sentTo(buffer);
+            if (!sent)
             {
                 // What the played side holds of the buffer is not known until
                 // all of it is lent: once, at its first draw, watched from
@@ -2488,10 +2622,11 @@ export function createRecording(options){
                 const length = whole ? buffer.length : Math.min(to, buffer.length) - from;
                 if (watch)
                 {
-                    sentOf.set(key, { base, length: buffer.length, watch,
+                    sentOf.set(storageOf(buffer), { base, length: buffer.length, watch,
                         dirty: pageMarksOf(base, buffer.length) });
                 }
-                drawn.push(address, length);
+                drawn.push(address);
+                drawn.push(length);
                 const now = checking();
                 now?.sent(address, length);
                 now?.drew(base + from, to - from, { buffer: buffer.length, from, to,
@@ -2502,6 +2637,11 @@ export function createRecording(options){
             // the program's other threads write while a call or a host entry
             // runs, and reading the watch only takes its marks.
             const before = drawn.length;
+            if (sent.stale !== undefined && sent.stale.size > 0)
+            {
+                sent.stale.take(Math.floor((base + from) / 4096),
+                    Math.floor((base + to - 1) / 4096), sent.dirty);
+            }
             changedIn(sent, from, to, drawn);
             const now = checking();
             if (now)
@@ -2510,11 +2650,17 @@ export function createRecording(options){
                 // them when it makes the draw.
                 for (let index = before; index < drawn.length; index += 2)
                 {
-                    now.sent(drawn[index], drawn[index + 1]);
+                    now.sent(drawn.at(index), drawn.at(index + 1));
                 }
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
             }
+        },
+        moved(buffer){
+            moved.add(buffer);
+        },
+        playedFirst(){
+            fenceDue = true;
         },
         read(address, length){
             // Written into the record when the call is finished, before the
@@ -2527,13 +2673,15 @@ export function createRecording(options){
                 // extends it, so the whole is lent as one rather than each piece
                 // being too small to lend and sent instead.
                 const last = reads.length - 2;
-                if (last >= 0 && address >= reads[last]
-                    && address <= reads[last] + reads[last + 1] + 0x1000)
+                if (last >= 0 && address >= reads.at(last)
+                    && address <= reads.at(last) + reads.at(last + 1) + 0x1000)
                 {
-                    reads[last + 1] = Math.max(reads[last + 1], address + length - reads[last]);
+                    reads.set(last + 1, Math.max(reads.at(last + 1),
+                        address + length - reads.at(last)));
                     return;
                 }
-                reads.push(address, length);
+                reads.push(address);
+                reads.push(length);
                 return;
             }
             lentAhead(address, length, readsAs ? 'outside' : 'reads');
@@ -2701,16 +2849,11 @@ export function createPlayer({ root, lend }){
     };
     /** @type {WeakSet<object>} */
     const known = new WeakSet([root]);
-    /**
-     * The guest addresses the recorded call's allocations got, and how many
-     * of them the played call has taken (`allocate`).
-     *
-     * @type {readonly unknown[]}
-     */
-    let allocs = NOTHING;
+    /** The device takes its addresses and service replies during this call.
+     * @type {import('./wire.js').ReadCall | undefined} */
+    let active;
     let allocated = 0;
-    /** The call being played, for what a failure says. @type {string} */
-    let playing = '';
+    let replied = 0;
     /**
      * The ENDs played on each occlusion query, by its number: what a count
      * sent beside another query's answer is said to be of.
@@ -2753,15 +2896,12 @@ export function createPlayer({ root, lend }){
      * @type {Map<number, number>}
      */
     const sentCounts = new Map();
-    /** What the caller's services answered in the recorded call, and how many were asked. */
-    let replies = NOTHING;
-    let replied = 0;
     /**
      * Every service of the caller's, played: whatever is asked of it, the
      * answer the caller's gave in the recorded call.
      */
     const standIn = new Proxy({}, {
-        get: (_, key)=>(typeof key === 'string' ? ()=>replies[replied++] : undefined),
+        get: (_, key)=>(typeof key === 'string' ? ()=>active?.replies?.[replied++] : undefined),
     });
     const reader = createReader({ ref: objectAt, service: ()=>standIn });
 
@@ -2796,6 +2936,20 @@ export function createPlayer({ root, lend }){
         settled.then(done, done);
     };
 
+    /**
+     * What a call answered later hands back. Apart from `play`: the closure there would cost
+     * every call played a context.
+     *
+     * @param {Promise<any>} answer
+     * @param {any[]} args  the reader's list, which the next call is read into: copied
+     * @param {number} asked  the occlusion query answered beside the others' counts, or -1
+     */
+    const toCome = (answer, args, asked)=>{
+        const outs = args.slice();
+        return answer.then(value=>(asked >= 0 ? { answer: value, outs, counts: heldCounts(asked) }
+            : { answer: value, outs }));
+    };
+
     return {
         play(call){
             const target = /** @type {any} */ (objectAt(call.t));
@@ -2827,11 +2981,7 @@ export function createPlayer({ root, lend }){
             {
                 return undefined;
             }
-            allocs = call.allocs ?? NOTHING;
-            allocated = 0;
-            replies = call.replies ?? NOTHING;
-            replied = 0;
-            playing = /** @type {string} */ (call.m);
+            const playing = /** @type {string} */ (call.m);
             if (playing === 'Present')
             {
                 presentedSinceSweep = true;
@@ -2856,10 +3006,7 @@ export function createPlayer({ root, lend }){
                 holdAsCounted(call.t, target);
                 return counted;
             }
-            // A Reset the recording answered is played as answered: what the
-            // program holds is the recording's count, not this side's.
-            // What the call was lent it reads where it lies, each lend done once it is played:
-            // the program may write there.
+            // Once the call has read its lends the program may write there.
             const lentCount = call.lentCount;
             if (lentCount > 0 && !lend)
             {
@@ -2870,8 +3017,27 @@ export function createPlayer({ root, lend }){
             {
                 eachLend(call, takeLend);
             }
-            const answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
-                : target[playing](...args);
+            // A call can read a nested batch. Resume the outer call at its next address and reply.
+            const outer = active;
+            const outerAllocated = allocated;
+            const outerReplied = replied;
+            active = call;
+            allocated = replied = 0;
+            let answer;
+            let remaining;
+            try
+            {
+                // A Reset follows the recording's count of the objects the program holds.
+                answer = playing === 'Reset' ? target.Reset(...args, call.allocCount > 0)
+                    : target[playing](...args);
+                remaining = call.allocCount - allocated;
+            }
+            finally
+            {
+                active = outer;
+                allocated = outerAllocated;
+                replied = outerReplied;
+            }
             if (!countKnown[call.t])
             {
                 holdAsCounted(call.t, target);
@@ -2886,7 +3052,7 @@ export function createPlayer({ root, lend }){
             /** Whether an answer goes with the other occlusion counts held beside it. */
             const beside = occlusion && playing === 'GetData' && call.wait === WAIT.ANSWER;
             const asked = call.t;
-            if (allocated < allocs.length)
+            if (remaining)
             {
                 // What the played device answered says which way it went: a
                 // refusal (a Reset the device took as lost, with resources it
@@ -2894,18 +3060,12 @@ export function createPlayer({ root, lend }){
                 const said = typeof answer === 'number' ? `0x${(answer >>> 0).toString(16)}`
                     : answer instanceof Promise ? 'a promise' : typeof answer;
                 throw new Error(`remote: ${playing} allocated less on the played device: it`
-                    + ` answered ${said}, ${allocs.length - allocated} of the recording's objects`
+                    + ` answered ${said}, ${remaining} of the recording's objects`
                     + ' not made');
             }
             if (answer instanceof Promise)
             {
-                // The reader's list is read into again by the next call: what an answer
-                // to come hands back is a copy.
-                const outs = args.slice();
-                const settled = answer.then((/** @type {any} */ value)=>{
-                    return beside ? { answer: value, outs, counts: heldCounts(asked) }
-                        : { answer: value, outs };
-                });
+                const settled = toCome(answer, args, beside ? asked : -1);
                 if (reading && viewsInto(args, reading))
                 {
                     keep(reading, settled);
@@ -2941,12 +3101,12 @@ export function createPlayer({ root, lend }){
             return fresh;
         },
         allocate(){
-            if (allocated >= allocs.length)
+            if (!active || allocated >= active.allocCount)
             {
                 throw new Error('remote: the played device allocated more than the recorded one'
-                    + ` in ${playing}`);
+                    + ` in ${active?.m}`);
             }
-            return /** @type {number} */ (allocs[allocated++]);
+            return allocationAt(active, allocated++);
         },
         /**
          * Gives a batch's buffer back once nothing played from it needs it:
@@ -2967,6 +3127,7 @@ export function createPlayer({ root, lend }){
             }
         },
         read: (buffer, each, length = undefined, start = 0)=>{
+            const outer = reading;
             reading = buffer;
             try
             {
@@ -2974,7 +3135,7 @@ export function createPlayer({ root, lend }){
             }
             finally
             {
-                reading = null;
+                reading = outer;
             }
             // Looked at once a frame, or every so many batches for a program
             // that is not presenting: what it decides is only when a
@@ -3027,6 +3188,8 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     the process's width
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
  *     => number[] }} watch
+ * @property {(base: number, length: number) => void} tookIn  the device has a copy of
+ *     the range and reads it no more during this call
  * @property {(address: number, length: number) => boolean} lent  whether the call being
  *     played was lent all of a range, or reads it in place fenced
  * @property {(bytes: number) => number} allocate  the address the recorded device got
@@ -3039,19 +3202,19 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *
  * @template {Record<string, any>} R
  * @param {(memory: PlayedMemory) => R} make
- * @param {{ write: (address: number, bytes: Uint8Array) => void,
+ * @param {{ write: (address: number, bytes: Uint8Array) => void, takesIn?: boolean,
  *     borrower?: import('./lending.js').Borrower, pointerSize?: 4 | 8 }} options
  *     `write`, where what the device writes outside a call goes (pixels read back,
  *     which the program waits for); `borrower`, the lending's reading side, which
  *     reads the run's memory: both required, so nothing is dropped or copied;
- *     `pointerSize`, the program's process's
+ *     `pointerSize`, the program's process's; `takesIn` as `createInPlace` has it
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number) => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
  *     counts: () => OcclusionCount[] }}
  */
-export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
+export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn = false }){
     if (typeof write !== 'function')
     {
         throw new Error('remote: a played root needs where what it writes outside a call goes');
@@ -3061,12 +3224,13 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
         throw new Error('remote: a played root reads the program\'s memory where it lies:'
             + ' it needs the lending of a run whose memory holds that');
     }
-    const memory = createInPlace({ borrower, forward: write });
+    const memory = createInPlace({ borrower, forward: write, takesIn });
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
     const root = make({
         guest: createPort(memory, pointerSize),
         watch: memory.watch,
+        tookIn: memory.tookIn,
         lent: memory.lentWhole,
         allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
         free: ()=>{},

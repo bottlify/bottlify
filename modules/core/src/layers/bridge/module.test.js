@@ -20,6 +20,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bridgeModule } from './module.js';
+import { Level } from '../log/internal/journal.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 
@@ -36,7 +37,7 @@ const WORKER = { top: 0x00700000, limit: 0x00600000 };
  * is under test is where the bridge decides to write, and that is decided
  * before any guest instruction runs.
  */
-async function bridge(){
+async function bridge(record = 0){
     /** @type {Record<string, number>} */
     const regs = { esp: 0, ecx: 0, eax: 0 };
     /** @type {Map<number, number>} */
@@ -47,9 +48,9 @@ async function bridge(){
 
     /**
      * @param {string} name @param {{ top: number, limit: number }} stack
-     * @returns {{ name: string, stackTop: number, stackLimit: number, state?: string }}
+     * @returns {{ name: string, stackBase: number, stackLimit: number, state?: string }}
      */
-    const thread = (name, stack)=>({ name, stackTop: stack.top, stackLimit: stack.limit });
+    const thread = (name, stack)=>({ name, stackBase: stack.top, stackLimit: stack.limit });
     const main = thread('main', MAIN);
     const worker = thread('thread-3', WORKER);
     /** @type {any} */
@@ -119,13 +120,14 @@ async function bridge(){
         log: await testLog(),
     };
 
-    const api = await bridgeModule.create({}, /** @type {any} */ ({
+    const api = await bridgeModule.create({ record }, /** @type {any} */ ({
         /** @param {string} name */
         requireApi: name=>apis[name],
     }));
 
     return {
         api,
+        log: apis.log,
         main,
         worker,
         resumed,
@@ -149,6 +151,32 @@ async function bridge(){
 /** Lets the microtask queue drain, which is where an awaited handler resumes. */
 const settle = ()=>new Promise(done=>setTimeout(done, 0));
 
+test('each suspended thread keeps its own call frame through the answer', async()=>{
+    const machine = await bridge(4);
+    /** @type {any[]} */
+    const calls = [];
+    machine.api.register('TEST.dll!Wait', {
+        argBytes: 4,
+        /** @param {number[]} args @param {any} frame */
+        handler: (args, frame)=>{
+            calls.push(frame);
+            return Promise.resolve(7);
+        },
+    });
+    const id = machine.lastTrap();
+    machine.trap(id, machine.main, MAIN.top - 0x100);
+    machine.trap(id, machine.worker, WORKER.top - 0x100);
+    assert.equal(machine.api.waitingOnHost(), 2);
+    assert.notEqual(calls[0], calls[1]);
+    assert.equal(/** @type {any} */ (machine.main).hostCalls[0], calls[0]);
+    assert.equal(/** @type {any} */ (machine.worker).hostCalls[0], calls[1]);
+    await settle();
+    assert.equal(machine.api.waitingOnHost(), 0);
+    assert.deepEqual(machine.resumed.map(where=>where.esp), [MAIN.top - 0xf8, WORKER.top - 0xf8]);
+    assert.deepEqual(machine.api.recorded().map((/** @type {any} */ event)=>event.t),
+        ['call', 'park', 'finish', 'finish']);
+});
+
 test('a handler holding the processor calls back onto its own thread', async()=>{
     const machine = await bridge();
     /** @type {number[]} */
@@ -169,6 +197,21 @@ test('a handler holding the processor calls back onto its own thread', async()=>
     assert.equal(built.thread, 'main');
     assert.ok(built.esp < MAIN.top && built.esp > MAIN.limit,
         `the frame at 0x${built.esp.toString(16)} is on main's own stack`);
+});
+
+test('a function the bridge cannot register is named in the journal, and thrown', async()=>{
+    // It ends the program that imports it; from a worker nothing else says which one it was.
+    const { api, log } = await bridge();
+    for (const [name, spec, why] of /** @type {[string, any, RegExp][]} */ ([
+        ['TEST.dll!TwoThings', { argBytes: 8, quadwords: [0], addresses: [0] }, /addresses 0/],
+        ['TEST.dll!NoShape', {}, /neither sig nor argBytes/]]))
+    {
+        assert.throws(()=>api.register(name, { ...spec, handler: ()=>0 }), why);
+        const said = log.recent().at(-1);
+        assert.equal(said.level, Level.ERROR);
+        assert.match(said.text, why);
+        assert.ok(said.text.includes(name), said.text);
+    }
 });
 
 test('a handler that awaited is refused a callback it has not named a thread for', async()=>{
@@ -301,7 +344,7 @@ test('a stack an ended thread gave back is the next thread\'s to be called back 
     // bounds of a stack the kernel has since handed to a new thread.
     const machine = await bridge();
     Object.assign(machine.worker,
-        { state: 'terminated', stackTop: MAIN.top, stackLimit: MAIN.limit });
+        { state: 'terminated', stackBase: MAIN.top, stackLimit: MAIN.limit });
     machine.api.register('TEST.dll!CallsBack', {
         argBytes: 4,
         handler: ()=>machine.api.callGuest({ entry: 0x00402000, args: [1] }),

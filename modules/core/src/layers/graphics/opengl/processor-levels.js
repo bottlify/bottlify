@@ -63,14 +63,13 @@ export function createProcessorLevels(options){
          * hands its bytes to the store; what waits there of a texture no
          * longer alive is let go of.
          *
-         * @param {Set<import('./objects.js').TextureObject>} alive
+         * @param {Pick<import('./alive-textures.js').AliveTextures, 'has' | 'forEach'>} alive
          */
         look(alive){
             counts.looks++;
             spill.forget(alive);
             const nextSeen = new WeakSet();
-            for (const texture of alive)
-            {
+            alive.forEach(texture=>{
                 for (const level of texture.levels?.values() ?? [])
                 {
                     nextSeen.add(level);
@@ -84,7 +83,7 @@ export function createProcessorLevels(options){
                         counts.spilledLevels++;
                     }
                 }
-            }
+            });
             seen = nextSeen;
             drawn = new WeakSet();
         },

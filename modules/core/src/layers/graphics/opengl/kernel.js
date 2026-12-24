@@ -20,9 +20,8 @@
  * @property {(bytes: number) => number} [allocate]  guest memory a program
  *           can write through, for a mapped buffer; absent when there is none
  * @property {(address: number) => void} [free]  gives back what `allocate` gave
- * @property {(work: () => void) => void} [twin]  runs `work`, writes into `guest` that
- *           a played twin of this context makes the same in its own memory, which
- *           a recording sends none of; absent, `work` is just run
+ * @property {import('../../../system/port.js').Port['setBytes']} [fillMap]
+ *           The initial store goes straight to the guest, outside the recording.
  */
 
 /**
@@ -40,6 +39,12 @@
  * @property {(query: number) => import('./state.js').StateRecord} record
  * @property {(query: number, values: number[]) => void} setState
  * @property {(query: number, value: number) => void} setValue  `setState` of one value
+ * @property {() => boolean} plain  a call goes through unrefused and unlisted: a list form
+ *     asks this before it hands `enter` its fractions, each a number made
+ * @property {() => boolean} taken  the same of a call taken between glBegin and glEnd
+ * @property {(value: number) => number[]} scalar  the value in a list the next call fills again
+ * @property {(query: number, length: number, a: number, b?: number, c?: number, d?: number)
+ *     => void} setNumbers  `setState` of up to four floats, written in place
  * @property {(detail: string) => void} diverge
  * @property {(detail: string) => void} lose  what a program made that did not happen -- a draw,
  *     data -- said as a loss each time
@@ -76,6 +81,8 @@
  *           A deleted texture nothing refers to any more: its copy on the device
  *           goes back (`gpu.js` textureGone). Null in a build that draws on the
  *           processor.
+ * @property {((renderbuffer: import('./objects.js').RenderbufferObject) => void) | null}
+ *           [renderbufferGone]  The same of a deleted renderbuffer.
  * @property {((level: import('./objects.js').TextureLevel) => boolean) | null} [deviceHolds]
  *           Whether a level's content lives on the device alone (its bytes here
  *           let go once uploaded, or written there): a read-back from this
@@ -147,7 +154,7 @@
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdBlocks
  *           memory for a compressed level's kept blocks, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
- * @property {(length: number) => import('../../cache/scratch.js').Held} holdBuffer
+ * @property {(length: number, whole?: boolean) => import('../../cache/scratch.js').Held} holdBuffer
  *           memory for a buffer object's store, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdUniforms

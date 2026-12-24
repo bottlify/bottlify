@@ -29,10 +29,16 @@ export class ModuleRegistry {
     /** @type {Map<string, import("./contract.js").BottlifyModule>} */
     #definitions = new Map();
 
+    /** @type {Set<string>} */
+    #names;
+
     /**
      * @param {readonly import("./contract.js").BottlifyModule[]} definitions
+     * @param {readonly string[]} [names]  Every module there is, the definitions of those
+     *     switched off left out; those of the definitions unless said.
      */
-    constructor(definitions){
+    constructor(definitions, names = definitions.map(module=>module.name)){
+        this.#names = new Set(names);
         for (const module of definitions)
         {
             if (this.#definitions.has(module.name))
@@ -50,7 +56,7 @@ export class ModuleRegistry {
         {
             for (const required of module.requires)
             {
-                if (!this.#definitions.has(required))
+                if (!this.#names.has(required))
                 {
                     throw new Error(
                         `Module "${module.name}" requires unknown interface "${required}"`);
@@ -66,7 +72,7 @@ export class ModuleRegistry {
      * @returns {PlanEntry[]}
      */
     resolve(desired = {}){
-        const selection = normalizeConfig(desired, [...this.#definitions.keys()]);
+        const selection = normalizeConfig(desired, [...this.#names]);
 
         // Closure over active names: everything declared in `requires` of an enabled
         // module must be enabled too.
@@ -76,14 +82,14 @@ export class ModuleRegistry {
             {
                 return;
             }
+            if (by !== null && selection.get(name)?.enabled !== true)
+            {
+                throw new Error(`Module "${name}" is required by "${by}" and is switched off`);
+            }
             const definition = this.#definitions.get(name);
             if (!definition)
             {
                 throw new Error(`Unknown module "${name}"`);
-            }
-            if (by !== null && selection.get(name)?.enabled !== true)
-            {
-                throw new Error(`Module "${name}" is required by "${by}" and is switched off`);
             }
             active.add(name);
             for (const required of definition.requires) activate(required, name);

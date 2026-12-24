@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { openRunCache } from './run-cache.js';
+import { NumberList } from '../layers/graphics/internal/number-list.js';
 import { createLocker } from '../layers/graphics/remote/fence.js';
 import { createLender } from '../layers/graphics/remote/lending.js';
 import { lendingOver } from '../layers/graphics/remote/lending.fixture.js';
@@ -91,11 +92,10 @@ test('a write into pages a lend holds, on the keeper\'s thread, answers the work
         lost: detail=>lost.push(detail) });
     const lender = createLender({ lending: over.lending, identity: over.run.identity,
         ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>lost.push(detail) });
-    /** @type {number[]} */
-    const lent = [];
+    const lent = new NumberList();
     createLocker({ lender, pages }).lendWhole(0x10000, 64 << 10, undefined, lent);
     assert.equal(lent.length, 3);
-    const worker = askingWorker(run, over.lending, lent[2], over.ram.byteOffset);
+    const worker = askingWorker(run, over.lending, lent.at(2), over.ram.byteOffset);
     try
     {
         await worker.ready;

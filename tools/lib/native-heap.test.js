@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { nameNativeHeap, nativeHeapLines } from './native-heap.mjs';
+import { fetchNativeHeap, nameNativeHeap, nativeHeapLines } from './native-heap.mjs';
 
 const MB = 1 << 20;
 
@@ -55,7 +55,58 @@ test('frames are named from a breakpad .sym and charged past the allocator', asy
     }
 });
 
+test('a Linux module, named by its command line and numbered by its build, is found by CODE_ID',
+    async()=>{
+        const dir = mkdtempSync(join(tmpdir(), 'native-heap-'));
+        try
+        {
+            mkdirSync(join(dir, 'shell', 'SYMBOLS0'), { recursive: true });
+            writeFileSync(join(dir, 'shell', 'SYMBOLS0', 'shell.sym'), [
+                'MODULE Linux x86_64 SYMBOLS0 shell', 'INFO CODE_ID ABCDEF12',
+                'FUNC 200 40 0 v8::Something(int)'].join('\n'));
+            // Files beside the libraries' folders and beside a library's numbers are passed over.
+            writeFileSync(join(dir, '.DS_Store'), '');
+            writeFileSync(join(dir, 'shell', 'archive.zip'), '');
+            const named = await nameNativeHeap({ profile: {
+                modules: [{ name: 'app --type=renderer (x)', uuid: 'ABCDEF120',
+                    baseAddress: '0x10000', size: 0x1000 }],
+                samples: [{ size: 64, total: MB, stack: ['0x10210 <unknown>'] }],
+            } }, dir);
+            assert.deepEqual(named.samples[0].stack, ['v8::Something(int) (shell)']);
+        }
+        finally
+        {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
 test('a profile with no live samples says it measured nothing', async()=>{
     const named = await nameNativeHeap({ profile: { modules: [], samples: [] } }, null);
     assert.match(nativeHeapLines(named)[0], /^not measured/);
+});
+
+test('every isolate is collected before the profile is taken, the workers\' too', async()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'native-heap-'));
+    /** @type {string[]} */
+    const asked = [];
+    /** @param {string} method @param {unknown} _ @param {string} session */
+    const send = async(method, _, session)=>{
+        asked.push(`${method.split('.')[1]} ${session}`);
+        return { profile: { modules: [], samples: [] } };
+    };
+    const cdp = /** @type {any} */ ({ send });
+    try
+    {
+        await fetchNativeHeap(cdp, 'page', join(dir, 'raw.json'), ['engine', 'translator']);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+    const taken = asked.indexOf('getSamplingProfile page');
+    for (const isolate of ['page', 'engine', 'translator'])
+    {
+        const collected = asked.lastIndexOf(`collectGarbage ${isolate}`);
+        assert.ok(collected >= 0 && collected < taken, `${isolate}: ${asked.join(', ')}`);
+    }
 });

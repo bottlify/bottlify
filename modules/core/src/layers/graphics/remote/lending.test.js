@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { FRAME_CHECK, FRAME_CLOSED } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/cellar';
+import { settledBytes } from '../opengl/allocation.fixture.js';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { NumberList } from '../internal/number-list.js';
 
 /** @param {string} detail */
 const unexpected = detail=>assert.fail(`lost: ${detail}`);
@@ -19,7 +21,8 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  *
  * @param {number} [ramBytes] @param {number} [tableAt]  where in the RAM a frame table lies
  * @param {() => void} [beforeWait]  the lender's: what sends its batch before a claim waits
- * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean }} [more]  the
+ * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean,
+ *     frameCount?: number }} [more]  the
  *     lender's other options
  */
 async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, more = {}){
@@ -217,34 +220,93 @@ test('a lend is read where the frame table puts it, a range over frames apart no
         assert.equal(lender.diagnostics().stashed, 1);
     });
 
-// An entry with CHECK is never added to an address (`roadmap/mmu.md`): a frame not mapped
-// points at the null frame, one with a closed page needs its page flags read. Neither is lent.
-test('a range in a frame whose entry has CHECK is not lent, whole or in part', async()=>{
-    const { ram, lender } = await pair(0x30000 + 0x40000, 0x30000);
-    const table = tableIn(ram);
-    table[1] = (0x20000 - 0x10000) | FRAME_CHECK;
-    table[2] = FRAME_CHECK;
-    assert.equal(lender.lend(0x10040, 16), -1, 'in a frame not mapped');
-    assert.equal(lender.lend(0x20040, 16), -1, 'in a frame with a closed page');
-    assert.equal(lender.lend(0xfff8, 16), -1, 'from a mapped frame into one not mapped');
+// An entry's reasons say whether its delta still places it (Cellar's `frame-table.js`): one
+// with a page closed lies where it did, one out or trimmed does not, one not mapped has none.
+test('a range beside a closed page is lent where it lies; none in a frame not mapped, out or'
+    + ' trimmed', async()=>{
+    const { ram, lender, read } = await pair(0x40000 + 0x40000, 0x40000);
+    const table = new Int32Array(ram.buffer, ram.byteOffset + 0x40000, 0x10000);
+    // Frames 1 and 2 lie one after another in the third and the fourth, frame 1 with a page
+    // the program never committed: its vertices were read as zeros.
+    table[1] = 0x10000 | FRAME_CHECK | FRAME_CLOSED;
+    table[2] = 0x10000;
+    ram.fill(7, 0x20040, 0x20050);
+    ram.fill(8, 0x2fff8, 0x30008);
+    const slot = lender.lend(0x10040, 16);
+    assert.ok(slot >= 0);
+    assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7));
+    const across = lender.lend(0x1fff8, 16);
+    assert.deepEqual(read(across, 0x1fff8), new Array(16).fill(8), 'and into the next');
+    for (const [why, bits] of /** @type {[string, number][]} */ ([['not mapped', FRAME_CHECK],
+        ['out', FRAME_CHECK | FRAME_OUT], ['trimmed', FRAME_CHECK | FRAME_TRIMMED],
+        ['closed and out', FRAME_CHECK | FRAME_CLOSED | FRAME_OUT]]))
+    {
+        table[1] = 0x10000 | bits;
+        assert.equal(lender.lend(0x10040, 16), -1, why);
+        assert.equal(lender.lend(0xfff8, 16), -1, `into a frame ${why}`);
+    }
     assert.ok(lender.lend(0x40, 16) >= 0, 'a frame without CHECK is lent');
 });
 
-test('a lend in a frame closed since is claimed where it lies; a closed frame is not lent',
+test('a lend in a frame closed since is claimed where it lies', async()=>{
+    const { ram, lender, read } = await pair(0x30000 + 0x40000, 0x30000);
+    const table = tableIn(ram);
+    table[1] = 0x10000;
+    ram.fill(7, 0x20040, 0x20050);
+    const slot = lender.lend(0x10040, 16);
+    assert.ok(slot >= 0);
+    // The program closes a page of it: the entry keeps its delta, with CHECK and why.
+    table[1] = 0x10000 | FRAME_CHECK | FRAME_CLOSED;
+    lender.claim(0x10000, 0x10000);
+    ram.fill(0, 0x20040, 0x20050);
+    assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7), 'stashed as lent');
+    assert.equal(lender.diagnostics().stashed, 1);
+});
+
+test('memory past 4 GiB is lent and claimed in its own frames, not in those of its low dword',
     async()=>{
-        const { ram, lender, read } = await pair(0x30000 + 0x40000, 0x30000);
-        const table = tableIn(ram);
-        table[1] = 0x10000;
-        ram.fill(7, 0x20040, 0x20050);
-        const slot = lender.lend(0x10040, 16);
+        // A table of three spans of 4 GiB, after RAM of four frames.
+        const FRAMES = 0x20000;
+        const FAR = 2 ** 32;
+        const { ram, lender, borrower } = await pair(0x40000 + FRAMES * 4, 0x40000, undefined,
+            { frameCount: FRAMES });
+        const table = new Int32Array(ram.buffer, ram.byteOffset + 0x40000, FRAMES);
+        table.fill(FRAME_CHECK);
+        // The frames at 4 GiB lie in RAM's third and fourth, those at 0 in the first two; an
+        // entry's delta is mod 2^32, where 4 GiB is 0.
+        table[0] = table[1] = 0;
+        table[0x10000] = table[0x10001] = 0x20000;
+        /** The place of a far address in the run's memory. @param {number} address */
+        const at = address=>ram.byteOffset + address - FAR + 0x20000;
+        ram.fill(5, 0x0ff8, 0x1008);
+        ram.fill(9, 0x20ff8, 0x21008);
+        // Told where it lies, a far lend is told its own frames.
+        const slot = lender.lend(FAR + 0x0ff8, 16);
         assert.ok(slot >= 0);
-        // The program closes a page of it: the entry keeps its delta, with CHECK and why.
-        table[1] = 0x10000 | FRAME_CHECK | FRAME_CLOSED;
-        assert.equal(lender.lend(0x10080, 16), -1, 'a closed frame is not lent');
-        lender.claim(0x10000, 0x10000);
-        ram.fill(0, 0x20040, 0x20050);
-        assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7), 'stashed as lent');
-        assert.equal(lender.diagnostics().stashed, 1);
+        assert.equal(lender.reader.reads(FAR + 0x0ff8, 16), slot);
+        assert.equal(lender.reader.reads(0x0ff8, 16), -1, 'its low dword\'s memory is not lent');
+        lender.claim(0x0ff8, 16);
+        assert.ok(lender.readsInPlace(slot), 'nor does a claim there reach it');
+        lender.claim(FAR + 0x0ff8, 16);
+        assert.ok(!lender.readsInPlace(slot), 'one of its own does');
+        ram.fill(0, 0x20ff8, 0x21008);
+        /** @type {number[]} */
+        const seen = [];
+        borrower.lends.borrow(slot, (bytes, offset, length)=>{
+            seen.push(...bytes.subarray(offset, offset + length));
+        });
+        assert.deepEqual(seen, new Array(16).fill(9), 'stashed as lent');
+
+        assert.equal(placeOf(new Uint8Array(ram.buffer), ram.byteOffset + 0x40000, 0, FAR + 16, 16,
+            4, FRAMES) + ram.byteOffset, at(FAR + 16));
+        const runs = new NumberList();
+        lender.pieces(FAR + 0xfff0, 0x20, runs);
+        assert.deepEqual([runs.length, runs.at(0), runs.at(1)], [2, FAR + 0xfff0, 0x20]);
+        // Not mapped, past the space, and across its end.
+        assert.equal(lender.lend(FAR + 0x20000, 16), -1);
+        assert.equal(lender.lend(2 * FAR, 16), -1);
+        assert.equal(lender.lend(2 * FAR - 8, 16), -1);
+        assert.equal(lender.reader.reads(2 * FAR, 16), -1);
     });
 
 test('8-byte entries of a memory64 place a span past 4 GiB, and a span across frames apart is'
@@ -260,6 +322,29 @@ test('8-byte entries of a memory64 place a span past 4 GiB, and a span across fr
     assert.equal(placeOf(memory, 0, 0, 4 * 0x10000 + 16, 0x10000, 8), -1, 'frames apart');
     table[3] |= BigInt(FRAME_CHECK);
     assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 16, 8), -1, 'a frame with CHECK');
+});
+
+test('looking where an address lies makes no view of the table, and a table of another width at a'
+    + ' place given back is read as its own', async()=>{
+    const memory = new Uint8Array(new ArrayBuffer(0x10000 * 8));
+    new Int32Array(memory.buffer)[3] = 0x20000;
+    let sum = 0;
+    const look = ()=>{
+        for (let k = 0; k < 20_000; k++)
+        {
+            // Kept whole and small: a number past 31 bits is made on the heap.
+            sum = sum + placeOf(memory, 0, 0, 3 * 0x10000 + (k & 0xff), 16) & 0xffffff;
+        }
+    };
+    look();
+    const bytes = await settledBytes(look, 40_000);
+    assert.ok(bytes <= 40_000, `${bytes / 20_000} bytes a look`);
+    assert.ok(sum > 0);
+    new BigInt64Array(memory.buffer)[3] = BigInt(6 * 2 ** 30);
+    assert.equal(placeOf(memory, 0, 0, 3 * 0x10000, 16, 8), 6 * 2 ** 30 + 3 * 0x10000);
+    memory.fill(0);
+    new Int32Array(memory.buffer)[3] = 0x10000;
+    assert.equal(placeOf(memory, 0, 0, 3 * 0x10000, 16), 4 * 0x10000);
 });
 
 test('a lend refused is counted by why: not in the memory',

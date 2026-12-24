@@ -16,85 +16,91 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { callProgram } from '../../../tools/fixtures/call-program.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
 
 const ERROR_DLL_INIT_FAILED = 1114;
-/** What the program exits with when the library was loaded after all. */
-const LOADED = 0xee;
+
+/** @typedef {32 | 64} Bits */
 
 /**
  * A library whose DllMain runs `attach` on DLL_PROCESS_ATTACH and answers
  * TRUE to every other reason.
  *
- * @param {number[]} attach  ends with the answer in EAX and `ret 12`
+ * @param {Bits} bits @param {number[]} attach  ends with the answer in EAX
  */
-const library = attach=>buildExe({
-    dll: true,
-    imageBase: 0x10000000,
-    imports: { 'KERNEL32.dll': ['GetCurrentThreadId'] },
-    code: ()=>[
-        0x83, 0x7c, 0x24, 0x08, 0x01, // cmp dword [esp+8], DLL_PROCESS_ATTACH
-        0x74, 0x08, // je attach
-        0xb8, ...u32(1), // mov eax, TRUE
-        0xc2, 0x0c, 0x00, // ret 12
-        ...attach,
-    ],
-});
+const library = (bits, attach)=>{
+    const back = bits === 64 ? [0xc3] : [0xc2, 0x0c, 0x00]; // ret, or ret 12
+    return buildExe({
+        bits,
+        dll: true,
+        imageBase: 0x10000000,
+        imports: { 'KERNEL32.dll': ['GetCurrentThreadId'] },
+        code: ()=>[
+            // cmp edx, DLL_PROCESS_ATTACH; or [esp+8]
+            ...bits === 64 ? [0x83, 0xfa, 0x01] : [0x83, 0x7c, 0x24, 0x08, 0x01],
+            0x74, 5 + back.length, // je attach
+            0xb8, ...u32(1), // mov eax, TRUE
+            ...back,
+            ...attach, ...back,
+        ],
+    });
+};
 
-/** A program that loads C:\App\lib.dll and exits with the error, or LOADED. */
-const program = ()=>buildExe({
+/**
+ * A program that loads C:\App\lib.dll and exits with the error, or, loaded, its handle
+ * twice: LoadLibrary's answer and GetModuleHandle's.
+ *
+ * @param {Bits} bits
+ */
+const program = bits=>callProgram({
+    bits,
     imports: { 'KERNEL32.dll': ['LoadLibraryA', 'GetModuleHandleA', 'GetLastError',
-        'ExitProcess'] },
+        'SetLastError'] },
+    cells: ['loaded', 'error', 'module'],
     data: { name: [...'C:\\App\\lib.dll'].map(c=>c.charCodeAt(0)).concat(0) },
-    code: ({ iat, at })=>{
-        const call = (/** @type {string} */ name)=>[0xff, 0x15, ...u32(iat(name))];
-        const loaded = [0x68, ...u32(LOADED), ...call('ExitProcess')];
-        const check = [0x85, 0xc0, 0x75, 0x00]; // test eax, eax / jnz loaded (patched)
-        const body = [
-            0x68, ...u32(at('name')), ...call('LoadLibraryA'), ...check,
-            ...call('GetLastError'), 0x89, 0xc3, // mov ebx, eax
-            0x68, ...u32(at('name')), ...call('GetModuleHandleA'), ...check,
-            0x53, ...call('ExitProcess'),
-        ];
-        // Each jnz skips to the exit with LOADED placed after the body.
-        let index = -1;
-        while ((index = body.indexOf(0x75, index + 1)) >= 0)
-        {
-            if (body[index - 2] === 0x85 && body[index - 1] === 0xc0)
-            {
-                body[index + 1] = body.length - (index + 2);
-            }
-        }
-        return [...body, ...loaded];
+    routines: {},
+    main: p=>{
+        p.call('SetLastError', 0);
+        p.call('LoadLibraryA', p.at('name'));
+        p.keep('loaded');
+        p.call('GetLastError');
+        p.keep('error');
+        p.call('GetModuleHandleA', p.at('name'));
+        p.keep('module');
     },
 });
 
-/** @param {Uint8Array} lib */
-const run = async(/** @type {any} */ t, lib)=>{
+/** @param {any} t @param {Bits} bits @param {number[]} attach */
+const run = async(t, bits, attach)=>{
     const app = await createApp({
-        executable: program(), imagePath: 'C:\\App\\main.exe',
-        storage: { load: async()=>({ files: [{ path: 'C:\\App\\lib.dll', bytes: lib }] }) },
+        executable: program(bits), imagePath: 'C:\\App\\main.exe',
+        storage: { load: async()=>({ files: [{ path: 'C:\\App\\lib.dll',
+            bytes: library(bits, attach) }] }) },
     });
     t.after(()=>app.dispose());
     return await app.run({ timeoutMs: 30_000 }) >>> 0;
 };
 
-test('a DllMain that answers FALSE fails the load and leaves no module', { timeout: 60_000 },
-    async t=>{
-        // attach: xor eax, eax / ret 12
-        assert.equal(await run(t, library([0x31, 0xc0, 0xc2, 0x0c, 0x00])), ERROR_DLL_INIT_FAILED);
-    });
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a DllMain that answers FALSE fails the load and leaves no module, ${bits}-bit`,
+        { timeout: 60_000 }, async t=>{
+            // xor eax, eax
+            assert.equal(await run(t, bits, [0x31, 0xc0]), ERROR_DLL_INIT_FAILED);
+        });
 
-test('a DllMain that faults fails the load, the program never seeing the exception',
-    { timeout: 60_000 }, async t=>{
-        // attach: mov eax, [0] / ret 12
-        assert.equal(await run(t, library([0xa1, ...u32(0), 0xc2, 0x0c, 0x00])),
-            ERROR_DLL_INIT_FAILED);
-    });
+    test(`a DllMain that faults fails the load, unseen by the program, ${bits}-bit`,
+        { timeout: 60_000 }, async t=>{
+            // xor ecx, ecx; mov eax, [ecx]
+            assert.equal(await run(t, bits, [0x31, 0xc9, 0x8b, 0x01]), ERROR_DLL_INIT_FAILED);
+        });
 
-test('a DllMain that answers TRUE is loaded', { timeout: 60_000 }, async t=>{
-    assert.equal(await run(t, library([0xb8, ...u32(1), 0xc2, 0x0c, 0x00])), LOADED);
-});
+    test(`a DllMain that answers TRUE is loaded, ${bits}-bit`, { timeout: 60_000 }, async t=>{
+        const handles = await run(t, bits, [0xb8, ...u32(1)]);
+        assert.ok(handles > 0x10000 && handles / 2 % 0x10000 === 0, `0x${handles.toString(16)}`);
+    });
+}

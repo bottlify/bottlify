@@ -26,7 +26,7 @@
 import { synthesiseProgram } from '../../loader/internal/synth.js';
 import { fileBytes, parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
-import { versionStringOf } from '../version/functions.js';
+import { versionStringOf } from '../version/block.js';
 import { runMsiexec } from './msiexec.js';
 import { runRundll32 } from './rundll32.js';
 import { runRegsvr32 } from './regsvr32.js';

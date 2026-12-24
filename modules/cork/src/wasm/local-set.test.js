@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LocalSet } from './local-set.js';
+import { LocalSet, localSet } from './local-set.js';
 import { closeTables, openTables } from '../emit/workspace.js';
 
 // A set's words are rows of a translation's workspace.
@@ -109,4 +109,27 @@ test('two sets joined into each other again and again grow to the larger, not wi
     assert.equal(a.words, 5);
     assert.equal(b.words, 5);
     assert.ok(a.has(129) && b.has(0));
+});
+
+test('a set handed out again is empty, and those of one translation stay apart', ()=>{
+    const next = random(0x5e7);
+    for (let translation = 0; translation < 12; translation++)
+    {
+        // The hooks' own scope closed, so each turn is a translation of its own.
+        closeTables();
+        openTables();
+        const made = Array.from({ length: 300 }, ()=>{
+            const set = localSet(1 + next(3));
+            assert.deepEqual([...set], []);
+            const local = next(400);
+            set.add(local);
+            return { set, local };
+        });
+        assert.equal(new Set(made.map(({ set })=>set)).size, made.length);
+        for (const { set, local } of made)
+        {
+            assert.deepEqual([...set], [local]);
+            assert.deepEqual([...set.copy()], [local]);
+        }
+    }
 });

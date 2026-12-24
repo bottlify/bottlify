@@ -52,7 +52,8 @@ test('a scratch reused call after call is held once in the run\'s cache, counted
         'what was written stays while it did not grow');
     assert.deepEqual(scratches.figures(), { scratches: 1, holds: 0, held: 1,
         heldBytes: grainsOf(SCREEN), grows: 1, refused: 0,
-        byName: { blit: { held: 1, bytes: grainsOf(SCREEN) } } });
+        byName: { blit: { held: 1, bytes: grainsOf(SCREEN) } },
+        spare: { rooms: 0, bytes: 0, asked: {}, taken: { blit: 1 } } });
     const under = cache.keeper.under('scratch/');
     assert.equal(under.bodies, 1);
     assert.equal(under.hotBytes, grainsOf(SCREEN), 'in the run\'s budget');
@@ -89,7 +90,8 @@ test('a room the cache has none for is refused, counted: no memory stands in for
     const scratch = scratches.scratch('large');
     assert.throws(()=>scratch.bytes(2 * MIB), NoRoom);
     assert.deepEqual(scratches.figures(), { scratches: 1, holds: 0, held: 0, heldBytes: 0,
-        grows: 1, refused: 1, byName: {} });
+        grows: 1, refused: 1, byName: {},
+        spare: { rooms: 0, bytes: 0, asked: {}, taken: { large: 1 } } });
     // A room that fits is held once asked for.
     assert.equal(scratch.bytes(4096).buffer instanceof SharedArrayBuffer, true);
     assert.equal(scratches.figures().held, 1);
@@ -172,7 +174,8 @@ test('a hold is memory of its own length for an object\'s life: held in a block 
     assert.equal(held.bytes[69_999], 5);
     assert.deepEqual(scratches.figures(), { scratches: 0, holds: 3, held: 2,
         heldBytes: 2 * grainsOf(70_000), grows: 0, refused: 0,
-        byName: { resource: { held: 2, bytes: 2 * grainsOf(70_000) } } });
+        byName: { resource: { held: 2, bytes: 2 * grainsOf(70_000) } },
+        spare: { rooms: 0, bytes: 0, asked: { resource: 3 }, taken: { resource: 2 } } });
     assert.equal(cache.keeper.under('scratch/').bodies, 2);
     held.release();
     held.release();
@@ -198,17 +201,25 @@ test('a hold made anew at about its length is its own room again, zero, asking t
         const again = (/** @type {number} */ length)=>held.again?.(length) ?? null;
         const smaller = again(35_008);
         assert.ok(smaller);
-        assert.equal(smaller.length, 35_008);
+        assert.equal(smaller.length, grainsOf(65_640));
         assert.equal(smaller.byteOffset, held.bytes.byteOffset, 'the same room');
-        assert.ok(smaller.every(byte=>byte === 0), 'zero, as a new store is');
+        assert.ok(smaller.subarray(0, 35_008).every(byte=>byte === 0), 'zero, as a new store is');
         assert.equal(again(grainsOf(65_640))?.length, grainsOf(65_640), 'all of its room');
         assert.equal(again(grainsOf(65_640) + 1), null, 'more than it holds');
         assert.equal(again(1000), null, 'less than half of it: the room would be wasted');
+        // One the caller writes whole next is not zeroed first; the one after it is.
+        smaller.fill(9);
+        assert.ok(held.again?.(40_000, 0, true)?.subarray(0, 40_000).every(byte=>byte === 9));
+        assert.ok(again(40_000)?.subarray(0, 40_000).every(byte=>byte === 0));
+        smaller.fill(9);
         assert.equal(asked, 1);
         assert.deepEqual(scratches.figures().byName, { 'gl/buffer': { held: 1,
             bytes: grainsOf(65_640) } });
         held.release();
         assert.equal(again(35_008), null, 'let go of: nothing to keep');
+        assert.ok(scratches.hold('gl/buffer', 65_640, true).bytes.some(byte=>byte === 9),
+            'the room as its last holder left it');
+        assert.ok(scratches.hold('gl/buffer', 65_640).bytes.every(byte=>byte === 0));
     });
 
 test('a hold with no room in the cache is refused, counted', async()=>{
@@ -216,7 +227,8 @@ test('a hold with no room in the cache is refused, counted', async()=>{
     const scratches = createScratches(cache.space('scratch').hold);
     assert.throws(()=>scratches.hold('resource', 3 * MIB + 5), NoRoom);
     assert.deepEqual(scratches.figures(), { scratches: 0, holds: 1, held: 0, heldBytes: 0,
-        grows: 0, refused: 1, byName: {} });
+        grows: 0, refused: 1, byName: {},
+        spare: { rooms: 0, bytes: 0, asked: { resource: 1 }, taken: { resource: 1 } } });
 });
 
 test('standalone cache modules sharing a reader own separate holds until disposal', async()=>{
@@ -283,13 +295,67 @@ test('a hold takes again the cache\'s name of a hold of its name let go', ()=>{
     assert.equal(scratches.figures().holds, 10, 'every hold counted');
 });
 
-test('a hold made anew at the length it has is answered its own view, none made', async()=>{
+test('a store changing length within its room needs no new view', async()=>{
     const scratches = createScratches((key, size)=>({ bytes: new Uint8Array(size),
         release: ()=>{} }));
     const held = scratches.hold('gl/buffer', 4096);
     const again = /** @type {(length: number) => Uint8Array} */ (held.again);
     assert.equal(again.call(held, 4096), again.call(held, 4096), 'the same view');
-    // A buffer re-specified at its size every frame: a view made at each was a frame's.
-    assert.ok(await bytesPerCall(()=>again.call(held, 4096)) < 8);
-    assert.equal(again.call(held, 3000).length, 3000);
+    let size = 0;
+    assert.ok(await bytesPerCall(()=>again.call(held, 3000 + (size++ & 1023))) < 8);
+    assert.equal(again.call(held, 3000), again.call(held, 4096));
+});
+
+test('the rooms of holds let go serve the next of their name, the cache not asked: bounded in'
+    + ' bytes and time, given back where the cache has no other room and as the holder goes',
+async t=>{
+    let now = 0;
+    t.mock.method(performance, 'now', ()=>now);
+    const cache = await testCache({ budget: 4 * MIB, segmentBytes: MIB });
+    let asked = 0;
+    const hold = cache.space('scratch').hold;
+    const scratches = createScratches((key, length, options)=>{
+        asked++;
+        return hold(key, length, options);
+    });
+    const under = ()=>cache.keeper.under('scratch/').bodies;
+    // Buffers defined anew at sizes of their own, as a program does each frame.
+    let held = scratches.hold('gl/buffer', 30_000);
+    for (let n = 0; n < 200; n++)
+    {
+        held.bytes.fill(7);
+        held.release();
+        held = scratches.hold('gl/buffer', 30_000 - n * 50);
+        assert.equal(held.bytes.length, 30_000 - n * 50);
+        assert.ok(held.bytes.every(byte=>byte === 0), 'zero, as any hold');
+    }
+    assert.equal(asked, 1);
+    assert.deepEqual(scratches.figures().spare, { rooms: 0, bytes: 0, asked: { 'gl/buffer': 201 },
+        taken: { 'gl/buffer': 1 } });
+    // Another name's, one over twice as large, and one in use are not taken.
+    held.release();
+    const other = scratches.hold('gl/rgba', 30_000);
+    const small = scratches.hold('gl/buffer', 5000);
+    assert.equal(asked, 3);
+    other.release();
+    small.release();
+    // Not past 2 MiB, the oldest first, and nothing over 256 KiB.
+    const many = Array.from({ length: 12 }, ()=>scratches.hold('many', 200 * 1024));
+    many.forEach(one=>one.release());
+    scratches.hold('large', 300 * 1024).release();
+    assert.ok(scratches.figures().spare.bytes <= 2 * MIB);
+    assert.equal(scratches.figures().spare.rooms, under());
+    // The cache full of holds: what is spare makes the room.
+    const room = scratches.hold('all of it', 3 * MIB);
+    assert.equal(scratches.figures().spare.rooms, 0);
+    room.release();
+    // Unused for two seconds: given back as the next is let go of.
+    scratches.hold('gl/buffer', 5000).release();
+    now += 3000;
+    scratches.hold('gl/rgba', 5000).release();
+    assert.equal(scratches.figures().spare.rooms, 1);
+    scratches.hold('kept', 5000);
+    scratches.releaseAll();
+    const { spare, held: left } = scratches.figures();
+    assert.deepEqual([under(), spare.rooms, left], [0, 0, 0]);
 });

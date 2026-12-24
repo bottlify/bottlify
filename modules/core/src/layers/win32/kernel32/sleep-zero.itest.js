@@ -128,11 +128,12 @@ const WORKER_AT = 0x200;
  * right order of turns gives.
  *
  * @param {'Sleep' | 'SleepEx' | 'alertable'} how
+ * @param {number} [priority]  the second thread's, beside the first's of 0
  */
-function tokenProgram(how){
+function tokenProgram(how, priority = 0){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'ExitProcess',
-            'Sleep', 'SleepEx'] },
+            'Sleep', 'SleepEx', 'SetThreadPriority'] },
         codeSize: WORKER_AT + 0x100,
         data: { token: u32(0), count: u32(0), handle: u32(0) },
         code: ({ iat, at, code })=>{
@@ -167,6 +168,8 @@ function tokenProgram(how){
                 // CreateThread(NULL, 0, worker, NULL, 0, NULL)
                 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, 0x68, ...u32(code(WORKER_AT)),
                 0x6a, 0x00, 0x6a, 0x00, ...call('CreateThread'), 0xa3, ...u32(at('handle')),
+                // SetThreadPriority(handle, priority)
+                0x6a, priority & 0xff, 0x50, ...call('SetThreadPriority'),
                 ...turns(0, 5, 2),
                 0x6a, 0xff, 0xff, 0x35, ...u32(at('handle')), ...call('WaitForSingleObject'),
                 0xff, 0x35, ...u32(at('count')), ...call('ExitProcess'),
@@ -237,8 +240,8 @@ test('two threads spinning on a zero sleep for a token hand it alike with the gu
             if (cores === 1)
             {
                 // Each spin finds the other thread waiting for the one executor:
-                // the host gives it the turn, as before.
-                assert.ok(guest.crossings >= ROUNDS,
+                // the host gives it the turn, as before; the last hand may need no sleep.
+                assert.ok(guest.crossings >= ROUNDS - 1,
                     `${name}: ${guest.crossings} crossings on one executor`);
             }
             else
@@ -248,5 +251,17 @@ test('two threads spinning on a zero sleep for a token hand it alike with the gu
                     `${name}: ${guest.crossings} crossings with an executor each`);
             }
         }
+    }
+});
+
+test('a thread spinning on a zero sleep gives its turn to a thread of lower priority, on one'
+    + ' executor', { timeout: 300_000 }, async()=>{
+    // Call of Duty 4's main thread waits so for a worker below it: 5.8 million calls in 170 s,
+    // each answered that no one was there to run.
+    for (const name of /** @type {const} */ (['Sleep', 'SleepEx']))
+    {
+        const made = await run(tokenProgram(name, -1), 1, name);
+        assert.equal(made.code, expected, name);
+        assert.ok(made.crossings <= 2 * ROUNDS, `${name}: ${made.crossings} crossings`);
     }
 });

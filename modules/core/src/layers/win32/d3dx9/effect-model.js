@@ -114,7 +114,7 @@ export const isShader = type=>type === PT.PIXELSHADER || type === PT.VERTEXSHADE
  * @property {number} bytes
  * @property {ParamModel[]} members   The elements of an array, else a structure's members.
  * @property {ParamModel[]} annotations
- * @property {Slot[]} init   Its default, a slot for each DWORD of its data.
+ * @property {Slot[]} init   Its default, a slot for each number and each object of its data.
  * @property {(StateModel[] | null)[]} samplers   A sampler's states, one list an element.
  * @property {Type | null} hlsl   The type it was declared with, for an element its element's.
  */
@@ -123,7 +123,9 @@ export const isShader = type=>type === PT.PIXELSHADER || type === PT.VERTEXSHADE
  * One DWORD of a parameter's data as the effect starts with it: a number in the
  * parameter's own type, a string, or a shader the effect compiled.
  *
- * @typedef {{ word: number } | { string: string } | { shader: number | null }} Slot
+ * A number's DWORD, or an object's pointer.
+ * @typedef {{ word: number } | { string: string } | { shader: number | null }
+ *     | { texture: null }} Slot
  */
 
 /**
@@ -164,11 +166,11 @@ export const isShader = type=>type === PT.PIXELSHADER || type === PT.VERTEXSHADE
 
 /**
  * @typedef {Object} BuildOptions
+ * @property {4 | 8} [pointerSize]  The process's, 4 where not given.
  * @property {[string, string][]} [defines]
  * @property {(name: string, system: boolean) => Promise<string | null> | string | null} [include]
  * @property {number} [flags]   D3DXSHADER_* flags, for the compile of each shader.
- * @property {boolean} [compile]   False to leave the shaders uncompiled, as the effect
- *     compiler does until it is asked for one.
+ * @property {boolean} [compile]   False leaves the shaders until the compiler is asked for one.
  * @property {(record: { profile: string, entry: string, messages: string,
  *     tokens: Uint32Array | null }) => void} [compiled]   Told of each shader compiled.
  */
@@ -514,9 +516,10 @@ function stateWords(numbers, float, kind){
  * @param {Type} type
  * @param {TypeRef | null} ref   As declared, for the kind of a shader.
  * @param {string} name @param {string | null} semantic @param {number} flags
+ * @param {4 | 8} pointer   The bytes of an object's value: a pointer of the process.
  * @returns {ParamModel}
  */
-function shapeOf(type, ref, name, semantic, flags){
+function shapeOf(type, ref, name, semantic, flags, pointer){
     /** @type {ParamModel} */
     const model = { name, semantic, cls: PC.OBJECT, type: PT.VOID, rows: 0, columns: 0,
         elements: 0, flags, bytes: 0, members: [], annotations: [], init: [], samplers: [],
@@ -524,16 +527,16 @@ function shapeOf(type, ref, name, semantic, flags){
     switch (type.kind)
     {
         case 'array': {
-            const one = shapeOf(type.elem, ref, name, semantic, flags);
+            const one = shapeOf(type.elem, ref, name, semantic, flags, pointer);
             const members = Array.from({ length: type.length }, ()=>
-                shapeOf(type.elem, ref, name, semantic, flags));
+                shapeOf(type.elem, ref, name, semantic, flags, pointer));
             return { ...one, elements: type.length, members, bytes: one.bytes * type.length,
                 init: members.flatMap(m=>m.init), samplers: members.flatMap(m=>m.samplers),
                 hlsl: type };
         }
         case 'struct': {
             const members = type.members.map(m=>shapeOf(m.type, null, m.name, m.semantic,
-                flags));
+                flags, pointer));
             return { ...model, cls: PC.STRUCT, members,
                 bytes: members.reduce((sum, m)=>sum + m.bytes, 0),
                 init: members.flatMap(m=>m.init) };
@@ -551,19 +554,19 @@ function shapeOf(type, ref, name, semantic, flags){
             init: Array.from({ length: rows * columns }, ()=>({ word: 0 })) };
         }
         case 'string':
-            return { ...model, type: PT.STRING, bytes: 4, init: [{ string: '' }] };
+            return { ...model, type: PT.STRING, bytes: pointer, init: [{ string: '' }] };
         case 'texture':
             return { ...model, type: { any: PT.TEXTURE, '1d': PT.TEXTURE1D, '2d': PT.TEXTURE2D,
                 '3d': PT.TEXTURE3D, cube: PT.TEXTURECUBE }[/** @type {'any'} */ (type.dim)]
-                ?? PT.TEXTURE, bytes: 4,
-            init: [{ word: 0 }] };
+                ?? PT.TEXTURE, bytes: pointer,
+            init: [{ texture: null }] };
         case 'sampler':
             return { ...model, type: { any: PT.SAMPLER, '1d': PT.SAMPLER1D, '2d': PT.SAMPLER2D,
                 '3d': PT.SAMPLER3D, cube: PT.SAMPLERCUBE }[/** @type {'any'} */ (type.dim)]
                 ?? PT.SAMPLER, bytes: 0, samplers: [null] };
         case 'shader':
             return { ...model, type: (ref?.name ?? '').toLowerCase() === 'pixelshader'
-                ? PT.PIXELSHADER : PT.VERTEXSHADER, bytes: 4, init: [{ shader: null }] };
+                ? PT.PIXELSHADER : PT.VERTEXSHADER, bytes: pointer, init: [{ shader: null }] };
         default:
             return model;
     }
@@ -599,7 +602,7 @@ function setSamplers(model, lists){
  * Reads an effect.
  *
  * @param {string} source
- * @param {BuildOptions} [options]
+ * @param {BuildOptions & { compiler?: import('./compile-cache.js').Compile }} [options]
  * @returns {Promise<BuildResult>}
  */
 export async function buildEffect(source, options = {}){
@@ -658,6 +661,7 @@ export async function buildEffect(source, options = {}){
     }
 
     const flags = options.flags ?? 0;
+    const pointer = options.pointerSize ?? 4;
     // The bodies of the functions are checked by the compiles that name them: a function
     // no pass compiles is not this layer's to refuse the effect for.
     const { module, diagnostics } = check(program, { bodies: false,
@@ -763,7 +767,7 @@ export async function buildEffect(source, options = {}){
             }
             type = arrayOf(type, length);
         }
-        const model = shapeOf(type, a.type, a.name, null, PARAMETER.ANNOTATION);
+        const model = shapeOf(type, a.type, a.name, null, PARAMETER.ANNOTATION, pointer);
         if (value)
         {
             setInit(model, slotsFor(type, value.numbers, value.strings));
@@ -868,7 +872,7 @@ export async function buildEffect(source, options = {}){
             ? { ...g.type, length: objectInit.kind === 'initlist' ? objectInit.items.length : 1 }
             : g.type;
         const model = shapeOf(type, g.decl.type, g.name, g.semantic,
-            g.mods.includes('shared') ? PARAMETER.SHARED : 0);
+            g.mods.includes('shared') ? PARAMETER.SHARED : 0, pointer);
         model.annotations = annotationsOf(g.decl.annotations);
         if (g.init)
         {
@@ -924,8 +928,9 @@ export async function buildEffect(source, options = {}){
         for (const { index, args } of pending)
         {
             const shader = shaders[index];
-            const result = await compileShader(source, { profile: shader.profile,
-                entry: shader.entry, flags, defines: options.defines, arguments: args,
+            const result = await (options.compiler ?? compileShader)(source, {
+                profile: shader.profile, entry: shader.entry, flags, defines: options.defines,
+                arguments: args,
                 include: (name, system)=>files.find(f=>f.name === name && f.system === system)
                     ?.text ?? files.find(f=>f.name === name)?.text ?? null });
             shader.tokens = result.ok ? result.tokens : null;

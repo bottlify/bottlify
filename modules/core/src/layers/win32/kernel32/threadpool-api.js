@@ -7,6 +7,7 @@
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * The thread pool API: pools, cleanup groups and the callback objects a
@@ -26,11 +27,12 @@ import { signed } from '../../../system/signature.js';
  * the callback returns, its owner let go -- is the running callback's.
  */
 
-/** TP_CALLBACK_ENVIRON, 32-bit: version 1's fields, then version 3's. */
-const ENVIRONMENT = Object.freeze({
-    VERSION: 0, POOL: 4, CLEANUP_GROUP: 8, CANCEL_CALLBACK: 12, FINALIZATION: 24,
-    PRIORITY: 32, V1_SIZE: 32, V3_SIZE: 40,
-});
+/** TP_CALLBACK_ENVIRON: version 1's fields, then version 3's priority and size. */
+const ENVIRONMENT = struct([['version', 'u32'], ['pool', 'ptr'], ['cleanupGroup', 'ptr'],
+    ['cancelCallback', 'ptr'], [null, 'ptr'], [null, 'ptr'], ['finalization', 'ptr'],
+    [null, 'u32'], ['priority', 'u32'], [null, 'u32']]);
+/** TP_POOL_STACK_INFORMATION. */
+const STACK_INFORMATION = struct([['reserve', 'ptr'], ['commit', 'ptr']]);
 /** The last of TP_CALLBACK_PRIORITY's high, normal and low. */
 const TP_CALLBACK_PRIORITY_LOW = 2;
 
@@ -124,6 +126,8 @@ const COMPLETION_ORDER = Object.freeze(['LeaveCriticalSection', 'ReleaseMutex',
 export function createThreadpoolApi(core){
     const { kernel, host } = core;
     const { guest } = host;
+    const environ = ENVIRONMENT.at(guest.pointerSize);
+    const stackInformation = STACK_INFORMATION.at(guest.pointerSize);
 
     /** The process's pool, which a callback environment without one names. */
     /** @type {Pool} */
@@ -157,22 +161,22 @@ export function createThreadpoolApi(core){
             return { pool: processPool, group: null, cancel: 0, finalization: 0 };
         }
         const at = wholeAddress(environment);
-        const version = guest.u32(at + ENVIRONMENT.VERSION);
+        const version = guest.u32(at + environ.version);
         if ((version !== 1 && version !== 3)
-            || (version === 3 && guest.u32(at + ENVIRONMENT.PRIORITY) > TP_CALLBACK_PRIORITY_LOW))
+            || (version === 3 && guest.u32(at + environ.priority) > TP_CALLBACK_PRIORITY_LOW))
         {
             return { refused: ERROR_INVALID_PARAMETER };
         }
-        const poolHandle = guest.u32(at + ENVIRONMENT.POOL);
-        const groupHandle = guest.u32(at + ENVIRONMENT.CLEANUP_GROUP);
+        const poolHandle = guest.ptr(at + environ.pool);
+        const groupHandle = guest.ptr(at + environ.cleanupGroup);
         const pool = poolHandle === 0 ? processPool : pools.get(poolHandle);
         const group = groupHandle === 0 ? null : groups.get(groupHandle);
         if (!pool || group === undefined)
         {
             return { refused: ERROR_INVALID_PARAMETER };
         }
-        return { pool, group, cancel: guest.u32(at + ENVIRONMENT.CANCEL_CALLBACK),
-            finalization: guest.u32(at + ENVIRONMENT.FINALIZATION) };
+        return { pool, group, cancel: guest.ptr(at + environ.cancelCallback),
+            finalization: guest.ptr(at + environ.finalization) };
     };
 
     /**
@@ -244,7 +248,7 @@ export function createThreadpoolApi(core){
             return ERROR_NOT_ENOUGH_MEMORY;
         }
         /** @type {Item} */
-        const item = { kind, handle, callback: callback >>> 0, context: context >>> 0,
+        const item = { kind, handle, callback, context,
             pool: env.pool, group: env.group, cancel: env.cancel,
             finalization: env.finalization, closed: false, armed: false, clock: null,
             registered: null, outstanding: 0, waiters: [] };
@@ -288,7 +292,7 @@ export function createThreadpoolApi(core){
         {
             return 0;
         }
-        const out = host.allocate(4);
+        const out = host.allocate(guest.pointerSize);
         if (out === 0)
         {
             return 0;
@@ -377,7 +381,7 @@ export function createThreadpoolApi(core){
         {
             // IO_STATUS_BLOCK: the status, then the bytes; the callback's own,
             // given back once it has returned.
-            const layout = overlappedLayout(host.pointerSize);
+            const layout = overlappedLayout(guest.pointerSize);
             const block = host.allocate(2 * layout.word);
             overlappedResult(guest.set32, layout, block, packet.status ?? 0, packet.transferred);
             core.dispatch({ entry: item.callback, instanced: true, owner: item,
@@ -494,8 +498,9 @@ export function createThreadpoolApi(core){
             {
                 return false;
             }
-            pool.lane.stack = { reserve: guest.u32(wholeAddress(information)),
-                commit: guest.u32(wholeAddress(information) + 4) };
+            pool.lane.stack = {
+                reserve: guest.ptr(wholeAddress(information) + stackInformation.reserve),
+                commit: guest.ptr(wholeAddress(information) + stackInformation.commit) };
             return true;
         },
 
@@ -511,8 +516,8 @@ export function createThreadpoolApi(core){
             {
                 return false;
             }
-            guest.set32(wholeAddress(information), stack.reserve);
-            guest.set32(wholeAddress(information) + 4, stack.commit);
+            guest.setPtr(wholeAddress(information) + stackInformation.reserve, stack.reserve);
+            guest.setPtr(wholeAddress(information) + stackInformation.commit, stack.commit);
             return true;
         },
 
@@ -666,7 +671,7 @@ export function createThreadpoolApi(core){
             }
             item.clock ??= kernel.createTimer({ name: 'thread pool timer' });
             item.armed = true;
-            kernel.armTimer(item.clock, kernel.clock.virtualTime() + core.dueIn(due >>> 0),
+            kernel.armTimer(item.clock, kernel.timeNow() + core.dueIn(due >>> 0),
                 period >>> 0, ()=>run(item, [item.context, item.handle]));
             return was;
         },

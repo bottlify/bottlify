@@ -436,6 +436,15 @@ test('RtlGetCurrentPeb reads the process block out of the running thread\'s', ()
     assert.equal(createNtdllFunctions(host).RtlGetCurrentPeb.handler([]), 0);
 });
 
+test('a 64-bit thread\'s process block is at 0x60 of its own, not where its self pointer is', ()=>{
+    const host = /** @type {any} */ (fakeHost());
+    host.guest = guestOver(host.bytes, 8);
+    host.teb = ()=>0x200;
+    host.bytes.set([0x00, 0x02], 0x230);
+    host.bytes.set([0x00, 0x30, 0x40, 0x7f, 1], 0x260);
+    assert.equal(createNtdllFunctions(host).RtlGetCurrentPeb.handler([]), 0x17f403000);
+});
+
 test('RtlImageNtHeader finds the PE headers an image points at, and nothing in anything else', ()=>{
     // Wine's kernel32 process.c test_SuspendProcessState (create_process)
     // patches a mapped image's subsystem through what this answers.

@@ -15,8 +15,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
-import { createRunRegistry } from './layers/win32/module.js';
-import { announceSteamClient } from './layers/win32/steamclient/functions.js';
+import { createRunRegistry } from './layers/win32/run-registry.js';
+import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value @returns {number[]} */

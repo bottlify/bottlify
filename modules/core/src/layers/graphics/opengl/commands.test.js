@@ -22,7 +22,7 @@ import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { createGlContext } from './context.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { settledBytes } from './allocation.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 
 const DATA = 0x2000;
@@ -44,9 +44,14 @@ const plain = value=>(value instanceof ByteWindow ? [...(value.source instanceof
     : ArrayBuffer.isView(value) ? [...(/** @type {any} */ (value))]
         : Array.isArray(value) ? [...value] : value);
 
-/** The vector forms the ring makes, by the scalar form an entry point makes. */
-const VECTOR_FORMS = /** @type {Record<string, string>} */ ({ glVertex4fv: 'glVertex4f',
-    glColor4fv: 'glColor4f', glTexCoord4fv: 'glTexCoord4f', glNormal3fv: 'glNormal3f' });
+/** The list forms the ring makes, by the scalar form an entry point makes, and how many it lists. */
+const LIST_FORMS = /** @type {Record<string, [string, number]>} */ (Object.fromEntries(
+    Object.entries({ glVertex4f: 4, glColor4f: 4, glTexCoord4f: 4, glNormal3f: 3,
+        glClearColor: 4, glClearDepth: 1, glDepthRange: 2, glPolygonOffset: 2,
+        glPolygonOffsetClamp: 3, glLineWidth: 1, glPointSize: 1, glTranslatef: 3, glRotatef: 4,
+        glScalef: 3, glOrtho: 6, glFrustum: 6, glAlphaFunc: 1, glBlendColor: 4 })
+        .map(([name, count])=>[`${name}v`, [name, count]])
+        .concat([['glMultiTexCoord4fvARB', ['glMultiTexCoord4fARB', 4]]])));
 
 /** A library whose context logs every gl* call made on it. */
 function logged(){
@@ -79,10 +84,12 @@ function logged(){
                             return value;
                         }
                         return (/** @type {any[]} */ ...args)=>{
-                            // A vector form is its scalar form (`glColor4fv` is `glColor4f`).
-                            const scalar = VECTOR_FORMS[key];
-                            log.push(scalar ? [scalar, ...[...args[0]].slice(0,
-                                scalar.endsWith('3f') ? 3 : 4)] : [key, ...args.map(plain)]);
+                            // A list form is its scalar form (`glColor4fv` is `glColor4f`),
+                            // and one that hands on to it is one call.
+                            const [scalar, count] = LIST_FORMS[key] ?? [key, 0];
+                            const list = args.at(-1);
+                            log.push(count ? [scalar, ...args.slice(0, -1),
+                                ...[...list].slice(0, count)] : [key, ...args.map(plain)]);
                             return value.apply(target, args);
                         };
                     },
@@ -105,12 +112,17 @@ const WORDS = [GL.TEXTURE_2D, 0xfffffffd, 0x3f800000, 1, 0x40000000, GL.LESS, 0x
 /** @param {number} i */
 const word = i=>WORDS[i % WORDS.length];
 
-test('every call the ring carries is made as its entry point makes it', ()=>{
-    const { bytes, log, table, context } = logged();
+/**
+ * Each call `named` picks, made by its export's handler and by a record with the same words:
+ * the same calls on the context, with the same values.
+ *
+ * @param {ReturnType<typeof logged>} library @param {(name: string) => boolean} named
+ * @param {(i: number) => number} wordAt  an argument that is no pointer, count or choice
+ */
+function compared({ bytes, log, table, context }, named, wordAt){
     const guest = portOver(bytes);
-    const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
-    bytes.set(new Uint8Array(floats.buffer), DATA);
-    for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS))
+    for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS)
+        .filter(([call])=>named(call)))
     {
         assert.ok(table[name], `${name} is an export`);
         assert.equal(argBytesOf(table[name]), entry.args * 4, `${name} pops what its record holds`);
@@ -126,7 +138,7 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
             const args = Array.from({ length: entry.args }, (unused, i)=>(i === entry.pointer
                 ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
                 : choose && i === choose.arg ? /** @type {number} */ (choice)
-                    : count && i === count.arg ? 10 : word(i)));
+                    : count && i === count.arg ? 10 : wordAt(i)));
             const copied = choose
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
                 : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] << count.shift)
@@ -162,6 +174,45 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
                 ? [...guest.snapshot(arg.address, arg.length)] : arg))), direct,
             `${name}${choice ? ` (${choice})` : ''} from guest memory`);
         }
+    }
+}
+
+test('every call the ring carries is made as its entry point makes it', ()=>{
+    const library = logged();
+    const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
+    library.bytes.set(new Uint8Array(floats.buffer), DATA);
+    compared(library, ()=>true, word);
+    compared(library, name=>name === 'glTexEnvi',
+        i=>[GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, 0x7ffffff0][i]);
+    compared(library, name=>name === 'glTexParameteri',
+        i=>[GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR, 0x80000003][i]);
+});
+
+test('calls of fractions, bytes and vectors with seeded words are made as their entry points make'
+    + ' them, not-a-number and a zero of either sign included', ()=>{
+    let seed = 0x2f6e2b1;
+    const next = ()=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 4 ^ seed << 13) >>> 0;
+    };
+    const SPECIAL = [0x7fc00000, 0x7f800001, 0xffc12345, 0x80000000, 0, 0x7f800000, 0xff800000, 1,
+        0x3f800000, 0xffffffff];
+    const any = ()=>(next() % 4 === 0 ? SPECIAL[next() % SPECIAL.length] : next());
+    const library = logged();
+    const view = new DataView(library.bytes.buffer);
+    // What takes numbers rather than names of things and counts of them.
+    const numbers = new RegExp('^gl(Color|Vertex[234]|TexCoord[234]|MultiTexCoord|Normal|Rotate'
+        + '|Translate|Scale|Ortho|Frustum|ClearColor|ClearDepth|DepthRange|PolygonOffset|LineWidth'
+        + '|PointSize|BlendColor|AlphaFunc|Uniform[1234][fi]$|Light|Fog|TexEnv|TexGen|LoadMatrix'
+        + '|TexParameter|MultMatrix|Program(Env|Local))');
+    for (let round = 0; round < 60; round++)
+    {
+        for (let k = 0; k < 160; k++)
+        {
+            view.setUint32(DATA + k * 4, any(), true);
+        }
+        compared(library, name=>numbers.test(name) && name !== 'glColorPointer'
+            && name !== 'glColorMask', any);
     }
 });
 
@@ -208,6 +259,14 @@ test('a scalar parameter reaches the context as one value; a list keeps its own'
     };
     const { context } = logged();
     const made = context();
+    assert.equal(GL_COMMANDS.runCommands({
+        glLightfv(/** @type {number} */ light, /** @type {number} */ name,
+            /** @type {Float32Array} */ values)
+        {
+            assert.ok(values instanceof Float32Array);
+            assert.deepEqual([light, name, ...values], [GL.LIGHT0, GL.SPOT_EXPONENT, 5.25]);
+        },
+    }, recordOf(5.25), [], ()=>assert.fail()), 1);
     made.glNewList(1, GL.COMPILE);
     GL_COMMANDS.runCommands(made, recordOf(5), [], ()=>{});
     made.glEndList();
@@ -273,36 +332,193 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
             'each run played its own records, in the order they ran');
     });
 
-test('a run of colour and vertex vectors reaches the context with no number boxed a call',
+/** The records a garbage test plays a run, and the runs it measures. */
+const RECORDS = 64;
+const ROUNDS = 100;
+
+/**
+ * A ring's run of `RECORDS` records of one call in guest memory, each with fractions of its
+ * own where the call takes any; `head` its first arguments.
+ *
+ * @param {Uint8Array} bytes @param {ReturnType<typeof portOver>} guest
+ * @param {string} name @param {readonly number[]} head
+ */
+function runOf(bytes, guest, name, head){
+    const entry = GL_COMMANDS.COMMANDS[name];
+    const doubles = /^gl(Ortho|Frustum|ClearDepth|DepthRange)$/.test(name);
+    const copied = entry.bytes ?? entry.choose?.otherwise ?? (entry.count || entry.elements
+        ? 64 : 0);
+    const length = 8 + entry.args * 4 + copied;
+    const view = new DataView(bytes.buffer);
+    for (let n = 0, at = RING; n < RECORDS; n++, at += length)
+    {
+        /** @param {number} k */
+        const value = k=>0.3 + k + n * 0.01;
+        view.setUint32(at, GL_COMMANDS.commandSlot(name), true);
+        view.setUint32(at + 4, length, true);
+        for (let k = 0; k < entry.args + copied / 4; k++)
+        {
+            const place = at + 8 + k * 4;
+            if (doubles)
+            {
+                view.setFloat64(place, value(k), true);
+                k++;
+            }
+            else if (k < head.length)
+            {
+                view.setUint32(place, head[k], true);
+            }
+            else
+            {
+                view.setFloat32(place, value(k), true);
+            }
+        }
+    }
+    return new GuestSpan(guest, RING, length * RECORDS);
+}
+
+/**
+ * The bytes a record of `span` leaves for the collector, played on `context` once warm.
+ *
+ * @param {any} context @param {GuestSpan} span
+ */
+async function garbageOf(context, span){
+    const refused = ()=>{};
+    const play = ()=>{
+        for (let round = 0; round < ROUNDS; round++)
+        {
+            GL_COMMANDS.runCommands(context, span, [], refused);
+        }
+    };
+    play();
+    play();
+    return await settledBytes(play, 4 * ROUNDS * RECORDS) / (ROUNDS * RECORDS);
+}
+
+test('no call the ring carries leaves anything for the collector on its way to the context',
     async()=>{
-        const context = /** @type {any} */ (createGlContext({ run: glRun,
-            holds: roomy.api.hold }));
-        context.attach({ width: 4, height: 4, doubleBuffered: false, depthBits: 24 });
-        const names = ['glColor4fv', 'glNormal3fv', 'glTexCoord2fv', 'glColor3fv'];
-        const records = new Uint32Array(names.length * 250 * 7);
-        const floats = new Float32Array(records.buffer);
-        let at = 0;
-        for (let n = 0; n < 250; n++)
+        const bytes = new Uint8Array(new SharedArrayBuffer(0x80000));
+        const guest = portOver(bytes);
+        /** @type {any} */
+        const context = {};
+        const any = new Proxy({}, { get: (_, key)=>{
+            context[key] ??= ()=>0;
+            return context[key];
+        } });
+        const names = Object.keys(GL_COMMANDS.COMMANDS);
+        const heads = new Map(names.map(name=>{
+            const { count, elements } = GL_COMMANDS.COMMANDS[name];
+            // As many elements as the copy above holds.
+            return [name, count ? Array.from({ length: count.arg + 1 }, ()=>64 >> count.shift)
+                : elements ? Array.from({ length: elements.count + 1 }, ()=>8) : []];
+        }));
+        // Every call first, so its sites have met every method, as a game's have.
+        for (let round = 0; round < 30; round++)
         {
             for (const name of names)
             {
-                records[at] = GL_COMMANDS.commandSlot(name);
-                records[at + 1] = 28;
-                records[at + 2] = 0;
-                floats.set([0.1 + n / 1000, 0.3, 0.7, 0.9], at + 3);
-                at += 7;
+                GL_COMMANDS.runCommands(round === 0 ? any : context,
+                    runOf(bytes, guest, name, heads.get(name) ?? []), [], ()=>{});
             }
         }
-        const bytes = new Uint8Array(records.buffer);
-        const runs = ()=>GL_COMMANDS.runCommands(context, bytes, [], ()=>{});
-        // Warm: what compiling and tiering the run makes is not the calls'.
-        for (let round = 0; round < 5; round++)
+        const left = [];
+        for (const name of names)
         {
-            assert.equal(runs(), 1000);
+            const made = await garbageOf(context, runOf(bytes, guest, name,
+                heads.get(name) ?? []));
+            if (made > 4)
+            {
+                left.push(`${name} ${made.toFixed(0)}`);
+            }
         }
-        const made = await bytesAllocatedBy(runs, { within: 'opengl/commands.js', windows: 5 });
-        // Three or four floats handed to a method found by its name, each boxed: 60 KB here.
-        assert.ok(made < 4096, `${made} bytes for 1000 calls`);
-        assert.deepEqual([...context.glGetFloatv(GL.CURRENT_COLOR)].map(v=>Math.round(v * 1000)),
-            [349, 300, 700, 1000]);
+        // glRotatef's four fractions each made a number (64 bytes), glLightfv's vector a view
+        // and two lists (411), glUniform4f a list (250).
+        assert.deepEqual(left, [], 'bytes a call');
     });
+
+test('a call of fractions that moves the state it sets leaves nothing in the context', async()=>{
+    const bytes = new Uint8Array(new SharedArrayBuffer(0x80000));
+    const guest = portOver(bytes);
+    const context = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold }));
+    context.attach({ width: 4, height: 4, doubleBuffered: false, depthBits: 24 });
+    const heads = /** @type {Record<string, number[]>} */ ({ glAlphaFunc: [GL.GREATER],
+        glClearColor: [], glClearDepth: [], glDepthRange: [], glPolygonOffset: [],
+        glPolygonOffsetClamp: [], glLineWidth: [], glPointSize: [], glTranslatef: [],
+        glRotatef: [], glScalef: [], glOrtho: [], glFrustum: [], glLoadMatrixf: [],
+        glMultMatrixf: [], glVertex3fv: [], glColor3f: [], glColor4f: [], glColor4fv: [],
+        glNormal3f: [], glNormal3fv: [], glTexCoord2f: [], glTexCoord2fv: [] });
+    const left = [];
+    for (const [name, head] of Object.entries(heads))
+    {
+        const made = await garbageOf(context, runOf(bytes, guest, name, head));
+        if (made > 8)
+        {
+            left.push(`${name} ${made.toFixed(0)}`);
+        }
+    }
+    assert.deepEqual(left, [], 'bytes a call');
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    context.destroy();
+});
+
+test('a call of fractions in a display list, between glBegin and glEnd and in a core profile'
+    + ' is what its entry point makes there', ()=>{
+    /** @param {(context: any) => void} before @param {(context: any) => void} after */
+    const state = (before, after, core = false)=>{
+        /** @type {any[]} */
+        const answers = [];
+        for (const [form, [scalar, count]] of Object.entries(LIST_FORMS))
+        {
+            const answer = [true, false].map(listed=>{
+                const context = /** @type {any} */ (createGlContext({ run: glRun,
+                    holds: roomy.api.hold, ...(core
+                        ? { version: { major: 3, minor: 2, flags: 0,
+                            profile: GL.CONTEXT_CORE_PROFILE_BIT } } : {}) }));
+                context.attach({ width: 4, height: 4, doubleBuffered: false, depthBits: 24 });
+                before(context);
+                const values = Array.from({ length: count }, (_, i)=>0.25 + i * 0.125);
+                const head = scalar === 'glAlphaFunc' ? [GL.GREATER]
+                    : scalar === 'glMultiTexCoord4fARB' ? [GL.TEXTURE0] : [];
+                if (listed)
+                {
+                    const list = new Float64Array(8);
+                    list.set(values);
+                    context[form](...head, list);
+                    // The list is filled again by the next call.
+                    list.fill(9);
+                }
+                else
+                {
+                    context[scalar](...head, ...values);
+                }
+                after(context);
+                const seen = [context.glGetError(), ...[GL.CURRENT_COLOR, GL.CURRENT_NORMAL,
+                    GL.CURRENT_TEXTURE_COORDS, GL.COLOR_CLEAR_VALUE, GL.DEPTH_CLEAR_VALUE,
+                    GL.DEPTH_RANGE, GL.POLYGON_OFFSET_FACTOR, GL.POLYGON_OFFSET_UNITS,
+                    GL.POLYGON_OFFSET_CLAMP, GL.LINE_WIDTH, GL.POINT_SIZE, GL.ALPHA_TEST_REF,
+                    GL.BLEND_COLOR, GL.ALPHA_TEST_FUNC, GL.MODELVIEW_MATRIX].map(query=>
+                    [...context.glGetFloatv(query) ?? []])];
+                context.destroy();
+                return seen;
+            });
+            assert.deepEqual(answer[0], answer[1], form);
+            answers.push(answer[0]);
+        }
+        return answers;
+    };
+    const plainly = state(()=>{}, ()=>{});
+    const compiled = state(context=>context.glNewList(1, GL.COMPILE), context=>{
+        context.glEndList();
+        context.glCallList(1);
+    });
+    assert.deepEqual(compiled, plainly, 'a list plays what the call would have done');
+    // A matrix call is refused between glBegin and glEnd and in a core profile; a colour is
+    // taken between them.
+    const forms = Object.keys(LIST_FORMS);
+    const inBegin = state(context=>context.glBegin(GL.TRIANGLES), context=>context.glEnd());
+    assert.equal(inBegin[forms.indexOf('glRotatefv')][0], GL.INVALID_OPERATION);
+    assert.equal(inBegin[forms.indexOf('glColor4fv')][0], GL.NO_ERROR);
+    const inCore = state(()=>{}, ()=>{}, true);
+    assert.equal(inCore[forms.indexOf('glRotatefv')][0], GL.INVALID_OPERATION);
+    assert.equal(inCore[forms.indexOf('glClearColorv')][0], GL.NO_ERROR);
+});

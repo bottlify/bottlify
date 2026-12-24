@@ -25,9 +25,10 @@
  * it writes into.
  */
 
+import { copyLight } from '../d3d8/state-values.js';
 import { D3DRS } from './constants.js';
 import { MAX_STREAMS } from './declaration.js';
-import { IDENTITY } from '../d3d8/render.js';
+import { IDENTITY } from '../d3d8/matrix.js';
 import { captureInto } from '../d3d8/stateblock.js';
 import { D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY } from './samplerstates.js';
 
@@ -159,9 +160,6 @@ export function emptyRecord(){
  * @property {any} indices
  * @property {number} nPatchMode
  */
-
-/** @param {any} light */
-const copyLight = light=>({ ...light });
 
 /**
  * Names every state of the given kind into the record, at its current value.

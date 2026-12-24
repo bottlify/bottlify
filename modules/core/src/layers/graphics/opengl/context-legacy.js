@@ -178,6 +178,12 @@ export function bernstein(n, t){
  * @property {number[]} points  the control points packed, u the outer index
  */
 
+/** glPixelTransfer's scale and bias of each channel, red to alpha. */
+const TRANSFER_SCALES = [LEGACY.RED_SCALE, LEGACY.GREEN_SCALE, LEGACY.BLUE_SCALE,
+    LEGACY.ALPHA_SCALE];
+const TRANSFER_BIASES = [LEGACY.RED_BIAS, LEGACY.GREEN_BIAS, LEGACY.BLUE_BIAS,
+    LEGACY.ALPHA_BIAS];
+
 /**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
@@ -372,14 +378,20 @@ export function installLegacyCalls(context, kernel){
      */
     function pixelTransfer(){
         const mapping = on(LEGACY.MAP_COLOR);
-        const scales = [LEGACY.RED_SCALE, LEGACY.GREEN_SCALE, LEGACY.BLUE_SCALE,
-            LEGACY.ALPHA_SCALE].map(query=>record(query).values[0]);
-        const biases = [LEGACY.RED_BIAS, LEGACY.GREEN_BIAS, LEGACY.BLUE_BIAS,
-            LEGACY.ALPHA_BIAS].map(query=>record(query).values[0]);
-        if (!mapping && scales.every(scale=>scale === 1) && biases.every(bias=>bias === 0))
+        // Asked at every upload and copy, and hardly ever set.
+        let set = mapping;
+        for (let k = 0; k < 4 && !set; k++)
         {
-            return null;
+            set = record(TRANSFER_SCALES[k]).values[0] !== 1
+                || record(TRANSFER_BIASES[k]).values[0] !== 0;
         }
+        return set ? transferOf(mapping) : null;
+    }
+
+    /** @param {boolean} mapping @returns {(texels: Uint8Array) => void} */
+    function transferOf(mapping){
+        const scales = TRANSFER_SCALES.map(query=>record(query).values[0]);
+        const biases = TRANSFER_BIASES.map(query=>record(query).values[0]);
         const tables = [0, 1, 2, 3].map(channel=>{
             const table = new Uint8Array(256);
             const map = pixelMaps.get(LEGACY.PIXEL_MAP_R_TO_R + channel) ?? [0];
@@ -468,7 +480,7 @@ export function installLegacyCalls(context, kernel){
             colour: [...record(GL.CURRENT_COLOR).values],
             index: [...record(GL.CURRENT_INDEX).values],
             normal: [...record(GL.CURRENT_NORMAL).values],
-            texCoord: kernel.side.texCoords[0],
+            texCoord: [...kernel.side.texCoords[0]],
         };
         kernel.executed(()=>{
             if (on(LEGACY.MAP1_INDEX + offset))
@@ -509,7 +521,7 @@ export function installLegacyCalls(context, kernel){
         setState(GL.CURRENT_COLOR, saved.colour);
         setState(GL.CURRENT_INDEX, saved.index);
         setState(GL.CURRENT_NORMAL, saved.normal);
-        kernel.side.texCoords[0] = saved.texCoord;
+        kernel.side.setTexCoord(0, saved.texCoord);
     };
 
     /**

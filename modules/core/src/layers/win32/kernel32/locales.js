@@ -111,23 +111,27 @@ const NEUTRAL = `
 
 /** @type {Locale[]} */
 const ALL = [];
-for (const [pages, entries] of SPECIFIC)
-{
-    const [ansi, oem, mac] = pages.split(' ').map(Number);
-    const words = entries.trim().split(/\s+/);
-    for (let at = 0; at < words.length; at += 2)
+function listSpecific(){
+    for (const [pages, entries] of SPECIFIC)
     {
-        const lcid = parseInt(words[at], 16);
-        const [name, ownOem] = words[at + 1].split('/');
-        ALL.push({ lcid, name, ansi, oem: ownOem === undefined ? oem : Number(ownOem), mac,
-            neutral: false, specific: lcid });
+        const [ansi, oem, mac] = pages.split(' ').map(Number);
+        const words = entries.trim().split(/\s+/);
+        for (let at = 0; at < words.length; at += 2)
+        {
+            const lcid = parseInt(words[at], 16);
+            const [name, ownOem] = words[at + 1].split('/');
+            ALL.push({ lcid, name, ansi, oem: ownOem === undefined ? oem : Number(ownOem), mac,
+                neutral: false, specific: lcid });
+        }
     }
 }
+listSpecific();
 
 /** @type {Map<number, Locale>} */
 const BY_LCID = new Map(ALL.map(locale=>[locale.lcid, locale]));
 
-{
+/** The neutral locales, each with the code pages of the one it stands for. */
+function listNeutral(){
     const words = NEUTRAL.trim().split(/\s+/);
     for (let at = 0; at < words.length; at += 2)
     {
@@ -145,6 +149,7 @@ const BY_LCID = new Map(ALL.map(locale=>[locale.lcid, locale]));
         BY_LCID.set(lcid, locale);
     }
 }
+listNeutral();
 
 ALL.sort((a, b)=>a.lcid - b.lcid);
 

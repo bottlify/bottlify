@@ -34,6 +34,22 @@
  *   audio into a pointer it was told was long enough.
  */
 
+import { localTable } from '../../../system/slot-rows.js';
+
+/** @typedef {Parameters<typeof localTable>[0]} SoundRun */
+/** @typedef {import('@bottlify/cellar').Table} Table */
+
+const LOCK_COLUMNS = ['offset', 'length', 'parts'];
+const [OFFSET, LENGTH, PARTS] = [0, 1, 2];
+const FIRST = 1;
+const WRAP = 2;
+const HISTORY = 24;
+const TRAIL = { rows: 2 * HISTORY,
+    columns: ['event', 'time', 'from', 'length', 'play', 'write'] };
+
+/** What a look that found nothing answers: one list for all. @type {readonly any[]} */
+const NOTHING = Object.freeze([]);
+
 /** How far ahead of the play cursor the write cursor sits, in milliseconds. */
 const WRITE_LEAD_MS = 30;
 
@@ -113,6 +129,7 @@ export function normaliseFormat(format){
  * One buffer.
  *
  * @param {Object} options
+ * @param {SoundRun} [options.run]  Where the buffer keeps its locks.
  * @param {number} options.bytes       How long the buffer is.
  * @param {number} options.address     Where its bytes live in guest memory.
  * @param {SoundFormat} options.format
@@ -125,7 +142,7 @@ export function normaliseFormat(format){
  * @param {() => void} [options.touched]  Told when its count of references moves.
  */
 export function createSoundBuffer({
-    bytes, address, format: initialFormat, now, primary = false, capabilities = 0,
+    bytes, address, format: initialFormat, now, primary = false, capabilities = 0, run,
     kept = ()=>false, touched = ()=>{},
 })
 {
@@ -172,16 +189,52 @@ export function createSoundBuffer({
     // ring -- which every menu click is. The flag makes the last drain hand
     // over the rest of the buffer linearly instead.
     let reachedEnd = false;
-    /**
-     * The ranges locked and not yet let go of. Windows holds any number of
-     * locks that do not overlap and takes each range back by its own Unlock
-     * pointer (Wine's dsound.c test_lock); `lock` is the Lock call a range
-     * came from, and `left` how many of its ranges are still held.
-     *
-     * @type {{ at: number, length: number,
-     *          lock: { offset: number, length: number, left: number } }[]}
-     */
-    const held = [];
+    // A circular lock has one start and length. Either half can come
+    // back first, and another lock may then use just that half.
+    /** @type {Table | null} */
+    let held = null;
+    /** @param {Table} table @param {number} from @param {Table} into @param {number} to */
+    const copyLock = (table, from, into, to)=>{
+        for (let k = 0; k < LOCK_COLUMNS.length; k++)
+        {
+            into.set(to, k, table.get(from, k));
+        }
+    };
+    const roomForLock = ()=>{
+        if (!held || held.used() === held.rows)
+        {
+            const more = localTable(run, { columns: LOCK_COLUMNS, rows: held ? held.rows * 2 : 4 });
+            if (held)
+            {
+                for (let k = 0; k < held.rows; k++)
+                {
+                    copyLock(held, k, more, k);
+                }
+                more.use(held.rows);
+                run?.give(held.memory.at ?? 0);
+            }
+            held = more;
+        }
+        return held;
+    };
+    /** @param {number} start @param {number} first @param {number} second */
+    const overlaps = (start, first, second)=>{
+        if (held)
+        {
+            for (let i = 0, count = held.used(); i < count; i++)
+            {
+                const from = held.get(i, OFFSET);
+                const end = from + held.get(i, LENGTH);
+                const parts = held.get(i, PARTS);
+                if ((parts & FIRST) && (from < second || (start < end && from < start + first))
+                    || (parts & WRAP) && (second > 0 || start < end - bytes))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     /**
      * The sound device's voice for this buffer, once one is attached
      * (`attachDevice`): a mirror of the buffer that the device plays on its
@@ -225,24 +278,55 @@ export function createSoundBuffer({
      * @type {number[]}
      */
     const staleAt = [];
-    /**
-     * The buffer's last unlocks and repeats, as `[kind, time, offset, bytes,
-     * play, write]` -- `u` an unlock, `s` a drain that handed over bytes not
-     * written since their last lap -- and the stretch of it that led up to the
-     * last repeat: what the program wrote where, against where the cursors
-     * stood, is the only thing that says why the refill came late.
-     * @type {(string | number)[][]}
-     */
-    const trail = [];
-    /** @type {(string | number)[][]} */
-    let staleTrail = [];
-    /** @param {(string | number)[]} entry */
-    const note = entry=>{
-        if (trail.length === 24)
+    // Each position holds at most two events, one in the last underrun's
+    // history and one newer. A repeat freezes the last HISTORY events by
+    // number, so recording or freezing one copies no other row.
+    /** @type {Table | null} */
+    let trail = null;
+    let noted = 0;
+    let frozen = 0;
+    /** @param {boolean} stale @param {number} from @param {number} count */
+    const note = (stale, from, count)=>{
+        const history = trail ??= localTable(run, TRAIL);
+        let row = noted++ % HISTORY;
+        if (frozen && noted > HISTORY)
         {
-            trail.shift();
+            const older = Math.abs(history.get(row, 0));
+            if (older > frozen - HISTORY && older <= frozen)
+            {
+                row += HISTORY;
+            }
         }
-        trail.push(entry);
+        const play = playCursor();
+        history.set(row, 0, stale ? -noted : noted);
+        history.set(row, 1, Math.round(now()));
+        history.set(row, 2, from);
+        history.set(row, 3, count);
+        history.set(row, 4, play);
+        history.set(row, 5, writeCursor(play));
+        if (stale)
+        {
+            frozen = noted;
+        }
+    };
+    const staleTrail = ()=>{
+        if (!trail)
+        {
+            return [];
+        }
+        const lines = [];
+        for (let i = Math.max(1, frozen - HISTORY + 1); i <= frozen; i++)
+        {
+            let row = (i - 1) % HISTORY;
+            if (Math.abs(trail.get(row, 0)) !== i)
+            {
+                row += HISTORY;
+            }
+            lines.push(`${trail.get(row, 0) < 0 ? 's' : 'u'}:${trail.get(row, 1)}`
+                + `:${trail.get(row, 2)}:${trail.get(row, 3)}`
+                + `:${trail.get(row, 4)}:${trail.get(row, 5)}`);
+        }
+        return lines;
     };
     /**
      * Where the last unlock ended, for telling a lock that continues the
@@ -266,29 +350,27 @@ export function createSoundBuffer({
     const markWritten = (from, count)=>written?.fill(1, from, from + count);
 
     /**
-     * Clears what a drain hands over and counts what was already clear.
-     *
-     * A byte per byte rather than a coarser map: a lock and the drain that
-     * follows it end in the same place, and any cell shared between the two
-     * is either cleared under a fresh write or left marked for ever. The walk
-     * is over what one turn played, which is the byte rate and no more.
-     *
-     * @param {{ from: number, bytes: number }[]} ranges
+     * A device drain has no mixer waiting for ranges. Check the bytes
+     * it passed in place, counting the two sides of a wrap as one drain.
+     * @param {number} from @param {number} count
      */
-    const takeWritten = ranges=>{
+    const takeWritten = (from, count)=>{
         if (!written)
         {
             return;
         }
         let stale = 0;
-        for (const range of ranges)
+        let start = from;
+        for (let left = count; left > 0;)
         {
-            const end = range.from + range.bytes;
-            for (let at = range.from; at < end; at++)
+            const end = Math.min(start + left, bytes);
+            for (let at = start; at < end; at++)
             {
                 stale += 1 - written[at];
             }
-            written.fill(0, range.from, end);
+            written.fill(0, start, end);
+            left -= end - start;
+            start = 0;
         }
         if (stale > 0)
         {
@@ -297,10 +379,7 @@ export function createSoundBuffer({
             // What led up to it, for a report; a production bundle keeps none.
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
-                const { play, write } = cursorsNow();
-                note(['s', Math.round(now()), ranges[0]?.from ?? 0,
-                    ranges.reduce((sum, range)=>sum + range.bytes, 0), play, write]);
-                staleTrail = trail.slice();
+                note(true, from, count);
                 if (staleAt.length === 64)
                 {
                     staleAt.shift();
@@ -433,33 +512,21 @@ export function createSoundBuffer({
         alignDown(Math.floor(bytes / 2)),
     );
 
-    /** Both cursors, as `cursors()` answers them to the program. */
-    const cursorsNow = ()=>{
-        const play = playCursor();
+    /** @param {number} play  The same reading as the play cursor handed to the program. */
+    const writeCursor = play=>{
         const lead = playing ? span(WRITE_LEAD_MS) : bytes - span(STOPPED_MARGIN_MS);
         // The write cursor, which a writer paces itself by, moves on with the
         // clock between the device's reports; the play cursor stays the
         // device's own, which everything else here reckons from.
         const from = device && playing ? alignDown(devicePosition() % bytes) : play;
-        return { play, write: alignDown((from + lead) % bytes) };
+        return alignDown((from + lead) % bytes);
     };
 
     /**
-     * The bytes playback has passed since this was last asked, as the one or
-     * two ranges a circular buffer's span becomes.
-     *
-     * A lap is the most that can come back at once. Falling a whole buffer
-     * behind means the machine spent longer between turns than the buffer
-     * is long -- at which point the audio for that gap is already too late
-     * to play, and handing it over would only push everything after it
-     * further behind.
-     *
-     * @param {number} [lead]  How far past the play cursor the read runs: the
-     *     write cursor's lead for a copy mixed ahead, none for the device, which
-     *     reads at the play cursor itself.
-     * @returns {{ from: number, bytes: number }[]}
+     * Advance at most one lap. Older samples are already too late.
+     * The mixer reads ahead while the device reports what it actually read.
      */
-    const played = (lead = span(WRITE_LEAD_MS))=>{
+    const played = ()=>{
         const play = playCursor();
         if (reachedEnd)
         {
@@ -469,9 +536,9 @@ export function createSoundBuffer({
             reachedEnd = false;
             const from = fedByte;
             fedByte = 0;
-            return from < bytes ? [{ from, bytes: bytes - from }] : [];
+            return bytes - from;
         }
-        const ahead = playing ? lead : 0;
+        const ahead = playing && !device ? span(WRITE_LEAD_MS) : 0;
         if (!looping)
         {
             // Start to end and never round: the read runs up to the write
@@ -480,11 +547,11 @@ export function createSoundBuffer({
             const target = Math.min(play + ahead, bytes);
             if (target <= fedByte)
             {
-                return [];
+                return 0;
             }
             const from = fedByte;
             fedByte = target;
-            return [{ from, bytes: target - from }];
+            return target - from;
         }
         // Forward around the circle: a cursor that reads as behind the last
         // one has wrapped, and the span is the rest of the buffer plus what
@@ -497,42 +564,92 @@ export function createSoundBuffer({
         // buffer, handed over again.
         if (covered === 0 || covered >= bytes - fedLead)
         {
-            return [];
+            return 0;
         }
-        const from = fedByte;
         fedByte = target;
         fedLead = ahead;
-        const first = Math.min(covered, bytes - from);
-        return first === covered
-            ? [{ from, bytes: covered }]
-            : [{ from, bytes: first }, { from: 0, bytes: covered - first }];
+        return covered;
     };
 
     /**
-     * Lets go of one held range. Counted at the unlock, not the lock: the
-     * program writes in between, and what is heard is what was there when it
-     * let go. The stream moves on once the whole of a lock is back.
-     *
-     * @param {number} index
+     * Give back one half. The device sees that range now, but the
+     * stream advances only when the program returns the whole lock.
+     * @param {Table} locks @param {number} index @param {number} part
      */
-    const release = index=>{
-        const [{ at, length, lock }] = held.splice(index, 1);
+    const release = (locks, index, part)=>{
+        const start = locks.get(index, OFFSET);
+        const size = locks.get(index, LENGTH);
+        const first = Math.min(size, bytes - start);
+        const at = part === FIRST ? start : 0;
+        const length = part === FIRST ? first : size - first;
+        const left = locks.get(index, PARTS) & ~part;
+        if (left)
+        {
+            locks.set(index, PARTS, left);
+        }
+        else
+        {
+            const count = locks.used() - 1;
+            for (let i = index; i < count; i++)
+            {
+                copyLock(locks, i + 1, locks, i);
+            }
+            locks.use(count);
+        }
         markWritten(at, length);
         device?.copy(at, length);
-        if (--lock.left > 0)
+        if (!left)
         {
-            return;
+            if (device && playing)
+            {
+                device.voice.wrote(start, size);
+            }
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                note(false, start, size);
+            }
+            streamEnd = (start + size) % bytes;
         }
-        if (device && playing)
+    };
+    /** @param {Table} locks @param {number} pointer */
+    const releaseAt = (locks, pointer)=>{
+        for (let i = 0, count = locks.used(); i < count; i++)
         {
-            device.voice.wrote(lock.offset, lock.length);
+            const parts = locks.get(i, PARTS);
+            if ((parts & FIRST) && pointer === address + locks.get(i, OFFSET))
+            {
+                release(locks, i, FIRST);
+                return true;
+            }
+            if ((parts & WRAP) && pointer === address)
+            {
+                release(locks, i, WRAP);
+                return true;
+            }
         }
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-        {
-            const { play, write } = cursorsNow();
-            note(['u', Math.round(now()), lock.offset, lock.length, play, write]);
-        }
-        streamEnd = (lock.offset + lock.length) % bytes;
+        return false;
+    };
+
+    /**
+     * The events of the positions between two looks, in the order playback met them, a stop's
+     * last. Its closures are here, not in `drainNotifications`, which a pump calls for every
+     * buffer that sounds and which mostly has nothing to say.
+     *
+     * @param {number} from @param {number} play @param {boolean} wrapped
+     * @param {boolean} stopped
+     */
+    const eventsPassed = (from, play, wrapped, stopped)=>{
+        const passed = (/** @type {number} */ offset)=>offset !== DSBPN_OFFSETSTOP
+            && (wrapped ? offset >= from || offset < play : offset >= from && offset < play);
+        /** @param {{ offset: number }} entry */
+        const travelled = entry=>((entry.offset >>> 0) - from + bytes) % bytes;
+        return notifications
+            .filter(entry=>passed(entry.offset >>> 0))
+            .sort((a, b)=>travelled(a) - travelled(b))
+            .concat(stopped
+                ? notifications.filter(entry=>(entry.offset >>> 0) === DSBPN_OFFSETSTOP)
+                : [])
+            .map(entry=>entry.event);
     };
 
     return {
@@ -621,8 +738,11 @@ export function createSoundBuffer({
          * @returns {{ play: number, write: number }}
          */
         cursors(){
-            return cursorsNow();
+            const play = playCursor();
+            return { play, write: writeCursor(play) };
         },
+        playCursor,
+        writeCursor,
 
         status(){
             settle();
@@ -774,7 +894,7 @@ export function createSoundBuffer({
          * exclusive. So the position playback starts at is the first one it
          * passes, and a one-shot's last frame is passed as it ends.
          *
-         * @returns {number[]}
+         * @returns {readonly number[]}
          */
         drainNotifications(){
             const play = playCursor();
@@ -789,21 +909,8 @@ export function createSoundBuffer({
             ranOut = false;
             const stopped = stopOwed;
             stopOwed = false;
-            if (notifications.length === 0)
-            {
-                return [];
-            }
-            const passed = (/** @type {number} */ offset)=>offset !== DSBPN_OFFSETSTOP
-                && (wrapped ? offset >= from || offset < play : offset >= from && offset < play);
-            /** @param {{ offset: number }} entry */
-            const travelled = entry=>((entry.offset >>> 0) - from + bytes) % bytes;
-            return notifications
-                .filter(entry=>passed(entry.offset >>> 0))
-                .sort((a, b)=>travelled(a) - travelled(b))
-                .concat(stopped
-                    ? notifications.filter(entry=>(entry.offset >>> 0) === DSBPN_OFFSETSTOP)
-                    : [])
-                .map(entry=>entry.event);
+            return notifications.length === 0 ? NOTHING
+                : eventsPassed(from, play, wrapped, stopped);
         },
 
         /**
@@ -834,25 +941,21 @@ export function createSoundBuffer({
         },
 
         /**
-         * The bytes playback has passed since this was last asked.
-         *
-         * This is the whole of what makes a buffer audible. A caller mixes
-         * these; a build with nobody asking is the silent one this used to be.
-         *
-         * @returns {{ from: number, bytes: number }[]}
+         * A voice plays its own copy. Only a mixer needs the two ranges.
+         * @param {(buffer: any, from: number, first: number, wrap: number) => void} [mix]
          */
-        drainPlayed(){
-            if (device)
+        drainPlayed(mix){
+            const from = fedByte;
+            const count = played();
+            if (count > 0)
             {
-                // The device plays it; what it passed is still checked against
-                // what the program wrote, which is how a late refill -- heard as
-                // a repeat of the last lap -- is counted on this path too.
-                takeWritten(played(0));
-                return [];
+                takeWritten(from, count);
+                if (!device && mix)
+                {
+                    const first = Math.min(count, bytes - from);
+                    mix(this, from, first, count - first);
+                }
             }
-            const ranges = played();
-            takeWritten(ranges);
-            return ranges;
         },
 
         /**
@@ -862,7 +965,12 @@ export function createSoundBuffer({
          */
         get stale(){
             return { bytes: staleBytes, drains: staleDrains, at: [...staleAt],
-                trail: staleTrail.map(entry=>entry.join(':')) };
+                trail: staleTrail() };
+        },
+
+        /** Output frames the device waited, silent, for this stream to be written. */
+        get held(){
+            return heldFrames + (device ? device.voice.held : 0);
         },
 
         /**
@@ -870,32 +978,22 @@ export function createSoundBuffer({
          * buffer being played: the bytes between were passed over and, unless
          * a later lock comes back for them, will play as they were a lap ago.
          */
-        /** Output frames the device waited, silent, for this stream to be written. */
-        get held(){
-            return heldFrames + (device ? device.voice.held : 0);
-        },
-
         get skipped(){
             return { bytes: skippedBytes, count: skips };
         },
 
         /**
-         * The one or two ranges a lock hands back, or null where Windows
-         * refuses it (Wine's dsound.c test_lock): nothing asked for, a start
-         * or a length past the buffer, or a lock still held.
-         *
-         * @param {number} offset
-         * @param {number} requested
-         * @param {number} flags
-         * @returns {{ first: { address: number, bytes: number },
-         *             second: { address: number, bytes: number } } | null}
+         * Write both ranges to the caller's slots once the entire lock is valid.
+         * @param {number} offset @param {number} requested @param {number} flags
+         * @param {number[]} [into]
+         * @param {(out: number[], p1: number, n1: number, p2: number, n2: number) => void} [answer]
          */
-        lockRange(offset, requested, flags){
+        lockRange(offset, requested, flags, into, answer){
             let start = offset >>> 0;
             let wanted = requested >>> 0;
             if ((flags & DSBLOCK_FROMWRITECURSOR) !== 0)
             {
-                start = this.cursors().write;
+                start = writeCursor(playCursor());
             }
             if ((flags & DSBLOCK_ENTIREBUFFER) !== 0)
             {
@@ -904,17 +1002,13 @@ export function createSoundBuffer({
             }
             if (wanted === 0 || wanted > bytes || start >= bytes)
             {
-                return null;
+                return false;
             }
-
             const first = Math.min(wanted, bytes - start);
             const second = wanted - first;
-            const overlaps = (/** @type {number} */ at, /** @type {number} */ length)=>
-                length > 0
-                && held.some(range=>at < range.at + range.length && range.at < at + length);
-            if (overlaps(start, first) || overlaps(0, second))
+            if (overlaps(start, first, second))
             {
-                return null;
+                return false;
             }
             // Only a lock at a place the program chose can skip: one placed
             // at the write cursor or over the whole buffer says nothing about
@@ -930,50 +1024,53 @@ export function createSoundBuffer({
                     skips++;
                 }
             }
-            const lock = { offset: start, length: wanted, left: second > 0 ? 2 : 1 };
-            held.push({ at: start, length: first, lock });
-            if (second > 0)
+            const locks = roomForLock();
+            const row = locks.used();
+            locks.set(row, OFFSET, start);
+            locks.set(row, LENGTH, wanted);
+            locks.set(row, PARTS, second ? FIRST | WRAP : FIRST);
+            locks.use(row + 1);
+            if (into && answer)
             {
-                held.push({ at: 0, length: second, lock });
+                answer(into, address + start, first, second ? address : 0, second);
             }
-            return {
-                first: { address: address + start, bytes: first },
-                second: { address: second > 0 ? address : 0, bytes: second },
-            };
+            return true;
         },
 
         /**
-         * Lets go of the ranges the program hands back by their addresses, in
-         * order, stopping at one that is not held -- the ones before it are
-         * let go of all the same, as on Windows. Naming none lets go of all.
-         * Answers whether every address named a held range (and, naming
-         * none, whether anything was held).
-         *
-         * @param {number[]} [addresses]
+         * Release in order, stopping at an unknown address. Omitting both
+         * returns every remaining range (Wine's dsound.c test_lock).
+         * @param {number} [first] @param {number} [second]
          */
-        unlock(addresses){
-            if (!addresses || addresses.length === 0)
+        unlock(first = 0, second = 0){
+            if (!held || !held.used())
             {
-                const any = held.length > 0;
-                while (held.length > 0)
-                {
-                    release(0);
-                }
-                return any;
+                return false;
             }
-            for (const at of addresses)
+            if (first || second)
             {
-                const index = held.findIndex(range=>address + range.at === at);
-                if (index < 0)
-                {
-                    return false;
-                }
-                release(index);
+                return (!first || releaseAt(held, first)) && (!second || releaseAt(held, second));
+            }
+            while (held.used())
+            {
+                release(held, 0, (held.get(0, PARTS) & FIRST) || WRAP);
             }
             return true;
         },
         get locked(){
-            return held.length > 0;
+            return !!held?.used();
+        },
+        dispose(){
+            if (held)
+            {
+                run?.give(held.memory.at ?? 0);
+                held = null;
+            }
+            if (trail)
+            {
+                run?.give(trail.memory.at ?? 0);
+                trail = null;
+            }
         },
 
         /**

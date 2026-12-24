@@ -513,6 +513,7 @@ test('a bar that moves paints itself as the call of the thread that moved it', (
     /** @type {unknown[]} */
     const painted = [];
     const procedure = createProgressProcedure(/** @type {any} */ ({
+        guest: guestOver(new Uint8Array(0x1000)),
         invalidate: ()=>{},
         update: (/** @type {any} */ _record, /** @type {unknown} */ thread)=>{
             painted.push(thread);

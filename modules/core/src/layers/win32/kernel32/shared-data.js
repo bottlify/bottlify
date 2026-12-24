@@ -22,6 +22,7 @@
  * not fill are zero, as a field the running system leaves unset is.
  */
 
+import { countForward, SYSTEM_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { PROCESSOR_FEATURES } from './processor.js';
 
 export const SHARED_USER_DATA = 0x7ffe0000;
@@ -91,8 +92,8 @@ const TWO_32 = 0x100000000;
  *     region, as in a memory that grows, which keeps it at the top of the RAM it holds
  *     and moves it up as it grows: the page is then no region of its own, and the
  *     heap hands out nothing that reaches it (`SHARED_PAGE_GUARD`)
- * @returns {{ address: number,
- *     refresh: (milliseconds: number, systemTimeMs: number) => void } | null}
+ * @returns {{ address: number, tickWords: { words: Int32Array, at: number[] } | null,
+ *     refresh: (times: import('../../../system/guest-time.js').ClockReading) => void } | null}
  *     null where the page cannot be had: memory too small to hold it, or taken
  */
 export function createSharedUserData(options){
@@ -151,26 +152,28 @@ export function createSharedUserData(options){
         memory.protect(KUSER_REGION, memory.Access.READ);
     }
 
+    // The guest and system milliseconds are the page's last publication.
+    // Split them here so a FILETIME's millisecond count never has to pass as an argument.
+    const written = new Float64Array([NaN, NaN]);
+
     /**
      * A KSYSTEM_TIME the way the kernel writes one: the second high word,
      * the low word, then the first high word, so a reader that finds the two
      * high words equal has a whole value.
      *
-     * The value is milliseconds, written as 100-nanosecond units -- in plain
-     * numbers, a millisecond count split in two so no product passes 2^53:
-     * BigInt arithmetic here was an allocation per field wherever guest time
-     * moved.
+     * Split the milliseconds before multiplying by 10000 so the count of
+     * 100-nanosecond units stays exact without a BigInt per field.
      *
-     * @param {number} at @param {number} milliseconds
+     * @param {number} at
      */
-    const writeTime = (at, milliseconds)=>{
-        const whole = Math.floor(milliseconds);
+    const writeTime = at=>{
+        const whole = at === KUSER.INTERRUPT_TIME ? written[0] : written[1] + FILETIME_EPOCH_MS;
         const upper = Math.floor(whole / TWO_16) * 10_000;
         const lower = whole % TWO_16 * 10_000;
         const sum = upper % TWO_16 * TWO_16 + lower;
         const high = Math.floor(upper / TWO_16) + Math.floor(sum / TWO_32);
         put(at + 8, high);
-        put(at, sum % TWO_32);
+        put(at, sum | 0);
         put(at + 4, high);
     };
     /**
@@ -191,21 +194,50 @@ export function createSharedUserData(options){
         }
     };
 
+    /**
+     * The tick count's low dword, which a thread that reads the time moves on too
+     * (`tickWords`): forward only.
+     *
+     * @param {number} at @param {number} ticks
+     */
+    const count = (at, ticks)=>{
+        if (words)
+        {
+            countForward(words, at >> 2, ticks % TWO_32);
+        }
+        else
+        {
+            put(at, ticks % TWO_32);
+        }
+    };
+
     return {
         address: SHARED_USER_DATA,
+        /** Where the page counts milliseconds, for the time-stamp counter to move on. */
+        tickWords: words
+            ? { words, at: [KUSER.TICK_COUNT_LOW >> 2, KUSER.TICK_COUNT >> 2] } : null,
         // ponytail: TimeZoneBias stays zero; fill it from GetTimeZoneInformation's
         // zone when a program is seen reading local time from here.
-        refresh(milliseconds, systemTimeMs){
-            const ticks = Math.floor(milliseconds);
-            put(KUSER.TICK_COUNT_LOW, ticks % TWO_32);
+        refresh(times){
+            const ticks = Math.floor(times[UPTIME_MS]);
+            const system = Math.floor(times[SYSTEM_MS]);
+            // The page counts whole milliseconds and is brought up to date many times in
+            // each: its words are written once a change.
+            if (ticks === written[0] && system === written[1])
+            {
+                return;
+            }
+            written[0] = ticks;
+            written[1] = system;
+            count(KUSER.TICK_COUNT_LOW, ticks);
             // The tick count in milliseconds (the multiplier is one), its high
             // word in both high slots.
             const tickHigh = Math.floor(ticks / TWO_32);
             put(KUSER.TICK_COUNT + 8, tickHigh);
-            put(KUSER.TICK_COUNT, ticks % TWO_32);
+            count(KUSER.TICK_COUNT, ticks);
             put(KUSER.TICK_COUNT + 4, tickHigh);
-            writeTime(KUSER.INTERRUPT_TIME, ticks);
-            writeTime(KUSER.SYSTEM_TIME, Math.floor(systemTimeMs) + FILETIME_EPOCH_MS);
+            writeTime(KUSER.INTERRUPT_TIME);
+            writeTime(KUSER.SYSTEM_TIME);
         },
     };
 }

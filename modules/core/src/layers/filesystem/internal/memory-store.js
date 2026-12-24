@@ -35,14 +35,14 @@ import { grainsOf } from '@bottlify/cellar';
  */
 
 /**
- * Where a file of a bundle lies in the run's cache, for a thread that reads it
- * there in place (an image's frames): its blocks are bodies of the cache's space of
- * blocks (`BLOCK_DIRECTORY`) named `prefix` and their index, each `blockSize` bytes of
- * the file but its last (`BodiesPlace`). `missing`: those
- * not bodies of the cache now, to fetch first. Empty when the caller skips the scan.
+ * Where a file of a bundle lies in the run's cache, read there in place: its blocks are
+ * bodies of `BLOCK_DIRECTORY` named `prefix` and their index (`BodiesPlace`). `missing`:
+ * those not there now, none when the caller skips the scan. `atOnce`: a call that cannot
+ * park can have a missing one.
  *
  * @typedef {import('../../../system/laid-image.js').BodiesPlace
- *     & { missing: { index: number, offset: number, packed: number }[] }} FilePlace
+ *     & { atOnce?: boolean,
+ *         missing: { index: number, offset: number, packed: number }[] }} FilePlace
  */
 
 /**
@@ -76,7 +76,8 @@ import { grainsOf } from '@bottlify/cellar';
  * been created first, so a store never has to invent one.
  *
  * @typedef {Object} WritableStoreMethods
- * @property {(path: string, offset: number, bytes: Uint8Array) => void} write
+ * @property {(path: string, offset: number, bytes: Uint8Array, urgent?: boolean)
+ *     => void} write
  * @property {(path: string, length: number, read: (put: Put) => void) => void} append
  *           Makes a file longer by what `read` hands, straight to the memory that
  *           keeps it; zeroes where it hands nothing. The new part lies in one piece.
@@ -98,6 +99,9 @@ import { grainsOf } from '@bottlify/cellar';
  *           the other's, each copying a piece before it first changes it.
  * @property {(path: string, contents: FileContents) => void} [adoptContents]
  *           Makes a file of contents another store handed out.
+ * @property {() => boolean} [makeRoom]  Room made after a write refused as a full
+ *           disk (`createPageFile`), by a caller that borrows no guest memory.
+ * @property {() => void} [sayFull]  Such a write refused for good, said once.
  * @property {() => number} [heldBytes]  What the store holds of the tab's
  *           memory: the bytes of every piece it keeps, lent ones included.
  */

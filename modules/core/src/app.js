@@ -9,6 +9,7 @@ import { visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
+import { bringLayers } from './layers/index.js';
 import { createEvents } from './events.js';
 
 import { captureTrace, formatTrace } from './trace.js';
@@ -16,12 +17,12 @@ import { NOT_MEASURED } from './memory-zones.js';
 import {
     DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY,
     MAX_EXECUTORS, processorsFor,
-} from './layers/cpu/module.js';
+} from './layers/cpu/machine.js';
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
 import {
-    baseOf, compositionPlan, needsComposing,
+    baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
 import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
 import { requireGraphicsWorker } from './host/graphics-worker.js';
@@ -31,6 +32,7 @@ import {
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
 import { LIBRARIES_SINCE } from './layers/loader/internal/libraries-since.js';
+import { LIBRARIES_32 } from './system/libraries-32.js';
 import { STATUS } from './layers/win32/ntdll/status.js';
 import { readGuestTls } from './layers/loader/internal/tls.js';
 import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js';
@@ -44,7 +46,7 @@ import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
-import { announceSteamClient } from './layers/win32/steamclient/functions.js';
+import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
     createSharingMemory, openSharedSharing,
@@ -58,7 +60,7 @@ import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
-import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
+import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
 import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -76,7 +78,8 @@ import { createTranslatorPool } from './host/pool/pool.js';
 import { createInputRoute } from './layers/input/route.js';
 import { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls } from './tail-calls.js';
 import { createModuleTable, pathKey } from './process/module-table.js';
-import { createSystemModules, shapeOf } from './process/system-modules.js';
+import { createSystemModules } from './process/system-modules.js';
+import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
@@ -86,10 +89,14 @@ import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
+import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
-import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, inputRecipient, journalEvents,
+    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, isVirtual,
+} from './process/process-layout.js';
+import {
+    buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    recordFramesOf,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
@@ -164,8 +171,8 @@ export function pageIsHidden(){
  * @param {Object} how
  * @param {() => boolean} how.hidden
  * @param {() => Promise<void>} how.macrotask
- * @param {() => Promise<void>} how.timer
- * @returns {Promise<void>}
+ * @param {() => Promise<unknown>} how.timer
+ * @returns {Promise<unknown>}
  */
 export function timedWait({ hidden, macrotask, timer }){
     return hidden() ? macrotask() : timer();
@@ -199,19 +206,8 @@ export const PAGE_YIELD_MS = 2;
 export const PENDING_YIELD_MS = 1;
 
 /**
- * A yield by need and by time, not by turn.
- *
- * The loop leaves the microtask queue when the host may have something to
- * deliver -- a call answered, a range arrived, a message posted, a turn that
- * retired nothing and so is waiting on the host -- and otherwise at most once
- * per `intervalMs`, which is what bounds how long an input event or a
- * decoder's output waits behind the guest. A caller parked on an empty
- * message queue is not such a thing: the loop lets it look again every turn
- * without the host, and what the page posts to it waits no longer than the
- * interval -- while a trip a turn, behind a thread that is copying, cost more
- * than the copying. The clock is reset when the trip ends, not when it
- * begins: a trip the browser stretched to compose a frame has already given
- * the thread away for that long.
+ * Measure the interval from the return to the run loop. A long trip to
+ * the event loop must not make the next one due immediately.
  *
  * @param {Object} deps
  * @param {() => Promise<void>} deps.macrotask
@@ -220,26 +216,28 @@ export const PENDING_YIELD_MS = 1;
  * @param {() => boolean} [deps.signalled]    Whether a message is known to be waiting.
  * @param {Record<string, number>} [deps.counts]  Counted into: each turn, by why it went to
  *     the event loop (`suspended`, `fetching`, `spun`, `signalled`, `interval`) or `kept`.
- * @returns {RunPacing['yield']}
+ * @returns {{ yield: RunPacing['yield'], resumed: () => void, waited: () => void }}
+ *     `waited` is told of a wait made on the event loop: the turn after it goes there for
+ *     nothing the wait was there for.
  */
 export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
     let rested = now();
-    // Made once: a closure a trip was garbage at a trip a turn.
-    const rest = ()=>{
-        rested = now();
-    };
-    return pending=>{
+    let back = false;
+    /** @param {YieldPending} pending */
+    const trip = pending=>{
         // An answer outstanding is looked for at once only when the turn ran
         // nothing; while other threads run it waits out PENDING_YIELD_MS, since a
         // trip a turn behind a loader running beside a thread parked on
         // Present was the largest host phase of a run (2.46 M trips in 1500 s).
         const since = now() - rested;
-        const look = pending.spun > 0 || since >= PENDING_YIELD_MS;
+        const spun = pending.spun > 0 && !back;
+        const look = spun || since >= PENDING_YIELD_MS && !back;
+        back = false;
         // Why the turn went to the event loop, the first reason that held -- what a report
         // reads when the trips are many.
         const why = pending.suspended > 0 && look ? 'suspended'
             : pending.fetching > 0 && look ? 'fetching'
-                : pending.spun > 0 ? 'spun' : signalled() ? 'signalled'
+                : spun ? 'spun' : signalled() ? 'signalled'
                     : since >= intervalMs ? 'interval' : null;
         if (counts)
         {
@@ -249,8 +247,15 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         {
             return null;
         }
-        return macrotask().then(rest);
+        return macrotask();
     };
+    const resumed = ()=>{
+        rested = now();
+    };
+    const waited = ()=>{
+        back = true;
+    };
+    return { yield: trip, resumed, waited };
 }
 
 /**
@@ -294,24 +299,26 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    const rested = ()=>{};
     // A nap to a deadline is an async wait's timeout, not a timer, so it is
     // neither clamped to milliseconds as nested timers are nor a message.
     // Spinning macrotasks to a deadline instead posted one message per lap -- a
     // program sleeping a millisecond a frame had its engine post 80 000 a
     // second, whose garbage held 356 MB of a worker's heap in Chromium and more
     // where JavaScriptCore lets it grow.
+    const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
     return {
         counts: ()=>({ ...counts }),
         now,
-        yield: pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
+        yield: paced.yield,
+        resumed: paced.resumed,
         wait({ timer, sleep, deadlineMs, wakes }){
+            paced.waited();
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return inbound.idleAsync(Math.max(0, limit), undefined, wakes).then(rested);
+                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
             }
             if (!timer)
             {
@@ -322,7 +329,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
-                    return nap(limit).then(rested);
+                    return nap(limit);
                 }
                 return macrotask();
             }
@@ -332,16 +339,65 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
             const look = timedWait({
                 hidden,
                 macrotask,
-                timer: ()=>nap ? nap(limit, watch).then(rested) : new Promise(resolve=>{
+                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
                     const deadline = timerAt(deadlineOf(limit), resolve);
                     if (watch)
                     {
                         watch.clear = deadline.clear;
                     }
-                }),
+                })),
             });
-            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.()).then(()=>{})
+            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
                 : look;
+        },
+    };
+}
+
+/** What a fetch takes of a run on the virtual clock, however long it takes the machine. */
+const VIRTUAL_FETCH_MS = 5;
+
+/**
+ * The pacing of a run on the virtual clock (`createHostClock`): a wait for a deadline
+ * is passed at once, and a fetch takes `VIRTUAL_FETCH_MS`, other threads running
+ * meanwhile, and is made then, the guest standing still: what another thread finds in
+ * the cache before it is not the network's to say.
+ * @param {{ macrotask: () => Promise<void>,
+ *     clock: { now: () => number, leap: (ms: number) => void } }} deps
+ * @returns {RunPacing & { fetch: <T>(make: () => Promise<T>) => Promise<T> }}
+ */
+export function virtualPacing({ macrotask, clock }){
+    const paced = pacedYield({ macrotask, now: clock.now, intervalMs: PAGE_YIELD_MS });
+    /** In the order asked, and so due. @type {{ due: number, land: () => Promise<void> }[]} */
+    const coming = [];
+    /** The time the last wait began at. */
+    let stood = -1;
+    const landed = async()=>{
+        while (coming.length > 0 && coming[0].due <= clock.now())
+        {
+            await /** @type {{ land: () => Promise<void> }} */ (coming.shift()).land();
+        }
+        // What waited on it goes on before the next turn.
+        await macrotask();
+    };
+    return {
+        now: clock.now,
+        fetch: make=>new Promise((resolve, reject)=>{
+            coming.push({ due: clock.now() + VIRTUAL_FETCH_MS,
+                land: ()=>make().then(resolve, reject) });
+        }),
+        yield: pending=>(coming.length > 0 && coming[0].due <= clock.now() ? landed()
+            : paced.yield(pending)),
+        resumed: paced.resumed,
+        async wait({ deadlineMs }){
+            const at = clock.now();
+            const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
+            // A deadline due that no thread took since the wait before is no reason to stand:
+            // a window's timer, its thread parked on a fetch, which then never came due.
+            const passed = deadlineMs !== null && deadlineMs <= 0 && at === stood;
+            stood = at;
+            clock.leap(Math.min(passed ? IDLE_LOOK_MS : deadlineMs ?? IDLE_LOOK_MS,
+                IDLE_LOOK_MS, fetch));
+            await landed();
         },
     };
 }
@@ -438,6 +494,15 @@ export function spaceAbove(imageEnd, imageBase = 0){
  * roadmap/decisions.md (A42).
  */
 export const MINIMUM_STACK_RESERVE = 0x100000;
+
+/**
+ * How far below its stack's top the first thread begins, a frame more of stack for it. The
+ * frame at the top is followed by none of the stack's, so its entry in the frame table has
+ * SEAM: every access to it by a pointer is looked at apart, twice the instructions of a loop
+ * over a buffer there. Left empty, it still ends the stack where the thread block says. In a
+ * 64-bit process alone: a 32-bit one's run has no such entry.
+ */
+const ABOVE_FIRST_FRAME = 0x10000;
 
 /**
  * The stack a thread of an image linked for `reserve` gets.
@@ -705,39 +770,6 @@ export function filmSoundOwed(ledger, played){
 }
 
 /**
- * Credits the guest's clock with the wall time that has passed, all of it.
- *
- * Between two slices of the guest the loop yields to the browser, mixes sound,
- * moves cursors and polls its own state, and none of that used to move the
- * guest's clock: it was credited only for the slices themselves. A program
- * then saw its clock run slow by whatever share of the wall the loop took --
- * a tenth at a menu -- and everything paced against a real device fell behind
- * by that share: a sound buffer's cursor lagged the device that plays it, and
- * the device filled the difference with silence, heard as a constant crackle.
- * A real clock runs while the machine is in a syscall too.
- *
- * Capped, because a stall is not time the program spent: a fetch that took a
- * second, a tab in the background, a debugger. Credited in full, a program
- * would wake to find a second gone and run a second's worth of frames at once.
- *
- * @param {() => number} source   The wall clock, in milliseconds.
- * @param {{ advance: (milliseconds: number) => void }} clock  The guest's.
- * @param {number} cap            The most one credit may be.
- * @returns {(limit?: number) => number} credits what passed since the last call
- *     and says how much; a limit of its own for a wait that was asked for in full
- */
-export function clockCredit(source, clock, cap){
-    let creditedTo = source();
-    return (limit = cap)=>{
-        const now = source();
-        const credit = Math.min(limit, Math.max(0, now - creditedTo));
-        creditedTo = now;
-        clock.advance(credit);
-        return credit;
-    };
-}
-
-/**
  * The run's pool of translation workers, where every
  * machine's translator would otherwise open a worker of its own: on cork, with
  * shared memory and ports to lend through, and unless the caller set the
@@ -782,29 +814,36 @@ async function openTranslationPool(options){
 }
 
 /**
+ * The host's cores a run leaves to its graphics worker and the browser's own threads. On
+ * four cores a third executor took one of them: Call of Duty 4's demo stood at 17 frames a
+ * second on three and at 25 on two (one run each, no GPU; 11 on one), Doom 3's at 47 on two
+ * and at 42 on one.
+ */
+const CORES_BESIDE = 2;
+
+/**
  * How many translation workers the whole run keeps at most, however many
- * processes stand: the host's cores less the two the graphics worker and the
- * browser's own threads take, and never fewer than one. Windows shares its
- * processors among every process there is; a worker a process kept while it
- * waited on a pipe was a heap of some 55 MB doing nothing -- sixteen
- * scanners of a benchmark's system information held sixteen.
+ * processes stand: the host's cores but `CORES_BESIDE`, and never fewer than
+ * one. Windows shares its processors among every process there is; a worker a
+ * process kept while it waited on a pipe was a heap of some 55 MB doing nothing
+ * - sixteen scanners of a benchmark's system information held sixteen.
  *
  * @param {number} host  the host's (`navigator.hardwareConcurrency`)
  */
-export const translatorsInRun = host=>Math.max(1, Math.floor(host) - 2);
+export const translatorsInRun = host=>Math.max(1, Math.floor(host) - CORES_BESIDE);
 
 /**
  * How many translators the pool lends a process at most: the host's cores the
- * program's own leave free -- each of its executors keeps one busy running it,
- * and the graphics worker and the browser's own threads take about two more --
- * and never fewer than one. On four cores a second translator made a game load
- * slower (`negative-results.md`, 2026-10-07): the core it ran on was taken from
- * the engine thread. The two is an estimate, not a measurement.
+ * program's own and `CORES_BESIDE` leave free - each of its executors keeps
+ * one busy running it - and never fewer than one. On four cores a second
+ * translator made a game load slower (`negative-results.md`, 2026-10-07): the
+ * core it ran on was taken from the engine thread.
  *
  * @param {number} cores  the program's (`cpu.cores`)
  * @param {number} host   the host's (`navigator.hardwareConcurrency`)
  */
-export const translatorsBeside = (cores, host)=>Math.max(1, Math.floor(host) - cores - 2);
+export const translatorsBeside = (cores, host)=>Math.max(1,
+    Math.floor(host) - cores - CORES_BESIDE);
 
 /**
  * The machine's processor as the caller sets it up (`cpu`): `cores`, the
@@ -872,9 +911,8 @@ export function coresHost(){
 export const AUTOMATIC_CORES = 8;
 
 /**
- * The cores a run that names none gets from where it runs. In a browser, one
- * fewer than the host's processors -- the page, the graphics worker and a
- * translator take about one between them -- and at most `AUTOMATIC_CORES`; the
+ * The cores a run that names none gets from where it runs. In a browser, the
+ * host's processors but `CORES_BESIDE`, and at most `AUTOMATIC_CORES`; the
  * program is told of them from its first instruction and sizes its threads to
  * them, and their executors open as its threads want them. One on Safari and a
  * phone. In node, `BOTTLIFY_CORES`, so every suite can be run with its programs
@@ -889,11 +927,12 @@ export function automaticCores(host){
     {
         return host.named === undefined || host.named === '' ? undefined : Number(host.named);
     }
-    if (host.oneCore || !(Number(host.processors) >= 2))
+    const free = Math.floor(Number(host.processors)) - CORES_BESIDE;
+    if (host.oneCore || !(free >= 1))
     {
         return undefined;
     }
-    return Math.min(AUTOMATIC_CORES, Math.floor(Number(host.processors)) - 1);
+    return Math.min(AUTOMATIC_CORES, free);
 }
 
 /**
@@ -937,7 +976,7 @@ export async function bytesAt(url){
  * @param {any} filesystem
  * @param {any} blocks       The bundle fetcher, or null when there is no bundle.
  * @param {string} imagePath The running program, whose directory is searched first.
- * @param {(name: string, wanted: any[]) => boolean} [ours]  Whether the engine
+ * @param {(name: string, wanted: any[]) => boolean | Promise<boolean>} [ours]  Whether the engine
  *     answers the name -- told what the importer takes from it, which a table
  *     lacking some of it does not answer.
  * @param {{ currentDirectory?: string, path?: string[] }} [where]  The process's
@@ -948,7 +987,7 @@ export async function bytesAt(url){
 export function shippedLibraryReader(filesystem, blocks, imagePath, ours = ()=>false, where = {}){
     return async(/** @type {string} */ name, /** @type {any[]} */ wanted = [])=>{
         for (const candidate of libraryCandidates(name, imagePath, where.currentDirectory,
-            { ours: ours(name, wanted), path: where.path }))
+            { ours: await ours(name, wanted), path: where.path }))
         {
             // Read by offset where it lies, never whole into a host array.
             const file = (await openImageFile(filesystem, blocks, candidate))?.bytes ?? null;
@@ -961,38 +1000,6 @@ export function shippedLibraryReader(filesystem, blocks, imagePath, ours = ()=>f
     };
 }
 
-/**
- * What a process's engine libraries are, as far as is known before any of
- * them is made (`win32/lazy-libraries.js`): every library's name, the faces'
- * tables whole, the numbers they are imported by, the Windows the machine is
- * and the window they are laid out in. Two processes with the same lay their
- * modules out the same (`process/system-modules.js`), and a module made
- * otherwise than its layout says is refused where it is placed (`shapeOf`):
- * a hash, not the text.
- *
- * @param {string[]} libraries
- * @param {Record<string, Record<string, any>>} faces
- * @param {Record<string, Record<number, string>>} ordinals
- * @param {{ long: boolean, start: number, end: number, windows: string }} window
- */
-export function tablesFingerprint(libraries, faces, ordinals, window){
-    let hash = FNV_OFFSET;
-    /** @param {string} text */
-    const mix = text=>{
-        hash = fnv1aString(text, hash);
-    };
-    mix(`${window.long}|${window.start}|${window.end}|${window.windows}`);
-    for (const name of libraries)
-    {
-        mix(`|library:${name}:${JSON.stringify(ordinals[name] ?? {})}`);
-    }
-    for (const [name, table] of Object.entries(faces))
-    {
-        mix(`|face:${name}:${JSON.stringify(ordinals[name] ?? {})}:${shapeOf(table)}`);
-    }
-    return hash.toString(16);
-}
-
 /** What an LdrRegisterDllNotification callback is told: a library loaded, or unloaded. */
 /** What int3 raises (winnt.h's EXCEPTION_BREAKPOINT, STATUS_BREAKPOINT). */
 const EXCEPTION_BREAKPOINT = 0x80000003;
@@ -1000,7 +1007,7 @@ const EXCEPTION_BREAKPOINT = 0x80000003;
 /**
  * The system libraries in every process, whatever it imports.
  */
-const ALWAYS_LOADED = ['ntdll', 'kernel32'];
+export const ALWAYS_LOADED = ['ntdll', 'kernel32'];
 
 /**
  * What loading one system library brings in with it: the libraries it
@@ -1040,17 +1047,21 @@ const SYSTEM_IMPORTS = Object.freeze({
 });
 
 /**
- * Whether Windows itself carries a library: one in system32
- * (`WINDOWS_LIBRARIES`) of the Windows this is, no later one's
- * (`LIBRARIES_SINCE`), or an API set, which the system's schema resolves by
- * name and no program brings.
+ * Whether Windows itself carries a library: one in its system32 (`WINDOWS_LIBRARIES`), no
+ * later Windows' (`LIBRARIES_SINCE`) nor, in a 64-bit process, one for 32-bit programs alone
+ * (`LIBRARIES_32`); or an API set, which the system's schema resolves by name.
  *
  * @param {string} name
  * @param {{ major: number, minor: number }} [windows]  the machine's; none, any
+ * @param {number} [bits]  the process's
  */
-export function isWindowsLibrary(name, windows){
+export function isWindowsLibrary(name, windows, bits = 32){
     const lower = name.toLowerCase();
     const file = lower.includes('.') ? lower : `${lower}.dll`;
+    if (bits === 64 && LIBRARIES_32.has(file))
+    {
+        return false;
+    }
     const since = LIBRARIES_SINCE.get(file);
     if (since && windows && (windows.major < since[0]
         || (windows.major === since[0] && windows.minor < since[1])))
@@ -1119,13 +1130,14 @@ export async function mapShippedLibraries(options){
     const shipped = shippedLibraryReader(filesystem, blocks, imagePath,
         (name, wanted)=>isSystem(name) && (options.covers?.(name, wanted) ?? true),
         { currentDirectory: options.currentDirectory, path: options.path });
-    const { order, missing, absent } = await planDependencies({
+    const { order, missing, absent, system } = await planDependencies({
         entry: executable,
         entryName: imagePath.slice(
             Math.max(imagePath.lastIndexOf('\\'), imagePath.lastIndexOf('/')) + 1),
         isSystem,
         isKnownDll,
-        isWindowsLibrary: (/** @type {string} */ name)=>isWindowsLibrary(name, options.windows),
+        isWindowsLibrary: (/** @type {string} */ name)=>isWindowsLibrary(name,
+            options.windows, bits),
         // A file the program brought is read from beside it; a file it did not
         // bring is looked for in the system directories the engine fills, which
         // is where the runtime a title links against actually lives. Only when
@@ -1143,6 +1155,7 @@ export async function mapShippedLibraries(options){
         },
     });
 
+    options.onSystem?.(system);
     if (missing.length > 0)
     {
         // Not fatal: a program that never calls into one of these runs, and one
@@ -1409,7 +1422,7 @@ function handedDown(options){
     const all = options.inheritedHandles ?? [
         ...(options.pipeEnds ?? []).map((/** @type {any} */ end)=>({
             handle: end.handle, type: 'pipe', object: pipeStandIn(end.id, end),
-            flags: end.flags })),
+            flags: end.flags, consoleOnly: end.consoleOnly })),
         ...options.inheritedFiles ?? []];
     if (!options.consoleHandles && !options.standardHandles)
     {
@@ -1537,7 +1550,9 @@ async function buildApp(options){
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
     const STACK_POOL_WHOLE = 0x04000000;
-    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
+    const aboveFirst = long ? ABOVE_FIRST_FRAME : 0;
+    const mainStack = placeMainStack(mainImage.stackReserve + aboveFirst, STACK_POOL_START,
+        STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
     // What each of them gets: what the image was linked to expect, floored so a
@@ -1574,16 +1589,21 @@ async function buildApp(options){
         next: 0,
         end: 0,
         said: false,
-        /** Declares the span at `base` without backing its unused frames. @param {number} base */
-        open(base){
-            this.next = base;
+        /**
+         * Declares the span at `base`, its unused frames without backing: the
+         * libraries' own parts first (`within`), what else is taken after them.
+         *
+         * @param {number} base @param {number} libraries  bytes
+         */
+        open(base, libraries){
+            this.next = base + libraries;
             this.end = base + ENGINE_CODE_BYTES;
             memory.register({ name: 'engine code', base, size: ENGINE_CODE_BYTES,
                 kind: memory.RegionKind.THUNK_CODE, access: memory.Access.READ_WRITE_EXECUTE,
                 asTaken: true });
         },
         /** A module's own part of the span while it is placed (`within`): [next, end). */
-        slice: /** @type {{ next: number, end: number } | null} */ (null),
+        slice: /** @type {{ next: number, end: number, name: string } | null} */ (null),
         /** Counts the parts placing began (`within`): the code arena's page per part. */
         part: 0,
         /**
@@ -1592,15 +1612,20 @@ async function buildApp(options){
          * read before it is written: a frame is given zeroed.
          *
          * @param {number} bytes
+         * @param {boolean} [apart]  Not of the part being placed: past every one.
          */
-        take(bytes){
-            return this.from(Math.ceil(bytes / 16) * 16);
+        take(bytes, apart = false){
+            return this.from(Math.ceil(bytes / 16) * 16, apart ? null : this.slice);
         },
-        /** @param {number} size */
-        from(size){
-            const slice = this.slice;
-            if (slice && slice.next + size <= slice.end)
+        /** @param {number} size @param {{ next: number, end: number, name: string } | null} slice */
+        from(size, slice){
+            if (slice)
             {
+                if (slice.next + size > slice.end)
+                {
+                    throw new Error(`engine code: ${slice.name} needs more than its part`
+                        + ' of the span (process/library-layout.js)');
+                }
                 const at = slice.next;
                 slice.next += size;
                 return at;
@@ -1625,22 +1650,25 @@ async function buildApp(options){
             return at;
         },
         /**
-         * Runs `place` with what it takes from the span taken from [from, to) -
-         * the part a module took where the machine's layout was laid out - in
-         * the same order, so a routine lies at the address it has in every
-         * process; what does not fit goes on past every module's part.
+         * Runs `place` with what it takes from the span taken from a library's
+         * own part, [from, to): its routines lie there in every process. `place`
+         * is given what answers how much it has taken, in bytes.
          *
-         * @template T @param {number} from @param {number} to @param {() => T} place @returns {T}
+         * @template T @param {number} from @param {number} to
+         * @param {(taken: () => number) => T} place
+         * @param {string} name  Whose part it is.
+         * @returns {T}
          */
-        within(from, to, place){
+        within(from, to, place, name){
             const was = this.slice;
             const wasPart = this.part;
-            this.slice = to > from ? { next: from, end: to } : null;
+            const slice = { next: from, end: to, name };
+            this.slice = slice;
             this.part = ++this.parts;
             memory.back?.(from, to, 'engine');
             try
             {
-                return place();
+                return place(()=>slice.next - from);
             }
             finally
             {
@@ -1694,7 +1722,7 @@ async function buildApp(options){
         return {
             images,
             mainStack: mainStack.initialStack === undefined
-                ? Math.max(mainImage.stackReserve >>> 0, 0x10000)
+                ? Math.max(mainImage.stackReserve >>> 0, 0x10000) + aboveFirst
                 : mainStack.initialStack - STACK_POOL_START,
             heap: heapTouched(),
         };
@@ -1833,18 +1861,17 @@ async function buildApp(options){
     const exitsAtFrameStart = { value: 0 };
     const writtenAtFrameStart = { value: 0 };
     const heapAtFrameStart = { value: 0 };
-    /** The graphics worker's frame times when the frame began (`WorkerFrameTimes`). */
-    /** @type {{ value: any }} */
-    const workerAtFrameStart = { value: null };
-    /** The graphics worker's frame times now, or null with no worker or no graphics layer. */
-    const workerFrameTimes = ()=>{
+    /** @param {any} [closing] Journal to receive the frame that ended. */
+    const markWorkerFrame = closing=>{
+        let graphics;
         try
         {
-            return core.api('graphics').workerFrameTimes?.() ?? null;
+            graphics = core.api('graphics');
         }
         catch {
-            return null;
+            return;
         }
+        graphics?.markWorkerFrame?.(closing);
     };
     /** The JS heap, where the runtime will say; a frame's growth is what the host allocated. */
     const heapReadable = ()=>/** @type {any} */ (globalThis.performance)?.memory !== undefined;
@@ -1908,7 +1935,7 @@ async function buildApp(options){
         /** @param {number} callback @param {number} context */
         register: (callback, context)=>{
             const cookie = nextNotificationCookie++;
-            notifications.set(cookie, { callback: callback >>> 0, context: context >>> 0 });
+            notifications.set(cookie, { callback, context });
             return cookie;
         },
         /** @param {number} cookie */
@@ -2112,7 +2139,7 @@ async function buildApp(options){
         const { write, said } = callRepeats.note(thread, key);
         if (said)
         {
-            journal.write('trace', category, said.ended
+            journal.trace(category, said.ended
                 ? '[{0}] the {1} calls before went round again: {2} calls not written'
                 : '[{0}] the last {1} calls still go round: {2} calls not written so far',
             thread, said.period, said.calls);
@@ -2126,7 +2153,7 @@ async function buildApp(options){
                     call.strings?.[at] ? JSON.stringify(String(call.strings[at]).slice(0, 160))
                         : `0x${(value >>> 0).toString(16)}`))
                 .join(', ');
-            journal.write('trace', category, '[{3}] {0}({1}) = {2}', call.name, args, call.result,
+            journal.trace(category, '[{3}] {0}({1}) = {2}', call.name, args, call.result,
                 thread);
         }
     };
@@ -2138,11 +2165,14 @@ async function buildApp(options){
     const storeSpec = options.cork?.config?.store === undefined ? 'local'
         : options.cork.config.store;
     const translationStore = await resolveTranslationStore(storeSpec,
-        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home);
+        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home,
+        ()=>recordFramesOf(options.cork), detail=>reportDivergence('cork', detail, 'loss'));
     // Closed with this machine only when opened for it: a store handed in is
     // the run's, shared with the machines of the processes still running.
     const ownsTranslationStore = storeSpec === 'local';
 
+    /** Makes a fetch, or on the virtual clock has it take its time (`virtualPacing`). */
+    let fetchedBy = (/** @type {() => Promise<any>} */ make)=>make();
     // What the volume's reader calls for blocks a read found absent, kept so a
     // reader outside win32 -- DirectMusic's loader -- can wait for them too.
     const fetchBundleBlocks = (/** @type {any[]} */ needed)=>{
@@ -2188,7 +2218,7 @@ async function buildApp(options){
             // A page shows that a stall is the bundle arriving, not the game.
             events.emit('bundle-fetching', { fetching: true });
         }
-        return blocks.fetch(needed).finally(()=>{
+        return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
             bundleHeld?.set('bundleIndex', blocks?.held?.().blockIndex ?? NOT_MEASURED);
@@ -2204,8 +2234,13 @@ async function buildApp(options){
         });
     };
 
+    /** Where each of the engine's libraries lies (`process/library-layout.js`). */
+    const places = options.libraryPlaces ?? libraryPlaces(processBits);
+    // The layers first: what guest code there is, they declare.
+    await bringLayers();
     await loadGuestCode(processBits);
     const core = await assembleModules(await layerConfig({
+        librarySlots: places.stubs,
         HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, areaOfCall,
         callerImage, dataFiles, deviceCursor, display, dllNotifications,
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
@@ -2214,7 +2249,7 @@ async function buildApp(options){
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
         programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
-        translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
+        translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
         blocks: ()=>blocks,
         bridge: ()=>bridge,
@@ -2234,6 +2269,7 @@ async function buildApp(options){
         memory: ()=>memory,
         moduleUnderContext: ()=>moduleUnderContext,
         resolveImport: ()=>resolveImport,
+        sharedPart: ()=>systemModules.sharedPart,
         systemLibraries: ()=>systemLibraries,
         threadBlocks: ()=>threadBlocks,
         win32: ()=>win32,
@@ -2242,7 +2278,7 @@ async function buildApp(options){
 
     const filesystem = core.api('filesystem');
     const registryInherited = core.api('win32').registryInherited?.() ?? false;
-    const { seeded, saver, stopSavingRegistry } = await openSession({ options, events, filesystem,
+    const { seeded, stopSaving } = await openSession({ options, events, filesystem,
         registry: core.api('win32').registry(), inherited: registryInherited,
         standing: filesystem.inherited?.() ?? false, system: options.system });
     // A saved session restored the registry whole, with the client a past run
@@ -2319,7 +2355,8 @@ async function buildApp(options){
     mountedBlocks = !options.system?.bundle;
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
-            home: /** @type {any} */ (options.cache).home });
+            home: /** @type {any} */ (options.cache).home,
+            framesOf: ()=>recordFramesOf(options.cork) });
     if (options.system && blocks)
     {
         options.system.bundle = blocks;
@@ -2374,7 +2411,8 @@ async function buildApp(options){
     // layout question rather than something to honour silently.
     const stackRoom = initialStack - (mainStack.initialStack === undefined
         ? thunkBase + cpu.layout.thunkCapacity : STACK_POOL_START);
-    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve), stackRoom);
+    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve) + aboveFirst,
+        stackRoom);
 
     memory.register({
         name: 'entry-vector', base: entryVector, size: long ? 8 : 4,
@@ -2421,26 +2459,24 @@ async function buildApp(options){
     // Every system module has its span and its addresses before the program's
     // first instruction: an address taken early has to be the address that
     // works later (§13.3). Its bytes are written when something first loads it.
-    const ordinalsOf = {
-        ...(win32.ordinals ? win32.ordinals() : {}),
-        ...(audio.ordinals?.() ?? {}),
-        ...(input.ordinals?.() ?? {}),
-        ...(core.api('media').ordinals?.() ?? {}),
-    };
+    /**
+     * Tables by library name merged name by name as each layer keeps them:
+     * win32's are made, and their numbers read, when first asked for, and a
+     * spread would ask for them all.
+     *
+     * @param {Record<string, any>[]} tables
+     */
+    const merged = tables=>tables.reduce((all, table)=>
+        Object.defineProperties(all, Object.getOwnPropertyDescriptors(table)), {});
+    const ordinalsOf = merged([win32.ordinals?.() ?? {}, audio.ordinals?.() ?? {},
+        input.ordinals?.() ?? {}, core.api('media').ordinals?.() ?? {}]);
     // The drawing APIs are libraries like any other as far as a program is
     // concerned: it imports Direct3DCreate8 exactly as it imports CreateFileA,
     // and nothing about how they are reached should differ.
-    // Merged name by name as each layer keeps it: win32's are made when first
-    // read, and a spread would make them all.
     /** @type {Record<string, Record<string, any>>} */
-    const allLibraries = {};
-    Object.defineProperties(allLibraries, Object.getOwnPropertyDescriptors(win32.libraries()));
-    for (const tables of [graphics.libraries?.() ?? {},
+    const allLibraries = merged([win32.libraries(), graphics.libraries?.() ?? {},
         audio.libraries?.() ?? {}, input.libraries?.() ?? {},
-        core.api('media').libraries?.() ?? {}])
-    {
-        Object.defineProperties(allLibraries, Object.getOwnPropertyDescriptors(tables));
-    }
+        core.api('media').libraries?.() ?? {}]);
     /**
      * The names answered from this engine's table even beside a file the
      * program brought: the KnownDLLs, and the redistributable runtimes the
@@ -2555,39 +2591,25 @@ async function buildApp(options){
      * @type {Record<string, Record<string, any>>}
      */
     const faceTables = /** @type {any} */ (win32).faces?.() ?? {};
-    engineCode.open(MODULE_BASE);
+    engineCode.open(MODULE_BASE, places.pages * 0x1000);
     /** @type {any} */ (win32).runtimeHeap?.();
     const systemModules = createSystemModules({
         loader, bridge, cpu, long, ordinalsOf, librarySpace, placeLibrary,
         atomicCode: (address, length)=>core.api('kernel').atomicCode(address, length),
-        start: MODULE_BASE + ENGINE_CODE_BYTES, end: LIBRARIES_END, align: LIBRARY_ALIGN,
+        start: MODULE_BASE + ENGINE_CODE_BYTES,
         clientFiles: options.win32?.steam?.clientFiles,
         reportDivergence: (api, detail)=>reportDivergence(api, detail),
         release: record=>releaseLibrary(record),
-        // A module's bytes go into the process's memory when something first
-        // imports or loads it: its span and its addresses are fixed now, in
-        // the same order for every process, so an address taken before it is
-        // loaded is the one that works after, and a translation of code that
-        // calls it is the same in every process.
-        later: true,
-        // The same tables lay out the same: a layout an earlier process of
-        // this runtime made is taken, and a module built only where placed.
-        placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
-        // Where a module's routines lie: each module's part of the engine's
-        // span as laid out.
-        engine: {
-            at: ()=>engineCode.next,
-            skipTo: to=>{
-                const from = engineCode.next;
-                engineCode.next = Math.max(from, to);
-                memory.back?.(from, engineCode.next, 'engine');
-            },
-            within: (from, to, place)=>engineCode.within(from, to, place),
+        // Its own code, and what plays its devices in the graphics worker.
+        bring: name=>{
+            const coming = [win32.bring?.(name), graphics.bring?.(name)].filter(Boolean);
+            return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
         },
-        traps: cpu.trapLayout,
-        fingerprint: tablesFingerprint(Object.keys(allLibraries), faceTables, ordinalsOf,
-            { long, start: MODULE_BASE, end: LIBRARIES_END,
-                windows: JSON.stringify(options.windows ?? null) }),
+        placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
+        engine: { from: MODULE_BASE, within: (from, to, place, name)=>
+            engineCode.within(from, to, place, name) },
+        trapsWithin: cpu.trapsWithin,
+        places,
     });
     const { leftOutAt64 } = systemModules;
     builtLibraries = allLibraries;
@@ -2608,11 +2630,11 @@ async function buildApp(options){
     for (const [name, table] of Object.entries(faceTables))
     {
         // Beside system32's library of the same name, so its region is its own.
-        const record = systemModules.build(name, table, `${name} (assembly)`);
+        const record = systemModules.build(name, ()=>table, `${name} (assembly)`);
         modules.add(record, null);
         faces.set(moduleKeyOf(name), record);
     }
-    systemModules.done();
+    await options.libraryPlaces?.measure?.([...modules.all()], memory);
     /**
      * The face a load of `name` binds: where a context redirects the name to
      * an assembly of the engine's (no file of its own, `source` null), that
@@ -2657,6 +2679,8 @@ async function buildApp(options){
         isKnownDll, answersPath, activation, filesystem, faceFor, loader, dataFiles, standsAt,
         threadBlocks: ()=>threadBlocks,
         blocks: ()=>blocks,
+        bringImports: (/** @type {any} */ mapped)=>Promise.all(loader.importedBy(mapped)
+            .map((/** @type {string} */ name)=>modules.bring(moduleUnderContext(name)))),
     });
     const {
         resolveImport, missingImport, loadLibraryAtRuntime, exportOf, loadErrors, broughtCopies,
@@ -2736,7 +2760,12 @@ async function buildApp(options){
      * @type {string[]}
      */
     let refusedLibraries = [];
+    /** Those the engine answers. @type {string[]} */
+    let ownLibraries = [];
     const shipped = await mapShippedLibraries({
+        onSystem: (/** @type {string[]} */ names)=>{
+            ownLibraries = names;
+        },
         onAbsent: (/** @type {string[]} */ names)=>{
             refusedLibraries = names;
         },
@@ -2751,8 +2780,9 @@ async function buildApp(options){
         // some -- a C++ runtime's wide strings -- gives way to the copy an
         // installation put in the Windows directory, which is where Windows
         // would have found it.
-        covers: (/** @type {string} */ name, /** @type {any[]} */ wanted)=>{
+        covers: async(/** @type {string} */ name, /** @type {any[]} */ wanted)=>{
             const table = findModule(name);
+            await modules.bring(table);
             return table !== null && wanted.every(entry=>(entry.name !== null
                 ? table.addressOf(entry.name) : table.addressOfOrdinal(entry.ordinal)) !== null);
         },
@@ -2775,6 +2805,8 @@ async function buildApp(options){
     libraryLoader.nextLibraryBase = shipped.reduce(
         (highest, library)=>Math.max(highest, library.base + library.size), systemModules.end());
 
+    // Binding cannot wait: the code of every library bound to is here before it.
+    await Promise.all(ownLibraries.map(name=>modules.bring(moduleUnderContext(name))));
     const { headers: ownImage, ...image } = loader.load(options.executable, {
         resolveImport, missing: missingImport,
         bits: processBits,
@@ -3183,12 +3215,14 @@ async function buildApp(options){
     }
     const sharedData = createSharedUserData({ memory, version, at: sharedAt,
         ownRegion: sharedOwn });
-    const refresh = ()=>sharedData?.refresh(kernel.clock.virtualTime(),
-        kernel.clock.wallClock());
     if (sharedData)
     {
-        refresh();
-        kernel.clock.whenMoved(refresh);
+        sharedData.refresh(kernel.clock.reading());
+        kernel.clock.whenMoved(sharedData.refresh);
+        if (sharedData.tickWords !== null)
+        {
+            cpu.mirrorTicks(sharedData.tickWords);
+        }
     }
 
     /**
@@ -3234,7 +3268,8 @@ async function buildApp(options){
     // Its id the one the parent was told, for a child.
     const mainThread = kernel.createThread({
         entry: start,
-        stackTop: initialStack,
+        stackTop: initialStack - aboveFirst,
+        stackBase: initialStack,
         stackLimit: initialStack - stackSize,
         name: 'main',
         id: options.mainThreadId,
@@ -3411,15 +3446,10 @@ async function buildApp(options){
 
     /** The guest's own clock, and the host clock it is credited from. */
     const clock = core.api('kernel').clock;
-    const clockSource = ()=>Date.now();
-    /**
-     * Longer than this between two credits is a stall, not the program's time.
-     * Generous next to a turn -- a slice is a few milliseconds and a yield less
-     * -- and short next to anything a person would notice as the page hanging.
-     */
-    const CLOCK_CREDIT_CAP_MS = 250;
-    const creditClock = clockCredit(clockSource, clock, CLOCK_CREDIT_CAP_MS);
-    kernel.refreshClockWith?.(()=>creditClock());
+    const { hostClock } = core.api('kernel');
+    const clockSource = hostClock.now;
+    const creditClock = clock.creditFrom(clockSource, CLOCK_CREDIT_CAP_MS);
+    kernel.refreshClockWith?.(creditClock);
     // A wait whose object another process of the run may set is sat through
     // in real time, not skipped to its deadline (`othersRunningWith`).
     kernel.othersRunningWith?.(()=>options.othersRunning?.() ?? false);
@@ -3430,13 +3460,24 @@ async function buildApp(options){
     /** The run's turn of this thread's event loop (`createApp`). */
     const breathe = /** @type {() => Promise<void>} */ (options.turn);
     const jsSampler = options.sampleJs ? createJsSampler() : null;
-    const pacing = options.pacing ?? pagePacing({
+    const virtual = hostClock.virtual
+        ? virtualPacing({ macrotask: breathe, clock: hostClock }) : null;
+    const pacing = virtual ?? options.pacing ?? pagePacing({
         macrotask: breathe,
         hidden: options.pageHidden ?? pageIsHidden,
         // Not in node, whose macrotask posts nothing and whose loop an async wait
         // does not hold open.
         nap: typeof setImmediate === 'function' ? null : options.nap,
     });
+    if (virtual)
+    {
+        fetchedBy = virtual.fetch;
+        if ((options.cpu?.cores ?? 1) > 1 || (options.concurrency ?? 1) > 1)
+        {
+            reportDivergence('clock: virtual', 'a run on several executors or processes at once'
+                + ' does not repeat: which of them is first is the machine\'s to say');
+        }
+    }
 
     /**
      * Wall milliseconds until the guest's own next deadline: the soonest of a
@@ -3549,8 +3590,8 @@ async function buildApp(options){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
@@ -3643,6 +3684,28 @@ function refuseNoSpace(options){
     }
 }
 
+/** What a 32-bit program addresses of its own: the user half of its 4 GiB. */
+const GUEST_SPACE = 2 ** 31;
+
+/** The RAM below the homes of a flat process's memory, a quarter of a smaller bottle's: Cellar
+ * keeps it for what never moves, as the translator's tables. */
+const HOMES_AT = 128 << 20;
+
+/**
+ * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
+ * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
+ * none. The places are the bottle's own RAM, and a program's allocations begin at `HEAP_FLOOR`:
+ * a bottle with places for fewer of them than half its RAM would have too much of a program lie
+ * where such code does not find it.
+ * @param {number} hot
+ */
+export function flatBytesOf(hot){
+    const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
+    // Past 4 GiB every address would be a memory64's.
+    return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)
+        ? GUEST_SPACE : 0;
+}
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3662,7 +3725,8 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS,
+    const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
+    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0 });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
@@ -3772,6 +3836,25 @@ export async function createApp(options){
 }
 
 /**
+ * Asks for the files a process of this thread waits for one after another as it is
+ * built: over a network each is a wait of its own unless they are on their way together.
+ * What does not come is said by whoever waits for it.
+ *
+ * @param {AppOptions} options
+ */
+function askAhead(options){
+    const kind = options.executable ? imageKind(options.executable) : null;
+    if (kind?.kind === 'pe' && kind.bits)
+    {
+        // Before the layers, which declare most of it: the width alone is said now, and
+        // the layers' files are asked for with their guest code of it (`ahead.js`).
+        loadGuestCode(kind.bits).catch(()=>{});
+    }
+    bringLayers().catch(()=>{});
+    engineVersion(options.cork).catch(()=>{});
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
@@ -3788,9 +3871,14 @@ async function startApp(options, onFailure){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     refuseNoSpace(options);
+    if (options.system || (options.concurrency ?? 1) <= 1)
+    {
+        askAhead(options);
+    }
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
-    options = { ...options, processId: options.processId ?? runProcessId() };
+    options = { ...options, processId: options.processId
+        ?? (isVirtual(options) ? FIRST_PROCESS_ID : runProcessId()) };
     // Before anything is built, so the run's own buffers are listed too; the
     // thread is named for the first process made on it.
     if (listedFrom(options.watchBuffers) > 0)
@@ -4024,7 +4112,10 @@ async function startApp(options, onFailure){
     // Both keep what they let go of from memory in the run's own folder.
     // Its keeper holds everything in the run's memory, its pages taken from the
     // account the guest's frames are where the run is a space: the cache is guest memory.
+    // On the virtual clock what is let go of first is by the order of the looks at it.
+    let looks = 0;
     const runCache = options.system ? null : await openRunCache({
+        ...isVirtual(options) ? { now: ()=>looks++, sweepMs: Infinity } : {},
         memory: run.arena,
         pages: run.pages,
         store: await storeRootOf(options),
@@ -4106,12 +4197,7 @@ async function startApp(options, onFailure){
                 : joinedRooms ? { scratches: joinedRooms.scratch } : {},
             // The run's windows, by which the screen is composed of every
             // process's picture while more than one has a window showing.
-            windows: ()=>{
-                const manager = system.windows?.manager;
-                return manager ? manager.topLevel().map((/** @type {any} */ state)=>({
-                    processId: state.processId, rect: state.rect, visible: state.visible,
-                    parent: state.parent })) : [];
-            },
+            windows: ()=>system.windows?.manager?.stack ?? [],
             foreground: ()=>{
                 const manager = system.windows?.manager;
                 const hwnd = manager?.foreground() ?? 0;
@@ -4131,7 +4217,8 @@ async function startApp(options, onFailure){
         : options.cork.config.store;
     // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
-        options.bundle?.id ?? options.id ?? 'bundle', runCache);
+        options.bundle?.id ?? options.id ?? 'bundle', runCache,
+        ()=>recordFramesOf(options.cork), detail=>events.emit('loss', { api: 'cork', detail }));
     // Processes in workers of their own: the batch modules they compile are
     // kept alive here, beside the store they are stored in, for the next ones
     // to find compiled (`withHeldModules`), where the engine hands code by
@@ -4368,7 +4455,7 @@ async function startApp(options, onFailure){
             // whose every thread waits on it would find nothing to wake it.
             othersRunning: ()=>Boolean(options.system) || starting.value > 0 || across.value > 0
                 || besides.size > 0
-                || [...standing].some(other=>other !== self) }))
+                || standing.size > (standing.has(self) ? 1 : 0) }))
             .catch(e=>{
                 if (given === undefined)
                 {
@@ -4717,7 +4804,6 @@ async function startApp(options, onFailure){
      */
     const runDesktop = own=>{
         const manager = system.windows?.manager;
-        const placed = manager ? manager.topLevel() : [];
         if (!manager)
         {
             return own();
@@ -4733,11 +4819,11 @@ async function startApp(options, onFailure){
                 layers.set(id, picture);
             }
         }
-        if (!needsComposing(placed))
+        const placed = manager.stack;
+        const showing = visibleProcess(placed);
+        if (showing !== -1)
         {
-            const showing = placed.find((/** @type {any} */ state)=>state.visible
-                && layers.has(state.processId))?.processId;
-            return (showing === undefined ? null : layers.get(showing)) ?? own();
+            return (showing === null ? null : layers.get(showing)) ?? own();
         }
         const foreground = manager.get(manager.foreground() ?? 0)?.processId ?? null;
         const base = baseOf(placed, layers, foreground);
@@ -4947,12 +5033,13 @@ async function startApp(options, onFailure){
          * them.
          */
         dispose: ()=>stopProcesses()
+            // The last save reads its files of the bundle and the page file.
+            .then(()=>/** @type {any} */ (system).session?.saved)
             .then(()=>{
                 // The run is over: what its last processes held goes with them.
                 [...serving.values()].map(line=>line.current).concat(current)
                     .forEach(processGone);
                 system.bundle?.stop();
-                // Closed once the last save under way has read its files.
                 if (!options.system)
                 {
                     system.processDirectory?.clear();
@@ -4966,8 +5053,8 @@ async function startApp(options, onFailure){
                     ? Promise.resolve(translationStore?.close?.()) : Promise.resolve();
                 return storeClosed.finally(()=>runCache?.close());
             })
-            .finally(()=>{
-                shownHere?.dispose();
+            .finally(async()=>{
+                await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
             }),

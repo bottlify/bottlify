@@ -60,14 +60,20 @@ const URGENT = Object.freeze({ urgent: true });
  */
 
 /**
- * Memory one object keeps for its life (`hold`): `bytes` until `release`,
- * after which it is not touched again, or until `until`'s object is collected.
- * `again` (a cache room only, still held) is the same room zeroed for a new
- * length it holds at most twice over, else null: memory remade at about its size
- * (a GL buffer's store, every frame) skips the cache, whose keeper may be busy.
- * `release` may be handed on alone; `until` and `again` are called on the hold.
+ * Memory one object keeps for its life (`hold`): `bytes` until `release`, after which it is
+ * not touched again, or until `until`'s object is collected. `again` returns the whole room,
+ * its first `length` bytes zeroed unless `whole` says the caller writes them all; null if
+ * released, too small or over twice what both stores need (`previous` the length before, where
+ * sizes alternate). `release` may be handed on alone; the others are called on the hold.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
- *     again?: (length: number) => Uint8Array | null }} Held
+ *     again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null }} Held
+ */
+
+/**
+ * Rooms of holds let go, kept for the next (`SPARE_BYTES`); and by name the holds ever asked
+ * and the rooms taken of the cache.
+ * @typedef {{ rooms: number, bytes: number, asked: Record<string, number>,
+ *     taken: Record<string, number> }} SpareFigures
  */
 
 /**
@@ -82,6 +88,20 @@ const URGENT = Object.freeze({ urgent: true });
  */
 
 /**
+ * The rooms of holds let go that a holder keeps for its next ones of the same name: a program
+ * that defines its buffers anew each frame, at sizes of its own, asked the cache's keeper for
+ * a room and gave it back some 500 times a second, from the graphics worker across threads.
+ * Bounded in bytes and number, each room short, and none kept past `SPARE_MS` without use.
+ */
+const SPARE_BYTES = 2 << 20;
+const SPARE_MOST = 64;
+const SPARE_ROOM = 256 << 10;
+const SPARE_MS = 2000;
+
+/** @typedef {{ name: string, key: string, size: number, got: NonNullable<ReturnType<Hold>>,
+ *     since: number }} SpareRoom */
+
+/**
  * A hold's room: one record with `until` and `again` on the class, where a hold made a
  * closure for each. `rooms` is its holder's (`createScratches`).
  */
@@ -89,9 +109,9 @@ class HeldRoom {
     /**
      * @param {HeldRooms} rooms @param {string} name @param {string} key  the cache's name
      * @param {number} size @param {{ bytes: Uint8Array, release: () => void }} got
-     * @param {number} length
+     * @param {number} length @param {boolean} whole
      */
-    constructor(rooms, name, key, size, got, length){
+    constructor(rooms, name, key, size, got, length, whole){
         this.rooms = rooms;
         this.name = name;
         this.key = key;
@@ -99,7 +119,7 @@ class HeldRoom {
         this.got = got;
         // A block of the cache holds what its last holder left in it; shared memory, so
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
-        zero(got.bytes, 0, length);
+        whole || zero(got.bytes, 0, length);
         this.bytes = got.bytes.subarray(0, length);
         // Its own: holders hand it on alone, as a brush's or a frame's `free`.
         this.release = ()=>rooms.letGo(this);
@@ -110,19 +130,15 @@ class HeldRoom {
         this.rooms.owned.register(owner, this, this);
     }
 
-    /** @param {number} next */
-    again(next){
-        if (next > this.size || next * 2 < this.size || !this.rooms.holding.has(this))
+    /** @param {number} next @param {number} [previous] @param {boolean} [whole] */
+    again(next, previous = 0, whole = false){
+        if (next > this.size || roomFor(Math.max(previous, next)) * 2 < this.size
+            || !this.rooms.holding.has(this))
         {
             return null;
         }
-        zero(this.got.bytes, 0, next);
-        // The view it has where the length is the same, as a buffer re-specified alike is.
-        if (this.bytes.length !== next)
-        {
-            this.bytes = this.got.bytes.subarray(0, next);
-        }
-        return this.bytes;
+        whole || zero(this.got.bytes, 0, next);
+        return this.got.bytes;
     }
 }
 
@@ -158,6 +174,8 @@ export class NoRoom extends RangeError {
  */
 export function createScratches(hold){
     const counts = { scratches: 0, holds: 0, held: 0, heldBytes: 0, grows: 0, refused: 0 };
+    /** @type {SpareFigures} */
+    const spare = { rooms: 0, bytes: 0, asked: {}, taken: {} };
     /** Rooms held now by the name asked. @type {Map<string, { held: number, bytes: number }>} */
     const byName = new Map();
     /**
@@ -203,38 +221,103 @@ export function createScratches(hold){
             {
                 owned.unregister(held);
                 counted(held.name, held.size, -1);
-                held.got.release();
-                let free = freeKeys.get(held.name);
-                if (free === undefined)
-                {
-                    free = [];
-                    freeKeys.set(held.name, free);
-                }
-                free.push(held.key);
+                keep({ name: held.name, key: held.key, size: held.size, got: held.got, since: 0 });
             }
         },
     };
+    /** Rooms let go and kept, the one let go first ahead. @type {SpareRoom[]} */
+    const spares = [];
+    /** The spare room at `at` no spare any more. @param {number} at */
+    const unspare = at=>{
+        const [one] = spares.splice(at, 1);
+        spare.rooms--;
+        spare.bytes -= one.size;
+        return one;
+    };
+    /** A room back to the cache, its name there free for another. @param {SpareRoom} one */
+    const giveBack = one=>{
+        one.got.release();
+        let free = freeKeys.get(one.name);
+        if (free === undefined)
+        {
+            free = [];
+            freeKeys.set(one.name, free);
+        }
+        free.push(one.key);
+    };
+    /**
+     * Those past the bounds, or unused too long, given back: all of them with `now` Infinity.
+     *
+     * @param {number} now
+     */
+    const trimSpares = now=>{
+        while (spares.length > 0 && (spare.bytes > SPARE_BYTES || spares.length > SPARE_MOST
+            || now - spares[0].since > SPARE_MS))
+        {
+            giveBack(unspare(0));
+        }
+    };
+    /** A room a hold let go of, kept or given back. @param {SpareRoom} one */
+    const keep = one=>{
+        if (one.size > SPARE_ROOM || going)
+        {
+            giveBack(one);
+            return;
+        }
+        one.since = performance.now();
+        spares.push(one);
+        spare.rooms++;
+        spare.bytes += one.size;
+        trimSpares(one.since);
+    };
+    /** Whether the holder goes: it keeps nothing then. */
+    let going = false;
+    /**
+     * A spare room of `name` for `size` bytes, the smallest that is not over twice them.
+     *
+     * @param {string} name @param {number} size
+     */
+    const spareFor = (name, size)=>{
+        let best = -1;
+        for (let at = 0; at < spares.length; at++)
+        {
+            const one = spares[at];
+            if (one.size >= size && one.size <= size * 2 && one.name === name
+                && (best < 0 || one.size < spares[best].size))
+            {
+                best = at;
+            }
+        }
+        return best < 0 ? null : unspare(best);
+    };
     /** @param {string} name @param {string} key @param {number} size */
     const take = (name, key, size)=>{
+        spare.taken[name] = (spare.taken[name] ?? 0) + 1;
         /** @type {ReturnType<Hold>} */
-        let got;
-        try
+        let got = null;
+        /** @type {string | undefined} */
+        let why;
+        // Refused, once more with what is spare here given back.
+        for (let tries = spares.length > 0 ? 2 : 1; got === null && tries > 0; tries--)
         {
-            got = hold?.(key, size, URGENT) ?? null;
-        }
-        catch (e){
-            // The cache's own refusal, which says why (Cellar's `NoRoom`).
-            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            try
             {
-                throw e;
+                got = hold?.(key, size, URGENT) ?? null;
             }
-            counts.refused++;
-            throw new NoRoom(key, size, /** @type {Error} */ (e).message);
+            catch (e){
+                // The cache's own refusal, which says why (Cellar's `NoRoom`).
+                if (/** @type {any} */ (e)?.name !== 'NoRoom')
+                {
+                    throw e;
+                }
+                why = /** @type {Error} */ (e).message;
+            }
+            got === null && trimSpares(Infinity);
         }
         if (got === null)
         {
             counts.refused++;
-            throw new NoRoom(key, size);
+            throw new NoRoom(key, size, why);
         }
         counted(name, size, 1);
         return got;
@@ -291,30 +374,38 @@ export function createScratches(hold){
             return scratch;
         },
         /**
-         * Memory of `length` bytes, zero, kept until `release`: held in the
-         * cache under `name` (its pages, which the figures count, placed as
-         * the cache places any body). Every hold is one of its own, two of
-         * one name included.
+         * Memory of `length` bytes, zero - but with `whole`, whose caller writes all of it
+         * next - kept until `release`: held in the cache under `name`, as any body is placed.
+         * Every hold is one of its own, two of one name included.
          *
-         * @param {string} name @param {number} length @returns {Held}
+         * @param {string} name @param {number} length @param {boolean} [whole]
+         * @returns {Held}
          */
-        hold(name, length){
+        hold(name, length, whole = false){
             const number = ++counts.holds;
             const size = roomFor(length);
-            const key = freeKeys.get(name)?.pop() ?? `${name}/${number}`;
-            const held = new HeldRoom(rooms, name, key, size, take(name, key, size), length);
+            spare.asked[name] = (spare.asked[name] ?? 0) + 1;
+            const kept = spareFor(name, size);
+            kept !== null && counted(name, kept.size, 1);
+            const key = kept?.key ?? freeKeys.get(name)?.pop() ?? `${name}/${number}`;
+            const held = new HeldRoom(rooms, name, key, kept?.size ?? size,
+                kept?.got ?? take(name, key, size), length, whole);
             holding.add(held);
             return held;
         },
-        /** @returns {ScratchFigures} */
+        /** @returns {ScratchFigures & { spare: SpareFigures }} */
         figures: ()=>({ ...counts, byName: Object.fromEntries([...byName]
-            .filter(([, one])=>one.held > 0).map(([name, one])=>[name, { ...one }])) }),
+            .filter(([, one])=>one.held > 0).map(([name, one])=>[name, { ...one }])),
+        spare: { ...spare, asked: { ...spare.asked }, taken: { ...spare.taken } } }),
         /** Every room still held let go: the holder goes. */
         releaseAll(){
+            going = true;
             for (const one of [...holding])
             {
                 one.release();
             }
+            trimSpares(Infinity);
+            going = false;
         },
     };
 }

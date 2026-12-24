@@ -15,6 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
+import { JOURNAL, programOf, wordsOf } from '../../../../../../tools/fixtures/file-programs.mjs';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value @returns {number[]} */
@@ -175,3 +176,52 @@ test('offset views share their complete common frame and compare only the tail',
     assert.equal(shared.reservedBytes, 0);
     assert.equal(shared.direct, 0);
 });
+
+test('two views of one section agree in a process in a worker of its own', async t=>{
+    const app = await createApp({ concurrency: 2, executable: programOf(32, [
+        { call: 'CreateFileMappingA', with: [-1, 0, 4, 0, 0x20000, 0], into: 's' },
+        { call: 'MapViewOfFile', with: [{ of: 's' }, 2, 0, 0, 0], into: 'v' },
+        { call: 'MapViewOfFile', with: [{ of: 's' }, 2, 0, 0, 0], into: 'w' },
+        { poke: 'v', at: 0x10010, value: 77 }, { call: 'Sleep', with: [1] },
+        { peek: 'w', at: 0x10010 }]) });
+    t.after(()=>app.dispose());
+    assert.equal(await app.run({ timeoutMs: 20000 }), 0);
+    assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [77]);
+});
+
+for (const flatSpace of [false, true])
+{
+    test('a loop reads through one view of a section what it writes through another at each turn'
+        + `${flatSpace ? ', flat' : ''}`, { timeout: 60000 }, async t=>{
+        const turns = 100_000;
+        const app = await createApp({ cork: { config: { flatSpace } }, executable: buildExe({
+            imports: { 'KERNEL32.dll': ['CreateFileMappingA', 'MapViewOfFile', 'ExitProcess'] },
+            codeSize: 0x80,
+            code: ({ iat })=>{
+                // MapViewOfFile(ebx, FILE_MAP_WRITE, 0, 0, 0)
+                const map = [0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 2, 0x53,
+                    0xff, 0x15, ...u32(iat('MapViewOfFile'))];
+                return [
+                    // CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x20000, 0)
+                    0x6a, 0, 0x68, ...u32(0x20000), 0x6a, 0, 0x6a, 4, 0x6a, 0, 0x6a, 0xff,
+                    0xff, 0x15, ...u32(iat('CreateFileMappingA')),
+                    0x89, 0xc3, //                          mov ebx, eax
+                    ...map, 0x89, 0xc6, //                  mov esi, eax
+                    ...map, 0x89, 0xc7, //                  mov edi, eax
+                    0x31, 0xc0, //                          xor eax, eax
+                    0xb9, ...u32(turns), //                 mov ecx, turns
+                    // L: mov [esi + 0x10010], ecx; add eax, [edi + 0x10010]
+                    0x89, 0x8e, ...u32(0x10010), 0x03, 0x87, ...u32(0x10010),
+                    // mov [edi + 0x20], ecx; add eax, [esi + 0x20]; dec ecx; jnz L
+                    0x89, 0x4f, 0x20, 0x03, 0x46, 0x20, 0x49, 0x75, 0xeb,
+                    0x50, 0xff, 0x15, ...u32(iat('ExitProcess')),
+                ];
+            },
+        }) });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 50000 }) >>> 0, turns * (turns + 1) % 2 ** 32);
+        const { cork } = /** @type {any} */ (app.diagnostics()).find(
+            (/** @type {any} */ layer)=>layer.name === 'cpu').metrics;
+        assert.equal(cork.framesMapped, !flatSpace, 'the form it runs in');
+    });
+}

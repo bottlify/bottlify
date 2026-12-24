@@ -524,8 +524,8 @@ export function createFonts(host, sprites){
                 return upload(state, thread).then(answer=>{
                     if ((textureOut >>> 0) !== 0)
                     {
-                        guest.set32s(textureOut, [glyph.page >= 0 ? state.pages[glyph.page].texture
-                            : 0]);
+                        guest.setPtr(textureOut, glyph.page >= 0 ? state.pages[glyph.page].texture
+                            : 0);
                     }
                     if ((box >>> 0) !== 0)
                     {

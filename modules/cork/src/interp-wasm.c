@@ -101,15 +101,39 @@ typedef u32 ga;
 /* No address: what a store that reached no translated code leaves. */
 #define NOWHERE ((ga)~(ga)0)
 static u8 *ram;
+#define IMPORT(name) __attribute__((import_module("env"), import_name(name)))
+/* The host brings frame `frame` back, the code's frame `code` staying where it lies: 0 where
+ * it cannot, a loss it says. */
+IMPORT("bring") u32 hostBring(u32 frame, u32 code);
+/* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
+ * where its entry points. */
+#define FRAME_AWAY 0x18u
 #ifdef MEMORY64
-static u64 *frames;
-/* Where `a` lies in the memory: its entry's delta is of the whole address. */
-static inline u8 *at(ga a) { return ram + ((u64)a + (frames[a >> 16] & ~0xffffull)); }
+/* An entry's delta is of the whole address. */
+typedef u64 entry;
 #else
-static u32 *frames;
-/* Where `a` lies in the RAM. */
-static inline u8 *at(ga a) { return ram + ((u32)a + (frames[a >> 16] & ~0xffffu)); }
+typedef u32 entry;
 #endif
+static entry *frames;
+static ga fetchedFrom;
+/* The entry of a frame another thread put out since the access's check. */
+static __attribute__((noinline)) entry broughtBack(ga a)
+{
+    while (hostBring((u32)(a >> 16), (u32)(fetchedFrom >> 16)))
+    {
+        entry e = frames[a >> 16];
+        if ((e & FRAME_AWAY) == 0) return e;
+    }
+    return frames[a >> 16];
+}
+/* Where `a` lies in the memory, by one look at its entry: put out between the check and a
+ * look of the access's own, a frame's store went to the null frame and was lost. */
+static inline u8 *at(ga a)
+{
+    entry e = frames[a >> 16];
+    if (__builtin_expect((e & FRAME_AWAY) != 0, 0)) e = broughtBack(a);
+    return ram + ((entry)a + (e & ~(entry)0xffff));
+}
 /* Whether `n` bytes from `a` run past its frame's end: they go a byte at a time. */
 #define ACROSS(a, n) (((a) & 0xffff) > 0x10000 - (n))
 static inline u32 guest8(ga a) { return *at(a); }
@@ -152,7 +176,16 @@ static inline void setGuest64(ga a, u64 v)
  * instruction's run, which stops at a page, so lies in one frame. */
 static inline void guestCopy(ga to, ga from, u32 bytes)
 {
-    __builtin_memmove(at(to), at(from), bytes);
+    /* The source brought back may put the destination out. */
+    u8 *t = at(to), *f;
+    for (;;)
+    {
+        f = at(from);
+        u8 *again = at(to);
+        if (again == t) break;
+        t = again;
+    }
+    __builtin_memmove(t, f, bytes);
 }
 static inline void guestFill(ga to, u32 byte, u32 bytes)
 {
@@ -161,7 +194,6 @@ static inline void guestFill(ga to, u32 byte, u32 bytes)
 /* The bytes of the instruction at `a`, fifteen at most, where a decoder reads them:
  * in place within a frame, copied where they run past its end. */
 static u8 fetchedBytes[16];
-static ga fetchedFrom;
 static inline const u8 *fetched(ga a)
 {
     fetchedFrom = a;
@@ -173,11 +205,8 @@ static inline const u8 *fetched(ga a)
 #define fetchedAt(p) ((u64)fetchedFrom)
 static u8 *pageFlags;
 static u8 *codeRanges;
-/* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
- * where its entry points, so its pages read as closed and the access leaves for the
- * host, which faults the frame in. */
-#define FRAME_AWAY 0x18u
-/* Page `a`'s flags, its frame away counted as closed. */
+/* Page `a`'s flags, its frame away counted as closed: the access leaves for the host, which
+ * faults the frame in. */
 static inline u32 flagsAt(ga a)
 {
     return pageFlags[a >> 12] | ((frames[a >> 16] & FRAME_AWAY) ? INACCESSIBLE : 0);
@@ -707,7 +736,6 @@ enum { L_ADD = 1, L_ADC, L_SUB, L_SBB, L_LOGIC, L_INC, L_DEC };
  * What it leaves to the JavaScript tier: the environment and save images
  * (fldenv, fnstenv, frstor, fnsave) and packed BCD.
  */
-#define IMPORT(name) __attribute__((import_module("env"), import_name(name)))
 IMPORT("sin") double hostSin(double);
 IMPORT("cos") double hostCos(double);
 IMPORT("tan") double hostTan(double);

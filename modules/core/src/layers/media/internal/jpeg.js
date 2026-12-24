@@ -186,13 +186,17 @@ class BitReader {
  * spends the same thousand multiplications on as the fullest.
  */
 const COS = new Float32Array(64);
-for (let x = 0; x < 8; x++)
-{
-    for (let u = 0; u < 8; u++)
+function fillCosines(){
+    for (let x = 0; x < 8; x++)
     {
-        COS[x * 8 + u] = (u === 0 ? Math.SQRT1_2 : 1) * Math.cos((2 * x + 1) * u * Math.PI / 16);
+        for (let u = 0; u < 8; u++)
+        {
+            COS[x * 8 + u] = (u === 0 ? Math.SQRT1_2 : 1)
+                * Math.cos((2 * x + 1) * u * Math.PI / 16);
+        }
     }
 }
+fillCosines();
 
 /**
  * The first pass's output, between the two passes. One block is transformed at

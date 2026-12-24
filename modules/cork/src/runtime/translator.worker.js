@@ -9,12 +9,17 @@
  * one module for the batch, leaving publication to the executor.
  */
 
-import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { openDoorbell, openWords } from '@bottlify/cellar';
+import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
+import { storedIn } from './stored-functions.js';
+import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
-import { keptEmitCache, readingSpace } from './kept.js';
+import { formBatch } from './first-batch.js';
+import { compileFunctions } from './compiled-ahead.js';
+import { cutWorth } from './cut-module.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -46,24 +51,75 @@ export function compileHere(bytes){
 }
 
 /**
+ * How many of a module's functions were compiled here (`compileFunctions`), or why they were
+ * not: the engine thread then compiles each as it meets it, and the reason is counted.
+ *
+ * @param {Parameters<typeof compileFunctions>} of
+ * @returns {{ compiledAhead?: number, aheadError?: string }}
+ */
+function aheadHere(...of){
+    try
+    {
+        return { compiledAhead: compileFunctions(...of) };
+    }
+    catch (e){
+        return { aheadError: String(e).slice(0, 160) };
+    }
+}
+
+/**
+ * What an engine's thread wants of a stored batch: its record's name, the exports of the
+ * regions, and what its cuts have cost (`cutWorth`).
+ * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
+ */
+/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
+ * batch's `bytes`.
+ * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+ */
+/**
+ * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {import('../wasm/features.js').Features} features
+ * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
+ */
+function storedHere(stored, { name, names, spent }, memory, layout, features){
+    const batch = stored.module(name);
+    if (batch === null)
+    {
+        return {};
+    }
+    const cut = cutWorth(batch, new Set(names), spent);
+    const bytes = cut ?? batch;
+    const { compiled } = compileHere(bytes);
+    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
+        length: bytes.length, bytes: batch.length },
+    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
+    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
+}
+
+/** A batch's request with the regions formed here past those it named.
+ * @param {ReturnType<typeof readRequest>} asked @param {ReturnType<typeof formBatch>} formed
+ * @returns {ReturnType<typeof readRequest>} */
+const withFormed = (asked, { jobs, pages })=>({ ...asked, jobs: [...asked.jobs, ...jobs],
+    ram: asked.ram && { ...asked.ram, pages: [...new Set([...asked.ram.pages, ...pages])] } });
+
+/**
  * A lent worker can serve several runtimes. Only the active batch may use
  * this thread's tables, and each connection owns its cache reader and clock.
  * @param {(message: any, transfer: any[]) => void} send
  * @param {Loan | null} [loan]
  */
 function connection(send, loan = null){
-    /** @type {import('./emit-built.js').EmitCache | undefined} */
-    let cache;
-    /**
-     * The run's cache as this worker reads it, where its runtime joined it:
-     * the functions every thread of the run kept, read in place; what this
-     * worker keeps goes back with its answer (`readingSpace`).
-     * @type {{ reader: import('@bottlify/cellar').Reader,
-     *     space: ReturnType<typeof readingSpace> } | null}
-     */
-    let kept = null;
+    /** The stored functions of a relink, where the store's records lie in the run's cache.
+     * @type {ReturnType<typeof storedIn> | undefined} */
+    let stored;
     /** @type {Float64Array | null} */
     let words = null;
+    /** Where the batch under way makes its module and the functions it hands over. */
+    let room = piecesOf(null);
+    /** @param {number} length */
+    const take = length=>room.take(length);
     /** @type {any} */
     let setup;
     const progress = loan && loan.place.count > JOB ? loan.view.subarray(JOB, JOB + 1) : undefined;
@@ -103,9 +159,12 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number,
+     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
+     *     storeVersion?: number, frames?: boolean,
+     *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
-     *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
+     *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
     return data=>{
         if (data?.ready === true)
@@ -118,20 +177,7 @@ function connection(send, loan = null){
             words = batchWords(workspace);
             job = progress ?? data.current;
             interval = Math.min(250, (setup?.inFlightMs ?? 1000) / 4);
-            // Joined to the run's cache where its runtime keeps its functions there.
-            if (data.kept)
-            {
-                const { shared, prefix } = data.kept;
-                // A reader that asks the keeper nothing: it reads, and its
-                // runtime's thread writes.
-                const reader = createReader({ shared,
-                    keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
-                        raiseLater(){}, drop(){} } });
-                const space = readingSpace((name, read)=>reader.with(prefix + name, read),
-                    name=>reader.look(prefix + name));
-                kept = { reader, space };
-                cache = keptEmitCache(space);
-            }
+            stored = data.stored ? storedIn(data.stored) : undefined;
             doorbell = given ? {
                 posted: new Int32Array(given.posted.buffer), postedAt: given.posted.index,
                 bell: openDoorbell(given.bell),
@@ -141,8 +187,24 @@ function connection(send, loan = null){
             ring();
             return;
         }
-        const { id, storeVersion } = data;
+        const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
+        if (data.from !== undefined)
+        {
+            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
+                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            ring();
+            return;
+        }
+        if (data.module !== undefined)
+        {
+            // A stored module, compiled on the engine's side of the store's read.
+            send({ compile: data.compile, ...workspace === null ? {}
+                : aheadHere(data.module, workspace.memory, layout, features,
+                    data.ahead ?? []) }, []);
+            ring();
+            return;
+        }
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();
@@ -155,7 +217,8 @@ function connection(send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
-        const hitsBefore = cache?.hits ?? 0;
+        room = piecesOf(data.room);
+        options.room = take;
         try
         {
             if (!workspace)
@@ -163,30 +226,50 @@ function connection(send, loan = null){
                 throw new Error('cork: no workspace for this translator');
             }
             placeWorkerWorkspace(workspace.memory, workspace.at, workspace.bytes);
-            const request = readRequest(words, data.record, setup.form);
-            const batch = relinkBatch(request, layout, features, options, cache);
+            const asked = readRequest(words, data.record, setup.form);
+            const formed = data.first === undefined ? null
+                : formBatch({ ...data.first, form: setup.form },
+                    index=>began(asked.jobs.length + index));
+            const request = formed === null ? asked : withFormed(asked, formed);
+            if (formed !== null)
+            {
+                options.progress = (/** @type {number} */ index)=>began(index < asked.jobs.length
+                    ? index : asked.jobs.length + formed.from[index - asked.jobs.length]);
+            }
+            // One with jobs of its own reads them anew.
+            const batch = relinkBatch(request, layout, features, options, stored,
+                asked.jobs.length === 0 ? formed?.over : undefined);
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
+            // Code a program is running, moved to this module: not compiled between its frames.
+            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
+                ? aheadHere(compiled, workspace.memory, layout, features, data.ahead) : {};
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
-            // copying its megabytes there held the thread a few milliseconds
-            // an answer.
+            // compressing its megabytes there held the thread some twenty
+            // milliseconds a megabyte.
             if (typeof storeVersion === 'number')
             {
                 batch.digest = moduleDigest(batch.module);
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, storeVersion, true);
+                if (frames)
+                {
+                    const { length, write } = framing(batch.packed);
+                    write(batch.framed = take(length));
+                }
             }
-            const handed = kept?.space.taken() ?? [];
-            const record = writeAnswer(words, batch, handed);
+            const record = writeAnswer(words, batch);
             const busyMs = performance.now() - started;
             // The parts of `busyMs` the batch does not time itself (its emitting
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
-                keptHits: (cache?.hits ?? 0) - hitsBefore }, transferOf(batch, handed));
+            send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
+                ...formed === null ? {}
+                    : { formed: { firsts: formed.firsts, stops: formed.stops } },
+                made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {
                 loan.add(WORKED, Math.round(busyMs * 10));

@@ -44,6 +44,16 @@ test('kept blocks require a way to give them back and empty ones still own a byt
     assert.equal(keepBlock(guest, heap, 64, 8), 0);
 });
 
+test('a borrowed block stays live for a thenable without finally', async()=>{
+    const promise = Promise.resolve(true);
+    const returned = /** @type {number[]} */ ([]);
+    const held = withGuestBlock({ release: at=>returned.push(at) }, 8,
+        ()=>({ then: promise.then.bind(promise) }));
+    assert.deepEqual(returned, []);
+    assert.equal(await held, true);
+    assert.deepEqual(returned, [8]);
+});
+
 test('a borrowed block is returned once after success, a throw or a rejected call', async()=>{
     /** @type {number[]} */
     const returned = [];

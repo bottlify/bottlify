@@ -950,6 +950,21 @@ test('a failed SetupInstallFile closes both handles and reports a short write', 
     assert.equal(closed.mock.callCount(), 4);
 });
 
+test('an install whose source ends before its size is ERROR_INVALID_DATA', async t=>{
+    const m = await machine();
+    m.file('C:\\src\\a', 'text');
+    const { stat } = m.volume;
+    t.mock.method(m.volume, 'stat', (/** @type {string} */ path)=>{
+        const entry = stat.call(m.volume, path);
+        return entry && path === 'C:\\src\\a' ? { ...entry, size: entry.size + 5 } : entry;
+    });
+    assert.equal(await m.fns.SetupInstallFileA.handler([0, 0, m.str('a'), m.str('C:\\src'),
+        m.str('C:\\dst\\a'), 0, 0, 0]), 0);
+    assert.equal(m.lastError(), 13);
+    assert.equal(await m.fns.SetupDecompressOrCopyFileA.handler([m.str('C:\\src\\a'),
+        m.str('C:\\dst\\a'), 0]), 13);
+});
+
 test('a short install write stops the volume before it fetches another piece', async t=>{
     const m = await machine();
     m.file('C:\\src\\a', new Uint8Array(64));

@@ -236,7 +236,7 @@ export function createAtomTableFunctions(host){
                 }
                 guest.set32(block, SIGNATURE);
                 tables.set(block, new Map());
-                guest.set32(wholeAddress(out), block);
+                guest.setPtr(wholeAddress(out), block);
                 return STATUS.SUCCESS;
             },
         },

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { createLazyLibraries } from './lazy-libraries.js';
 
 test('a library is made when first read, once, and its names are known before', ()=>{
@@ -22,6 +23,17 @@ test('a library is made when first read, once, and its names are known before', 
     assert.equal(lazy.table['A.dll'], lazy.table['A.dll']);
     assert.equal(makes, 1);
     assert.equal(lazy.made('B.dll'), false);
+});
+
+test('reading an existing entry does not capture the factory again', async()=>{
+    const lazy = createLazyLibraries();
+    lazy.define('A.dll', ()=>({ version: 3 }));
+    let seen = 0;
+    const made = await bytesPerCall(()=>{
+        seen = lazy.table['A.dll'].version;
+    });
+    assert.equal(seen, 3);
+    assert.ok(made < 8, `${made} bytes a lookup`);
 });
 
 test('a failed factory can retry and a made library can still be replaced', ()=>{
@@ -96,4 +108,52 @@ test('a table merged by its descriptors makes nothing, and forgets a library tak
     assert.equal(all['B.dll'], undefined);
     lazy.table['D.dll'] = { set: true };
     assert.deepEqual(lazy.table['D.dll'], { set: true });
+});
+
+test('a library is made of its code, brought with what it needs, or an error names it', async()=>{
+    /** @type {string[]} */
+    const imported = [];
+    /** @param {string} name */
+    const code = name=>async()=>{
+        imported.push(name);
+        return { name, NUMBERS: { 1: `${name} one` } };
+    };
+    const lazy = createLazyLibraries({ code: {
+        'A.dll': { code: code('a'), needs: ['B.dll', 'Plain.dll'],
+            ordinals: (/** @type {any} */ each)=>each.NUMBERS },
+        'B.dll': { code: code('b'), needs: ['A.dll', 'C.dll'] },
+        'C.dll': { code: code('c') },
+        'Far.dll': { code: code('far') },
+    } });
+    for (const name of ['A.dll', 'B.dll', 'C.dll', 'Far.dll'])
+    {
+        lazy.define(name, made=>({ from: made.name }));
+    }
+    lazy.define('Plain.dll', ()=>({ plain: true }));
+    assert.throws(()=>lazy.table['A.dll'], /A\.dll is not loaded/);
+    assert.throws(()=>lazy.ordinals('A.dll'), /A\.dll is not loaded/);
+    assert.equal(lazy.bring('Plain.dll'), null, 'nothing to wait for');
+    const both = [lazy.bring('A.dll'), lazy.bring('A.dll')];
+    await Promise.all(both);
+    assert.deepEqual(imported.sort(), ['a', 'b', 'c'], 'its needs and theirs, each once');
+    assert.equal(lazy.bring('A.dll'), null, 'here: answered at once');
+    assert.equal(lazy.table['A.dll'].from, 'a');
+    assert.deepEqual(lazy.ordinals('A.dll'), { 1: 'a one' });
+    assert.equal(lazy.ordinals('B.dll'), undefined);
+    assert.throws(()=>lazy.table['Far.dll'], /Far\.dll is not loaded/);
+});
+
+test('code that does not come can be asked for again', async()=>{
+    let tries = 0;
+    const lazy = createLazyLibraries({ code: { 'A.dll': { code: async()=>{
+        if (++tries === 1)
+        {
+            throw new Error('offline');
+        }
+        return {};
+    } } } });
+    lazy.define('A.dll', ()=>({ here: true }));
+    await assert.rejects(/** @type {Promise<void>} */ (lazy.bring('A.dll')), /offline/);
+    await lazy.bring('A.dll');
+    assert.equal(lazy.table['A.dll'].here, true);
 });

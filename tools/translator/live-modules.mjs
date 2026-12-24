@@ -35,12 +35,10 @@
  *            as given: not scaled
  */
 
-import { createMemory, createReader, openKeeper } from '@bottlify/cellar';
+import { createMemory } from '@bottlify/cellar';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
 import { createRunAccount } from '../../modules/core/src/layers/cache/account.js';
-import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 import { TRANSLATION_ZONE_BYTES } from '../../modules/core/src/layers/cpu/module.js';
-import { KEPT_OPTIONS, KEPT_SPACE } from '../../modules/core/src/layers/cpu/internal/store-relay.js';
 import * as engine from '../../modules/cork/src/index.js';
 import { memoryTranslationStore } from '../../modules/cork/src/runtime/cache.js';
 import { SETTINGS } from '../../modules/cork/src/runtime/settings.js';
@@ -216,26 +214,12 @@ function storeFor(share){
 let measuring = false;
 
 /**
- * The run's cache as the cpu layer hands cork its functions (`keptStore` in cpu/module.js):
- * a keeper on this thread, its clock standing still, so no body goes cold to a disk.
+ * What the cpu layer gives cork and this run gives too: the translation zone its module ceiling
+ * comes from, atomics for several executors, a store a process; and what it does not: translation
+ * workers (on the guest's clock translation is this thread's), the store's disk and its `hold`
+ * (none has one), nor its records read in place (`recordIndex`): a relink here emits again.
  */
-async function keptStore(){
-    const keeper = await openKeeper({ budget: 256 << 20, segmentBytes: 16 << 20,
-        coldAfterMs: 1000, now: ()=>0 });
-    const reader = createReader({ shared: keeper.shared, keeper: { ownThread: true,
-        reserve: keeper.reserve, raise: name=>keeper.raise(name), raiseLater: ()=>{},
-        drop: name=>keeper.drop(name), release: prefix=>keeper.release(prefix) } });
-    return { space: cacheSpace(reader, KEPT_SPACE, KEPT_OPTIONS), prefix: `${KEPT_SPACE}/`,
-        join: ()=>({ shared: keeper.shared }) };
-}
-
-/**
- * What the cpu layer gives cork and this run gives too: the run's cache of emitted functions
- * (`kept`), the translation zone its module ceiling comes from, atomics for several
- * executors, a store a process; and what it does not: translation workers (on the guest's
- * clock translation is this thread's), the store's disk and its `hold` (none has one).
- */
-const INPUTS = 'kept functions, translation zone, store a process (in memory, alone an'
+const INPUTS = 'translation zone, store a process (in memory, alone an'
     + ' executor), atomics with several executors; no translation worker, no disk';
 
 /**
@@ -294,14 +278,14 @@ async function measure(bits, executors, options, compiles){
         relinkQuiet: Math.round(Number(SETTINGS.relinkQuiet.value) * scale) };
     const { image, tables, phases, second } = program(bits);
     const run = await createMemory({ memory: { hot: 2 ** 28 } });
+    await engine.loadInterpreter();
     const handle = storeFor(share);
-    const kept = await keptStore();
     const base = { memoryBudget: createRunAccount(run), engine, memorySize: MEMORY,
         trapPort: 0xb077, entryVector: ENTRY_VECTOR, executors, run,
         translationZone: TRANSLATION_ZONE_BYTES,
         ...bits === 64 ? { bits: 64 } : {} };
     const cork = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0, bundleId: 'live',
-        kept, ...executors > 1 ? { atomic: true } : {}, ...scaled, ...settings };
+        ...executors > 1 ? { atomic: true } : {}, ...scaled, ...settings };
     /** @type {any[]} */
     const hosts = [];
     for (let executor = 0; executor < executors; executor++)
@@ -419,15 +403,16 @@ async function measure(bits, executors, options, compiles){
                 aliveBytes: d.moduleLives.bytes - d.moduleLives.bytesCollected,
                 made: d.moduleLives.functions, madeBytes: d.moduleLives.bytes,
                 modules: d.moduleLives.compiled, relinks: d.relinks, adoptions: d.adoptions,
-                inBatches: d.heldKinds.batch.regions, keptRelink: d.keptRelink,
+                inBatches: d.heldKinds.batch.regions, relinkHow: d.relinkHow,
                 evictedCold: d.evictedCold };
         }) });
     }
     const seconds = (performance.now() - startedAt) / 1000;
     for (const host of hosts.toReversed())
     {
-        host.release();
+        // As a process ends: the store is written while the entries it names are there.
         await host.cork().flush();
+        host.release();
     }
     return { inputs: INPUTS, bits, executors, share, rows, peak, seconds, retired,
         compiled: { modules: compiles.modules - compiledBefore.modules,

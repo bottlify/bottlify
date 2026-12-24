@@ -205,6 +205,10 @@ const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
 /** An i64's high half, as a mask. */
 const HIGH_HALF = -(2n ** 32n);
+/** A function's locals where its body says them (`whole`). @type {never[]} */
+const SAID_IN_BODY = [];
+Object.freeze(SAID_IN_BODY);
+
 /** No bytes, shared and never written: a body's touched locals before it touches one, a
  * released body's buffer. */
 const NONE = new Uint8Array(0);
@@ -252,23 +256,25 @@ export function trimBodyBuffers(){
 
 /**
  * A buffer of at least `size` bytes: a spare one where one of its size is kept, a power of
- * two from `SPARE_LEAST` on.
+ * two from `SPARE_LEAST` on, else one `lend` gives or a new one.
  *
- * @param {number} size
+ * @param {number} size @param {(length: number) => Uint8Array} [lend]
  */
-function bufferOf(size){
+function bufferOf(size, lend = undefined){
     if (size < SPARE_LEAST)
     {
         return new Uint8Array(size);
     }
     const whole = 2 ** Math.ceil(Math.log2(size));
-    return SPARE.get(whole)?.pop() ?? new Uint8Array(whole);
+    return SPARE.get(whole)?.pop() ?? lend?.(whole) ?? new Uint8Array(whole);
 }
 
 /** A buffer no body writes any more, kept for `bufferOf`. @param {Uint8Array} buffer */
 function spare(buffer){
     const size = buffer.length;
-    if (size < SPARE_LEAST || size > SPARE_LARGEST || (size & size - 1) !== 0)
+    // A lent buffer (`ModuleBuilder.lend`) lies in the run's memory and is not this thread's.
+    if (size < SPARE_LEAST || size > SPARE_LARGEST || (size & size - 1) !== 0
+        || !(buffer.buffer instanceof ArrayBuffer))
     {
         return;
     }
@@ -319,11 +325,6 @@ export class Body {
         this.owner = owner;
         this.buffer = typeof capacity === 'number' ? bufferOf(capacity) : capacity;
         this.spanStart = 0;
-        this.spanCall = 0;
-        this.relocateFrom = Infinity;
-        /** Call operands that move with their group, as offset, width and index.
-         * @type {number[] | undefined} */
-        this.calls = undefined;
         this.spanHint = 0;
         /** Bytes written. */
         this.size = 0;
@@ -337,15 +338,17 @@ export class Body {
         this.setLocal = -1;
         /**
          * The constant that set stored where a constant pushed just before it was its value
-         * (an i32 a number, an i64 a bigint), else undefined: the same constant pushed
-         * again makes the set a tee (`teesConstant`).
-         * @type {number | bigint | undefined}
+         * (`setWide`: an i64), else undefined: the same constant pushed again makes the
+         * set a tee (`teesConstant`).
+         * @type {number | undefined}
          */
         this.setConstant = undefined;
+        this.setWide = false;
         /** Where the last constant pushed ends, and which it is. */
         this.constantEnd = -1;
-        /** @type {number | bigint | undefined} */
+        /** @type {number | undefined} */
         this.constantKey = undefined;
+        this.constantWide = false;
         /** Where the last push of a local or a constant starts and ends (`lift`). */
         this.pushAt = -1;
         this.pushEnd = -1;
@@ -500,8 +503,6 @@ export class Body {
         this.owner = null;
         this.buffer = NONE;
         this.spanStart = 0;
-        this.spanCall = 0;
-        this.calls = undefined;
         this.spanHint = 0;
         this.size = 0;
         this.setEnd = -1;
@@ -660,16 +661,6 @@ export class Body {
         {
             this.hints.push(hints[source.spanHint++] + shift);
         }
-        const calls = source.calls;
-        if (calls)
-        {
-            while (source.spanCall < calls.length && calls[source.spanCall] < end)
-            {
-                const at = source.spanCall;
-                (this.calls ??= []).push(calls[at] + shift, calls[at + 1], calls[at + 2]);
-                source.spanCall += 3;
-            }
-        }
         source.spanStart = end;
         this.size = end + shift;
         this.setEnd = this.constantEnd = this.pushEnd = -1;
@@ -815,7 +806,7 @@ export class Body {
                 .byte(0x71).byte(0x6a);
         }
         // i64.and, i64.add
-        this.frameSlot().load('i64', { offset: frames.at }).i64const(BigInt(~FRAME_ENTRY_BITS))
+        this.frameSlot().load('i64', { offset: frames.at }).i64const(~FRAME_ENTRY_BITS)
             .byte(0x83).byte(0x7c);
         return this.space === null || this.space.low ? this
             : this.localGet(this.space.whole).i64const(HIGH_HALF).byte(0x83).byte(0x7c);
@@ -932,21 +923,9 @@ export class Body {
         return this.byte(0x0f);
     }
 
-    /** @param {number} opcode @param {number} index */
-    directCall(opcode, index){
-        this.byte(opcode);
-        const at = this.size;
-        this.u32(index);
-        if (index >= this.relocateFrom)
-        {
-            (this.calls ??= []).push(at, this.size - at, index);
-        }
-        return this;
-    }
-
     /** @param {number} functionIndex */
     call(functionIndex){
-        return this.directCall(0x10, functionIndex);
+        return this.byte(0x10).u32(functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
@@ -956,7 +935,7 @@ export class Body {
 
     /** A tail call. @param {number} functionIndex */
     returnCall(functionIndex){
-        return this.directCall(0x12, functionIndex);
+        return this.byte(0x12).u32(functionIndex);
     }
 
     /** @param {number} typeIndex @param {number} table */
@@ -1027,6 +1006,7 @@ export class Body {
     localSet(index){
         this.touch(index, 3);
         this.setConstant = this.constantEnd === this.size ? this.constantKey : undefined;
+        this.setWide = this.constantWide;
         this.byte(0x21).u32(index);
         this.setEnd = this.size;
         this.setLocal = index;
@@ -1038,16 +1018,18 @@ export class Body {
      * set is then made a tee, which leaves it, and nothing is written. Noted as the last
      * constant either way.
      *
-     * @param {number | bigint} key  an i32 a number, an i64 a bigint
+     * @param {number} key @param {boolean} wide  whether it is an i64
      */
-    teesConstant(key){
-        const fused = this.setEnd === this.size && this.setConstant === key;
+    teesConstant(key, wide){
+        const fused = this.setEnd === this.size && this.setConstant === key
+            && this.setWide === wide;
         if (fused)
         {
             this.buffer[this.size - leb128Length(this.setLocal) - 1] = 0x22;
             this.setEnd = -1;
         }
         this.constantKey = key;
+        this.constantWide = wide;
         return fused;
     }
 
@@ -1207,7 +1189,7 @@ export class Body {
     i32const(value){
         if (typeof value === 'number')
         {
-            if (!this.teesConstant(value | 0))
+            if (!this.teesConstant(value | 0, false))
             {
                 this.pushAt = this.size;
                 this.byte(0x41).s32(value);
@@ -1240,20 +1222,30 @@ export class Body {
         return this;
     }
 
-    /** @param {bigint} value */
+    /** An i64 of two dwords. @param {number} low @param {number} high */
+    i64Of(low, high){
+        return high === low >> 31 ? this.i64const(low) : this.i64Parts(low, high);
+    }
+
+    /** @param {number | bigint} value  a number an integer below 2^53: no BigInt made for it */
     i64const(value){
         // A value an i32 holds has the same signed LEB128 at 64 bits: written as one,
         // with no BigInt made a byte and no array of the bytes.
         if (value >= -0x80000000 && value <= 0x7fffffff)
         {
-            if (!this.teesConstant(value))
+            const small = Number(value);
+            if (!this.teesConstant(small, true))
             {
                 this.pushAt = this.size;
-                this.byte(0x42).s32(Number(value));
+                this.byte(0x42).s32(small);
                 this.pushEnd = this.size;
             }
             this.constantEnd = this.size;
             return this;
+        }
+        if (typeof value === 'number')
+        {
+            return this.i64Parts(value | 0, Math.floor(value / 2 ** 32) | 0);
         }
         return this.i64Parts(Number(BigInt.asIntN(32, value)),
             Number(BigInt.asIntN(32, value >> 32n)));
@@ -1314,7 +1306,10 @@ export class Body {
  * A module under construction.
  */
 export class ModuleBuilder {
-    constructor(){
+    /** @param {(length: number) => Uint8Array} [lend]  gives buffers for the module's bytes
+     *     and for bodies past the spare ones, the lender's again once the module is done with */
+    constructor(lend = undefined){
+        this.lend = lend;
         /** @type {string[]} signatures, as "params|results" keys, by type index */
         this.types = [];
         /** @type {ReturnType<ModuleBuilder['preparedImports']> | undefined} */
@@ -1324,13 +1319,11 @@ export class ModuleBuilder {
         /** @type {number[][]} import entries, in declaration order */
         this.imports = [];
         this.importedFunctions = 0;
-        // Prepared helpers keep their indices in every module with the same context.
-        this.relocateFrom = Infinity;
         this.importedGlobals = 0;
         /** By function, its body, `end` included: a view of `held` (`stored`).
          * Locals are the wasm declarations, shared with the function record.
          * @type {{ typeIndex: number, locals: number[], body: Uint8Array,
-         *     hints: number[], calls?: number[] }[]} */
+         *     hints: number[] }[]} */
         this.functions = [];
         /**
          * The buffers the bodies lie in until `toBytes` lays them out into the module and
@@ -1466,7 +1459,7 @@ export class ModuleBuilder {
         switch (valType)
         {
             case ValType.i32: initial.i32const(Number(init)); break;
-            case ValType.i64: initial.i64const(BigInt(init)); break;
+            case ValType.i64: initial.i64const(init); break;
             case ValType.f32: initial.f32const(Number(init)); break;
             case ValType.f64: initial.f64const(Number(init)); break;
             default:
@@ -1544,8 +1537,7 @@ export class ModuleBuilder {
      * @param {number[]} hints @param {number} [at] @param {string} [exportAs] */
     defined(typeIndex, declared, body, hints, at, exportAs){
         const index = at ?? this.importedFunctions + this.functions.length;
-        const calls = body instanceof Body ? body.calls : undefined;
-        const entry = { typeIndex, locals: declared, body: this.stored(body), hints, calls };
+        const entry = { typeIndex, locals: declared, body: this.stored(body), hints };
         if (at === undefined)
         {
             this.functions.push(entry);
@@ -1559,6 +1551,13 @@ export class ModuleBuilder {
             this.exportFunction(exportAs, index);
         }
         return index;
+    }
+
+    /** A function as another module has it, its locals' declarations and its code in one, copied.
+     * @param {number} typeIndex @param {Uint8Array} bytes
+     * @param {number[]} hints  counted from the declarations on */
+    whole(typeIndex, bytes, hints){
+        this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes), hints });
     }
 
     /**
@@ -1587,9 +1586,11 @@ export class ModuleBuilder {
             {
                 throw new Error('encoder: layout belongs to another module');
             }
-            if (body.buffer.buffer === this.chunk.buffer)
+            // Lent chunks share one memory: this one's is told by where it lies.
+            const at = body.buffer.byteOffset - this.chunk.byteOffset;
+            if (body.buffer.buffer === this.chunk.buffer && at >= 0 && at < this.chunk.length)
             {
-                this.chunkUsed = body.buffer.byteOffset + bytes.length;
+                this.chunkUsed = at + bytes.length;
             }
             body.release();
             return bytes;
@@ -1614,7 +1615,6 @@ export class ModuleBuilder {
         const buffer = this.scratch;
         this.scratch = NONE;
         const draft = new Body(buffer.length ? buffer : capacity, null, allocate);
-        draft.relocateFrom = this.relocateFrom;
         return draft;
     }
 
@@ -1644,7 +1644,6 @@ export class ModuleBuilder {
         }
         this.room(source.length + 1);
         const out = new Body(this.chunk.subarray(this.chunkUsed), this, source.allocate);
-        out.relocateFrom = this.relocateFrom;
         this.chunkUsed = this.chunk.length;
         return out;
     }
@@ -1653,7 +1652,7 @@ export class ModuleBuilder {
     room(length){
         if (this.chunkUsed + length > this.chunk.length)
         {
-            this.chunk = bufferOf(Math.max(CHUNK, length));
+            this.chunk = bufferOf(Math.max(CHUNK, length), this.lend);
             this.chunkUsed = 0;
             this.held.push(this.chunk);
         }
@@ -1929,7 +1928,9 @@ class Sections extends Body {
             this.finish(names);
         }
 
-        const bytes = new Uint8Array(before + this.size + this.extra);
+        const length = before + this.size + this.extra;
+        const bytes = /** @type {Uint8Array<ArrayBuffer>} */ (
+            m.lend?.(length) ?? new Uint8Array(length));
         const out = this.out;
         out.buffer = bytes;
         out.size = before;

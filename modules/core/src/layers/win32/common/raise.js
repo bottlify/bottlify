@@ -18,7 +18,23 @@
  * dispatcher that catches it is in a layer below this one.
  */
 
+import { STATUS } from '../ntdll/status.js';
+
 export const GUEST_EXCEPTION = 'GUEST_EXCEPTION';
+
+/**
+ * What Windows raises for a guest access of a host call that memory refused: an access
+ * violation, or, where the page's bytes could not be read back (`inPage`, the status it
+ * failed with), an in-page error saying so.
+ *
+ * @param {{ address: number, mode: 'read' | 'write' | 'execute', inPage?: number }} fault
+ */
+export function accessRefused({ address, mode, inPage }){
+    const parameters = [mode === 'write' ? 1 : mode === 'execute' ? 8 : 0,
+        address < 0 ? address >>> 0 : address];
+    return inPage === undefined ? { code: STATUS.ACCESS_VIOLATION, parameters }
+        : { code: STATUS.IN_PAGE_ERROR, parameters: [...parameters, inPage] };
+}
 
 /**
  * @typedef {Error & { code: typeof GUEST_EXCEPTION, status: number, flags: number,

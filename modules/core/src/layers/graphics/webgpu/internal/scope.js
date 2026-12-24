@@ -16,20 +16,117 @@ export class Cuts {
         /** How many were cut, and up to which all are submitted. */
         this.presents = 0;
         this.submits = 0;
-        /** The cuts not submitted yet, each with its number in the scope around.
-         * @type {Map<number, number>} */
-        this.waiting = new Map();
+        /** The bytes let go of or renamed so far, each held until what may read it is
+         * submitted. */
+        this.aside = 0;
+        /** The recordings not submitted yet, few at a time, the first `out` of each list: one's
+         * number, and its cut's in the scope around, -1 while it is open. The lists are never
+         * shortened, which would give their room back to be made again. @type {number[]} */
+        this.waiting = [];
+        /** @type {number[]} */
+        this.outers = [];
+        this.out = 0;
         /** The last two submitted cuts that ended a frame shown. Any cut counts as one while
          * the owner has shown none. */
         this.before = -1;
         this.last = -1;
         this.shows = false;
+        /** What the owner's end left to do once no cut waits. @type {(() => void) | null} */
+        this.atEnd = null;
     }
 
-    /** @returns {number} the cut's number */
-    mark(){
-        this.waiting.set(this.presents, this.outer?.mark() ?? 0);
-        return this.presents++;
+    /**
+     * The owner has ended (`giveBack`): `then` runs once every frame it cut is submitted,
+     * now where none waits. What those frames read on the processor lasts until then.
+     *
+     * @param {() => void} then
+     */
+    whenSubmitted(then){
+        this.atEnd = then;
+        this.finish();
+    }
+
+    finish(){
+        const then = this.atEnd;
+        if (then !== null && this.out === 0)
+        {
+            this.atEnd = null;
+            then();
+        }
+    }
+
+    /**
+     * A recording begun beside others, by an owner that records on several threads: it has
+     * its number from here on, so what is let go of while it is open waits for it whichever
+     * is cut first. An owner with one recording at a time only marks its cuts.
+     *
+     * @returns {number} the number its cut will have
+     */
+    open(){
+        if (this.placeOf(this.presents) >= 0)
+        {
+            this.presents++;
+        }
+        this.put(this.presents, -1);
+        return this.presents;
+    }
+
+    /** @param {number} [cut]  the recording cut, if it was opened @returns {number} */
+    mark(cut = this.open()){
+        const outer = this.outer?.mark() ?? 0;
+        const at = this.placeOf(cut);
+        if (at < 0)
+        {
+            this.put(cut, outer);
+        }
+        else
+        {
+            this.outers[at] = outer;
+        }
+        this.presents++;
+        return cut;
+    }
+
+    /** The cuts made and not submitted. @returns {number[]} */
+    get cuts(){
+        return this.waiting.filter((_, at)=>at < this.out && this.outers[at] >= 0);
+    }
+
+    /** Where a recording not submitted is in the lists, or -1. @param {number} cut */
+    placeOf(cut){
+        for (let at = 0; at < this.out; at++)
+        {
+            if (this.waiting[at] === cut)
+            {
+                return at;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {number} cut @param {number} outer */
+    put(cut, outer){
+        this.waiting[this.out] = cut;
+        this.outers[this.out++] = outer;
+    }
+
+    /** @param {number} at */
+    drop(at){
+        this.out--;
+        this.waiting[at] = this.waiting[this.out];
+        this.outers[at] = this.outers[this.out];
+    }
+
+    /** The recordings open are never cut: their owner ends. */
+    abandon(){
+        for (let at = this.out - 1; at >= 0; at--)
+        {
+            if (this.outers[at] < 0)
+            {
+                this.drop(at);
+            }
+        }
+        this.count();
     }
 
     /**
@@ -38,12 +135,13 @@ export class Cuts {
      * @param {number} cut @param {boolean} shown  whether its frame was presented
      */
     submitted(cut, shown){
-        const outer = this.waiting.get(cut);
-        if (outer === undefined)
+        const at = this.placeOf(cut);
+        if (at < 0)
         {
             return;
         }
-        this.waiting.delete(cut);
+        const outer = this.outers[at];
+        this.drop(at);
         this.outer?.submitted(outer, shown);
         this.shows ||= shown;
         if (shown || !this.shows)
@@ -51,12 +149,36 @@ export class Cuts {
             this.before = Math.max(this.before, Math.min(this.last, cut));
             this.last = Math.max(this.last, cut);
         }
-        let lowest = this.presents;
-        for (const waiting of this.waiting.keys())
+        this.count();
+    }
+
+    /** Every cut made, submitted now, the earliest first, with no frame of theirs shown. */
+    submittedAll(){
+        for (;;)
         {
-            lowest = Math.min(lowest, waiting);
+            let first = -1;
+            for (let at = 0; at < this.out; at++)
+            {
+                first = this.outers[at] >= 0 && (first < 0 || this.waiting[at] < first)
+                    ? this.waiting[at] : first;
+            }
+            if (first < 0)
+            {
+                return;
+            }
+            this.submitted(first, false);
+        }
+    }
+
+    /** Counts up to the lowest still waiting. */
+    count(){
+        let lowest = this.presents;
+        for (let at = 0; at < this.out; at++)
+        {
+            lowest = Math.min(lowest, this.waiting[at]);
         }
         this.submits = Math.max(this.submits, lowest);
+        this.finish();
     }
 }
 
@@ -113,8 +235,9 @@ export function scopeOf(backend){
     };
     const scope = Object.create(backend);
     scope.frames = new Cuts(backend.frames ?? null);
-    /** @param {any} [owner]  the innermost scope that cuts */
-    scope.markPresent = (owner = scope)=>backend.markPresent(owner);
+    /** @param {any} [owner]  the innermost scope that cuts @param {number} [cut] */
+    scope.markPresent = (owner = scope, cut = undefined)=>backend.markPresent(owner, cut);
+    scope.openRecording = (owner = scope)=>backend.openRecording(owner);
     /** @param {any} [options] @param {any} [owner] */
     scope.beginFrame = (options, owner = scope)=>backend.beginFrame(options, owner);
     /** @param {any} [owner] */
@@ -149,10 +272,10 @@ export function scopeOf(backend){
         buffers.add(made);
         return made;
     };
-    /** @param {any} buffer @param {any} [owner] */
-    scope.releaseDynamicBuffer = (buffer, owner = scope)=>{
+    /** @param {any} buffer */
+    scope.releaseDynamicBuffer = buffer=>{
         buffers.delete(buffer);
-        backend.releaseDynamicBuffer(buffer, owner);
+        backend.releaseDynamicBuffer(buffer);
     };
     /** @param {any} kind @param {any} [how] @param {any} [owner]  whose frames ask of it */
     scope.createCache = (kind, how, owner = scope)=>{

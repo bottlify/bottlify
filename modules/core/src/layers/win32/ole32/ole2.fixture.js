@@ -37,12 +37,15 @@ export const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
  */
 
 /**
- * @param {{ system?: boolean, pointerSize?: 4 | 8 }} [options]  pointerSize lays the
- *     structures out as a 64-bit process does, its addresses still below 4 GiB.
+ * @param {{ system?: boolean, pointerSize?: 4 | 8,
+ *     guest?: import('../common/guest.js').Guest }} [options]  pointerSize lays the
+ *     structures out as a 64-bit process does, its addresses still below 4 GiB; a guest is
+ *     other memory than the process's own.
  */
 export function oleProcess(options = {}){
     const bytes = new Uint8Array(0x200000);
     const view = new DataView(bytes.buffer);
+    const guest = options.guest ?? guestOver(bytes, options.pointerSize ?? 4);
     /** @type {Map<number, { size: number, capacity: number }>} */
     const live = new Map();
     let next = 0x10000;
@@ -180,9 +183,9 @@ export function oleProcess(options = {}){
             }
             return (await method.invoke(record.object, args)) | 0;
         }
-        const guest = guests.get(pointer >>> 0);
-        assert.ok(guest, `no object at 0x${(pointer >>> 0).toString(16)}`);
-        const fn = guest.slots[slot];
+        const ofProgram = guests.get(pointer >>> 0);
+        assert.ok(ofProgram, `no object at 0x${(pointer >>> 0).toString(16)}`);
+        const fn = ofProgram.slots[slot];
         assert.ok(fn, `the guest object has no slot ${slot}`);
         return (await fn(args)) | 0;
     };
@@ -304,7 +307,7 @@ export function oleProcess(options = {}){
             return format === 0 ? formats[0] ?? 0 : formats[formats.indexOf(format) + 1] ?? 0;
         },
         'USER32.dll!RegisterClipboardFormatW': ([name])=>{
-            const text = readWide(name);
+            const text = guest.wstr(name, 512);
             for (const [format, known] of user32.names)
             {
                 if (known.toUpperCase() === text.toUpperCase())
@@ -323,8 +326,7 @@ export function oleProcess(options = {}){
                 return 0;
             }
             const text = name.slice(0, room - 1);
-            [...text, '\0'].forEach((c, index)=>view.setUint16(buffer + index * 2,
-                c.charCodeAt(0), true));
+            guest.writeWide(buffer, text);
             return text.length;
         },
         'USER32.dll!CopyAcceleratorTableW': ([handle, buffer, room])=>{
@@ -337,10 +339,9 @@ export function oleProcess(options = {}){
             for (let index = 0; index < count; index++)
             {
                 const at = buffer + index * 6;
-                bytes[at] = entries[index].flags;
-                bytes[at + 1] = 0;
-                view.setUint16(at + 2, entries[index].key, true);
-                view.setUint16(at + 4, entries[index].command, true);
+                guest.set16(at, entries[index].flags);
+                guest.set16(at + 2, entries[index].key);
+                guest.set16(at + 4, entries[index].command);
             }
             return count;
         },
@@ -377,7 +378,7 @@ export function oleProcess(options = {}){
 
     /** @type {import('./ole2.js').Ole2Env} */
     const env = {
-        guest: guestOver(bytes, options.pointerSize ?? 4),
+        guest,
         heap,
         // A 32-bit process: its arguments are dwords.
         callMethod: (pointer, slot, args)=>callMethod(pointer, slot, /** @type {number[]} */ (args)),

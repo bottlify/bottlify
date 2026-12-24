@@ -36,7 +36,8 @@ import { formatGuid } from '../../../system/guid.js';
 import {
     TKIND_ALIAS, TKIND_COCLASS, TKIND_DISPATCH, TKIND_ENUM, TKIND_INTERFACE, TKIND_RECORD,
     VT_BOOL, VT_BSTR, VT_CARRAY, VT_I1, VT_I2, VT_I4, VT_PTR, VT_R4, VT_R8, VT_SAFEARRAY,
-    VT_UI1, VT_UI2, VT_UI4, VT_USERDEFINED, isImport, resolveReference, slotOf,
+    VT_UI1, VT_UI2, VT_UI4, VT_USERDEFINED, isImport, recordLayout, resolveReference,
+    slotOf,
 } from './typelib.js';
 import { STDOLE_GUID, STDOLE_TYPES } from './sltg.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
@@ -85,8 +86,6 @@ const FADF_DISPATCH = 0x400;
 const FADF_VARIANT = 0x800;
 
 const LONGEST_STRING = 0x10000;
-/** A type library made for 64-bit Windows, whose vtable offsets count quadwords. */
-const SYS_WIN64 = 3;
 
 /**
  * How one value travels. A `word` is copied as its bytes; everything else
@@ -318,53 +317,6 @@ const NARROW = layoutOf(4);
 const recordIn = (type, layout)=>(layout.pointer === 8 && type.long ? type.long : type);
 
 /**
- * Where a value of `type` is aligned in a record at a width: on its own size up
- * to eight, a pointer on a pointer's, a record on its most aligned member's.
- *
- * @param {WireType} type @param {Layout} layout
- * @returns {number}
- */
-const alignOf = (type, layout)=>{
-    switch (type.kind)
-    {
-        case 'word':
-            return Math.min(/** @type {number} */ (type.bytes), 8);
-        case 'record':
-            return recordIn(type, layout).align ?? 4;
-        case 'variant':
-            return 8;
-        default:
-            return layout.pointer;
-    }
-};
-
-/**
- * A record's members laid out at a width as a compiler of that width lays them:
- * each on its alignment, the whole a multiple of the largest. What the record
- * holds beyond plain bytes is kept as its fields.
- *
- * @param {WireType[]} members @param {Layout} layout
- * @returns {{ bytes: number, align: number, fields: { offset: number, type: WireType }[] }}
- */
-const layOut = (members, layout)=>{
-    let at = 0;
-    let align = 1;
-    const fields = [];
-    for (const type of members)
-    {
-        const own = alignOf(type, layout);
-        at = Math.ceil(at / own) * own;
-        align = Math.max(align, own);
-        if (carries(type))
-        {
-            fields.push({ offset: at, type });
-        }
-        at += sizeOf(type, layout);
-    }
-    return { bytes: Math.ceil(at / align) * align, align, fields };
-};
-
-/**
  * Whether a record's member is more than bytes to copy: what points somewhere,
  * or a record that holds such a thing.
  *
@@ -542,8 +494,6 @@ function libraryTypes(library){
             case TKIND_RECORD: {
                 /** @type {WireType[]} */
                 const members = [];
-                /** @type {{ offset: number, type: WireType }[]} */
-                const fields = [];
                 for (const variable of reference.variables)
                 {
                     const type = wireOf(variable.type, within);
@@ -552,21 +502,15 @@ function libraryTypes(library){
                         return unsupported(`${reference.name}.${variable.name}: ${type.why}`);
                     }
                     members.push(type);
-                    if (carries(type))
-                    {
-                        fields.push({ offset: variable.offset, type });
-                    }
                 }
-                // The library's offsets and size are its own width's. A process
-                // of the other loads it where no library of its width is
-                // registered, and lays the record out for itself, as Windows
-                // does: a pointer there is another size.
-                const wide = library.sysKind === SYS_WIN64;
-                const stored = { bytes: reference.instanceSize, fields,
-                    align: reference.alignment || layOut(members, layoutOf(wide ? 8 : 4)).align };
-                const other = layOut(members, layoutOf(wide ? 4 : 8));
-                const [narrow, long] = wide ? [other, stored] : [stored, other];
-                return { kind: 'record', ...narrow, long: { kind: 'record', ...long } };
+                // What the record holds beyond plain bytes is kept as its fields.
+                /** @param {4 | 8} width */
+                const at = width=>{
+                    const { size, align, offsets } = recordLayout(library, reference, width);
+                    return { bytes: size, align, fields: members.flatMap((type, index)=>
+                        (carries(type) ? [{ offset: offsets[index], type }] : [])) };
+                };
+                return { kind: 'record', ...at(4), long: { kind: 'record', ...at(8) } };
             }
             default:
                 return unsupported(`the type ${reference.name}`);

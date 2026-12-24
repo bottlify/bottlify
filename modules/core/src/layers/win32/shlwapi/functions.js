@@ -157,6 +157,8 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
  *           Guest memory for the handle and counts a helper asks advapi32 for.
+ * @property {(library: string, use: (exports: any) => any) => any} [arrived]  What `use`
+ *     makes of another library's exports, waited for where it is not here yet
  * @property {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
  *     [library]  Another library's exports, for the exports that are only another library's
  *           function under a number (`forwards.js`). Absent, those are not bound.
@@ -743,7 +745,7 @@ export function createShlwapiFunctions(host){
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any,
         returns?: string }>} */
     const table = {
-        ...(host.library ? createForwards(host.library, host.divergence) : {}),
+        ...(host.arrived ? createForwards(host.arrived, host.divergence) : {}),
         ...createPathFunctions(host, widths),
         ...createStringFunctions(host, widths),
         ...createUrlFunctions(host, widths),

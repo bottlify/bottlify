@@ -35,11 +35,18 @@
  * the months it shows change.
  */
 
+import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_CREATE, WM_SETFONT, WM_GETFONT, after,
+    WM_PAINT, WM_PRINTCLIENT,
+    WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_CREATE, WM_SETFONT, WM_GETFONT,
 } from '../user32/controls.js';
-import { NMHDR, notifyWindow, sendNotify } from './notify.js';
+import { notifyWindow, sendNotify } from './notify.js';
+import {
+    MCHITTESTINFO, NMDAYSTATE, NMSELCHANGE, PERIOD, STYLESTRUCT, SYSTEMTIME, fieldsIn,
+} from './structs.js';
+import { RECT } from '../../../system/layout.js';
 import { renderDate } from '../kernel32/datetime-format.js';
 import { DAYS, MONTHS } from '../kernel32/locale-data.js';
 
@@ -128,9 +135,6 @@ export const MCHT_CALENDARDATEPREV = (MCHT_CALENDARDATE | MCHT_PREV) >>> 0;
 const MCHT_CALENDARDAY = MCHT_CALENDAR | 2;
 const MCHT_CALENDARWEEKNUM = MCHT_CALENDAR | 3;
 
-/** MCHITTESTINFO: the first version's size, and version 6's with the place found. */
-export const MCHITTESTINFO_V1_SIZE = 32;
-export const MCHITTESTINFO_SIZE = 60;
 
 /** The notifications, off MCN_FIRST (-746). */
 export const MCN_SELECT = -746 >>> 0;
@@ -191,13 +195,16 @@ const LOCALE_IFIRSTDAYOFWEEK = 0x100c;
 /** The label in front of today's date: comctl32's own string. */
 const TODAY_LABEL = 'Today:';
 
+/** The messages that point at a structure, and which. */
+export const MONTHCAL_STRUCTURES = new Map([[MCM_SETCURSEL, SYSTEMTIME],
+    [MCM_GETCURSEL, SYSTEMTIME], [MCM_SETTODAY, SYSTEMTIME], [MCM_GETTODAY, SYSTEMTIME],
+    [MCM_SETRANGE, PERIOD], [MCM_GETRANGE, PERIOD], [MCM_GETMONTHRANGE, PERIOD],
+    [MCM_HITTEST, MCHITTESTINFO], [MCM_GETMINREQRECT, RECT], [MCM_SIZERECTTOMIN, RECT]]);
+
 /**
  * A SYSTEMTIME, field by field.
  *
- * @typedef {Object} Time
- * @property {number} year @property {number} month @property {number} dow
- * @property {number} day @property {number} hour @property {number} minute
- * @property {number} second @property {number} ms
+ * @typedef {import('./structs.js').Time} Time
  */
 
 /**
@@ -412,8 +419,10 @@ export const localNow = sources=>{
  */
 export function createMonthCalProcedure(host, tk, sources = {}){
     const { guest } = host;
-    const pointer = guest.pointerSize;
-    const HEADER = NMHDR.sizeOf(pointer);
+    const { get, put, getInts, getPoint, getRect, putRect, getTime, putTime, getPeriod,
+        putPeriod, amendPeriod } = fieldsIn(guest);
+    const [FOUND, CHOSEN, ASKED, STYLES] = [MCHITTESTINFO, NMSELCHANGE, NMDAYSTATE, STYLESTRUCT]
+        .map(each=>each.at(guest.pointerSize));
 
     /** @param {number} type @param {string} fallback */
     const localeText = (type, fallback)=>sources.localeText?.(type) || fallback;
@@ -473,26 +482,6 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         const monday = set === null ? localeFirstDay() : ((set % 7) + 7) % 7;
         return (monday + 1) % 7;
     };
-
-    /** @param {number} address @returns {Time} */
-    const readTime = address=>{
-        const field = (/** @type {number} */ at)=>guest.u16(address + at * 2);
-        return { year: field(0), month: field(1), dow: field(2), day: field(3), hour: field(4),
-            minute: field(5), second: field(6), ms: field(7) };
-    };
-
-    /** @param {number} address @param {Time} time */
-    const writeTime = (address, time)=>{
-        [time.year, time.month, time.dow, time.day, time.hour, time.minute, time.second, time.ms]
-            .forEach((value, at)=>guest.set16(address + at * 2, value));
-    };
-
-    /**
-     * @param {number} address
-     * @param {{ left: number, top: number, right: number, bottom: number }} rect
-     */
-    const writeRect = (address, rect)=>guest.set32s(address,
-        [rect.left, rect.top, rect.right, rect.bottom]);
 
     /**
      * The sizes everything is laid out in, measured in the control's font:
@@ -665,11 +654,11 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         const held = state(record);
         /** @param {Time} time */
         const dateOnly = time=>({ ...noTime(), year: time.year, month: time.month, day: time.day });
-        return notify(record, code, HEADER + 32, block=>{
-            writeTime(block + HEADER, dateOnly(held.selection));
+        return notify(record, code, CHOSEN.SIZE, block=>{
+            putTime(block + CHOSEN.start, dateOnly(held.selection));
             if (multiple(record))
             {
-                writeTime(block + HEADER + 16, dateOnly(held.selectionEnd));
+                putTime(block + CHOSEN.end, dateOnly(held.selectionEnd));
             }
         }, thread);
     };
@@ -688,26 +677,27 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         const held = state(record);
         const count = calendarCount(record) + 2;
         const start = dateOf(gridStart(record, held.first));
-        // NMDAYSTATE: the header, stStart, cDayState and prgDayState, after
-        // which the control's own array goes, for a parent that fills it.
-        const states = HEADER + 16 + 4 + (pointer === 8 ? 4 : 0);
-        const array = states + pointer;
-        return notify(record, MCN_GETDAYSTATE, array + count * 4, block=>{
-            writeTime(block + HEADER, start);
-            guest.set32(block + HEADER + 16, count);
-            guest.set32(states + block, block + array);
+        // The control's own array goes after the structure, for a parent that fills it.
+        return notify(record, MCN_GETDAYSTATE, ASKED.SIZE + count * 4, block=>{
+            putTime(block + ASKED.stStart, start);
+            put(block, ASKED, 'cDayState', count);
+            put(block, ASKED, 'prgDayState', block + ASKED.SIZE);
         }, thread, block=>{
-            const given = guest.i32(block + states) >>> 0;
-            if (given === 0)
+            const given = get(block, ASKED, 'prgDayState');
+            if (given !== 0)
             {
-                return;
-            }
-            for (let at = 0; at < count; at++)
-            {
-                held.dayStates.set(held.first - 1 + at, guest.i32(given + at * 4) >>> 0);
+                keepDayStates(held, given, count);
             }
         });
     };
+
+    /**
+     * The bold days of `count` months from the one before the first shown.
+     *
+     * @param {any} held @param {number} address  MONTHDAYSTATEs @param {number} count
+     */
+    const keepDayStates = (held, address, count)=>getInts(address, count).forEach((days, at)=>
+        held.dayStates.set(held.first - 1 + at, days >>> 0));
 
     /**
      * Moves the grid by months, as the title's buttons and the keys do, and
@@ -1034,7 +1024,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         {
             return 0;
         }
-        const given = /** @type {[Time, Time]} */ ([readTime(address), readTime(address + 16)]);
+        const given = getPeriod(address);
         const named = /** @type {[boolean, boolean]} */ (
             [GDTR_MIN, GDTR_MAX].map(flag=>(flags & flag) !== 0));
         const taken = takeRange(given, named, held.today);
@@ -1042,12 +1032,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         {
             return 0;
         }
-        taken.given.forEach((limit, at)=>{
-            if (limit !== given[at])
-            {
-                writeTime(address + at * 16, limit);
-            }
-        });
+        amendPeriod(address, given, taken.given);
         held.min = taken.min;
         held.max = taken.max;
         host.invalidate(record);
@@ -1066,7 +1051,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         {
             return 0;
         }
-        let [from, to] = [readTime(address), readTime(address + 16)];
+        let [from, to] = getPeriod(address);
         if (!isDate(from) || !isDate(to))
         {
             return 0;
@@ -1100,7 +1085,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         {
             return 0;
         }
-        const time = readTime(address);
+        const time = getTime(address);
         if (!isDate(time))
         {
             return 0;
@@ -1144,8 +1129,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         }
         if (address !== 0)
         {
-            writeTime(address, from);
-            writeTime(address + 16, to);
+            putPeriod(address, from, to);
         }
         return months;
     };
@@ -1162,35 +1146,34 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         {
             return -1;
         }
-        const size = guest.i32(address) >>> 0;
-        if (size < MCHITTESTINFO_V1_SIZE)
+        const size = get(address, FOUND, 'cbSize');
+        if (size < FOUND.rc)
         {
             return -1;
         }
-        const point = { x: guest.i32(address + 4), y: guest.i32(address + 8) };
-        const found = hitTest(record, point);
-        guest.set32(address + 12, found.hit);
+        const found = hitTest(record, getPoint(address + FOUND.pt));
+        put(address, FOUND, 'uHit', found.hit);
         if (found.date)
         {
-            writeTime(address + 16, found.date);
+            putTime(address + FOUND.st, found.date);
         }
-        if ((record.controlsVersion ?? 5) >= 6 && size >= MCHITTESTINFO_SIZE)
+        if ((record.controlsVersion ?? 5) >= 6 && size >= FOUND.SIZE)
         {
             if (found.hit === MCHT_NOWHERE)
             {
                 const client = host.clientSize(record);
-                writeRect(address + 32, { left: 0, top: 0, right: client.width,
+                putRect(address + FOUND.rc, { left: 0, top: 0, right: client.width,
                     bottom: client.height });
             }
             else
             {
                 if (found.rect)
                 {
-                    writeRect(address + 32, found.rect);
+                    putRect(address + FOUND.rc, found.rect);
                 }
-                guest.set32(address + 48, found.calendar ?? 0);
-                guest.set32(address + 52, found.row ?? -1);
-                guest.set32(address + 56, found.column ?? -1);
+                put(address, FOUND, 'iOffset', found.calendar ?? 0);
+                put(address, FOUND, 'iRow', found.row ?? -1);
+                put(address, FOUND, 'iCol', found.column ?? -1);
             }
         }
         return found.hit;
@@ -1270,7 +1253,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         if (VERSION_6_MESSAGES.has(id) && (record.controlsVersion ?? 5) < 6)
         {
             return tk.common(record, message, thread);
@@ -1297,7 +1280,8 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 });
             }
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>paint(record, hdc));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>paint(record, hdc));
             case WM_ERASEBKGND:
                 return 1;
             case WM_SIZE:
@@ -1313,9 +1297,10 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 // fixed when it is made (Wine's test_maxselday, test_daystate).
                 if ((message.wParam | 0) === GWL_STYLE && lParam !== 0)
                 {
-                    const old = guest.i32(lParam) >>> 0;
-                    const wanted = guest.i32(lParam + 4) >>> 0;
-                    guest.set32(lParam + 4, (wanted & ~FIXED_STYLES) | (old & FIXED_STYLES));
+                    const old = get(lParam, STYLES, 'styleOld');
+                    const wanted = get(lParam, STYLES, 'styleNew');
+                    put(lParam, STYLES, 'styleNew',
+                        (wanted & ~FIXED_STYLES) | (old & FIXED_STYLES));
                 }
                 return 0;
             case WM_STYLECHANGED:
@@ -1348,12 +1333,12 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                             {
                                 return 0;
                             }
-                            host.setCapture(record.hwnd);
                             held.anchor = null;
                             choose(record, held.today);
                             const moved = reveal(record, held.today);
-                            host.releaseCapture();
-                            return after(repaint(record, thread), ()=>after(
+                            return after(after(after(host.setCapture(record.hwnd, thread),
+                                ()=>host.releaseCapture(thread)),
+                            ()=>repaint(record, thread)), ()=>after(
                                 moved ? askDayStates(record, thread) : 0,
                                 ()=>after(tellSelection(record, MCN_SELCHANGE, thread),
                                     ()=>after(tellSelection(record, MCN_SELECT, thread), ()=>0))));
@@ -1366,20 +1351,20 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                             {
                                 return 0;
                             }
-                            host.setCapture(record.hwnd);
-                            if (!multiple(record))
-                            {
-                                // One day is chosen when the button comes up.
-                                held.tracking = date;
+                            return after(host.setCapture(record.hwnd, thread), ()=>{
                                 host.invalidate(record);
-                                return 0;
-                            }
-                            held.anchor = dayOf(date);
-                            held.tracking = null;
-                            choose(record, date);
-                            held.dragging = true;
-                            host.invalidate(record);
-                            return after(tellSelection(record, MCN_SELCHANGE, thread), ()=>0);
+                                if (!multiple(record))
+                                {
+                                    // One day is chosen when the button comes up.
+                                    held.tracking = date;
+                                    return 0;
+                                }
+                                held.anchor = dayOf(date);
+                                held.tracking = null;
+                                choose(record, date);
+                                held.dragging = true;
+                                return after(tellSelection(record, MCN_SELCHANGE, thread), ()=>0);
+                            });
                         }
                         default:
                             return 0;
@@ -1414,24 +1399,22 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 const dragged = held.dragging === true;
                 held.tracking = null;
                 held.dragging = false;
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                if (dragged)
-                {
-                    return after(tellSelection(record, MCN_SELECT, thread), ()=>0);
-                }
-                if (!tracked)
-                {
-                    return 0;
-                }
-                const changed = choose(record, tracked);
-                const moved = reveal(record, tracked);
-                host.invalidate(record);
-                return after(moved ? askDayStates(record, thread) : 0,
-                    ()=>after(changed ? tellSelection(record, MCN_SELCHANGE, thread) : 0,
-                        ()=>after(tellSelection(record, MCN_SELECT, thread), ()=>0)));
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0, ()=>{
+                    if (dragged)
+                    {
+                        return after(tellSelection(record, MCN_SELECT, thread), ()=>0);
+                    }
+                    if (!tracked)
+                    {
+                        return 0;
+                    }
+                    const changed = choose(record, tracked);
+                    const moved = reveal(record, tracked);
+                    host.invalidate(record);
+                    return after(moved ? askDayStates(record, thread) : 0,
+                        ()=>after(changed ? tellSelection(record, MCN_SELCHANGE, thread) : 0,
+                            ()=>after(tellSelection(record, MCN_SELECT, thread), ()=>0)));
+                });
             }
             case WM_CAPTURECHANGED:
                 if (held.tracking || held.dragging)
@@ -1446,7 +1429,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 {
                     return 0;
                 }
-                writeTime(lParam, held.selection);
+                putTime(lParam, held.selection);
                 return 1;
             case MCM_SETCURSEL:
                 return setSelection(record, lParam, thread);
@@ -1464,8 +1447,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 {
                     return 0;
                 }
-                writeTime(lParam, held.selection);
-                writeTime(lParam + 16, held.selectionEnd);
+                putPeriod(lParam, held.selection, held.selectionEnd);
                 return 1;
             case MCM_SETSELRANGE:
                 return setSelectionRange(record, lParam);
@@ -1480,10 +1462,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 {
                     return 0;
                 }
-                for (let at = 0; at < count; at++)
-                {
-                    held.dayStates.set(held.first - 1 + at, guest.i32(lParam + at * 4) >>> 0);
-                }
+                keepDayStates(held, lParam, count);
                 host.invalidate(record);
                 return 1;
             }
@@ -1493,7 +1472,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                     return 0;
                 }
                 const size = neededSize(record, 1, 1);
-                writeRect(lParam, { left: 0, top: 0, right: size.width, bottom: size.height });
+                putRect(lParam, { left: 0, top: 0, right: size.width, bottom: size.height });
                 return 1;
             }
             case MCM_SETCOLOR: {
@@ -1510,14 +1489,14 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 return wParam > MCSC_TRAILINGTEXT ? -1 : held.colors[wParam];
             case MCM_SETTODAY:
                 // Kept as given, a day or not; none is the clock's again.
-                held.today = lParam === 0 ? now() : readTime(lParam);
+                held.today = lParam === 0 ? now() : getTime(lParam);
                 return after(repaint(record, thread), ()=>0);
             case MCM_GETTODAY:
                 if (lParam === 0)
                 {
                     return 0;
                 }
-                writeTime(lParam, held.today);
+                putTime(lParam, held.today);
                 return 1;
             case MCM_HITTEST:
                 return hitTestInfo(record, lParam);
@@ -1536,8 +1515,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
             case MCM_GETRANGE: {
                 if (lParam !== 0)
                 {
-                    writeTime(lParam, held.min ?? noTime());
-                    writeTime(lParam + 16, held.max ?? noTime());
+                    putPeriod(lParam, held.min ?? noTime(), held.max ?? noTime());
                 }
                 return (held.min ? GDTR_MIN : 0) | (held.max ? GDTR_MAX : 0);
             }
@@ -1599,7 +1577,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 {
                     return 0;
                 }
-                const [left, top, right, bottom] = [0, 4, 8, 12].map(at=>guest.i32(lParam + at));
+                const { left, top, right, bottom } = getRect(lParam);
                 const sizes = metrics(record);
                 const frame = frameOf(record);
                 const gap = held.border;
@@ -1609,7 +1587,7 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                     Math.floor((bottom - top - frame.height - sizes.today + gap)
                         / (sizes.height + gap))));
                 const size = neededSize(record, columns, rows);
-                writeRect(lParam, { left, top, right: left + size.width,
+                putRect(lParam, { left, top, right: left + size.width,
                     bottom: top + size.height });
                 return 1;
             }

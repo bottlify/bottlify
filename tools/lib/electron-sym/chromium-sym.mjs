@@ -23,6 +23,14 @@ if (!existsSync(ELECTRON_BINARY))
     process.exit(1);
 }
 const args = process.argv.slice(2);
+// A wasm trap is a signal there, and this Electron's renderer dies of it on Linux: memory is
+// checked by code instead.
+if (process.platform === 'linux')
+{
+    const at = args.findIndex(arg=>arg.startsWith('--js-flags='));
+    const given = at < 0 ? '--js-flags=' : `${args.splice(at, 1)[0]} `;
+    args.unshift(`${given}--wasm-enforce-bounds-checks`);
+}
 // Electron has no headless mode: the app opens its windows hidden instead.
 const hidden = args.some(a=>a.startsWith('--headless'));
 const app = fileURLToPath(new URL('./app', import.meta.url));

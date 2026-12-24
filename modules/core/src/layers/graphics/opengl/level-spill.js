@@ -246,7 +246,7 @@ export function createLevelSpill({ store, kinds, holds, lose }){
         /**
          * What waits of a texture not among `alive` (deleted) let go of.
          *
-         * @param {Set<object>} alive
+         * @param {Pick<Set<object>, 'has'>} alive
          */
         forget(alive){
             for (const [key, texture] of spilledOf)

@@ -32,7 +32,6 @@ import * as guestCode from './inguest.js';
 import { FPU_SETUP } from './fpu.js';
 import { commandSlot } from '../d3d9/commands.js';
 import { ADAPTER_GUID, describeAdapter } from './adapter.js';
-import { IDIRECT3D9_SLOTS } from './vtables.js';
 import {
     D3DDISPLAYMODE, D3DLOCKED_BOX, D3DLOCKED_RECT, D3DPRESENT_PARAMETERS9, createFields,
 } from './structs.js';
@@ -41,7 +40,7 @@ import {
     D3DDISPLAYMODEFILTER, D3DSURFACE_DESC9, D3DVERTEXELEMENT9, D3DVIEWPORT9, D3DVOLUME_DESC9,
 } from '../d3d9/structs.js';
 import {
-    IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS,
+    IDIRECT3D9_SLOTS, IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS,
     IDIRECT3DSHADER9_SLOTS,
     IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS, IDIRECT3DSWAPCHAIN9_SLOTS,
     IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS,
@@ -57,6 +56,7 @@ import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { displayModes, refreshOf } from '../../win32/user32/display.js';
 import { createSystemFunctions } from '../../win32/user32/system.js';
+import { guestOver } from '../../win32/common/guest.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
@@ -80,7 +80,7 @@ const DEVICE_STORAGE = 0x40000000;
 /** A page past 4 GiB, where a 64-bit process's arguments may lie. */
 const PAST_4G = 2 ** 32 + 0x10000;
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);
@@ -755,7 +755,8 @@ test('the adapter lists its modes per format, bounded by the display and not the
     // The monitor is the one user32 names for every window, so the handle
     // goes straight into GetMonitorInfo (Wine's d3d9 device.c requires
     // !!monitor); an adapter that does not exist has none.
-    const user32 = createSystemFunctions({ host: {}, live: ()=>null, windows: new Map() });
+    const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
+        live: ()=>null, windows: new Map() });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);
@@ -2683,7 +2684,7 @@ test('every slot of a texture\'s table, and of its other kinds\', is something t
         const root = h.create();
         const { device } = h.createDevice(root);
         const out = 0x3000;
-        for (const [name, args, slots] of /** @type {[string, number[], [string, number][]][]} */ ([
+        for (const [name, args, slots] of /** @type {[string, number[], readonly [string, number, string?][]][]} */ ([
             ['CreateTexture', [8, 8, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, out, 0],
                 IDIRECT3DTEXTURE9_SLOTS],
             ['CreateTexture', [8, 8, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, out, 0],

@@ -7,6 +7,7 @@
 import { guestBytesEqual } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { powerInformation } from './information.js';
 
 /**
  * powrprof and pdh - the power-scheme library and the performance-counter
@@ -22,31 +23,13 @@ import { signed } from '../../../system/signature.js';
  * so a program that asks for a load learns there is none to read.
  */
 
-const STATUS_SUCCESS = 0;
-const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
-const STATUS_NOT_IMPLEMENTED = 0xc0000002;
-
 const ERROR_SUCCESS = 0;
 const ERROR_NOT_SUPPORTED = 50;
-
-/** POWER_INFORMATION_LEVEL's ProcessorInformation. */
-const PROCESSOR_INFORMATION = 11;
-/** PROCESSOR_POWER_INFORMATION: six ULONGs. */
-const PROCESSOR_POWER_INFORMATION_SIZE = 24;
 
 const PDH_INVALID_ARGUMENT = 0xc0000bbd;
 const PDH_INVALID_HANDLE = 0xc0000bbc;
 const PDH_CSTATUS_NO_OBJECT = 0xc0000bb8;
 const PDH_NO_DATA = 0x800007d5;
-
-/**
- * @typedef {Object} PowerHost
- * @property {import('../common/guest.js').Guest} guest
- * @property {(code: number) => void} setLastError
- * @property {number} processors  How many processors the process is told of.
- * @property {number} mhz  Their speed, as the registry's `~MHz` says it.
- * @property {(bytes: number) => number} [localAlloc]  LPTR memory the caller LocalFrees
- */
 
 /** The Balanced scheme's GUID, {381b4222-f694-41f0-9685-ff5bb260df2e}, as its bytes. */
 const BALANCED = Uint8Array.of(0x22, 0x42, 0x1b, 0x38, 0x94, 0xf6, 0xf0, 0x41,
@@ -63,7 +46,7 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** POWER_PLATFORM_ROLE's PlatformRoleDesktop. */
 const PLATFORM_ROLE_DESKTOP = 1;
 
-/** @param {PowerHost} host */
+/** @param {import('./information.js').PowerHost} host */
 export function createPowrprofFunctions(host){
     const { guest } = host;
     /** A policy call this machine has no policy for: FALSE, as Vista on answers it. */
@@ -248,39 +231,7 @@ export function createPowrprofFunctions(host){
             },
         },
 
-        /**
-         * ProcessorInformation: one PROCESSOR_POWER_INFORMATION a processor,
-         * each at its full speed and never idle. Other levels are not answered.
-         */
-        CallNtPowerInformation: {
-            sig: 'NTSTATUS CallNtPowerInformation(POWER_INFORMATION_LEVEL InformationLevel, '
-                + 'PVOID InputBuffer, ULONG InputBufferLength, PVOID OutputBuffer, '
-                + 'ULONG OutputBufferLength)',
-            /** @param {number[]} args */
-            handler: ([level, , , output, outputLength])=>{
-                if (level !== PROCESSOR_INFORMATION)
-                {
-                    return STATUS_NOT_IMPLEMENTED;
-                }
-                const size = host.processors * PROCESSOR_POWER_INFORMATION_SIZE;
-                if (!output || (outputLength >>> 0) < size)
-                {
-                    return STATUS_BUFFER_TOO_SMALL;
-                }
-                const bytes = new Uint8Array(size);
-                const view = new DataView(bytes.buffer);
-                for (let number = 0; number < host.processors; number++)
-                {
-                    const at = number * PROCESSOR_POWER_INFORMATION_SIZE;
-                    view.setUint32(at, number, true);
-                    view.setUint32(at + 4, host.mhz, true);
-                    view.setUint32(at + 8, host.mhz, true);
-                    view.setUint32(at + 12, host.mhz, true);
-                }
-                guest.setBytes(output, bytes);
-                return STATUS_SUCCESS;
-            },
-        },
+        CallNtPowerInformation: powerInformation(host),
     };
 }
 

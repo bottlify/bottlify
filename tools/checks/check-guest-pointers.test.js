@@ -75,6 +75,9 @@ test('a stand-in answers what it was given, and any other member is not measured
     assert.deepEqual(result.offences, []);
 });
 
+/** What the sweep's small buffers and the test runner's own may come to. */
+const SMALL_GARBAGE = 1 << 20;
+
 test('a call growing external memory past the bound is named, garbage before hides none', async()=>{
     /** @type {ArrayBuffer[]} */
     const held = [];
@@ -95,7 +98,10 @@ test('a call growing external memory past the bound is named, garbage before hid
     const result = await sweep(libraries, [['small', 16], ['huge', GROWTH * 2]]);
     assert.deepEqual(result.growths.map(growth=>`${growth.key} ${growth.label}`),
         ['D.dll!Sized huge', 'D.dll!Drops small', 'D.dll!Drops huge']);
-    assert.ok(result.growths.every(growth=>growth.bytes >= GROWTH * 2));
+    // Garbage below the bound is not collected before a call, and what of it is freed during
+    // the call is missing from the figure: the two of `Small`, whose sweep ends when it likes.
+    assert.deepEqual(result.growths.filter(({ bytes })=>
+        bytes > GROWTH * 2 || bytes < GROWTH * 2 - SMALL_GARBAGE), []);
     held.length = 0;
 });
 
