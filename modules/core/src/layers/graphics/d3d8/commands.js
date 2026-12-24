@@ -199,7 +199,7 @@ function trace(name, own, at, args, copied, hr){
 
 /**
  * @typedef {import('../internal/guest-span.js').ByteSource} ByteSource
- * @typedef {Uint32Array | GuestSpan | SpanWords} CommandWords
+ * @typedef {Uint32Array | Int32Array | GuestSpan | SpanWords} CommandWords
  */
 
 /** @param {ByteSource} records @returns {CommandWords} */
@@ -217,6 +217,10 @@ export function commandWord(all, index){
     if (all instanceof SpanWords)
     {
         return all.at(index);
+    }
+    if (all instanceof Int32Array)
+    {
+        return all[index] >>> 0;
     }
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
@@ -249,13 +253,17 @@ export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.o
  * @param {ByteSource} records @param {number} length
  * @param {{ words: Int32Array, at: number }} into
  */
-const placedRecords = (records, length, into)=>{
+export const placedRecords = (records, length, into)=>{
     if (records instanceof GuestSpan)
     {
         return records.guest.placedWords(records.address, Math.floor(length / 4), into);
     }
+    if (records.byteOffset % 4 !== 0)
+    {
+        throw new RangeError(`command records at byte ${records.byteOffset}, on no whole word`);
+    }
     into.words = intsOf(records.buffer);
-    into.at = Math.floor(records.byteOffset / 4);
+    into.at = records.byteOffset / 4;
     return true;
 };
 

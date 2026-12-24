@@ -41,7 +41,9 @@
  * each of its entries (`drawSources`).
  */
 
-import { commandSet, commandWord, recordWords, walkWords, wordBase } from '../d3d8/commands.js';
+import {
+    commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
+} from '../d3d8/commands.js';
 import { SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
@@ -623,7 +625,20 @@ export const RING_KEPT = 1;
 export const RING_HANDED = 2;
 
 /**
- * The elements draws of a ring's run whose copied indices are still the bytes at the
+ * The words of the shortest record whose indices are kept and named by address: of bytes, so
+ * lists of 16-bit indices reach it at twice the count that 32-bit ones do. A shorter list goes
+ * with its record already, and to look for it, watch its pages and cut the run around it costs
+ * the engine's thread more than the bytes do: Doom 3's play is 4 to 6 % faster without
+ * (roadmap/trade-offs.md). A list of 16 KB is dearer for the worker to take than to bind.
+ */
+const KEPT_RECORD_WORDS = 512;
+
+/** Where `markRing`'s run lies. */
+const PLACED = { words: new Int32Array(0), at: 0 };
+const NO_INTS = new Int32Array(0);
+
+/**
+ * The long elements draws of a ring's run whose copied indices are still the bytes at the
  * program's address, unwritten since `since` (`kept-ranges.js` stillAt), as pairs: word
  * offset, then `RING_KEPT` (both sides keep the range) or `RING_HANDED` (the copy goes with
  * the address). Only draws that may go as they lie are asked; the play decides by state.
@@ -640,17 +655,21 @@ export function markRing(records, since, keep){
     {
         return MARKED;
     }
-    const all = walkWords(records, WALKED);
-    const base = wordBase(records);
-    const words = records.length >>> 2;
+    const near = placedRecords(records, records.length, PLACED) ? null
+        : WALKED.of(/** @type {import('../internal/guest-span.js').GuestSpan} */ (records));
+    const placed = PLACED.words;
+    const all = near ?? placed;
+    const base = near ? 0 : PLACED.at;
+    const words = Math.floor(records.length / 4);
     for (let at = 0; at < words;)
     {
-        const length = commandWord(all, base + at + 1) >>> 2;
+        const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined
+            : ELEMENTS[commandWord(all, base + at)];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -676,6 +695,7 @@ export function markRing(records, since, keep){
         }
         at += length;
     }
+    PLACED.words = NO_INTS;
     return MARKED;
 }
 
