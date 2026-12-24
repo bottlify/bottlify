@@ -54,12 +54,10 @@ import { UNDER } from '../../../system/laid-image.js';
  */
 
 /**
- * A piece of a file: its bytes while it is being written (`bytes`, memory the
- * cache holds, let go of by `release`), else the cache's body of it (`kept`),
- * else a read-only source's still (`from`), read there until it is changed.
- * Shared by reference between a file and what a `contents` handed out
- * (`refs`), and copied before it is changed while more than one holds it.
- * `pin` is the last write that held a view of it.
+ * A piece of a file: its bytes while it is being written (`bytes`, held by the cache until
+ * `release`), else the cache's body of it (`kept`), else a read-only source's still
+ * (`from`). `refs` count the file and what a `contents` handed out: held by more than one,
+ * it is copied before it is changed. `pin` is the last write that held a view of it.
  *
  * @typedef {{ key: string, length: number, bytes: Uint8Array | null,
  *     release: (() => void) | null, kept: boolean, refs: number, from: Sourced | null,
