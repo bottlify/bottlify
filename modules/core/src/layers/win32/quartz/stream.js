@@ -52,9 +52,11 @@ const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 /** A filter still on its way to the state it was told, as GetState answers. */
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
+const VFW_S_CANT_CUE = 0x00040268;
 /** IMediaFilter::GetState, IUnknown's three and IPersist's one before it. */
 const FILTER_GET_STATE = 7;
 const E_OUTOFMEMORY = 0x8007000e;
+const E_FAIL = 0x80004005;
 const E_NOTIMPL = 0x80004001;
 const E_NOINTERFACE = 0x80004002;
 const VFW_S_DUPLICATE_NAME = 0x0004022d;
@@ -77,6 +79,7 @@ const AM_SEEKING_RETURN_TIME = 8;
 const PIN_NAME = 'Output';
 
 const STATE_STOPPED = 0;
+const STATE_PAUSED = 1;
 const STATE_RUNNING = 2;
 const MERIT_DO_NOT_USE = 0x200000;
 
@@ -788,24 +791,47 @@ export function createStreaming(host){
     };
 
     /**
-     * IMediaFilter::GetState of each of the program's filters, the graph's
-     * answer made of theirs: a failure first, then VFW_S_STATE_INTERMEDIATE
-     * where any is still on its way to the state it was told.
-     *
-     * @param {number[]} filters @param {number} timeout
+     * A paused filter may still be on the way to Run or Stop. A live
+     * source that cannot cue takes precedence over a pending transition.
+     * @param {number[]} filters @param {number} timeout @param {number} target
      */
-    const states = async(filters, timeout)=>{
+    const states = async(filters, timeout, target)=>{
         const thread = host.currentThread();
         const slot = host.allocate(4);
-        let result = S_OK;
-        for (const filter of filters)
+        if (!slot)
         {
-            const answer = await call(thread, filter, FILTER_GET_STATE, [timeout >>> 0, slot]);
-            result = failed(result) ? result
-                : failed(answer) || answer === VFW_S_STATE_INTERMEDIATE ? answer : result;
+            return E_OUTOFMEMORY;
         }
-        host.free(slot);
-        return result;
+        try
+        {
+            let result = S_OK;
+            for (const filter of filters)
+            {
+                const hr = await call(thread, filter, FILTER_GET_STATE, [timeout >>> 0, slot]);
+                if (failed(hr))
+                {
+                    return hr;
+                }
+                const state = guest.u32(slot);
+                if (hr === S_OK && state !== target && state !== STATE_PAUSED)
+                {
+                    return E_FAIL;
+                }
+                if (hr === VFW_S_CANT_CUE)
+                {
+                    result = hr;
+                }
+                else if (result === S_OK && (hr === VFW_S_STATE_INTERMEDIATE || state !== target))
+                {
+                    result = VFW_S_STATE_INTERMEDIATE;
+                }
+            }
+            return result;
+        }
+        finally
+        {
+            host.free(slot);
+        }
     };
 
     /**

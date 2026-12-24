@@ -1424,7 +1424,7 @@ function createQuartz(host, base){
             {
                 return answer;
             }
-            return streaming.states(graph.filters, timeout);
+            return streaming.states(graph.filters, timeout, graph.state);
         },
 
         /** HRESULT RenderFile(BSTR strFilename) - a BSTR is wide, like the other one. */

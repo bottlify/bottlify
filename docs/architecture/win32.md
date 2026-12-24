@@ -258,6 +258,10 @@ sequenceDiagram
   first. A producer can send a segment and samples before Pause returns.
   Stopping a running graph pauses all its filters before stopping any of
   them. A failed pause cannot prevent Stop. Repeating Stop does nothing.
+  GetState writes the requested graph state and checks each filter's state.
+  A filter still paused on the way to Run or Stop means the transition is
+  pending. A source that cannot cue takes precedence over that status.
+  A conflicting final state fails the query.
   If there is no memory for that ordering, Pause and Run fail. Stop still
   reaches every filter in list order, including during rollback and release.
   Both passes of Run stay on the calling thread. Before pausing its filters

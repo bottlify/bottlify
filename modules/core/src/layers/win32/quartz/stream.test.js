@@ -1753,3 +1753,60 @@ for (const action of ['Stop', 'Release'])
         assert.deepEqual(states, ['pause', 'pause', 'stop', 'stop']);
     });
 }
+
+testAtWidths('GetState reports the requested state and checks what each filter reached',
+    async width=>{
+        const { m, graph, control, media, members } = await timedGraph(width);
+        const { guest, stream } = m.host;
+        const out = m.allocate(4);
+        const call = stream.callGuest;
+        const actual = [0, 0];
+        const answers = [S_OK, S_OK];
+        const intermediate = 0x40237;
+        const cannotCue = 0x40268;
+        stream.callGuest = async(entry, args)=>{
+            const index = members.indexOf(args[0]);
+            if (index >= 0 && entry === guest.method(args[0], 7))
+            {
+                assert.equal(args[1], 0);
+                assert.ok(args[2]);
+                guest.set32(args[2], actual[index]);
+                return answers[index];
+            }
+            return call(entry, args);
+        };
+        /** @param {number} target @param {number} expected */
+        const check = async(target, expected)=>{
+            for (const face of [control, media])
+            {
+                guest.set32(out, 99);
+                assert.equal(await m.invoke(face, 'GetState', [0, out]) >>> 0, expected);
+                assert.equal(guest.u32(out), target);
+            }
+        };
+        await check(0, S_OK);
+        actual[0] = 2;
+        await check(0, 0x80004005);
+        actual[0] = 1;
+        await check(0, intermediate);
+        assert.equal(await m.invoke(control, 'Pause'), S_OK);
+        await check(1, 0x80004005);
+        actual[1] = 1;
+        await check(1, S_OK);
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        await check(2, intermediate);
+        actual[1] = 0;
+        await check(2, 0x80004005);
+        actual.fill(2);
+        for (const i of [0, 1])
+        {
+            answers[i] = cannotCue;
+            answers[1 - i] = intermediate;
+            await check(2, cannotCue);
+            answers[1 - i] = 0x80070057;
+            await check(2, 0x80070057);
+        }
+        stream.allocate = ()=>0;
+        await check(2, 0x8007000e);
+        await releaseAll(graph);
+    });
