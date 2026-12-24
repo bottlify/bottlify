@@ -28,7 +28,6 @@ import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
-import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 /**
  * These tests assemble the window manager over the real drawing engine: a
@@ -297,8 +296,17 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
     /** The window manager, once it has said: what the screen is composed of. @type {any} */
     let windowService = null;
     // The screen as the engine composes it, its surfaces in memory of their own.
+    /** @type {Map<number, Uint8Array>} */
+    const pixels = new Map();
+    let pixelsNext = 0x10000000;
     const screen = createScreen({
-        ...pixelMemory(),
+        allocate: bytes=>{
+            const at = pixelsNext;
+            pixelsNext += (bytes + 15) & ~15;
+            pixels.set(at, new Uint8Array(bytes));
+            return at;
+        },
+        bytesAt: (at, length)=>(pixels.get(at) ?? new Uint8Array(0)).subarray(0, length),
         size: ()=>SCREEN,
         surfaceOf: hwnd=>windowService?.surfaceOf(hwnd) ?? null,
         windows: ()=>windowService?.surfaces() ?? [],

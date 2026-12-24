@@ -127,7 +127,7 @@
    "read uses": 5
   },
   "layers/win32/gdi32/drawing.js": {
-   "read uses": 1
+   "read uses": 2
   },
   "layers/win32/gdi32/functions.js": {
    "read branched": 2,
