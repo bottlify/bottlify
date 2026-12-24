@@ -23,7 +23,7 @@ for (const name of ['promised', 'promised64'])
 {
     for (const { ram, cores, concurrency } of /** @type {{ ram: number, cores: number,
         concurrency: 1 | 2 }[]} */ ([{ ram: 128, cores: 1, concurrency: 1 },
-        { ram: 256, cores: 4, concurrency: 1 }, { ram: 128, cores: 2, concurrency: 2 }]))
+            { ram: 256, cores: 4, concurrency: 1 }, { ram: 128, cores: 2, concurrency: 2 }]))
     {
         test(`a program is told the memory it can have, and has it: ${name}, ${ram} MiB, executors`
             + ` ${cores}, concurrency ${concurrency}`, { timeout: 60_000 }, async t=>{
