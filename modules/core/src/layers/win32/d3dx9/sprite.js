@@ -254,7 +254,7 @@ export function createSprites(host){
         methods: [
             { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
                 name: 'GetDevice', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -266,7 +266,7 @@ export function createSprites(host){
                 } },
             { sig: 'HRESULT GetTransform(D3DXMATRIX *pTransform)',
                 name: 'GetTransform', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -281,7 +281,7 @@ export function createSprites(host){
                 } },
             { sig: 'HRESULT SetTransform(CONST D3DXMATRIX *pTransform)',
                 name: 'SetTransform', invoke: (object, [at])=>{
-                    if ((at >>> 0) === 0)
+                    if (at === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }

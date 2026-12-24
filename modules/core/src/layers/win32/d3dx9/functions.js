@@ -120,7 +120,7 @@ export function d3dxVersionFunctions(version){
         D3DXCheckVersion: {
             sig: 'BOOL D3DXCheckVersion(UINT D3DSdkVersion, UINT D3DXSdkVersion)',
             /** @param {number[]} args */
-            handler: ([d3d, d3dx])=>((d3d >>> 0) === D3D_SDK_VERSION && (d3dx >>> 0) === version
+            handler: ([d3d, d3dx])=>(d3d === D3D_SDK_VERSION && d3dx === version
                 ? 1 : 0),
         },
         /**
@@ -541,7 +541,7 @@ export function createD3dxFunctions(host, options = {}){
     const shaderForms = (name, params, run)=>Object.fromEntries([
         [name, { sig: `HRESULT ${name}(LPCSTR pSrcData, UINT SrcDataLen, ${params})`,
             handler: (/** @type {number[]} */ [data, size, ...rest])=>run(name, rest, include=>shaderSources.memory(data, size, include),
-                (data >>> 0) !== 0) }],
+                data !== 0) }],
         ...['A', 'W'].flatMap(suffix=>{
             const wide = suffix === 'W';
             const fromFile = `${name}FromFile${suffix}`;
@@ -549,7 +549,7 @@ export function createD3dxFunctions(host, options = {}){
             return [
                 [fromFile, { sig: `HRESULT ${fromFile}(LPCTSTR pSrcFile, ${params})`,
                     handler: (/** @type {number[]} */ [file, ...rest])=>run(fromFile, rest, include=>shaderSources.file(fromFile, file,
-                        wide, include), (file >>> 0) !== 0) }],
+                        wide, include), file !== 0) }],
                 [fromResource, {
                     sig: `HRESULT ${fromResource}(HMODULE hSrcModule, LPCTSTR pSrcResource, `
                         + `${params})`,
@@ -790,11 +790,11 @@ export function createD3dxFunctions(host, options = {}){
             sig: 'HRESULT D3DXCreateSprite(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)',
             /** @param {number[]} args */
             handler: ([device, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.vtables)
+                if (device === 0 || out === 0 || !host.vtables)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -858,7 +858,7 @@ export function createD3dxFunctions(host, options = {}){
             sig: 'HRESULT D3DXCreateBuffer(DWORD NumBytes, LPD3DXBUFFER *ppBuffer)',
             /** @param {number[]} args */
             handler: ([bytes, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -867,7 +867,7 @@ export function createD3dxFunctions(host, options = {}){
                 {
                     return E_NOTIMPL;
                 }
-                return giveBuffer(out, bytes >>> 0);
+                return giveBuffer(out, bytes);
             },
         },
 
@@ -896,11 +896,11 @@ export function createD3dxFunctions(host, options = {}){
                 + 'LPCSTR pComments, LPD3DXBUFFER *ppDisassembly)',
             /** @param {number[]} args */
             handler: ([shader, , comments, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.fill(out, 0, 4);
                 }
-                if (wholeAddress(shader) === 0 || wholeAddress(out) === 0 || !host.heap
+                if (shader === 0 || out === 0 || !host.heap
                     || !host.vtables)
                 {
                     return D3DERR_INVALIDCALL;
@@ -912,7 +912,7 @@ export function createD3dxFunctions(host, options = {}){
                 const length = functionLength(at=>{
                     while (words.length <= at)
                     {
-                        words.push(guest.u32(wholeAddress(shader) + words.length * 4));
+                        words.push(guest.u32(shader + words.length * 4));
                     }
                     return words[at];
                 });
@@ -920,7 +920,7 @@ export function createD3dxFunctions(host, options = {}){
                 {
                     host.divergence?.('D3DXDisassembleShader', 'refused: no shader function'
                         + ` ends within ${MOST_TOKENS} tokens`
-                        + ` at 0x${wholeAddress(shader).toString(16)}`);
+                        + ` at 0x${shader.toString(16)}`);
                     return D3DERR_INVALIDCALL;
                 }
                 words.length = length;
@@ -928,7 +928,7 @@ export function createD3dxFunctions(host, options = {}){
                 try
                 {
                     listing = disassembleShader(Uint32Array.from(words),
-                        wholeAddress(comments) === 0
+                        comments === 0
                             ? undefined : { comments: latinAt(comments) });
                 }
                 catch (e){
