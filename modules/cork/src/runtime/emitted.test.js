@@ -293,6 +293,8 @@ const EMITTED = {
     250: '48bd1fc05cc85f2b',
     // An offset of a quadword is a whole address, where its high half was left out.
     251: '0a186d2b393666dd',
+    // A copy that overlaps itself is told by its places in memory where the frame table is read.
+    253: 'c902fcc7625497f5',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
