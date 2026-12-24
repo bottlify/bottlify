@@ -50,10 +50,6 @@
   "layers/graphics/webgpu/backend.js": {
    "read uses": 1
   },
-  "layers/graphics/webgpu/internal/presenter.js": {
-   "read stored": 1,
-   "read uses": 1
-  },
   "layers/log/module.js": {
    "read uses": 2
   },

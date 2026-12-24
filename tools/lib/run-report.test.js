@@ -508,7 +508,7 @@ test('a run on the slow road to its memory is said loudly, and one that does not
     assert.equal(describeMemoryRoad({ oneRun: true }), 'memory: oneRun true, read at a constant');
     const slow = describeMemoryRoad({ oneRun: false, noRunFor: 'the bottle has too few places' });
     assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
-    assert.match(slow, /under 640 MB/);
+    assert.match(slow, /under 512 MB/);
     assert.equal(describeMemoryRoad({}), 'memory: oneRun not measured');
     assert.equal(describeMemoryRoad(null), 'memory: oneRun not measured');
 });

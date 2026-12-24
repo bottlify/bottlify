@@ -21,7 +21,8 @@ export class BindingRun {
     /**
      * Each entry's buffer, where it has bound one.
      *
-     * @type {{ buffer: any, offset: number, size: number }[]}
+     * @type {{ buffer: any, offset: number, size: number,
+     *     dynamicOffset: number | undefined }[]}
      */
     #buffers = [];
 
@@ -64,11 +65,33 @@ export class BindingRun {
 
     /** @param {number} binding @param {any} buffer @param {number} offset @param {number} size */
     putBuffer(binding, buffer, offset, size){
-        const range = this.#buffers[this.#count] ??= { buffer: null, offset: 0, size: 0 };
+        const range = this.#rangeOf(buffer, offset, size);
+        range.dynamicOffset = undefined;
+        this.put(binding, range);
+    }
+
+    /**
+     * What a shader declares of a constant buffer, from `at`: an offset given with the draw and no
+     * part of the group, where the layout takes one.
+     *
+     * @param {import('./wgsl.js').BindGroupLayoutEntry} entry @param {any} buffer
+     * @param {number} at
+     */
+    putConstants({ binding, buffer: layout }, buffer, at){
+        const moves = layout?.hasDynamicOffset === true;
+        const range = this.#rangeOf(buffer, moves ? 0 : at, layout?.minBindingSize ?? 16);
+        range.dynamicOffset = moves ? at : undefined;
+        this.put(binding, range);
+    }
+
+    /** @param {any} buffer @param {number} offset @param {number} size */
+    #rangeOf(buffer, offset, size){
+        const range = this.#buffers[this.#count] ??= { buffer: null, offset: 0, size: 0,
+            dynamicOffset: undefined };
         range.buffer = buffer;
         range.offset = offset;
         range.size = size;
-        this.put(binding, range);
+        return range;
     }
 }
 

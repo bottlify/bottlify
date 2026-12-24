@@ -243,13 +243,85 @@ export const heldLine = holders=>{
             `${name} ${held}: ${mib(bytes)} MiB (most ${mib(most)})`).join('; ') || 'nothing';
 };
 
+/** The bytes of a reserve: as much as the largest room a frame asks for in one piece. */
+export const RESERVE_BYTES = 1 << 20;
+/** How long after a wait for room that brought none another may be made with no frame shown. */
+const WAIT_AGAIN_MS = 1000;
+
+/**
+ * Room held for the moment the cache refuses some, which in the middle of a frame costs a draw,
+ * or an upload nobody sends again. The one refused has its place at once, and it is held anew
+ * when there is room. One a thread, for every holder: it says too who may wait for others' room,
+ * so that a frame makes one wait of up to a second that brings none, not one a room.
+ *
+ * @param {Hold} hold  under names of its holder's
+ * @param {number} [bytes] @param {() => number} [now]
+ */
+export function createReserve(hold, bytes = RESERVE_BYTES, now = ()=>performance.now()){
+    /** @type {ReturnType<Hold>} */
+    let held = null;
+    const counts = { given: 0, waits: 0 };
+    /** When a wait last brought no room, in the frame not shown yet. */
+    let waitedAt = -Infinity;
+    return {
+        bytes,
+        /** Whether a room refused may be waited for. */
+        mayWait: ()=>now() - waitedAt >= WAIT_AGAIN_MS,
+        /** A wait brought no room. */
+        waited(){
+            counts.waits++;
+            waitedAt = now();
+        },
+        /** A frame was shown: the next may wait, and has a reserve if there is room for one. */
+        shown(){
+            waitedAt = -Infinity;
+            this.keep();
+        },
+        /** Holds it where it is not, if there is room without waiting. */
+        keep(){
+            try
+            {
+                held ??= hold('reserve', bytes) ?? null;
+            }
+            catch (e){
+                if (/** @type {any} */ (e)?.name !== 'NoRoom')
+                {
+                    throw e;
+                }
+            }
+        },
+        /** Gives its place up for a room of `size`: whether that may help. @param {number} size */
+        give(size){
+            if (held === null || size > bytes)
+            {
+                return false;
+            }
+            held.release();
+            held = null;
+            counts.given++;
+            return true;
+        },
+        release(){
+            held?.release();
+            held = null;
+        },
+        figures: ()=>({ ...counts, held: held !== null }),
+        /** As a report's line has it, beside the rooms (`heldLine`). */
+        line: ()=>`reserve ${held === null ? 'none' : `${(bytes / (1 << 20)).toFixed(2)} MiB`}`
+            + ` (given up ${counts.given} times, ${counts.waits} waits for nothing)`,
+    };
+}
+
+/** @typedef {ReturnType<typeof createReserve>} Reserve */
+
 /**
  * The scratches of one holder of the run's cache, held through `hold`; with
  * none (no cache under the holder), every room refused.
  *
  * @param {Hold | null} hold
+ * @param {Reserve | null} [reserve]  the thread's, given up for a room refused
  */
-export function createScratches(hold){
+export function createScratches(hold, reserve = null){
     const counts = { scratches: 0, holds: 0, held: 0, heldBytes: 0, grows: 0, refused: 0 };
     /** @type {SpareFigures} */
     const spare = { rooms: 0, bytes: 0, asked: {}, taken: {} };
@@ -390,29 +462,49 @@ export function createScratches(hold){
         }
         return best < 0 ? null : unspare(best);
     };
+    /** Why the cache refused a room last, in its own words. @type {string | undefined} */
+    let why;
+    /**
+     * @param {string} key @param {number} size @param {{ urgent: boolean }} [asked]
+     * @returns {ReturnType<Hold>}  null where it is refused
+     */
+    const ask = (key, size, asked)=>{
+        try
+        {
+            return hold?.(key, size, asked) ?? null;
+        }
+        catch (e){
+            // The cache's own refusal, which says why (Cellar's `NoRoom`).
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            why = /** @type {Error} */ (e).message;
+            return null;
+        }
+    };
     /** @param {string} name @param {string} key @param {number} size */
     const take = (name, key, size)=>{
         spare.taken[name] = (spare.taken[name] ?? 0) + 1;
-        /** @type {ReturnType<Hold>} */
-        let got = null;
-        /** @type {string | undefined} */
-        let why;
-        // Refused, once more with what is spare here given back.
-        for (let tries = spares.length > 0 ? 2 : 1; got === null && tries > 0; tries--)
+        why = undefined;
+        let got = ask(key, size);
+        if (got !== null)
         {
-            try
+            reserve?.keep();
+        }
+        else
+        {
+            // What this thread can give is given before others are waited for: the wait is up to
+            // a second, and what it itself holds never comes of waiting.
+            const kept = spares.length > 0;
+            trimSpares(Infinity);
+            got = kept ? ask(key, size) : null;
+            got ??= reserve?.give(size) ? ask(key, size) : null;
+            if (got === null && (reserve === null || reserve.mayWait()))
             {
-                got = hold?.(key, size, URGENT) ?? null;
+                got = ask(key, size, URGENT);
+                got === null && reserve?.waited();
             }
-            catch (e){
-                // The cache's own refusal, which says why (Cellar's `NoRoom`).
-                if (/** @type {any} */ (e)?.name !== 'NoRoom')
-                {
-                    throw e;
-                }
-                why = /** @type {Error} */ (e).message;
-            }
-            got === null && trimSpares(Infinity);
         }
         if (got === null)
         {

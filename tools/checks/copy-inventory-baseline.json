@@ -237,7 +237,7 @@
    "block into a JS array ([...])": 1,
    "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
-   "guest -> unverified destination": 5,
+   "guest -> unverified destination": 4,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
@@ -315,6 +315,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/graphics/module.js": {
+   "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
    "guest read use": 1,
    "host -> guest (writeMemory)": 1
@@ -335,7 +336,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/graphics/opengl/context-programs.js": {
-   "block into a JS array ([...])": 2
+   "block copied (.slice)": 2
   },
   "src/layers/graphics/opengl/context-textures.js": {
    "block copied (.slice)": 4,
@@ -355,7 +356,7 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/graphics/opengl/exports.js": {
-   "host -> guest (writeMemory)": 11
+   "host -> guest (writeMemory)": 12
   },
   "src/layers/graphics/opengl/gpu-layout.js": {
    "block into a JS array ([...])": 1
@@ -521,7 +522,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block into block (.set)": 3
+   "block into block (.set)": 4
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1
@@ -531,9 +532,7 @@
   },
   "src/layers/graphics/webgpu/internal/presenter.js": {
    "block copied (.slice)": 3,
-   "block into a JS array ([...])": 2,
-   "guest -> host (readMemory)": 1,
-   "guest read use": 1
+   "block into a JS array ([...])": 2
   },
   "src/layers/graphics/webgpu/internal/programmable.js": {
    "block into block (.set)": 3

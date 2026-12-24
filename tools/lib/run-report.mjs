@@ -486,7 +486,8 @@ export function describeMemoryRoad(cork){
     }
     return cork.oneRun ? 'memory: oneRun true, read at a constant'
         : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
-            + ' 640 MB has none, and its figures are not to be set beside a larger one\'s !!!';
+            + ' 512 MB (640 in Safari) has none, and its figures are not to be set beside a larger'
+            + ' one\'s !!!';
 }
 
 /**

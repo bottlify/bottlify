@@ -443,12 +443,12 @@ export function createKernelModule(){
             let observed;
             /** @param {number} id */
             const acrossProcess = id=>{
-                const remote = config?.remoteObjects;
-                if (typeof remote?.process !== 'function')
+                const listed = config?.remoteObjects?.listed;
+                if (!listed)
                 {
                     return null;
                 }
-                observed ??= observedProcesses(remote, state.sync);
+                observed ??= observedProcesses(listed, state.sync);
                 return observed(id);
             };
 
@@ -1540,14 +1540,18 @@ export function createKernelModule(){
                      * Every process of the run this thread's directory holds,
                      * whoever started it: a grandchild a child made is listed
                      * where a snapshot of the run is taken, as on Windows,
-                     * where every process sees every other. Empty without a
-                     * directory.
+                     * where every process sees every other. A process in a worker of
+                     * its own reads them of the run's table, as they stand now
+                     * (`find` makes one a record). Empty without either.
                      *
                      * @param {'walk'} [mode]  synchronous read without a snapshot
                      */
-                    run: mode=>live() && config?.processDirectory
-                        ? mode === 'walk' ? config.processDirectory.values()
-                            : [...config.processDirectory.values()] : [],
+                    run: mode=>{
+                        const listed = !live() ? []
+                            : config?.processDirectory?.values()
+                                ?? config?.remoteObjects?.listed?.walk() ?? [];
+                        return mode === 'walk' ? listed : [...listed];
+                    },
                     pending: ()=>live() ? state.processes.pending() : null,
                     count: ()=>live() ? state.processes.count() : 0,
                     /** @param {'walk'} [mode]  synchronous read without a snapshot */

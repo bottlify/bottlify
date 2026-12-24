@@ -649,8 +649,10 @@ function featureSupport(feature, input, level, device){
             return bytesOf([format, 0]);
         case 4: // D3D10_X_HARDWARE_OPTIONS: compute at shader model 4
             return bytesOf([0]);
-        case 5: { // D3D11_OPTIONS: of 11.1's fourteen, the extended doubles, exact as the rest
+        case 5: { // D3D11_OPTIONS: of 11.1's fourteen, a constant buffer bound in part and
+            // mapped without overwriting, and the extended doubles, exact as the rest
             const options = new Uint8Array(14 * 4);
+            options[7 * 4] = options[8 * 4] = 1;
             options[12 * 4] = level >= 0xb000 ? 1 : 0;
             return options;
         }

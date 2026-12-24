@@ -24,8 +24,8 @@ import { isMain } from '../../../tools/lib/common.mjs';
 const TARGET = new URL('../src/process/library-sizes.js', import.meta.url);
 /** A program of each width: only its header is read, nothing of it runs. */
 const PROGRAMS = { 32: 'hello.exe', 64: 'hello64.exe' };
-/** Room enough for any library while it is measured. */
-const AMPLE = { granules: 10, pages: 200, stubs: 2400 };
+/** Room enough for any library while it is measured, and all of them below the heap. */
+const AMPLE = { granules: 8, pages: 200, stubs: 2400 };
 const UNITS = /** @type {const} */ (['granules', 'pages', 'stubs']);
 
 /**

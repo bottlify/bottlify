@@ -21,6 +21,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
+import { gpuReads } from '../seam/frames-contract.itest.js';
 import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
@@ -70,7 +71,8 @@ const floatBits = value=>{
  *         import('../../cache/scratch.js').Held,
  *     lose: (detail: string, severity?: 'loss') => void }} [options.rooms]  the played device's
  *     rooms and its backend's, and who is told of its losses
- * @returns {Promise<Traffic & { drawn: string[] }>}  `drawn`: each frame's draws, with `rooms`
+ * @returns {Promise<Traffic & { drawn: string[] }>}  `drawn`: what each frame's
+ *     draws read (`gpuReads`), with `rooms`
  */
 export async function glTraffic(options = {}){
     const { textures = 8, frames = 4, stillBytes = 1 << 20, remote = true,
@@ -84,6 +86,7 @@ export async function glTraffic(options = {}){
     let next = 48 << 20;
     // Quiet: the device keeps one copy of what it is handed, as a GPU does, and no log.
     const gpu = createFakeDevice({ quiet: !rooms });
+    const reads = rooms ? gpuReads(gpu) : null;
     const backend = createBackend({ scratches: rooms?.scratches ?? testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {(() => void)[]} */
@@ -226,7 +229,7 @@ export async function glTraffic(options = {}){
         const frameBytes = [];
         /** @type {string[]} */
         const draws = [];
-        let called = gpu.calls.length;
+        let called = reads?.length ?? 0;
         for (let frame = 0; frame < frames; frame++)
         {
             const before = published();
@@ -290,9 +293,8 @@ export async function glTraffic(options = {}){
             }
             await queued[settled + frame];
             frameBytes.push(published() - before);
-            draws.push(gpu.calls.slice(called).filter(call=>/^draw/.test(call.op))
-                .map(call=>call.args.join()).join(' | '));
-            called = gpu.calls.length;
+            draws.push(reads?.slice(called).join('\n') ?? '');
+            called = reads?.length ?? 0;
         }
         await drawn?.();
         const diagnostics = playedSide?.diagnostics();

@@ -22,6 +22,7 @@
 
 import { verifyGuestRange } from '../../../../system/port.js';
 import { GuestSpan, byteOf } from '../../../../system/byte-source.js';
+import { refusedRoom } from '../../internal/lost-rooms.js';
 import { visitRecordRanges } from '../../internal/guest-records.js';
 
 /** What the guest promised when it took the lock. */
@@ -217,7 +218,7 @@ export function createCarries(device){
     };
 }
 
-/** The most bytes a lease is written one by one. */
+/** The most bytes a lease is written, or a buffer read, one by one. */
 const MOVED_BY_ONE = 256;
 
 /**
@@ -353,6 +354,8 @@ export function createDynamicBuffer(options){
     const copied = options.room ? options.copied : undefined;
     let generation = 0;
     let renames = 0;
+    /** Its writes, counted round 32 bits (`changes`). */
+    let changes = 0;
     // The submits counted at the last rename, and the spares given back.
     let renamedAt = 0;
     let sparesFreed = 0;
@@ -483,6 +486,7 @@ export function createDynamicBuffer(options){
 
     /** The live backing was written there: the next flush sends it. */
     const rewritten = (/** @type {number} */ offset, /** @type {number} */ length)=>{
+        changes = (changes + 1) | 0;
         marked += length;
         if (copied)
         {
@@ -654,6 +658,10 @@ export function createDynamicBuffer(options){
         get retiring(){
             return retired.length > 0;
         },
+        /** Another number after every write: whether what was read of its bytes still stands. */
+        get changes(){
+            return changes;
+        },
         get renames(){
             return renames;
         },
@@ -678,6 +686,27 @@ export function createDynamicBuffer(options){
             return held;
         },
 
+        /** Whether its copy on the processor has its room, asked for where it has none yet. */
+        roomed(){
+            try
+            {
+                return shadowed().length === capacity;
+            }
+            catch (e){
+                if (!refusedRoom(e))
+                {
+                    throw e;
+                }
+                return false;
+            }
+        },
+
+        /** What it holds is no draw's to come: those recorded keep what they read. */
+        discard(){
+            begin(0, options.size, LockFlags.DISCARD);
+            touch();
+        },
+
         /**
          * Before the bytes of a lock held are written: a draw made inside it keeps what it
          * read, the backing renamed under it as for a lock taken now.
@@ -695,14 +724,15 @@ export function createDynamicBuffer(options){
 
         /**
          * Bytes put into a buffer with no shadow: `length` of `bytes` from `from`, at the word
-         * `at`; nothing is said of what a buffer larger than that holds past them, unless it
-         * keeps its contents (`keep`), whose last word is then whole or the buffer's own last. Each
-         * write reaches the queue before the frame is released. Only a split or final
-         * partial word needs scratch, and an unsubmitted draw keeps its old backing.
+         * `at`. Of one that keeps its contents (`keep`) the last word is whole, or the buffer's
+         * own last; else nothing is said of what it holds past them. Each write reaches the queue
+         * before the frame is released, and an unsubmitted draw keeps its old backing.
+         *
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
          * @param {number} [from] @param {number} [length] @param {number} [at]
+         * @param {number} [flags]  a lock's: by NOOVERWRITE only draws that read these bytes do
          */
-        replace(bytes, from = 0, length = bytes.length - from, at = 0){
+        replace(bytes, from = 0, length = bytes.length - from, at = 0, flags = LockFlags.NONE){
             if (!options.gpuOnly)
             {
                 throw new Error('Only a GPU-only buffer is replaced');
@@ -722,7 +752,7 @@ export function createDynamicBuffer(options){
             {
                 verifyGuestRange(bytes.guest, bytes.address + from, length);
             }
-            begin(at, length, LockFlags.NONE);
+            begin(at, length, flags);
             lockedBytes += length;
             marked += length;
             const whole = length - length % alignment;
@@ -794,13 +824,7 @@ export function createDynamicBuffer(options){
             lockedBytes += lock.length;
             if (end > start)
             {
-                marked += end - start;
-                if (copied)
-                {
-                    copied.frame += end - start;
-                }
-                dirtyStart = dirtyStart < 0 ? start : Math.min(dirtyStart, start);
-                dirtyEnd = Math.max(dirtyEnd, end);
+                rewritten(start, end - start);
             }
             held = null;
             touch();
@@ -867,6 +891,26 @@ export function createDynamicBuffer(options){
          */
         bytes(offset, length){
             return content().subarray(offset, offset + length);
+        },
+
+        /**
+         * The same into `into` at `at`, bit for bit: byte by byte for the few of a constant
+         * buffer, as a view of each side is more made than moved.
+         *
+         * @param {number} length @param {Uint8Array} into @param {number} at
+         * @param {number} [from]  the first of its bytes
+         */
+        copyInto(length, into, at, from = 0){
+            const bytes = content();
+            if (length > MOVED_BY_ONE)
+            {
+                into.set(bytes.subarray(from, from + length), at);
+                return;
+            }
+            for (let index = 0; index < length; index++)
+            {
+                into[at + index] = bytes[from + index];
+            }
         },
 
         /**

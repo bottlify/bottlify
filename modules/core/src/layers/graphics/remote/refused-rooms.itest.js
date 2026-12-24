@@ -7,13 +7,15 @@
 /**
  * The gate of a room of the run's cache refused in the middle of a frame, where the graphics
  * worker draws: a program of a few frames is run once to count its asks for room, then once for
- * each of them with that one refused. The device goes on, says what it lost, and draws its last
- * frames as if nothing had been refused.
+ * each of them with that one refused: until the reserve the worker holds is given up for it, when
+ * every frame is drawn as if nothing had been refused; and for good, when the device goes on, says
+ * what it lost, and is over it by its last frame. Frames are compared by what the GPU read.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
+import { RESERVE_BYTES } from '../../cache/scratch.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import { createDirect3D9 } from '../d3d9/device.js';
@@ -24,6 +26,7 @@ import {
 import { defaultSwapChainDesc } from '../d3d10/dxgi.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { colouredVertexShader } from '../d3d10/shader-fixtures.js';
+import { gpuReads } from '../seam/frames-contract.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
@@ -40,16 +43,13 @@ const FRAMES = 6;
 const STRIDE = 24;
 
 /**
- * What a run came to: the rooms asked for, how many of them before its first frame for what every
- * frame draws with (`load`), each frame's draws, the losses said, and what the GPU
- * found wrong.
+ * What a run came to: the rooms asked for and their bytes, how many of them before its first frame
+ * for what every frame draws with (`load`), what each frame's draws read, the losses said, and what
+ * the GPU found wrong.
  *
- * @typedef {{ asked: string[], load: number, frames: string[], lost: string[], errors: any[] }} Ran
+ * @typedef {{ asked: string[], sizes: number[], load: number, frames: string[], lost: string[],
+ *     errors: any[] }} Ran
  */
-
-/** @param {any[]} calls */
-const drawsIn = calls=>calls.filter(call=>/^draw/.test(call.op))
-    .map(call=>call.args.join()).join(' | ');
 
 /** What a device tells its losses to. @param {string[]} lost */
 function losses(lost){
@@ -60,12 +60,13 @@ function losses(lost){
     };
 }
 
-/** @param {number} version @param {number} refuse @returns {Promise<Ran>} */
-async function direct3D(version, refuse){
+/** @param {number} version @param {number} refuse @param {boolean} reserved @returns {Promise<Ran>} */
+async function direct3D(version, refuse, reserved){
     const factory = version === 8 ? createDirect3D8 : createDirect3D9;
     const shared = await sharedGuest({ ramBytes: 8 << 20 });
     const gpu = createFakeDevice();
-    const rooms = await refusingRooms(refuse);
+    const reads = gpuReads(gpu);
+    const rooms = await refusingRooms(refuse, reserved);
     /** @type {string[]} */
     const lost = [];
     let heap = 0x10000;
@@ -120,7 +121,7 @@ async function direct3D(version, refuse){
         const still = buffer(0, 90 * STRIDE, 1);
         for (let frame = 0; frame < FRAMES; frame++)
         {
-            const from = gpu.calls.length;
+            const from = reads.length;
             ok(device.Clear(0, null, 1, 0xff000000 + frame, 1, 0));
             ok(device.BeginScene());
             const fvf = FVF.XYZ | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
@@ -152,7 +153,7 @@ async function direct3D(version, refuse){
             const idle = device.idle();
             take();
             await idle;
-            frames.push(drawsIn(gpu.calls.slice(from)));
+            frames.push(reads.slice(from).join('\n'));
         }
         // What a lost call was lent is given back, or the program's next store there waits.
         assert.equal(sender.lender?.diagnostics().outstanding, 0, 'every lend given back');
@@ -163,13 +164,14 @@ async function direct3D(version, refuse){
         receiver.close();
         shared.borrower.close();
     }
-    return { asked: rooms.asked, load: 0, frames, lost, errors: gpu.errors };
+    return { asked: rooms.asked, sizes: rooms.sizes, load: 0, frames, lost, errors: gpu.errors };
 }
 
-/** @param {boolean} eleven @param {number} refuse @returns {Promise<Ran>} */
-async function direct3D10(eleven, refuse){
+/** @param {boolean} eleven @param {number} refuse @param {boolean} reserved @returns {Promise<Ran>} */
+async function direct3D10(eleven, refuse, reserved){
     const gpu = createFakeDevice();
-    const rooms = await refusingRooms(refuse);
+    const reads = gpuReads(gpu);
+    const rooms = await refusingRooms(refuse, reserved);
     const own = await refusingRooms(0);
     const guest = await guestMemory();
     /** @type {string[]} */
@@ -230,7 +232,7 @@ async function direct3D10(eleven, refuse){
     const frames = [];
     for (let frame = 0; frame < FRAMES; frame++)
     {
-        const from = gpu.calls.length;
+        const from = reads.length;
         context.IASetInputLayout(layout);
         context.VSSetShader(vertexShader);
         context.PSSetShader(pixelShader);
@@ -249,48 +251,66 @@ async function direct3D10(eleven, refuse){
         }
         swapChain.Present(0, 0);
         await device.idle();
-        frames.push(drawsIn(gpu.calls.slice(from)));
+        frames.push(reads.slice(from).join('\n'));
     }
-    return { asked: rooms.asked, load, frames, lost, errors: gpu.errors };
+    return { asked: rooms.asked, sizes: rooms.sizes, load, frames, lost, errors: gpu.errors };
 }
 
-/** @param {number} refuse @returns {Promise<Ran>} */
-async function openGL(refuse){
-    const rooms = await refusingRooms(refuse);
+/** @param {number} refuse @param {boolean} reserved @returns {Promise<Ran>} */
+async function openGL(refuse, reserved){
+    const rooms = await refusingRooms(refuse, reserved);
     /** @type {string[]} */
     const lost = [];
     const { drawn } = await glTraffic({ textures: 4, frames: FRAMES, stillBytes: 1 << 14,
         texelCache: rooms.services.texelCache, rooms: { scratches: rooms.backendScratches,
             holds: rooms.services.holds, lose: losses(lost).bind(null, 'OpenGL') } });
-    return { asked: rooms.asked, load: 0, frames: drawn, lost, errors: [] };
+    // Its images and stores are the load; the frames ask for the backend's alone.
+    const load = rooms.asked.findIndex(key=>key.startsWith('backend/'));
+    return { asked: rooms.asked, sizes: rooms.sizes, load, frames: drawn, lost, errors: [] };
 }
 
-/** @type {[string, (refuse: number) => Promise<Ran>][]} */
+/** @type {[string, (refuse: number, reserved: boolean) => Promise<Ran>][]} */
 const PROGRAMS = [
-    ['Direct3D 8', refuse=>direct3D(8, refuse)],
-    ['Direct3D 9', refuse=>direct3D(9, refuse)],
-    ['Direct3D 10', refuse=>direct3D10(false, refuse)],
-    ['Direct3D 11', refuse=>direct3D10(true, refuse)],
+    ['Direct3D 8', (...how)=>direct3D(8, ...how)],
+    ['Direct3D 9', (...how)=>direct3D(9, ...how)],
+    ['Direct3D 10', (...how)=>direct3D10(false, ...how)],
+    ['Direct3D 11', (...how)=>direct3D10(true, ...how)],
     ['OpenGL', openGL],
 ];
 for (const [name, run] of PROGRAMS)
 {
-    test(`${name}: a room refused at any point of a frame loses no more than it was for: the`
-        + ' device goes on, and says the loss', async()=>{
-        const whole = await run(0);
+    test(`${name}: a room refused in the middle of a frame costs nothing while the reserve is`
+        + ' there for it', async()=>{
+        const whole = await run(0, true);
         assert.deepEqual([whole.lost, whole.errors], [[], []]);
         assert.ok(whole.asked.length > 4 && whole.frames.every(frame=>frame !== ''),
             `${whole.asked.length} rooms asked`);
+        assert.ok(whole.sizes.every(size=>size <= RESERVE_BYTES), `${whole.sizes}`);
         for (let refuse = 1; refuse <= whole.asked.length; refuse++)
         {
             const what = `${name}, ask ${refuse}, ${whole.asked[refuse - 1]}`;
-            const ran = await run(refuse).catch(e=>assert.fail(`${what}: ${e.stack}`));
+            const ran = await run(refuse, true).catch(e=>assert.fail(`${what}: ${e.stack}`));
+            assert.deepEqual([ran.lost, ran.errors], [[], []], what);
+            assert.deepEqual(ran.frames, whole.frames, what);
+        }
+    });
+
+    test(`${name}: a room refused for good at any point of a frame loses no more than it was for:`
+        + ' the device goes on, and says the loss', async()=>{
+        const whole = await run(0, false);
+        for (let refuse = 1; refuse <= whole.asked.length; refuse++)
+        {
+            const what = `${name}, ask ${refuse}, ${whole.asked[refuse - 1]}`;
+            const ran = await run(refuse, false).catch(e=>assert.fail(`${what}: ${e.stack}`));
             assert.equal(ran.asked[refuse - 1], whole.asked[refuse - 1], what);
-            assert.ok(ran.lost.length > 0, `${what}: a loss is said`);
+            // What another way was found for is no loss, and then nothing is missing.
+            assert.ok(ran.lost.length > 0 || ran.frames.join() === whole.frames.join(),
+                `${what}: a loss is said`);
             assert.deepEqual(ran.errors, [], what);
             assert.equal(ran.frames.length, FRAMES, what);
-            // A shader refused as it is made is missing from every draw after: said, and lived
-            // with. Every other refusal is over by the last frame.
+            // A shader refused as it is made, or OpenGL's image and store, whose bytes were the
+            // call's, is missing from every draw after: said, and lived with. Every other
+            // refusal is over by the last frame.
             if (refuse > whole.load)
             {
                 assert.equal(ran.frames.at(-1), whole.frames.at(-1), `${what}: the last frame`);

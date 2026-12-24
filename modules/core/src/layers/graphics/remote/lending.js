@@ -34,6 +34,12 @@ export const LEND_SLOTS = 4096;
  * takes none; a claim's copy that finds no room waits for the lend's read.
  */
 export const STASH_BYTES = 16 << 20;
+/**
+ * The bytes of blocks let go of that may wait for the played side's reads: their pages are
+ * pinned, and a program whose next block finds none left faults at its first store there. A
+ * quarter of it made the program wait two to three times as long in all (full-heap.c, 256 MB).
+ */
+const LEAVING_BYTES = 16 << 20;
 
 /** The frames of 4 GiB, which a space has unless it reaches past them. */
 export const LOW_FRAMES = 0x10000;
@@ -220,8 +226,7 @@ export function placeLending(run){
  * @property {() => number} leaving  how many blocks wait so
  * @property {() => boolean} leavingSent  whether one of them waits only for lends that are sent:
  *     no other can be read while a record is open
- * @property {() => boolean} leavingMost  whether they hold more than the stash would: their pages
- *     are pinned, and a program whose next blocks find none left faults at its first store there
+ * @property {() => boolean} leavingMost  whether they hold more than may wait (`LEAVING_BYTES`)
  * @property {() => void} giveRead  those the played side has read by now given back. Never from
  *     inside a batch's sending or a wait: the heap's own free may be what sends (a held page
  *     claimed, the stash full), and a free inside it tore the heap's lists
@@ -645,7 +650,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         leaving: ()=>leaving.length,
         leavingSent: ()=>leaving.some(({ lends })=>!lends.some(lend=>unsent.includes(lend))),
-        leavingMost: ()=>leavingBytes > STASH_BYTES,
+        leavingMost: ()=>leavingBytes > LEAVING_BYTES,
         claim,
         claimAtEnd,
         recordEnded(){

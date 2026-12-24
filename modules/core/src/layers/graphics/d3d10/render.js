@@ -78,7 +78,7 @@ import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
-    layoutKey, linkCompute,
+    constantsAtOffsets, layoutKey, linkCompute,
     RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
@@ -3145,7 +3145,7 @@ export function createRenderer(services){
         let entries = stageEntries.get(translation);
         if (!entries)
         {
-            entries = ownEntries(translation, visibility);
+            entries = constantsAtOffsets(ownEntries(translation, visibility), offsetsAStage);
             stageEntries.set(translation, entries);
         }
         return entries;
@@ -3225,8 +3225,9 @@ export function createRenderer(services){
         for (const declared of translationOf(stage.shader).constantBuffers)
         {
             const buffer = declared.indexed ? stage.constantBuffers[declared.slot] : null;
-            const registers = buffer ? Math.min(MAX_CONSTANTS,
-                Math.ceil(buffer.desc.ByteWidth / 16)) : 0;
+            const { first, count } = stage.constantWindows;
+            const registers = buffer ? Math.min(MAX_CONSTANTS, count[declared.slot],
+                Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
                 (sizes ??= []).push(`${declared.slot}:${registers}`);
@@ -3641,9 +3642,11 @@ export function createRenderer(services){
                     + ` ${textures} textures, past the ${most} this GPU binds to one stage`);
             }
         });
-        const groupLayouts = [...program.groups,
-            ...(state.hullShader ? [/** @type {any[]} */(DOMAIN_ENTRIES)]
-                : state.geometry ? [/** @type {any[]} */(GEOMETRY_DRAW_ENTRIES)] : [])]
+        // As `entriesOf` binds them: the constants of both stages at offsets.
+        const groupLayouts = [...program.groups.map((/** @type {any[]} */ entries)=>
+            constantsAtOffsets(entries, offsetsAStage)),
+        ...(state.hullShader ? [/** @type {any[]} */(DOMAIN_ENTRIES)]
+            : state.geometry ? [/** @type {any[]} */(GEOMETRY_DRAW_ENTRIES)] : [])]
             .map((entries, index)=>layoutFor(entries, `d3d10:${['vs', 'ps', 'ds'][index]}`));
         const pipelineLayout = backend.createPipelineLayout({
             label: 'd3d10', bindGroupLayouts: groupLayouts,
@@ -4136,6 +4139,87 @@ export function createRenderer(services){
     };
 
     /**
+     * How many constant buffers of a stage are bound at an offset: a pipeline's two share what
+     * the GPU allows it.
+     */
+    const offsetsAStage = Math.floor(
+        (backend?.limit?.('maxDynamicUniformBuffersPerPipelineLayout') ?? 8) / 2);
+    /** Those laid in the frame being recorded, held until it is replayed. @type {any} */
+    let laidUniforms = null;
+    /** Which recording they are of: the object is another's once it is given back. */
+    let laidIn = 0;
+    /**
+     * A constant buffer's bytes among the frame's uniforms, laid again where they changed since:
+     * bound as themselves, a buffer a DISCARD moves was a new group at every draw. Zeros past the
+     * buffer's end, as Direct3D reads there.
+     *
+     * @param {any} backing @param {number} declared  the bytes the shader's declaration reads
+     * @param {number} [from] @param {number} [seen]  the window it is bound through, in bytes
+     */
+    const laidConstants = (backing, declared, from = 0, seen = backing.size)=>{
+        laidUniforms ??= backend.recordUniforms();
+        const { gpu } = backing;
+        const laid = backing.laid ??= { slot: null, laidIn: -1, changes: 0, size: 0, from: 0,
+            seen: 0 };
+        if (laid.laidIn === laidIn && laid.changes === gpu.changes && laid.size >= declared
+            && laid.from === from && laid.seen === seen)
+        {
+            return laid.slot;
+        }
+        laid.slot = laidUniforms.reserve(declared >>> 2, laid.slot);
+        gpu.copyInto(Math.max(0, Math.min(backing.size - from, seen, declared)),
+            laid.slot.page.bytes, laid.slot.dynamicOffset, from);
+        laid.laidIn = laidIn;
+        laid.changes = gpu.changes;
+        laid.size = declared;
+        laid.from = from;
+        laid.seen = seen;
+        return laid.slot;
+    };
+
+    /**
+     * A stage's constant buffer: laid among the frame's uniforms, or itself where its layout
+     * takes no offset, a shader reads a window that lies whole in it, or the GPU wrote it.
+     *
+     * @param {any} stage @param {import('./wgsl.js').BindGroupLayoutEntry} entry
+     * @param {any} fallback @param {BindingRun} run
+     */
+    const bindConstants = (stage, entry, fallback, run)=>{
+        const { hasDynamicOffset, minBindingSize: declared = 16 } =
+            /** @type {NonNullable<typeof entry.buffer>} */ (entry.buffer);
+        const buffer = stage.constantBuffers[entry.binding] ?? null;
+        const backing = buffer ? backingOf(buffer) : null;
+        if (!backing?.gpu)
+        {
+            run.putConstants(entry, fallback.buffer.gpu, 0);
+            return;
+        }
+        const from = stage.constantWindows.first[entry.binding] * 16;
+        const seen = stage.constantWindows.count[entry.binding] * 16;
+        const windowed = from > 0 || seen < MAX_CONSTANTS * 16;
+        const whole = declared <= seen && from + declared <= backing.gpu.size;
+        if (!gpuWritten(buffer) && (windowed ? !whole : hasDynamicOffset))
+        {
+            const slot = laidConstants(backing, declared, from, seen);
+            run.putConstants(entry, slot.buffer, slot.dynamicOffset);
+            return;
+        }
+        if (backing.gpu.size < from + declared)
+        {
+            roomFor(buffer, backing, from + declared);
+        }
+        if (declared > seen)
+        {
+            diverge('a window of a constant buffer the GPU wrote, smaller than the shader'
+                + ' declares, is read past its end');
+        }
+        // A write before the frame is submitted renames what this draw reads (UpdateSubresource
+        // between draws), as a vertex buffer's does.
+        backing.gpu.markRead(from, from + declared);
+        run.putConstants(entry, backing.gpu.gpu, from);
+    };
+
+    /**
      * The bind group entries of one stage, from what the device has bound.
      *
      * @param {any} stage  The device's per-stage bindings.
@@ -4162,19 +4246,7 @@ export function createRenderer(services){
             }
             if (entry.buffer)
             {
-                const buffer = stage.constantBuffers[entry.binding] ?? null;
-                const backing = buffer ? backingOf(buffer) : null;
-                const declared = entry.buffer.minBindingSize ?? 16;
-                if (backing?.gpu && backing.gpu.size < declared)
-                {
-                    roomFor(buffer, backing, declared);
-                }
-                // A write before the frame is submitted renames what this draw
-                // reads (UpdateSubresource between draws), as a vertex
-                // buffer's does.
-                backing?.gpu?.markRead();
-                run.putBuffer(entry.binding, (backing?.gpu ?? fallback.buffer).gpu, 0,
-                    backing?.gpu ? Math.max(buffer.desc.ByteWidth, declared) : declared);
+                bindConstants(stage, entry, fallback, run);
                 continue;
             }
             if (entry.texture)
@@ -4252,6 +4324,12 @@ export function createRenderer(services){
         const lock = backing.gpu.lock(0, backing.size, LockFlags.NONE);
         putBytes(lock.data, 0, bytes);
         backing.gpu.unlock(lock);
+        if (gpuWritten(buffer))
+        {
+            // The bytes here are older than those the GPU put in the copy outgrown.
+            record({ kind: 'copyBuffer', ids: [backing.id], source: was.gpu, sourceOffset: 0,
+                destination: backing.gpu.gpu, destinationOffset: 0, size: backing.size });
+        }
         leave({ buffer: was, maker: backing.maker });
     };
 
@@ -7274,6 +7352,9 @@ export function createRenderer(services){
         const recorded = recording;
         const upTo = recordedCount;
         recording = [];
+        const uniforms = laidUniforms;
+        laidUniforms = null;
+        laidIn++;
         const list = leaving;
         leaving = [];
         handedOver = recordedCount;
@@ -7324,6 +7405,7 @@ export function createRenderer(services){
             finally
             {
                 replaying--;
+                uniforms?.release();
                 settleLeft(list);
             }
         });

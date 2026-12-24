@@ -778,47 +778,30 @@ export function createDirect3D11Seam(describe, kit, guests){
     };
 
     /**
-     * Constants a buffer is bound from part of: Direct3D 11.1's offsets,
-     * which this device says it does not take (D3D11_FEATURE_D3D11_OPTIONS),
-     * so a program that names them anyway has the whole buffer bound.
-     *
-     * @param {number} first @param {number} constants @param {number} count
-     */
-    const offsetsIgnored = (first, constants, count)=>{
-        if (isNull(first) && isNull(constants))
-        {
-            return;
-        }
-        const firsts = isNull(first) ? [] : k().readDwords(first, count >>> 0);
-        if (firsts.some(value=>value !== 0))
-        {
-            k().diverge('constant buffer offsets are ignored: the whole buffer is bound');
-        }
-    };
-
-    /**
-     * XSSetConstantBuffers1(start, count, buffers, firstConstants, numConstants).
+     * XSSetConstantBuffers1(start, count, buffers, firstConstants, numConstants): each buffer
+     * from its first constant, for so many.
      *
      * @param {string} stage
      */
     const setConstantBuffers1 = stage=>
         /** @param {any} target @param {number[]} args */
         (target, [start, count, buffers, first, constants])=>{
-            offsetsIgnored(first, constants, count);
+            const [firsts, counts] = [first, constants].map(at=>(isNull(at) ? null
+                : [...k().readDwords(at, count >>> 0)].map(value=>value >>> 0)));
             target[`${stage}SetConstantBuffers`](start >>> 0,
-                k().readObjects(buffers, count >>> 0));
+                k().readObjects(buffers, count >>> 0), firsts, counts);
         };
 
     /**
-     * XSGetConstantBuffers1: the buffers, each bound whole -- from its first
-     * constant, for the most a binding sees.
+     * XSGetConstantBuffers1: the buffers and the window of each, a buffer bound whole
+     * from its first constant for the most a shader sees.
      *
      * @param {string} stage
      */
     const getConstantBuffers1 = stage=>
         /** @param {any} target @param {number[]} args */
         (target, [start, count, out, first, constants])=>{
-            /** @type {{ buffers?: any[] }} */
+            /** @type {{ buffers?: any[], first?: number[], count?: number[] }} */
             const held = {};
             target[`${stage}GetConstantBuffers`](start >>> 0, count >>> 0, held);
             k().writeObjects(out, held.buffers ?? [], k().lists.buffer, IID.ID3D11Buffer);
@@ -826,11 +809,11 @@ export function createDirect3D11Seam(describe, kit, guests){
             {
                 if (!isNull(first))
                 {
-                    k().fields.writeU32(first + index * 4, 0);
+                    k().fields.writeU32(first + index * 4, held.first?.[index] ?? 0);
                 }
                 if (!isNull(constants))
                 {
-                    k().fields.writeU32(constants + index * 4, 4096);
+                    k().fields.writeU32(constants + index * 4, held.count?.[index] ?? 0);
                 }
             }
         };
