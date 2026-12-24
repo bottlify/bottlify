@@ -24,7 +24,8 @@
  */
 
 import { wordsOf } from '../internal/buffer-words.js';
-import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
+import { screenSurfaceAt } from './rows.js';
+import { dibPitch, intersectRect, isEmptyRect, viewOf } from './surface.js';
 
 /**
  * @typedef {import('./contract.js').Rect} Rect
@@ -37,9 +38,9 @@ import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './s
  * @param {Object} options
  * @param {(bytes: number) => number} options.allocate  An address, or zero.
  * @param {(address: number) => void} [options.free]
- * @param {(address: number, length: number) => Uint8Array} options.bytesAt
- *        A view of the memory at an address; empty once the memory has grown
- *        under it, when it is asked for again.
+ * @param {import('./rows.js').PixelMemory} options.memory
+ *        Whose view of an address is empty once the memory has grown under it, when it is
+ *        asked for again.
  * @param {() => { width: number, height: number }} options.size  The display's.
  * @param {(hwnd: number) => { hwnd: number, rect: Rect } | null} [options.surfaceOf]
  *        The top-level window whose surface a window draws on, and where it is.
@@ -48,14 +49,15 @@ import { createSurface, dibPitch, intersectRect, isEmptyRect, viewOf } from './s
 export function createScreen(options){
     const free = options.free ?? (()=>{});
     const DETACHED = new Uint8Array(0);
+    /** A row between two surfaces that share no view. */
+    let row = new Uint32Array(0);
 
     /**
      * @param {number} buffer @param {number} pitch
      * @param {number} width @param {number} height
      */
-    const viewOfBuffer = (buffer, pitch, width, height)=>createSurface({
-        width, height, pitch, bytes: options.bytesAt(buffer, pitch * height),
-    });
+    const viewOfBuffer = (buffer, pitch, width, height)=>screenSurfaceAt(options.memory, buffer,
+        { width, height, pitch });
     /** @param {number} width @param {number} height @returns {HeldSurface | null} */
     const allocate = (width, height)=>{
         const pitch = dibPitch(width, 32);
@@ -65,7 +67,7 @@ export function createScreen(options){
             return null;
         }
         const surface = viewOfBuffer(buffer, pitch, width, height);
-        surface.bytes.fill(0);
+        surface.fill?.(0, 0, width, height, 0);
         return { buffer, pitch, bitCount: 32, palette: null, width, height, surface };
     };
     /**
@@ -99,15 +101,31 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        const source = fresh(from).surface.bytes;
-        const target = fresh(to).surface.bytes;
-        if (source.buffer !== target.buffer)
+        fresh(from);
+        fresh(to);
+        if (from.surface.words && to.surface.words
+            && from.surface.bytes.buffer !== to.surface.bytes.buffer)
         {
-            // One taken before the memory grew, or one in frames apart, whose view is its own.
+            // A memory that grew between them hands out another buffer of the same bytes: both
+            // are viewed through its one now.
+            from.surface = viewOfBuffer(from.buffer, from.pitch, from.width, from.height);
+            to.surface = viewOfBuffer(to.buffer, to.pitch, to.width, to.height);
+        }
+        const one = from.surface;
+        const other = to.surface;
+        const source = one.bytes;
+        const target = other.bytes;
+        if (!one.words || !other.words || source.buffer !== target.buffer)
+        {
+            // One of them in frames apart.
+            if (row.length < width)
+            {
+                row = new Uint32Array(width);
+            }
             for (let y = 0; y < height; y++)
             {
-                const at = (fromY + y) * from.pitch + fromX * 4;
-                target.set(source.subarray(at, at + width * 4), (toY + y) * to.pitch + toX * 4);
+                one.loadWords?.(fromY + y, fromX, width, row, 0);
+                other.storeWords?.(toY + y, toX, width, row, 0);
             }
             return;
         }

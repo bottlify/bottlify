@@ -1015,10 +1015,8 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
 
     return {
         /**
-         * `reserving`: address space only, its pages held as they are committed; `past`: past
-         * the arena's split (a 64-bit space's heap end); `whole`: the engine writes it through
-         * a view (a surface), so it is backed in one call, as a large block is, and is likely
-         * one run of the memory.
+         * `reserving`: address space, its pages held as committed; `past`: past the arena's split
+         * (a 64-bit space's heap end); `whole`: a surface's, backed in one call, likely one run.
          *
          * @param {number} bytes
          * @param {{ alignment?: number, owner?: any, reserving?: boolean, past?: boolean,

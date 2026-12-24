@@ -297,7 +297,7 @@
    "block copied (.slice)": 1,
    "block into block (.set)": 1
   },
-  "src/layers/graphics/gdi/screen.js": {
+  "src/layers/graphics/gdi/rows.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/surface.js": {

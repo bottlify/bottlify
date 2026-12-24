@@ -23,7 +23,19 @@ export function pixelMemory(){
             memory.grow(Math.max(0, Math.ceil(next / PAGE) - memory.buffer.byteLength / PAGE));
             return BASE + at;
         },
-        /** @param {number} at @param {number} length */
-        bytesAt: (at, length)=>new Uint8Array(memory.buffer, at - BASE, length),
+        memory: {
+            /**
+             * @param {number} at @param {number} length
+             * @returns {Uint8Array | null}
+             */
+            contiguous: (at, length)=>new Uint8Array(memory.buffer, at - BASE, length),
+            /** @type {import('./port.js').FoldBytes} */
+            foldBytes: (at, length, take, seed)=>
+                take(seed, 0, new Uint8Array(memory.buffer, at - BASE, length)),
+            /** @type {import('./port.js').WriteFrom} */
+            writeFrom: (at, bytes, from, length)=>
+                new Uint8Array(memory.buffer, at - BASE, length).set(
+                    bytes.subarray(from, from + length)),
+        },
     };
 }

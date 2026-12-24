@@ -35,14 +35,12 @@ test('the screen composed is the background and each window over it, whatever on
                 : [{ ...rect, right: middle }, { ...rect, left: Math.min(middle + 2, rect.right) }];
             return { hwnd: index + 1, rect, shown: random(6) > 0, shape };
         });
-        // Half the rounds as a 64-bit space has it, a surface in frames apart: its view is a
-        // copy of its own.
-        const memory = pixelMemory();
-        const bytesAt = round % 2 === 0 ? memory.bytesAt
-            : (/** @type {number} */ at, /** @type {number} */ length)=>
-                memory.bytesAt(at, length).slice();
+        // Half the rounds as a 64-bit space has it, some surfaces in frames apart.
+        const { allocate, memory } = pixelMemory();
+        const apart = (/** @type {number} */ at)=>round % 2 === 1 && (at >>> 4) % 3 !== 0;
         const screen = createScreen({ size: ()=>({ width: WIDTH, height: HEIGHT }),
-            ...memory, bytesAt,
+            allocate, memory: { ...memory, contiguous: (at, length)=>(apart(at) ? null
+                : memory.contiguous(at, length)) },
             windows: ()=>windows });
         const expected = new Uint32Array(WIDTH * HEIGHT);
         const background = /** @type {any} */ (screen.background());
