@@ -176,12 +176,7 @@ function glslAnswers(text){
  * @returns {Promise<any>}
  */
 async function runOne({ cdp, sessionId, executable }){
-    // The core runs on the page's own thread and its turn loop yields
-    // microtasks rather than tasks, so while a program runs nothing else on
-    // that page is answered -- this driver included. A generous turn budget
-    // would therefore not be generous: it would be a run this driver cannot
-    // ask about until it ends. This is enough for a program that draws one
-    // frame, and a program that has lost its way gives up inside it.
+    // A program that has lost its way ends by its turns, not by the driver's patience.
     // `--child`: the program runs as a child in a worker of its own, which a
     // parent starts and waits on; its frames are the run's all the same.
     const child = process.argv.includes('--child');

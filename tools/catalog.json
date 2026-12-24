@@ -1981,6 +1981,7 @@
     "tools/lib/browser.test.js"
    ],
    "parts": [
+    "tools/lib/blank.html",
     "tools/lib/job-limit.ps1"
    ]
   },
@@ -2159,7 +2160,9 @@
    "browser": false,
    "question": "Build PE programs for the packages' tests",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/fixtures/make-pe.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/tone-program.mjs",

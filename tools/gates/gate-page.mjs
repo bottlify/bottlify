@@ -77,7 +77,8 @@ export async function openGatePage(cdp, port, at = '/sandbox/'){
 /**
  * Opens the page, runs `runners` in it - each puts functions on the page's global - and hands
  * `gate` the way to call them. `--headed` and each `--chrome-flag FLAG` of the command line
- * go to the browser (`--use-webgpu-adapter=swiftshader`: the software adapter).
+ * go to the browser (`--use-webgpu-adapter=swiftshader`: the software adapter);
+ * `--adapter hardware` is `launchWithGpu`'s.
  *
  * @template T
  * @param {(() => void)[]} runners  each on its own: nothing of its file is in reach there

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { closure, moduleAt } from '../checks/loaded-source.mjs';
 import { REPO_ROOT } from '../lib/common.mjs';
@@ -25,3 +26,15 @@ for (const entry of LOADED)
             .map(one=>`${relative(REPO_ROOT, one.path)}: ${one.builtins.join(', ')}`), []);
     });
 }
+
+/** Loaded by a page alone: what they import lies where the page is served it. */
+const PAGES = ['drawing-device.mjs', 'arb-frames-page.mjs'];
+
+test('every gate loads, whatever it imports there under the name it asks for', async()=>{
+    const gates = readdirSync(new URL('.', import.meta.url))
+        .filter(name=>name.endsWith('.mjs') && !PAGES.includes(name));
+    assert.ok(gates.length >= 12, gates.join());
+    const failed = (await Promise.all(gates.map(name=>import(new URL(name, import.meta.url).href)
+        .then(()=>null, error=>`${name}: ${error.message}`)))).filter(Boolean);
+    assert.deepEqual(failed, []);
+});
