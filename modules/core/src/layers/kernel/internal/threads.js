@@ -273,7 +273,9 @@ const IDLE_RECALL_MS = 20;
 /**
  * How recently a thread elsewhere must have woken one of this executor's for
  * the two to count as handing off, in host ms: then it is called back at once
- * (`RECALL_MS`), as a renderer's sound thread is.
+ * (`RECALL_MS`), as a renderer's sound thread is. Not one whose last run called back was work
+ * beside this executor's (`COUPLED_WORK`): a game's main thread wakes helpers all the time, and was
+ * called back at every idle moment here, to find the helper before it and go home again.
  */
 const HANDOFF_MS = 1000;
 
@@ -2522,6 +2524,7 @@ export function createScheduler(options){
                     && (beside === 0 || ended.instructions < COUPLED_WORK * beside);
                 if (on.recalled === true)
                 {
+                    on.thread.besideAt = tookTurns ? -Infinity : wall();
                     const counted = recalls.get(on.thread.name) ?? { recalled: 0, turns: 0 };
                     counted.recalled++;
                     counted.turns += tookTurns ? 1 : 0;
@@ -3040,7 +3043,8 @@ export function createScheduler(options){
             let handsOff = false;
             for (let at = 0; at < placed.length; at++)
             {
-                handsOff ||= wall() - (placed[at].thread.wokeHereAt ?? -Infinity) < HANDOFF_MS;
+                const { wokeHereAt = -Infinity, besideAt = -Infinity } = placed[at].thread;
+                handsOff ||= wall() - wokeHereAt < HANDOFF_MS && wall() - besideAt >= HANDOFF_MS;
             }
             recall = wall() - times[IDLE_SINCE] >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);
             if (recall)
