@@ -414,12 +414,56 @@ test('an executor that runs no thread for its span is closed, and the thread tha
         assert.ok(seen.cpu.executorsClosed >= 1, 'closed while its thread waited');
         const before = seen.scheduler.executorSlices;
         assert.ok(before >= 1, 'the thread had run on it');
+        const empty = await until(app, one=>one.cpu.executorRoom.bytes === 0);
+        assert.deepEqual(empty.cpu.executorRoom, { bytes: 0, refused: 0 }, 'its pages given back');
         app.input.send({ kind: 'key', code: 'KeyA', down: true });
         assert.equal((await ending) >>> 0, 1001000);
         const { cpu, scheduler } = await figuresOf(app);
         assert.ok(scheduler.executorSlices > before, 'and ran again on it opened again');
         assert.equal(cpu.executorsLost?.length, 0);
         assert.equal(cpu.executorsUnopened?.length, 0);
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});
+
+test('a program that has committed all of its bottle goes on with no executor more, and its pinned'
+    + ' thread runs on the process\'s', async()=>{
+    // main: a thread stopped and pinned to the second processor; VirtualAlloc(1 MiB) until it is
+    // refused; the thread let run and waited for. The thread sums 1..1000: the exit code.
+    const executable = buildProgram(['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
+        'VirtualAlloc', 'WaitForSingleObject', 'ExitProcess'],
+    { first: [0, 0, 0, 0], result: [0, 0, 0, 0] }, ({ call, at, start })=>{
+        const commit = [0x6a, 0x04, 0x68, ...u32(0x3000), 0x68, ...u32(0x100000), 0x6a, 0x00,
+            ...call('VirtualAlloc'), 0x85, 0xc0];
+        return {
+            main: [
+                ...start('first', CREATE_SUSPENDED),
+                0x6a, 0x02, 0xff, 0x35, ...u32(at('first')), ...call('SetThreadAffinityMask'),
+                ...commit, 0x75, -(commit.length + 2) & 0xff,
+                0xff, 0x35, ...u32(at('first')), ...call('ResumeThread'),
+                0x6a, 0xff, 0xff, 0x35, ...u32(at('first')), ...call('WaitForSingleObject'),
+                0xff, 0x35, ...u32(at('result')), ...call('ExitProcess'),
+            ],
+            worker: [
+                0x31, 0xf6, 0xb9, ...u32(1000), 0x01, 0xce, 0x49, 0x75, 0xfb,
+                0x89, 0x35, ...u32(at('result')), //   mov [result], esi
+                0x31, 0xc0, 0xc2, 0x04, 0x00, //       xor eax, eax; ret 4
+            ],
+        };
+    });
+    const app = await createApp({ executable, memorySize: 128 << 20, pageFile: false,
+        cpu: { cores: 2, eager: false } });
+    try
+    {
+        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 500500);
+        const { cpu, scheduler } = await figuresOf(app);
+        assert.equal(cpu.executorRoom.bytes, 0);
+        assert.ok(cpu.executorRoom.refused >= 1, 'one was asked for');
+        assert.equal(scheduler.executorSlices, 0);
+        assert.deepEqual([cpu.executorsLost, cpu.executorsUnopened], [[], []]);
     }
     finally
     {

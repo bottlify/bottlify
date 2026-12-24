@@ -50,6 +50,8 @@ test('when executors came by need and went is said with the share, and who spun'
         '  seconds a thread ran through with no call into the host: main 40, render 3']);
     assert.deepEqual(describeNeed({ soonAgain: 0, spun: {}, changes: [] }),
         ['executors by need: none asked for or let go; 0 back within a minute']);
+    assert.match(describeNeed({ soonAgain: 0, spun: {}, changes: [] },
+        { bytes: 12 * MIB, refused: 3 })[0], /; their pages 12 MiB, none free for one 3 times$/);
     assert.match(describeNeed(null)[0], /not measured/);
 });
 

@@ -27,7 +27,8 @@ bytes, a delta of the whole address, and every access of whose code takes an i64
 code's own i32 widened as the access is made, from the process's range where its layout is
 placed: `Body.memory64` in [`wasm/encoder.js`](../../modules/cork/src/wasm/encoder.js)): its space is Cellar's frames
 (`openFrames`) over the memory's pages, their head, its threads' quiet words, its state page,
-cork's tables and the other executors' pages in the process's own range (`slotAt`). Each 64 KiB
+cork's tables and the record its executors share in the process's own range (`slotAt`), every other
+executor's state page and tables in a run of pages of its own while it is open (`makeRoomFor`). Each 64 KiB
 frame the program is given is mapped to a page through the frame table; a frame it holds no longer
 goes back once no executor is inside the slice it was in (an executor enters Cellar's quiet for a
 slice); a frame cold when room is wanted goes to the run's page file and an access brings it back

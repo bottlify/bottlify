@@ -11,7 +11,7 @@ import { DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE,
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
-import { createBell, createRemoteExecutor } from './internal/executor.js';
+import { NO_EXECUTOR_ROOM, createBell, createRemoteExecutor } from './internal/executor.js';
 import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
@@ -45,6 +45,10 @@ export const TRANSLATION_ZONE_BYTES = 256 * 1024 * 1024;
  * engine, the translator's state in it, its compiled code (`roadmap/decisions.md` A245).
  */
 const EXECUTOR_BYTES = 12 << 20;
+
+/** How long after an executor found no pages for its tables one is asked for again: chosen, the
+ * window by which a process's need of one is judged. */
+const ROOMLESS_MS = 1000;
 
 /**
  * Whether the tab's account has room for one more executor's worker, taken on
@@ -517,6 +521,7 @@ export function createCpuModule(){
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
+             *          roomlessUntil: number,
              *          bell: ReturnType<typeof createBell> | null,
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
@@ -561,6 +566,8 @@ export function createCpuModule(){
                 openExecutor: null,
                 opening: new Map(),
                 unopened: new Set(),
+                // Until when none is opened, the last asked for having found no room for its pages.
+                roomlessUntil: 0,
                 // Those closed while idle (`closeExecutor`) whose workers are still going:
                 // one is opened again at its index only once its worker is gone.
                 closing: new Map(),
@@ -880,6 +887,11 @@ export function createCpuModule(){
                 {
                     return true;
                 }
+                // No room for one is none for another, until some is let go of.
+                if (performance.now() < state.roomlessUntil)
+                {
+                    return false;
+                }
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
                 const asked = performance.now();
@@ -919,6 +931,11 @@ export function createCpuModule(){
                     return undefined;
                 }, (/** @type {any} */ error)=>{
                     state.opening.delete(index);
+                    if (error?.code === NO_EXECUTOR_ROOM)
+                    {
+                        state.roomlessUntil = performance.now() + ROOMLESS_MS;
+                        return;
+                    }
                     state.unopened.add(index);
                     const why = String(error?.message ?? error);
                     state.executorsUnopened.push(why);
@@ -1267,10 +1284,22 @@ export function createCpuModule(){
                             };
                             return remote;
                         });
-                        state.openExecutor = index=>(executorRoom(settings)
-                            ? openOne(index)
-                            : Promise.reject(new Error('the tab\'s memory has no room'
-                                + ' for its worker')));
+                        state.openExecutor = async index=>{
+                            if (!executorRoom(settings))
+                            {
+                                throw new Error('the tab\'s memory has no room for its worker');
+                            }
+                            try
+                            {
+                                return await openOne(index);
+                            }
+                            catch (e){
+                                openAccount(settings.memoryBudget.tab,
+                                    { holder: settings.memoryHolder })
+                                    .give(EXECUTOR_BYTES, 'engine');
+                                throw e;
+                            }
+                        };
                         if (config?.eagerExecutors === true)
                         {
                             wantExecutors(settings.executors - 1);
@@ -2564,6 +2593,8 @@ export function createCpuModule(){
                     executorsRefused: instance.executorsRefused,
                     executorsLost: instance.executorsLost,
                     executorsUnopened: instance.executorsUnopened,
+                    // The pages of those open, and how often there were none for one.
+                    executorRoom: instance.host?.executorRoom?.() ?? null,
                     // The executors asked for and not open yet, by index: a worker
                     // takes some tens of milliseconds to open, and more on a busy
                     // machine, so one asked for at a run's start may still be
