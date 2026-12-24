@@ -12,7 +12,7 @@
  * knows nothing, or the code is no longer the file's, code is formed as without one.
  */
 
-import { functionAt, isLoopedIn, isWeakIn } from './code-map.js';
+import { functionAt, hasX87In, isLoopedIn, isWeakIn } from './code-map.js';
 import { isFiles } from './code-maps.js';
 import { keyOf } from './entries.js';
 
@@ -23,7 +23,8 @@ const SENT_CAP = 1 << 16;
  * What a map knows, by a region's addresses; `least`: the bytes a region's stops by it leave
  * to others at least, or there are none; `stops`: how many it gave a region.
  * @typedef {{ functionOf: (address: number) => number, looped: (address: number) => boolean,
- *     weak: (address: number) => boolean, least: number, stops: number }} Known
+ *     weak: (address: number) => boolean, onX87: (address: number) => boolean,
+ *     least: number, stops: number }} Known
  */
 
 /**
@@ -45,6 +46,7 @@ export function knownBy(map, from, changed, codeBase, least){
         },
         looped: address=>isLoopedIn(map, address - base),
         weak: address=>isWeakIn(map, address - base),
+        onX87: address=>hasX87In(map, address - base),
     };
 }
 
@@ -62,7 +64,8 @@ export function createByFunction(state){
     /**
      * The start of the function a candidate lies in, where that is to be formed first, or -1.
      * One known by data alone is code only once it has run. At another x87 top than an empty
-     * stack's the function would be formed as nobody enters it.
+     * stack's one on that stack would be formed as nobody enters it; one that is not is the
+     * same code at each.
      *
      * @param {number} eip @param {number} top @param {Known | null} known
      */
@@ -82,7 +85,7 @@ export function createByFunction(state){
         {
             return -1;
         }
-        if (top !== 0)
+        if (top !== 0 && known.onX87(start))
         {
             found.otherTop++;
             return -1;

@@ -19,10 +19,12 @@ import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { createMachine } from '../machine.js';
 import { CORPUS, compare } from '../testing/long-machine.js';
 import { CODE, DATA, functionProgram, spoiledMap } from '../testing/function-programs.js';
+import { finish, imageFile, little, readerOf } from '../testing/images.js';
 import { ifRoom } from '../testing/memory64.js';
 import { machine, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { random } from '../testing/sequences.js';
 import { createRuntimeRunner64 } from '../testing/runtime-runner64.js';
+import { codeMapSteps } from './code-map.js';
 import { CODE_MAPS, SCAN_HOT, SCAN_TAKEN, codeMapKey } from './code-maps.js';
 
 const BASE = 0x100000, STACK = 0xf0000, SIZE = 0x10000;
@@ -103,6 +105,7 @@ for (const [name, rules] of RULES)
             assert.equal(figures.starts > 0, 'functionStarts' in rules, JSON.stringify(figures));
             assert.equal(figures.stops > 0, 'functionStops' in rules, JSON.stringify(figures));
         }
+        assert.equal(right.otherTop > 0, 'functionStarts' in rules, 'over a value of a caller\'s');
     });
 }
 
@@ -201,6 +204,38 @@ async function formed(seed, rules, apart){
         await cache.close();
     }
 }
+
+test('a function not on the x87 stack is formed from its start at any top, one on it is not',
+    async()=>{
+        // test al, 1; jz +3; add eax, ecx; nop; ret - and the same over fld1; fstp st.
+        const plain = [0xa8, 0x01, 0x74, 0x03, 0x01, 0xc8, 0x90, 0xc3];
+        const onX87 = [0xd9, 0xe8, 0xdd, 0xd8, ...plain];
+        const file = imageFile({ bits: 32, base: BASE, entry: CODE, sections: [
+            { at: CODE, code: true, bytes: [...plain, ...new Array(24).fill(0xcc), ...onX87] },
+            { at: DATA, bytes: little(BASE + CODE + 32) }] });
+        const map = /** @type {Uint8Array} */ (finish(codeMapSteps(readerOf(file))));
+        const m = machine({ functionStarts: true });
+        try
+        {
+            m.runtime.imageMapped?.(imageOf(BASE, ()=>map, new Int32Array(64)));
+            m.write(BASE + CODE, plain);
+            m.write(BASE + CODE + 32, onX87);
+            for (const [start, middle, from] of [[0, 4, true], [32, 40, false]])
+            {
+                const [at, inside] = [BASE + CODE + Number(start), BASE + CODE + Number(middle)];
+                m.runtime.noteHot(inside, 7, 64);
+                await translateUntil(m, ()=>m.runtime.entryOf(inside, 7) >= 0);
+                assert.equal(m.runtime.entryOf(at, 7) >= 0, from);
+                assert.equal(m.runtime.entryOf(at, 0) >= 0, from, 'the same code at each top');
+            }
+            const { byFunction, regions } = /** @type {any} */ (m.runtime.diagnostics());
+            assert.deepEqual([byFunction.starts, byFunction.otherTop, regions], [1, 1, 2]);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
 
 test('a region stops for enough code left to others alone, and takes a short tail in again',
     async()=>{

@@ -22,8 +22,9 @@ began this: Crysis 2.14 and 1.76 (two executors), CoD4 1.53 to 1.71, SQLite 1.87
   (SQLite 3664 of 3787). On our x87 programs the start had run each time its function was asked for.
 - **A bit for 64 KiB, not a page, and set as the program is let write there.** The path that drops
   translations sees no unpacker, which writes before any code there is translated.
-- **At an empty x87 stack alone.** Formed at the top hot code happened to have, a function was held
-  once for each depth (`entities`: 207 KB in 44 regions, in the prototype).
+- **A function on the x87 stack, at an empty one alone.** Formed at the top hot code happened to
+  have, it was held once for each depth (`entities`: 207 KB in 44 regions, in the prototype). One
+  not on it is the same code at every depth and is formed from its start at any.
 - **One scan a process by a word of the image's slot**, not Cellar's `claim`: that asks an identity
   of every reader of the run's cache.
 
@@ -85,8 +86,9 @@ games' functions are larger; the value is theirs to give, and 0 stands until the
 ## Open
 
 - Whether the rules pay on games in speed, with one scan a process; and `functionStopBytes` there.
-- A function with no x87 of its own could begin at any depth of the stack: 128 hot blocks of
-  `entities` were left as they were for that.
+- Hot code at another depth in a function on the x87 stack stays as it was formed without a map:
+  all 128 such blocks of `entities` and all 4 of `containers` lie in one. Its start formed at an
+  empty stack instead, for its other callers, gave nothing on `entities`; games may differ.
 - What a second start gains: its map is there from the first region, its store was filled by a run
   whose map came late.
 - What the scans of a game's many libraries cost at its start, and whether 16 regions is the right
