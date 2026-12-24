@@ -145,7 +145,7 @@
  "modules/core/src/layers/graphics/d3d8/device.js": 21,
  "modules/core/src/layers/graphics/d3d8/drawn.js": 2,
  "modules/core/src/layers/graphics/d3d8/process.js": 2,
- "modules/core/src/layers/graphics/d3d8/render.js": 76,
+ "modules/core/src/layers/graphics/d3d8/render.js": 72,
  "modules/core/src/layers/graphics/d3d8/renderstates.js": 1,
  "modules/core/src/layers/graphics/d3d8/stagestates.js": 1,
  "modules/core/src/layers/graphics/d3d8/stateblock.js": 3,

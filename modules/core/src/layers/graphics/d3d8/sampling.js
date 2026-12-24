@@ -89,9 +89,8 @@ const COMPARED_VARIANT = Object.freeze({ compared: true });
 
 /**
  * The address modes of a sampler that no WebGPU sampler has, by axis (1 u,
- * 2 v, 4 w): D3DTADDRESS_MIRRORONCE, and D3DTADDRESS_BORDER with the border
- * colour it reads. A cube map's faces are not addressed, a flat texture has
- * no w, and a sampler with neither mode answers `NO_ADDRESS_VARIANT`.
+ * 2 v, 4 w): mirror-once, and border with the colour it reads. A cube map's
+ * faces are not addressed, and a flat texture has no w.
  *
  * @param {(state: number) => number} get  The stage's or sampler's states.
  * @param {string | null} dimension  '2d', 'cube' or '3d'; null for not known,
@@ -151,8 +150,6 @@ const BIASED = 8;
 /** Where a sampler's channels read as one begin in its fact, and its axes' address modes. */
 const ONES_SHIFT = 4;
 const AXES_SHIFT = 8;
-/** Two facts each of sixteen pixel and four vertex samplers, and the stages'; more if asked. */
-const FIRST_ROOM = 48;
 /** Samplings kept a pixel shader: a program goes back and forth between a few. */
 const KEPT = 16;
 
@@ -172,14 +169,11 @@ export function createSamplings({ onesOf, compared }){
     const PLAIN_SAMPLING = Object.freeze({ key: '', pixelKey: '' });
 
     /**
-     * The channels the texture bound at each of a shader's samplers samples as
-     * one that the GPU's texture lacks, by sampler number; null when there are
-     * none, which is every draw of four-channel textures. A texture of another
-     * dimension than the sampler declares is not bound (`samplerBindingsOf`)
-     * and has nothing filled.
+     * The channels each bound texture samples as one that the GPU's lacks, by
+     * sampler number; null for none. A texture of another dimension than the
+     * sampler declares is not bound (`samplerBindingsOf`).
      *
-     * @param {SampledState} model
-     * @param {import('../d3d9/shader.js').ShaderFacts | null} facts
+     * @param {SampledState} model @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
      * @returns {number[] | null}
      */
@@ -206,14 +200,11 @@ export function createSamplings({ onesOf, compared }){
     };
 
     /**
-     * What each of a shader's samplers asks of its reads that its GPU sampler
-     * cannot do (`SamplerVariant` in the translator), by sampler number; null
-     * when none asks, which is every draw whose samplers hold no level bias
-     * and address no axis mirror-once or by a border. A 1.x stage, which
-     * declares no dimension, is addressed as the texture bound there is.
+     * What each sampler asks of its reads that the GPU's cannot do
+     * (`SamplerVariant`), by sampler number; null when none asks. A 1.x stage
+     * declares no dimension: it is addressed as the texture bound there is.
      *
-     * @param {SampledState} model
-     * @param {import('../d3d9/shader.js').ShaderFacts | null} facts
+     * @param {SampledState} model @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
      * @returns {import('../d3d9/wgsl.js').SamplerVariant[] | null}
      */
@@ -268,12 +259,9 @@ export function createSamplings({ onesOf, compared }){
     const variantState = state=>variantStates?.get(state) ?? 0;
 
     /**
-     * What a shader's reads depend on beyond the shader: the channels each
-     * texture it samples lacks and reads as one (`onesAt`) and what its
-     * samplers' state asks of the reads (`variantsAt`), for its pixel and
-     * its vertex samplers; and for a 1.x pixel shader, the dimension of the
-     * texture bound at each stage and, below 1.4, the component
-     * D3DTTFF_PROJECTED divides each stage's coordinates by.
+     * What a shader's reads depend on beyond the shader (`onesAt`, `variantsAt`);
+     * for a 1.x pixel shader also the dimension of the texture at each stage and,
+     * below 1.4, the component D3DTTFF_PROJECTED divides its coordinates by.
      *
      * @param {SampledState} model @param {Shaders} program
      * @returns {Sampling}
@@ -332,7 +320,7 @@ export function createSamplings({ onesOf, compared }){
      * What `samplingMade` answers by, of the draw being looked at: whole numbers written in
      * place, so that a draw like one before is told without anything made for it.
      */
-    let seen = new Int32Array(FIRST_ROOM);
+    let seen = new Int32Array(0);
     let count = 0;
     /**
      * @param {SampledState} model @param {import('../d3d9/shader.js').ShaderFacts | null} facts
@@ -344,12 +332,6 @@ export function createSamplings({ onesOf, compared }){
             return;
         }
         const list = facts.samplers;
-        if (count + list.length * 2 >= seen.length)
-        {
-            const more = new Int32Array((count + list.length * 2) * 2);
-            more.set(seen);
-            seen = more;
-        }
         for (let at = 0; at < list.length; at++)
         {
             const stage = first + list[at].index;
@@ -387,6 +369,12 @@ export function createSamplings({ onesOf, compared }){
         if (!pixel)
         {
             return samplingMade(model, program);
+        }
+        // Two facts a sampler, and one for the stages.
+        const room = (pixel.samplers.length + (vertex?.samplers.length ?? 0)) * 2 + 1;
+        if (room > seen.length)
+        {
+            seen = new Int32Array(room);
         }
         count = 0;
         note(model, pixel, 0);
@@ -429,7 +417,9 @@ export function createSamplings({ onesOf, compared }){
         {
             list.shift();
         }
-        list.push({ vertex, seen: seen.slice(0, count), sampling });
+        // The next draw writes its facts in a list of its own.
+        list.push({ vertex, seen, sampling });
+        seen = new Int32Array(0);
         return sampling;
     };
 
