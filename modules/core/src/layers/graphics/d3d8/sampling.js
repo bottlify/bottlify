@@ -427,16 +427,11 @@ export function createSamplings({ onesOf, compared }){
 }
 
 /**
- * What the last shader draw sampled, for the draws after it that sample the same: its sampling
- * and the list of what it bound. The sampling stands (`stands`) while these do:
- *
- * - `stateVersionBesideTextures`: any sampler or stage state, a state block, a Reset;
- * - `textureVersion`: the texture bound at any sampler, a vertex shader's too;
- * - the two shaders' facts, one object a shader.
- *
- * The list (`boundBy`) is of the pieces' plan too, and a texture's own part no version tells: it
- * stands while each has the level of detail it was bound with and no texels waiting. Its GPU copy
- * is its own while it is bound.
+ * What the last shader draw sampled, for the draws after it that sample the same. Its sampling
+ * stands (`stands`) while no state (`stateVersionBesideTextures`), no texture bound
+ * (`textureVersion`) and neither shader is another; the list of what it bound (`boundBy`) while
+ * besides its plan is the same and no texture, whose own part no version tells, has texels
+ * waiting or another level of detail. A bound texture keeps its GPU copy.
  */
 export class LastSampled {
     /** @param {boolean} keeps  false, nothing stands: a gate's second path */
