@@ -277,6 +277,8 @@ export function createOverlay({
     const tellChanged = (name, kind)=>changed(name.path, kind);
     const root = makeNode(null, '');
     root.directory = true;
+    /** Grows with every name made, gone or pointed elsewhere (`find`). */
+    let names = 0;
     root.inSource = source !== null;
     root.inWritable = true;
     root.id = ROOT_ID;
@@ -438,11 +440,8 @@ export function createOverlay({
 
     /** Junctions followed for the path being looked up (`follow`). */
     let nested = 0;
-    /**
-     * @param {string[]} components
-     * @returns {Node | null}
-     */
-    const find = components=>{
+    /** @param {string[]} components @returns {Node | null} */
+    const lookUp = components=>{
         let node = root;
         for (const part of components)
         {
@@ -459,6 +458,28 @@ export function createOverlay({
             node = child;
         }
         return node;
+    };
+
+    /**
+     * Where the paths an open file goes by led, found again only once a name has changed: a
+     * program that logs a byte at a time looked its one file up at every byte.
+     *
+     * @type {WeakMap<string[], { node: Node | null, names: number }>}
+     */
+    const places = new WeakMap();
+    /** @param {string[]} components @returns {Node | null} */
+    const find = components=>{
+        const place = places.get(components);
+        if (place === undefined)
+        {
+            return lookUp(components);
+        }
+        if (place.names !== names)
+        {
+            place.node = lookUp(components);
+            place.names = names;
+        }
+        return place.node;
     };
 
     /**
@@ -684,6 +705,7 @@ export function createOverlay({
      * @returns {Node}
      */
     const childFor = (parent, name)=>{
+        names++;
         const key = foldName(name);
         const existing = parent.children.get(key);
         if (!existing)
@@ -715,6 +737,7 @@ export function createOverlay({
      * @param {Node} node
      */
     const forget = node=>{
+        names++;
         passFile(node, null);
         if (node.body)
         {
@@ -852,7 +875,20 @@ export function createOverlay({
     const overlay = {
         readOnly,
 
-        /** @param {string[]} components @returns {Entry | null} */
+        /**
+         * `components`, this very array, is an open file's path from here on: where it leads
+         * is kept until a name changes.
+         *
+         * @param {string[]} components
+         */
+        remember(components){
+            places.set(components, { node: null, names: -1 });
+        },
+
+        /**
+         * @param {string[]} components
+         * @returns {Entry | null}
+         */
         stat(components){
             const node = find(components);
             return node
@@ -1307,6 +1343,7 @@ export function createOverlay({
         setReparse(components, point){
             mustBeWritable(components);
             const node = mustFind(components);
+            names++;
             if (point === null)
             {
                 if (!node.reparse && !node.junction)
@@ -1546,6 +1583,7 @@ export function createOverlay({
                     if (node)
                     {
                         node.reparse = pointOf(record);
+                        names++;
                         node.junction = record.target
                             ? record.target.split('\\').filter(part=>part.length > 0) : null;
                     }
@@ -1566,6 +1604,7 @@ export function createOverlay({
                         const node = find(components);
                         if (node?.directory && !node.junction)
                         {
+                            names++;
                             node.junction = record.owner.split('\\')
                                 .filter(part=>part.length > 0);
                             node.reparse = pointOf(record);

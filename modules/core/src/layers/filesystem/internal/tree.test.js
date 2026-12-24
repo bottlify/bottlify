@@ -777,3 +777,68 @@ test('a junction that leads into itself stands for nothing, by itself or by anot
         assert.ok(tree.stat([name]), 'the junction itself is there');
     }
 });
+
+test('a path an open file goes by leads where the path itself does, whatever is made, moved,'
+    + ' removed or pointed elsewhere', ()=>{
+    const names = ['A', 'b', 'C', 'd'];
+    let changed = 0;
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        let state = Math.imul(seed, 0x9e3779b1) >>> 0;
+        const next = (/** @type {number} */ below)=>{
+            state ^= state << 13;
+            state ^= state >>> 17;
+            state ^= state << 5;
+            return (state >>> 0) % below;
+        };
+        const path = ()=>Array.from({ length: 1 + next(3) }, ()=>{
+            const name = names[next(names.length)];
+            return next(2) ? name.toLowerCase() : name.toUpperCase();
+        });
+        const tree = createOverlay({ writable: createMemoryStore(), source: createMemoryStore({
+            'A': null, 'A\\b': null, 'A\\b\\c': 'one', 'C': null, 'C\\a': 'three', 'd': 'two' }) });
+        /** @type {string[][]} */
+        const remembered = Array.from({ length: 24 }, path);
+        remembered.forEach(one=>tree.remember(one));
+        /** @param {string[]} components */
+        const led = components=>{
+            const entry = tree.stat(components);
+            return entry && { ...entry, bytes: entry.directory ? null
+                : text(tree.read(components, 0, 99)) };
+        };
+        /** @type {(() => unknown)[]} */
+        const steps = [
+            ()=>tree.createFile(path()),
+            ()=>tree.createDirectory(path()),
+            ()=>tree.moveFile(path(), path()),
+            ()=>tree.link(path(), path()),
+            ()=>tree.removeFile(path()),
+            ()=>tree.removeDirectory(path()),
+            ()=>tree.setReparse(path(), next(3) === 0 ? null
+                : { tag: MOUNT_POINT, data: null, target: path() }),
+            ()=>tree.write(remembered[next(remembered.length)], next(4), bytes(`${seed}`)),
+            ()=>tree.truncate(path(), next(5)),
+            ()=>{
+                const [owner, target] = [path().join('\\'), path().join('\\')];
+                tree.restoreLinks([next(2) ? { owner, names: [target], junction: true }
+                    : { owner, names: [], target,
+                        reparse: { tag: MOUNT_POINT } }]);
+            },
+        ];
+        for (let step = 0; step < 80; step++)
+        {
+            const before = JSON.stringify(remembered.map(one=>led([...one])));
+            try
+            {
+                steps[next(steps.length)]();
+            }
+            catch (e){
+                assert.ok(/** @type {any} */ (e).code, `${/** @type {any} */ (e).stack}`);
+            }
+            const now = remembered.map(one=>led([...one]));
+            changed += JSON.stringify(now) === before ? 0 : 1;
+            assert.deepEqual(remembered.map(led), now, `seed ${seed}, step ${step}`);
+        }
+    }
+    assert.ok(changed > 300, `only ${changed} steps changed anything`);
+});
