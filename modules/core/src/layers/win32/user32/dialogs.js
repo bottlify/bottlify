@@ -245,7 +245,6 @@ const EM_SETSEL = 0x00b1;
 const BS_TYPEMASK = 0x0f;
 const BS_DEFPUSHBUTTON = 0x01;
 
-/** A static's kind, and the two that show a picture rather than text. */
 /** The bytes of a control's text GetDlgItemInt reads: more than any number is long. */
 const NUMBER_ROOM = 256;
 
