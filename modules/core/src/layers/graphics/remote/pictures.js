@@ -164,8 +164,7 @@ export function framePresenter(device, presentTo, refused, uploadLayer){
  */
 export function processDisplay(run, device, presentTo, source, uploadLayer){
     const at = run.place(SHOWN_BYTES);
-    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        run.memory.buffer)), at, true);
+    const shown = openShown(run.memory, at, true);
     const presentation = framePresenter(device, presentTo, ()=>{}, uploadLayer);
     return {
         at,
@@ -250,8 +249,7 @@ export const handPictures = (memory, at, hold, lost)=>{
     let writing = null;
     let serial = 0;
     let refused = 0;
-    const takenBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        bufferReaching(memory, at + SHOWN_BYTES))), at);
+    const takenBy = openShown(memory, at);
     const letGoTaken = ()=>{
         const taken = takenBy.serial();
         while (sent.length && ((taken - sent[0].serial) | 0) >= 0)

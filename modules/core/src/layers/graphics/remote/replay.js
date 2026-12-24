@@ -1616,33 +1616,31 @@ export function createRecording(options){
      * handed over in: the played side takes in what was locked, and the next lock may
      * begin inside a word.
      *
-     * @param {any} target @param {number} address @param {number} end
+     * @param {any} target @param {number} start @param {number} end
      */
-    const handOver = (target, address, end)=>{
-        const extent = extentOf(address, end - address);
+    const handOver = (target, start, end)=>{
+        const extent = extentOf(start, end - start);
         if (extent <= 0)
         {
             return;
         }
         const before = handed.length;
         const sent = sentTo(target);
-        if (!sent)
+        const from = sent ? start - sent.base : -1;
+        const to = sent ? Math.min(from + extent, sent.length) : 0;
+        if (sent && from >= 0 && to > from)
         {
-            sentWhole(target, address, extent);
+            changedIn(sent, from, to, handed);
         }
         else
         {
-            const from = address - sent.base;
-            const to = Math.min(from + extent, sent.length);
-            if (from >= 0 && to > from)
+            if (!sent)
             {
-                changedIn(sent, from, to, handed);
-                inWholeWords(handed, before);
-                return;
+                sentWhole(target, start, extent);
             }
+            handed.push(start);
+            handed.push(extent);
         }
-        handed.push(address);
-        handed.push(extent);
         inWholeWords(handed, before);
     };
 

@@ -38,6 +38,7 @@ import { createDeviceRing } from './d3d10-ring.js';
 import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
+import { heldToSlots } from '../d3d10/slot-calls.js';
 import { ID3D10DEVICE_SLOTS } from '../d3d10/slots.js';
 import { createEffectSeam } from './d3d10-effect.js';
 import { readGuid } from '../../../system/guid.js';
@@ -936,16 +937,16 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
     };
     /**
-     * Each method of a map, after the rings are played.
+     * Each method of a map, after the rings are played, and none past the pipeline's slots.
      *
      * @template {Record<string, any>} T @param {T} implemented @returns {T}
      */
     const synced = implemented=>/** @type {T} */ (Object.fromEntries(Object.entries(implemented)
         .map(([name, method])=>[name, typeof method !== 'function' ? method
-            : (/** @type {any} */ target, /** @type {number[]} */ args)=>{
+            : heldToSlots(name, (/** @type {any} */ target, /** @type {number[]} */ args)=>{
                 syncRings();
                 return method(target, args);
-            }])));
+            }, detail=>divergence?.('Direct3D', detail))])));
     /**
      * An interface whose methods the host makes after the rings are played.
      *

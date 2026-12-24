@@ -17,14 +17,15 @@ import { createCorkRuntime } from '../runtime/runtime.js';
 
 /**
  * @param {Record<string, unknown>} config
- * @param {{ shared?: boolean, now?: () => number }} [options]  `shared`: the memory a run of
- *     several threads has, which a worker can be given without a copy; `now`: its clock
+ * @param {{ shared?: boolean, now?: () => number, room?: number }} [options]
+ *     `shared`: the memory a run of several threads has, which a worker can be given without a
+ *     copy, and may grow by `room` pages; `now`: its clock
  */
-export function machine(config = {}, { shared = false, now = ()=>0 } = {}){
+export function machine(config = {}, { shared = false, now = ()=>0, room = 0 } = {}){
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
     const pages = pagesFor(layout, tablesSize(layout));
     const memory = new WebAssembly.Memory(shared
-        ? { initial: pages, maximum: pages, shared: true } : { initial: pages });
+        ? { initial: pages, maximum: pages + room, shared: true } : { initial: pages });
     const bytes = ()=>new Uint8Array(memory.buffer);
     const view = ()=>new DataView(memory.buffer);
     view().setUint8(layout.x87Empty, 0xff);

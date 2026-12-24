@@ -161,6 +161,16 @@ function fakeDirectory(){
     return { root: folder(), entries, writes: ()=>writes, disk };
 }
 
+test('a store saves a list of files, and nothing at all, as a session of them', async()=>{
+    const disk = fakeDirectory();
+    const store = opfsSession('shapes', async()=>disk.root);
+    await store.save(/** @type {any} */ ([{ path: 'C:\\a.sav', bytes: Uint8Array.of(1) }]));
+    assert.deepEqual(await store.load(), { files: [{ path: 'C:\\a.sav',
+        bytes: Uint8Array.of(1) }], registry: null });
+    await store.save(/** @type {any} */ (null));
+    assert.deepEqual(await store.load(), { files: [], registry: null });
+});
+
 test('a file the volume keeps in pieces is saved a piece at a time and read back whole', async()=>{
     const { filesystemModule } = await import('./layers/filesystem/module.js');
     const volume = /** @type {any} */ (await filesystemModule.create({ pageFile: await testPageFile() }, await logHost()));

@@ -16,6 +16,7 @@
  * (`copiesStep`). Each goes alone: it replaces regions that are running.
  */
 
+import { bufferNow } from './buffer-now.js';
 import { storedIn } from './stored-functions.js';
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
@@ -253,7 +254,7 @@ export function createRelink(state){
                     pages.add(page);
                 }
             }
-            return { given: { ram: relinkPages(ramOf.buffer, layout, [...pages]) },
+            return { given: { ram: relinkPages(bufferNow(ramOf), layout, [...pages]) },
                 transfer: [] };
         }
         const copies = copyPages(pageSets);

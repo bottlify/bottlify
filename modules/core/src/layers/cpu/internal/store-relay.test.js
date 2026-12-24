@@ -16,6 +16,7 @@ import { createLinkMemory, createMemory, linkBytes, openLink }
 import { LINK_BYTES } from './executor-channel.js';
 import { frame, framing } from '../../../../../cork/src/runtime/record-frame.js';
 import { linkSide } from '../../../system/run-link.js';
+import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
 
 /** The links opened here, closed once the tests end: a link served keeps node alive. */
@@ -388,6 +389,30 @@ test('a module the run\'s cache has no room for is a loss, said once', async t=>
 // reservation a name, so the second reserve let the first go, the first commit took the
 // second's room before it was written, and the second's commit threw "was not reserved here"
 // (Doom 3, a loss). A name with a room out is under way: no second room, and no put over it.
+test('a record is written where the process made room, though this thread sees the memory short',
+    async t=>{
+        const made = await testCache();
+        const store = createCacheTranslationStore({
+            reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+            under: prefix=>made.keeper.under(prefix),
+        }, 'stale', recordFrames);
+        t.after(()=>store.close());
+        const { client } = linked(answerStoreAsks({ store, space: made.space(STORE_SPACE),
+            failed: detail=>assert.fail(detail) }));
+        const joined = /** @type {NonNullable<ReturnType<typeof made.join>>} */ (made.join());
+        const { memory, goStale } = staleMemory(/** @type {WebAssembly.Memory} */ (
+            joined.shared.memory));
+        client.join({ ...joined, shared: { ...joined.shared, memory } },
+            sharedRecords(store, joined));
+        goStale();
+        await client.store.put('module', MODULE, { needs: 'region' });
+        for (let turn = 0; turn < 200 && store.getNow('module') === null; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.deepEqual(store.getNow('module'), MODULE);
+    });
+
 test('two executors asking room for one record: one writes it, the other is told it is under way',
     async t=>{
         const made = await testCache();
