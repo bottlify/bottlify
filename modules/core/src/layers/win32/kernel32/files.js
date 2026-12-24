@@ -44,6 +44,7 @@ import { mountPointsOf, onVolume } from './drives.js';
 import { MOUNT_MANAGER, mountManagerControl } from './mountmgr.js';
 import { isMailslotName } from './mailslots.js';
 import { isPipeName } from './pipes.js';
+import { accessibleSpan, isGuard } from './process-memory.js';
 import { readObjectAttributes, readObjectName } from './object-attributes.js';
 import { isNameInExpression, win32Expression } from './name-expression.js';
 import { fullPathName } from '../ntdll/paths.js';
@@ -673,6 +674,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
 
 /**
  * @typedef {Object} FileHost
+ * @property {import('./process-memory.js').PageState} [pageState]  VirtualQuery's answer for a
+ *     page; absent, only a null buffer of a transfer is refused.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {import('../common/guest.js').Guest} guest
@@ -4450,6 +4453,26 @@ export function createFileFunctions(host){
     };
 
     /**
+     * Why a transfer's buffer is refused, null for one that is not. The kernel probes it before
+     * anything moves, a read at the end of the file included: one closed in part is refused
+     * whole, a read as the access violation it is, a write as STATUS_INVALID_USER_BUFFER, the
+     * answers Wine's tests have of Windows. A guard page is let by: the kernel grows a stack at it.
+     *
+     * @param {number} address  canonical @param {number} count
+     * @param {boolean} writing  to the file
+     */
+    const bufferRefused = (address, count, writing)=>{
+        const { pageState } = host;
+        const span = address === 0 ? 0
+            : pageState ? accessibleSpan(pageState, address, count, !writing) : count;
+        if (span === count || (address !== 0 && pageState && isGuard(pageState, address + span)))
+        {
+            return null;
+        }
+        return writing ? STATUS_INVALID_USER_BUFFER : STATUS_ACCESS_VIOLATION;
+    };
+
+    /**
      * The native calls over this table's opens, which ntdll publishes.
      */
     /**
@@ -4526,15 +4549,11 @@ export function createFileFunctions(host){
             {
                 return STATUS_ACCESS_DENIED;
             }
-            // The kernel probes the buffer before the transfer: none for a
-            // count is refused whether or not anything would have moved (a
-            // read at the end of the file included), the status block and the
-            // event untouched - a read as the access violation it is, a write
-            // as STATUS_INVALID_USER_BUFFER, the answer the conformance tests
-            // find for a write from nowhere.
-            if ((buffer >>> 0) === 0 && (length >>> 0) !== 0)
+            // The status block and the event stay untouched.
+            const refused = bufferRefused(wholeAddress(buffer), length >>> 0, writing);
+            if (refused !== null)
             {
-                return writing ? STATUS_INVALID_USER_BUFFER : STATUS_ACCESS_VIOLATION;
+                return refused;
             }
             // A handle opened for asynchronous I/O has no file pointer: each
             // request says where, and the pointer it does not have stays put.
@@ -5996,9 +6015,8 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (wholeAddress(buffer) === 0 && (length >>> 0) !== 0)
+                if (bufferRefused(wholeAddress(buffer), length >>> 0, false) !== null)
                 {
-                    writeDwordIf(wholeAddress(read), 0);
                     return fail(ERROR_NOACCESS);
                 }
                 const pointer = wholeAddress(overlapped);
@@ -6105,9 +6123,8 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                if (wholeAddress(buffer) === 0 && count !== 0)
+                if (bufferRefused(wholeAddress(buffer), count, true) !== null)
                 {
-                    writeDwordIf(wholeAddress(written), 0);
                     return fail(ERROR_INVALID_USER_BUFFER);
                 }
                 const pointer = wholeAddress(overlapped);

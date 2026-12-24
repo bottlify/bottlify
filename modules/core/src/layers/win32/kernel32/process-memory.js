@@ -57,7 +57,9 @@ const WRITABLE = DIRECT | 0x08 | 0x80;
 export const VIRTUAL_MEMORY = Symbol('virtual memory');
 
 /**
- * @typedef {(address: number) => { state: number, protect: number, end?: number }} PageState
+ * @typedef {(address: number, until?: number) =>
+ *     { state: number, protect: number, end?: number }} PageState
+ *     until: past where the run of pages need not be told
  */
 
 /**
@@ -79,7 +81,7 @@ export function accessibleSpan(pageState, address, length, write){
         let answer;
         try
         {
-            answer = pageState(page);
+            answer = pageState(page, end);
         }
         catch (e){
             // Past the address space: nothing there to copy.
@@ -97,6 +99,19 @@ export function accessibleSpan(pageState, address, length, write){
         at = Math.max(page + PAGE_SIZE, runEnd ?? 0);
     }
     return Math.min(at, end) - address;
+}
+
+/** Whether the page at `address`, where a span stopped, is a guard page.
+ * @param {PageState} pageState @param {number} address */
+export function isGuard(pageState, address){
+    try
+    {
+        return (pageState(address - address % PAGE_SIZE, address).protect & PAGE_GUARD) !== 0;
+    }
+    catch {
+        // Past the address space.
+        return false;
+    }
 }
 
 /**
