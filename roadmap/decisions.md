@@ -3340,8 +3340,18 @@ against 3543 and 3396. The program is told of two processors. One with three thr
 more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
 thread waits is the general answer. *2026-12-24.*
 
+<<<<<<< HEAD
 **A327. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
 and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
 when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
 it at each call. The program is not told, the report is. Without a worker, and for a buffer the
 program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+=======
+**A327. DXT textures stay compressed on the GPU unless the configuration says otherwise.** They were
+decoded by default, on a note that on some hardware such uploads had jammed the GPU process; no
+hardware, browser or case was ever recorded. On an NVIDIA L4 (driver 620.73.04, Chrome 159, dev
+3dfca3975), decoded against compressed, the card's memory: Doom 3's demo 882 against 474 MB, Call of
+Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better, the tab the same,
+the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
+Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
+>>>>>>> 3958be971
