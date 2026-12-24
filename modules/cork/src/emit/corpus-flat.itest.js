@@ -13,8 +13,11 @@
 
 import { testTranslatedCorpus } from '../testing/translated-corpus.js';
 
-for (let part = 0; part < 6; part++)
+for (let part = 0; part < 24; part++)
 {
-    testTranslatedCorpus(part, 6, { flat: true });
+    testTranslatedCorpus(part, 24, { flat: true });
 }
-testTranslatedCorpus(4, 6, { executor: 1, shared: true, atomic: true, flat: true });
+for (let part = 4; part < 12; part += 6)
+{
+    testTranslatedCorpus(part, 12, { executor: 1, shared: true, atomic: true, flat: true });
+}
