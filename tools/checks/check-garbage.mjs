@@ -264,8 +264,9 @@ export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
         const there = other[thread];
         return [thread, { ...least('waits', waits, there.waits),
             ...least('numbersWaits', numbersWaits, there.numbersWaits),
-            numbers: Math.min(numbers, there.numbers), grain: Math.min(grain,
-                there.grain) / 2, sites: new Map([...there.sites, ...sites].map(([site, made])=>{
+            numbers: Math.min(numbers, there.numbers),
+            // One sample of both together: a run more adds its own steps, no more.
+            grain: 1 / (1 / grain + 1 / there.grain), sites: new Map([...there.sites, ...sites].map(([site, made])=>{
                 const [a, b] = [sites.get(site), there.sites.get(site)];
                 return [site, { line: made.line, bytes: Math.min(a?.bytes ?? 0, b?.bytes ?? 0),
                     steady: Boolean(a?.steady && b?.steady),

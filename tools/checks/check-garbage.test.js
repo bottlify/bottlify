@@ -219,3 +219,13 @@ test('longer windows accuse a site in doubt or clear it; one they cannot is said
     assert.match((await decide(doubts, async()=>({}))).join(), /not decided/, 'its thread is gone');
     assert.deepEqual(await decide([], ()=>assert.fail('nothing in doubt, nothing measured')), []);
 });
+
+test('four runs that agree have seen four runs\' samples, not eight', ()=>{
+    // gl-high: 26.5 bytes listed, none in runs of 1.5 bytes a sample: some 70 samples missed in
+    // four, too few to say it is gone. It was said, once numbers had called for the fourth.
+    const run = ()=>({ engine: { ...thread({}), grain: 1.5 } });
+    const four = agreed(agreed(agreed(run(), run()), run()), run());
+    assert.ok(Math.abs(four.engine.grain - 1.5 / 4) < 1e-9, `${four.engine.grain}`);
+    assert.deepEqual(judge(four, { engine: { sites: { [RUN]: 26.5 }, numbers: 0 } }), []);
+    assert.equal(judge(four, { engine: { sites: { [RUN]: 40 }, numbers: 0 } }).length, 1);
+});
