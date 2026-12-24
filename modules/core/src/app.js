@@ -5020,8 +5020,9 @@ async function startApp(options, onFailure){
         /**
          * Runs the program, and whatever replaces it, to completion.
          *
-         * @param {Object} [runOptions]
+         * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
+         * @param {number | null} [runOptions.timeoutMs]
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
