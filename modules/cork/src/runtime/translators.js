@@ -623,5 +623,15 @@ export function createTranslators(state){
         openTranslator,
         detachTranslator,
         closeTranslators,
+        /** Has every translator ask its engine for a collection (`translator.worker.js`). */
+        collectTranslators(){
+            for (const one of translators)
+            {
+                if (one.ready)
+                {
+                    one.adapter.post({ collect: true }, []);
+                }
+            }
+        },
     };
 }

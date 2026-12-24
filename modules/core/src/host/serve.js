@@ -599,6 +599,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 drawing = null;
                 const answer = await openGraphicsWorker(run, { frames: returned,
                     software, watchBuffers: watchBuffers ?? false,
+                    collectMs: cork?.config?.collectMs,
                     ...before ? { make: ()=>before } : {} });
                 if (answer.worker)
                 {
