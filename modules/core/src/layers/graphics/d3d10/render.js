@@ -801,6 +801,8 @@ export function createRenderer(services){
      */
     let recordedCount = 0;
     let handedOver = 0;
+    /** How many of them are on the GPU's queue: a write made now comes after those alone. */
+    let queued = 0;
     /** @param {any} command */
     const record = command=>{
         recording.push(command);
@@ -1558,6 +1560,16 @@ export function createRenderer(services){
     };
 
     /**
+     * The command about to be recorded reads or writes this texture: until it is on the GPU's
+     * queue, the program's own writes there are recorded behind it (`orderedTexels`).
+     *
+     * @param {any} backing
+     */
+    const touch = backing=>{
+        backing.touched = recordedCount + 1;
+    };
+
+    /**
      * The GPU's copy of a texture changed: what the host keeps of it is
      * behind (`gpuDirty`), and a twin filled from it before is stale
      * (`writes`, which `fillDepthFloats` compares).
@@ -1570,6 +1582,7 @@ export function createRenderer(services){
     };
     /** @param {any} backing  a texture whose GPU texels were just written */
     const rewritten = backing=>{
+        touch(backing);
         backing.writes = (backing.writes ?? 0) + 1;
     };
 
@@ -1916,6 +1929,12 @@ export function createRenderer(services){
             return;
         }
         const compressedBlocks = layout.blockEdge > 1 && !layout.storage.conversion;
+        const origin = { x: area.x, y: area.y, z: is3D ? area.z : slice };
+        if ((backing.touched ?? 0) > queued)
+        {
+            orderedTexels(backing, level, origin, area, texels);
+            return;
+        }
         try
         {
             backend.uploadTexture({
@@ -1925,7 +1944,7 @@ export function createRenderer(services){
                 height: area.height,
                 depthOrArrayLayers: area.depth,
                 mipLevel: level,
-                origin: { x: area.x, y: area.y, z: is3D ? area.z : slice },
+                origin,
                 bytesPerRow: texels.bytesPerRow,
                 data: texels.data,
                 // Blocks go through a staging buffer, the path they arrive by.
@@ -1936,6 +1955,39 @@ export function createRenderer(services){
             lose(`a ${backing.layout.format} texture is not uploaded:`
                 + ` ${e && /** @type {any} */ (e).message || e}`);
         }
+    };
+
+    /**
+     * Texels the program wrote into a texture that commands recorded before read or write: sent
+     * in their turn, through a buffer of their own, as a buffer's bytes are (`orderedWrite`).
+     *
+     * @param {any} backing @param {number} mipLevel @param {{ x: number, y: number, z: number }}
+     *     origin @param {{ width: number, height: number, depth: number }} area
+     * @param {{ data: Uint8Array, bytesPerRow: number }} texels
+     */
+    const orderedTexels = (backing, mipLevel, origin, area, texels)=>{
+        // A converted texture's own texels are no blocks.
+        const edge = backing.layout.storage.conversion ? 1 : backing.layout.blockEdge;
+        const rows = Math.ceil(area.height / edge);
+        const bytesPerRow = roundUp(texels.bytesPerRow, 256);
+        const size = bytesPerRow * rows * area.depth;
+        const staged = backend.createDynamicBuffer({ label: 'd3d10:ordered-texels', size,
+            usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST, keep: false });
+        const lock = staged.lock(0, size, LockFlags.DISCARD);
+        for (let row = 0; row < rows * area.depth; row++)
+        {
+            const from = row * texels.bytesPerRow;
+            lock.data.set(texels.data.subarray(from, from + texels.bytesPerRow), row * bytesPerRow);
+        }
+        staged.unlock(lock);
+        staged.markRead();
+        rewritten(backing);
+        record({ kind: 'copyBufferToTexture', ids: [backing.id],
+            source: { buffer: staged.gpu, bytesPerRow, rowsPerImage: rows },
+            destination: { texture: backing.texture, mipLevel, origin },
+            size: { width: roundUp(area.width, edge), height: rows * edge,
+                depthOrArrayLayers: area.depth },
+            release: staged });
     };
 
     /**
@@ -2051,6 +2103,7 @@ export function createRenderer(services){
         let gpu = views.get(view);
         if (gpu)
         {
+            touch(gpu.backing);
             if (gpu.twin)
             {
                 useTwin(gpu.backing, gpu.twin, view.range, false);
@@ -2103,6 +2156,7 @@ export function createRenderer(services){
             multisampled: backing.sampleCount > 1, backing, twin,
             stencil: chosen.aspect === 'stencil-only' };
         views.set(view, gpu);
+        touch(backing);
         if (twin)
         {
             useTwin(backing, twin, view.range, false);
@@ -3519,6 +3573,7 @@ export function createRenderer(services){
     const gpuCopy = (destination, destinationSubresource, at, source, sourceSubresource, box)=>{
         const from = backingOf(source);
         const to = backingOf(destination);
+        touch(from);
         if (source.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
         {
             return gpuBufferCopy(destination, to, at.x, from, box);
@@ -4441,6 +4496,7 @@ export function createRenderer(services){
             });
             shapes.set(key, gpu);
         }
+        touch(backing);
         return { gpu, backing };
     };
 
@@ -5884,6 +5940,7 @@ export function createRenderer(services){
             }
             // A canvas takes no sRGB, ten-bit or multisampled frame: the back
             // buffer is resolved, copied or drawn into one it takes.
+            touch(backing);
             const presented = presentedOf(backing, shown);
             if (backing.sampleCount === 1 && copyCompatible(own, shown))
             {
@@ -6081,6 +6138,7 @@ export function createRenderer(services){
             {
                 return null;
             }
+            touch(backing);
             const level = backing.layout.levels[0];
             const texel = programTexel(backing);
             /** @type {() => void} */
@@ -6165,6 +6223,7 @@ export function createRenderer(services){
      */
     function submit(surface){
         const recorded = recording;
+        const upTo = recordedCount;
         recording = [];
         const list = leaving;
         leaving = [];
@@ -6181,6 +6240,7 @@ export function createRenderer(services){
             }
             finally
             {
+                queued = upTo;
                 counters.replayMs += performance.now() - began;
             }
         }).catch(failure=>{
