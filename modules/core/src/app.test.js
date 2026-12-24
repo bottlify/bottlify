@@ -1127,6 +1127,23 @@ test('a machine that has stopped retiring anything backs off to a timer', ()=>{
     assert.equal(waitOn({ suspended: 1, spun: 64 }).timer, true);
 });
 
+test('a machine whose wait sleeps on a bell goes to it once a turn retired nothing', ()=>{
+    // The yields before it are there for a clamped timer. A bell ends the wait as the answer
+    // comes, and each yield was a promise and a task: four a frame of a program in Present.
+    assert.equal(waitOn({ suspended: 1, spun: 0, sleeps: true }).timer, false,
+        'a turn that retired something comes straight back');
+    assert.equal(waitOn({ suspended: 1, spun: 1, sleeps: true }).timer, true);
+    assert.equal(waitOn({ idlers: 1, spun: 1, sleeps: true }).timer, true);
+    assert.equal(idleWait(busy({ spun: 1, sleeps: true })), null);
+    const deps = { macrotask: async()=>{}, hidden: ()=>hidden };
+    let hidden = false;
+    assert.equal(pagePacing(deps).sleeps?.(), false, 'a timer');
+    const napping = pagePacing({ ...deps, nap: async()=>{} });
+    assert.equal(napping.sleeps?.(), true);
+    hidden = true;
+    assert.equal(napping.sleeps?.(), false, 'a hidden page\'s wait is a macrotask');
+});
+
 test('the wait is named for what is being waited on', ()=>{
     // One condition inside the loop, three costs. A range request is the
     // network, an empty message queue is the program having nothing to do, and

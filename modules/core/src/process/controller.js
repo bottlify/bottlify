@@ -143,7 +143,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false };
+            const idle = { ...pending, others: false, sleeps: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
@@ -341,6 +341,7 @@ export function processController(deps){
                     idle.suspended = onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
+                    idle.sleeps = pacing.sleeps?.() ?? false;
                     const wait = idleWait(idle);
                     if (wait)
                     {

@@ -311,6 +311,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
         now,
         yield: paced.yield,
         resumed: paced.resumed,
+        sleeps: ()=>(inbound !== undefined || nap !== null) && !hidden(),
         wait({ timer, sleep, deadlineMs, wakes }){
             paced.waited();
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);

@@ -138,6 +138,8 @@ const ANSWERING_LOOK_MS = 2;
  * costs milliseconds.
  */
 const IDLE_SPINS_BEFORE_TIMER = 4;
+/** And where the pacing sleeps on a bell, which ends as the host answers: no clamped timer. */
+const IDLE_SPINS_BEFORE_SLEEP = 1;
 
 /**
  * How long the run loop sleeps between looks when nothing can run, unless
@@ -182,9 +184,10 @@ export const SOUND_PUMP_MS = 1;
  * @param {number} state.spun       Turns in a row that retired no instruction.
  * @param {boolean} [state.others]  The process's other executors still run its
  *     threads, the last turn having left without waiting for them.
+ * @param {boolean} [state.sleeps]  The wait sleeps on a bell and not a timer (`RunPacing`).
  * @returns {{ phase: string, timer: boolean } | null} null to go straight on.
  */
-export function idleWait({ fetching, idlers, suspended, spun, others = false }){
+export function idleWait({ fetching, idlers, suspended, spun, others = false, sleeps = false }){
     if (idlers === 0 && suspended === 0)
     {
         return null;
@@ -199,7 +202,8 @@ export function idleWait({ fetching, idlers, suspended, spun, others = false }){
     // A turn the others ran retired nothing here and still resets the count:
     // with a call waiting on the host, the loop would come straight back for
     // as long as they run. Their bell ends the wait as the answer does.
-    const timer = spun >= IDLE_SPINS_BEFORE_TIMER || others && suspended > 0;
+    const timer = spun >= (sleeps ? IDLE_SPINS_BEFORE_SLEEP : IDLE_SPINS_BEFORE_TIMER)
+        || others && suspended > 0;
     const on = fetching > 0 ? 0 : idlers > 0 ? 2 : 4;
     return IDLE_WAITS[on + (timer ? 1 : 0)];
 }

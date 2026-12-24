@@ -524,6 +524,8 @@
  *     turn: read at once, not kept.
  * @property {() => void} [resumed]  Called after the yield settles, before the next
  *     turn, so the interval can start at the actual return.
+ * @property {() => boolean} [sleeps]  Whether a wait with a `timer` sleeps on a bell now, and
+ *     so ends as the host answers: the loop then goes to it at once, not after a few yields.
  * @property {(until: { timer: boolean, sleep: boolean, deadlineMs: number | null,
  *     wakes: Promise<unknown>[] }) => Promise<unknown>} wait
  *     The turn found something waiting on the host. `sleep` says nothing at
