@@ -821,12 +821,20 @@ test('GDI drawing binds a memory context to the bytes of its bitmap in guest mem
  * @param {Uint8Array} ram
  * @param {{ hwnd: number, rect: any, shown?: boolean }[]} tops  bottom to top
  */
-async function composingHost(ram, tops){
+async function composingHost(ram, tops, apart = false){
     const host = await hostWith({
         readBytes: (/** @type {number} */ at, /** @type {number} */ n)=>ram.slice(at, at + n),
         writeBytes: ()=>{},
-        window: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
-        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>ram.subarray(at, at + n),
+        window: (/** @type {number} */ at, /** @type {number} */ n)=>(apart ? ram.slice(at, at + n)
+            : ram.subarray(at, at + n)),
+        contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>(apart ? null
+            : ram.subarray(at, at + n)),
+        foldBytes: (/** @type {number} */ at, /** @type {number} */ n,
+            /** @type {Function} */ take, /** @type {any} */ seed)=>
+            take(seed, 0, ram.subarray(at, at + n)),
+        writeFrom: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes,
+            /** @type {number} */ from, /** @type {number} */ n)=>
+            ram.set(bytes.subarray(from, from + n), at),
     });
     let next = 0x1000;
     const win32 = host.requireApi('win32');
@@ -937,97 +945,101 @@ test('a window\'s surface follows its size, keeping what it showed at its corner
     await graphicsModule.dispose();
 });
 
-test('a primary is its window\'s client area windowed, and the screen with the windows above it'
-    + ' in exclusive mode', async()=>{
+for (const lies of ['in one piece', 'in frames apart'])
+{
+    test(`a primary is its window's client area windowed, and the screen with the windows above it`
+    + ` in exclusive mode, the memory ${lies}`, async()=>{
     // Windowed, the picture goes into its window's surface and the screen is
     // composed with it: a dialog over the window stays over the picture. In
     // exclusive mode, the picture is the screen and goes out as it is with
     // nothing over it.
-    const ram = new Uint8Array(0x8000);
-    const screen = { left: 0, top: 0, right: 8, bottom: 4 };
-    const game = { hwnd: '0x10', rect: screen, client: screen, visible: true, child: false,
-        parent: null };
-    const dialog = { hwnd: '0x20', rect: { left: 2, top: 1, right: 5, bottom: 3 },
-        client: { left: 3, top: 2, right: 4, bottom: 3 }, visible: true, child: false,
-        parent: '0x10' };
-    const tops = [{ hwnd: 0x10, rect: screen, shown: true },
-        { hwnd: 0x20, rect: dialog.rect, shown: true }];
-    const host = await composingHost(ram, tops);
-    let windows = [game, dialog];
-    host.requireApi('win32').windows = ()=>windows;
-    /** @type {(() => void)[]} */
-    const armed = [];
-    const api = await graphicsModule.create({
-        screen: { width: 8, height: 4, bitsPerPixel: 32 },
-        now: ()=>0,
-        /** @param {() => void} tick */
-        schedule: tick=>armed.push(tick),
-    }, host);
-    const gdi = api.gdiDrawing();
-    const bitmap = { width: 8, height: 4, bitCount: 32 };
-    // The dialog's pixels, as the window manager painted them.
-    const face = gdi.surfaceFor({ kind: 'window', window: 0x20, bounds: dialog.rect }, bitmap);
-    assert.ok(face);
-    for (let y = 0; y < 2; y++)
-    {
-        for (let x = 0; x < 3; x++)
+        const ram = new Uint8Array(0x8000);
+        const screen = { left: 0, top: 0, right: 8, bottom: 4 };
+        const game = { hwnd: '0x10', rect: screen, client: screen, visible: true, child: false,
+            parent: null };
+        const dialog = { hwnd: '0x20', rect: { left: 2, top: 1, right: 5, bottom: 3 },
+            client: { left: 3, top: 2, right: 4, bottom: 3 }, visible: true, child: false,
+            parent: '0x10' };
+        const tops = [{ hwnd: 0x10, rect: screen, shown: true },
+            { hwnd: 0x20, rect: dialog.rect, shown: true }];
+        const host = await composingHost(ram, tops, lies === 'in frames apart');
+        let windows = [game, dialog];
+        host.requireApi('win32').windows = ()=>windows;
+        /** @type {(() => void)[]} */
+        const armed = [];
+        const api = await graphicsModule.create({
+            screen: { width: 8, height: 4, bitsPerPixel: 32 },
+            now: ()=>0,
+            /** @param {() => void} tick */
+            schedule: tick=>armed.push(tick),
+        }, host);
+        const gdi = api.gdiDrawing();
+        const bitmap = { width: 8, height: 4, bitCount: 32 };
+        // The dialog's pixels, as the window manager painted them.
+        const face = gdi.surfaceFor({ kind: 'window', window: 0x20, bounds: dialog.rect }, bitmap);
+        assert.ok(face);
+        for (let y = 0; y < 2; y++)
         {
-            face.write(x, y, 0x00c0c0c0);
+            for (let x = 0; x < 3; x++)
+            {
+                face.write(x, y, 0x00c0c0c0);
+            }
         }
-    }
-    // A 16-bit primary of the screen's size, solid red.
-    const primary = { buffer: 0x6000, width: 8, height: 4, pitch: 16, bitCount: 16,
-        palette: null };
-    for (let at = 0; at < 8 * 4; at++)
-    {
-        ram[0x6000 + at * 2] = 0x00;
-        ram[0x6000 + at * 2 + 1] = 0xf8;
-    }
-    const shown = ()=>{
-        const metrics = /** @type {any} */ (graphicsModule.diagnostics().metrics);
-        return metrics.presenter;
-    };
-    const seamPresent = api.present;
+        // A 16-bit primary of the screen's size, solid red.
+        const primary = { buffer: 0x6000, width: 8, height: 4, pitch: 16, bitCount: 16,
+            palette: null };
+        for (let at = 0; at < 8 * 4; at++)
+        {
+            ram[0x6000 + at * 2] = 0x00;
+            ram[0x6000 + at * 2 + 1] = 0xf8;
+        }
+        const shown = ()=>{
+            const metrics = /** @type {any} */ (graphicsModule.diagnostics().metrics);
+            return metrics.presenter;
+        };
+        const seamPresent = api.present;
 
-    seamPresent(primary, 0x10, false);
-    assert.notEqual(shown().lastBuffer, 0x6000, 'the screen was shown, not the primary');
-    let composed = gdi.desktop();
-    assert.equal(composed?.read(0, 0), 0x00ff0000, 'the primary in its window');
-    assert.equal(composed?.read(7, 3), 0x00ff0000);
-    assert.equal(composed?.read(2, 1), 0x00c0c0c0, 'the dialog stayed on top');
-    assert.equal(composed?.read(4, 2), 0x00c0c0c0);
-    assert.equal(composed?.read(5, 2), 0x00ff0000, 'right up to its edge');
+        seamPresent(primary, 0x10, false);
+        assert.notEqual(shown().lastBuffer, 0x6000, 'the screen was shown, not the primary');
+        let composed = gdi.desktop();
+        assert.equal(composed?.read(0, 0), 0x00ff0000, 'the primary in its window');
+        assert.equal(composed?.read(7, 3), 0x00ff0000);
+        assert.equal(composed?.read(2, 1), 0x00c0c0c0, 'the dialog stayed on top');
+        assert.equal(composed?.read(4, 2), 0x00c0c0c0);
+        assert.equal(composed?.read(5, 2), 0x00ff0000, 'right up to its edge');
 
-    // A windowed primary is the part of the screen its window's client covers.
-    windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } }];
-    tops.pop();
-    const under = gdi.surfaceFor({ kind: 'window', window: 0x10, bounds: screen }, bitmap);
-    under?.write(0, 0, 0x00000000);
-    seamPresent(primary, 0, false);
-    composed = gdi.desktop();
-    assert.equal(composed?.read(0, 0), 0x00000000, 'outside the client area: the window\'s own');
-    assert.equal(composed?.read(1, 1), 0x00ff0000, 'inside: the primary');
+        // A windowed primary is the part of the screen its window's client covers.
+        windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } }];
+        tops.pop();
+        const under = gdi.surfaceFor({ kind: 'window', window: 0x10, bounds: screen }, bitmap);
+        under?.write(0, 0, 0x00000000);
+        seamPresent(primary, 0, false);
+        composed = gdi.desktop();
+        assert.equal(composed?.read(0, 0), 0x00000000, 'outside the client area: the window\'s
+            own');
+        assert.equal(composed?.read(1, 1), 0x00ff0000, 'inside: the primary');
 
-    // Exclusive mode is the screen whatever the window's client area, and a
-    // hidden dialog covers nothing.
-    windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } },
-        { ...dialog, visible: false }];
-    seamPresent(primary, 0x10, true);
-    assert.equal(shown().lastBuffer, 0x6000, 'shown as it is');
+        // Exclusive mode is the screen whatever the window's client area, and a
+        // hidden dialog covers nothing.
+        windows = [{ ...game, client: { left: 1, top: 1, right: 4, bottom: 3 } },
+            { ...dialog, visible: false }];
+        seamPresent(primary, 0x10, true);
+        assert.equal(shown().lastBuffer, 0x6000, 'shown as it is');
 
-    // The last flip came while a shown window was over it: the screen is
-    // composed, the picture under the window. The window then hides and a
-    // paint pass follows: the screen is the flip again.
-    windows = [game, { ...dialog, parent: null }];
-    tops.push({ hwnd: 0x20, rect: dialog.rect, shown: true });
-    seamPresent(primary, 0x10, true);
-    armed.splice(0).forEach(tick=>tick());
-    assert.notEqual(shown().lastBuffer, 0x6000, 'the dialog over the flip');
-    windows = [game, { ...dialog, visible: false }];
-    gdi.presentDesktop();
-    assert.equal(shown().lastBuffer, 0x6000, 'the flip, without the hidden dialog');
-    await graphicsModule.dispose();
-});
+        // The last flip came while a shown window was over it: the screen is
+        // composed, the picture under the window. The window then hides and a
+        // paint pass follows: the screen is the flip again.
+        windows = [game, { ...dialog, parent: null }];
+        tops.push({ hwnd: 0x20, rect: dialog.rect, shown: true });
+        seamPresent(primary, 0x10, true);
+        armed.splice(0).forEach(tick=>tick());
+        assert.notEqual(shown().lastBuffer, 0x6000, 'the dialog over the flip');
+        windows = [game, { ...dialog, visible: false }];
+        gdi.presentDesktop();
+        assert.equal(shown().lastBuffer, 0x6000, 'the flip, without the hidden dialog');
+        await graphicsModule.dispose();
+    });
+}
 
 test('a window\'s surface survives guest memory growing under it', async()=>{
     // A view of guest memory is a view of one buffer, and growing

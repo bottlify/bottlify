@@ -28,7 +28,7 @@ import { createFontEngine } from './gdi/fonts.js';
 import {
     dibPitch, intersectRect, isEmptyRect, surfaceForDdb,
 } from './gdi/surface.js';
-import { surfaceAt } from './gdi/rows.js';
+import { bytesInto, rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
 import { textExtent } from './gdi/text.js';
 import { createScreen } from './gdi/screen.js';
 import { DEFAULT_VIDEO_MEMORY, GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
@@ -1272,10 +1272,6 @@ export function createGraphicsModule(){
              */
             const copyPrimary = (surface, region, target, dx, dy)=>{
                 const bytesPerPixel = surface.bitCount >>> 3;
-                // Straight into its bytes, or a row at a time where they lie apart.
-                const whole = target.surface.words ? target.surface.bytes : null;
-                const words = whole ? null : new Uint32Array(target.width);
-                const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
                 for (const rect of region)
                 {
                     const width = rect.right - rect.left;
@@ -1283,20 +1279,32 @@ export function createGraphicsModule(){
                     {
                         continue;
                     }
-                    const rows = services.windowMemory(
-                        surface.buffer + rect.top * surface.pitch + rect.left * bytesPerPixel,
-                        (rect.bottom - rect.top - 1) * surface.pitch + width * bytesPerPixel);
+                    const begins = surface.buffer + rect.top * surface.pitch
+                        + rect.left * bytesPerPixel;
+                    const span = (rect.bottom - rect.top - 1) * surface.pitch
+                        + width * bytesPerPixel;
+                    const rows = services.windowMemory(begins, span);
+                    // Straight into its bytes where both lie in the memory at once, else a row
+                    // at a time by the memory's own calls.
+                    const whole = target.surface.words && target.surface.stands?.()
+                        && stillLies(pixelMemory, rows, begins) ? target.surface.bytes : null;
+                    const words = whole ? null : new Uint32Array(width);
+                    const out = whole ?? new Uint8Array(/** @type {any} */ (words).buffer);
+                    const into = whole ? target.surface : rowsAt(pixelMemory, target);
+                    const line = whole ? null : new Uint8Array(width * bytesPerPixel);
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
-                        const from = (y - rect.top) * surface.pitch;
+                        const lies = (y - rect.top) * surface.pitch;
+                        const row = line ? bytesInto(pixelMemory, begins + lies, line) : rows;
+                        const from = line ? 0 : lies;
                         const at = whole ? (y + dy) * target.pitch + (rect.left + dx) * 4 : 0;
                         if (surface.bitCount === 32)
                         {
-                            out.set(rows.subarray(from, from + width * 4), at);
+                            out.set(row.subarray(from, from + width * 4), at);
                         }
                         else
                         {
-                            expandRow(rows, width, surface.bitCount, surface.palette, out, from,
+                            expandRow(row, width, surface.bitCount, surface.palette, out, from,
                                 at);
                             // The desktop's fourth byte is padding, as GDI keeps it,
                             // not the alpha a presented row carries.
@@ -1307,7 +1315,7 @@ export function createGraphicsModule(){
                         }
                         if (words)
                         {
-                            target.surface.storeWords?.(y + dy, rect.left + dx, width, words, 0);
+                            into.storeWords?.(y + dy, rect.left + dx, width, words, 0);
                         }
                     }
                 }

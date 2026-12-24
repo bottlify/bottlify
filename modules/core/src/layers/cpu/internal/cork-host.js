@@ -4619,6 +4619,24 @@ export function createCorkHost(config){
             const from = placed(start);
             return holds(from, length) ? ram.subarray(from, from + length) : null;
         },
+        /**
+         * Whether a view `readPhysical` made of the bytes at `at` still lies where they do: a
+         * frame that went out comes back wherever a page is free, and its old page is another's.
+         * Asked before a view kept from an earlier call is used again; makes nothing. A copy, of
+         * frames apart, is its holder's own and stands.
+         *
+         * @param {Uint8Array} bytes @param {number} at
+         */
+        viewStands: (bytes, at)=>{
+            const { length } = bytes;
+            if (frames === null || length === 0 || bytes.buffer instanceof ArrayBuffer)
+            {
+                return length > 0;
+            }
+            const start = hostAt(at);
+            return !framesApart(start, length)
+                && ram.byteOffset + placed(start) === bytes.byteOffset;
+        },
         /** @param {number} at @param {number} length @param {boolean} [copy] */
         readPhysical: (at, length, copy = false)=>{
             const start = hostAt(at);
@@ -5655,8 +5673,9 @@ export function createCorkHost(config){
     {
         const inside = section;
         for (const name of /** @type {const} */ (['readPhysical', 'contiguousPhysical',
-            'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32', 'writePhysical',
-            'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
+            'viewStands', 'foldPhysical', 'readInto', 'readU32', 'readU32sInto', 'readF32',
+            'writePhysical', 'writeData', 'moveData', 'writePhysicalInto', 'writeU32Data',
+            'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
             // Four, the most one takes: a list of them was an array made at each access.
