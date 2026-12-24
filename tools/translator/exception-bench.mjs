@@ -64,6 +64,7 @@ async function main(args){
         os.loadavg()[0].toFixed(1)} on ${os.cpus().length} cores`);
     for (const bits of option('--bits', '32,64').split(','))
     {
+        /** @type {{ kind: string, depth: number, micros: number }[][]} */
         const runs = [];
         for (let round = 0; round < rounds; round++)
         {
