@@ -1308,3 +1308,71 @@ test('a report says what a frame writes into the copies dynamic buffers keep', a
     assert.deepEqual(backend.dynamicHeld().copied, { frame: 0, most: 256, total: 448, frames: 3,
         sameOver: 0, sameOverBytes: 0 });
 });
+
+test('indices are on the GPU before a draw that reads them is encoded, in every order a program'
+    + ' writes and draws in', ()=>{
+    const { gpu, backend } = harness();
+    const { BufferUsage, LockFlags } = backend;
+    const into = target(backend);
+    const indices = backend.createDynamicBuffer({ label: 'indices', size: 64,
+        usage: BufferUsage.INDEX | BufferUsage.COPY_DST });
+    /** @type {{ first: number, buffer: any, value: number }[]} */
+    let draws = [];
+    /** @param {number} at @param {number} value @param {number} flags */
+    const write = (at, value, flags)=>{
+        const lock = indices.lock(at, 16, flags);
+        lock.data.fill(value);
+        indices.unlock(lock);
+    };
+    /** @param {number} at @param {number} value  what it is to read */
+    const draw = (at, value)=>{
+        indices.markRead(at, at + 16);
+        draws.push({ first: at, buffer: indices.gpu, value });
+    };
+    /** @param {number} cut @param {typeof draws} recorded */
+    const replay = (cut, recorded)=>{
+        const frame = backend.beginFrame({ cut });
+        const pass = frame.beginPass({ target: into });
+        for (const { buffer, first } of recorded)
+        {
+            pass.setIndexBuffer(buffer, 'uint16', first);
+            pass.drawIndexed(8);
+        }
+        frame.end();
+        for (const { buffer, first, value } of recorded)
+        {
+            assert.deepEqual([...buffer.bytes.subarray(first, first + 16)],
+                new Array(16).fill(value));
+        }
+    };
+    const cutOff = ()=>{
+        const recorded = draws;
+        draws = [];
+        return { cut: backend.markPresent(), recorded };
+    };
+    // Written, drawn, appended to, drawn; then begun anew and written over a range drawn from.
+    write(0, 1, LockFlags.DISCARD);
+    draw(0, 1);
+    write(16, 2, LockFlags.NOOVERWRITE);
+    draw(16, 2);
+    write(0, 3, LockFlags.DISCARD);
+    draw(0, 3);
+    write(0, 4, LockFlags.NONE);
+    draw(0, 4);
+    const first = cutOff();
+    // The next one's writes, come while the first waits for its pipelines.
+    write(32, 5, LockFlags.NOOVERWRITE);
+    draw(32, 5);
+    draw(0, 4);
+    write(0, 6, LockFlags.NONE);
+    draw(0, 6);
+    const second = cutOff();
+    replay(first.cut, first.recorded);
+    replay(second.cut, second.recorded);
+    // The same range of the same buffer, written again a frame later.
+    write(0, 7, LockFlags.NONE);
+    draw(0, 7);
+    const third = cutOff();
+    replay(third.cut, third.recorded);
+    assert.deepEqual(gpu.errors, []);
+});

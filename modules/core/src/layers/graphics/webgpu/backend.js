@@ -493,6 +493,19 @@ export function createBackend(options){
         }
     };
     const carries = createCarries(device);
+    /**
+     * The bytes the touched buffers owe the GPU, sent; then the contents renames kept, copied old
+     * backing to new, which leave those bytes alone.
+     *
+     * @returns {any}  the copies' commands, to go ahead of the frame's draws, if any
+     */
+    const sendUploads = ()=>{
+        for (let at = 0; at < touchedCount; at++)
+        {
+            touchedBuffers[at].flush();
+        }
+        return carries.finish();
+    };
     /** @type {any[]} */
     const pendingCopies = [];
     /**
@@ -537,6 +550,10 @@ export function createBackend(options){
     const oneList = [null];
     /** @type {any[]} */
     const carriedList = [null, null];
+    /** @type {any[]} */
+    const twiceCarriedList = [null, null, null];
+    /** What `sendUploads` carried as the frame began, for its submit. @type {any} */
+    let carriedFirst = null;
     let frameIndex = 0;
     /**
      * The staging buffer of the last snapshot to finish, kept for the next
@@ -1619,24 +1636,27 @@ export function createBackend(options){
 
             timing?.resolve(encoder);
             profiler.phaseBegin('uploads');
-            for (let at = 0; at < touchedCount; at++)
-            {
-                touchedBuffers[at].flush();
-            }
+            // What came while the frame was encoded: little, its recording being whole before.
+            const carried = sendUploads();
             uniforms.flush();
-            // The contents renames kept, copied old backing to new on
-            // the GPU, ahead of the frame's draws and after the
-            // uploads above, which the copies leave alone.
-            const carried = carries.finish();
             profiler.phaseEnd('uploads');
 
             profiler.phaseBegin('submit');
             if (!disposed)
             {
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
-                const list = carried ? carriedList : oneList;
-                list[0] = carried ?? commands;
-                list[list.length - 1] = commands;
+                const list = carried && carriedFirst ? twiceCarriedList
+                    : carried || carriedFirst ? carriedList : oneList;
+                let last = 0;
+                if (carriedFirst)
+                {
+                    list[last++] = carriedFirst;
+                }
+                if (carried)
+                {
+                    list[last++] = carried;
+                }
+                list[last] = commands;
                 queue.submit(list);
                 list.fill(null);
             }
@@ -1705,6 +1725,7 @@ export function createBackend(options){
             const { index } = frame;
             openFrame = null;
             encoder = timing = presenting = replayed = occlusion = occlusionAsked = null;
+            carriedFirst = null;
             if (shown)
             {
                 profiler.phaseBegin('present');
@@ -2020,6 +2041,12 @@ export function createBackend(options){
                 throw new Error('the process has ended');
             }
             profiler.beginFrame();
+            // Before any draw is encoded: Safari 26 holds indices written between a draw's
+            // encoding and its submit to what an earlier frame's draw of the same range was
+            // proven against, and loses every draw of the buffer where they reach further.
+            profiler.phaseBegin('uploads');
+            carriedFirst = sendUploads();
+            profiler.phaseEnd('uploads');
             encoder = device.createCommandEncoder(FRAME_LABELS[frameIndex % RING]);
             timing = gpuTimer.frame();
             currentPass = null;

@@ -380,4 +380,4 @@ test('the normal matrix is the same bits as the minors gathered one by one gave'
 });
 
 // The fourth frame clears with fog still on from the third: its clear is not fogged.
-const EXPECTED = ['d237bc3a', 'ffc09af4', 'b45e8f16', '6f1914d5'];
+const EXPECTED = ['b1314a5a', '60c8fb88', '33d71f42', '26b8b557'];
