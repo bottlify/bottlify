@@ -428,6 +428,7 @@ export const VTABLE = {
     /** IAMFilterMiscFlags */
     GetMiscFlags: 3,
     /** IMediaSeeking */
+    SeekingGetCapabilities: 3,
     SeekingGetDuration: 10,
     SeekingGetStopPosition: 11,
     SeekingSetPositions: 14,
