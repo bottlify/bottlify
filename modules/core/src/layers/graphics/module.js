@@ -1308,14 +1308,34 @@ export function createGraphicsModule(){
              * program put up over its full-screen picture - the one that says
              * why it ended - was not seen.
              *
+             * Made at the turn's end, once: a draw says it is shown as it begins.
+             *
              * @param {number} holder  The window whose picture has the screen.
              */
             const veilOver = holder=>{
-                const screen = services.screen;
-                const rects = windowsAbove(win32.windows(), holder,
-                    { left: 0, top: 0, right: screen.width, bottom: screen.height });
-                const desktop = rects.length > 0 ? screens.compose() : null;
-                state.shown.overlay(desktop, desktop ? rects : []);
+                if (veiled === null)
+                {
+                    queueMicrotask(()=>{
+                        const over = veiled;
+                        veiled = null;
+                        if (over)
+                        {
+                            const screen = services.screen;
+                            const rects = windowsAbove(win32.windows(), over,
+                                { left: 0, top: 0, right: screen.width, bottom: screen.height });
+                            const desktop = rects.length > 0 ? screens.compose() : null;
+                            state.shown.overlay(desktop, desktop ? rects : []);
+                        }
+                    });
+                }
+                veiled = holder;
+            };
+            /** The window `veilOver` is to lay windows over, 0 where they were lifted since.
+             * @type {number | null} */
+            let veiled = null;
+            const unveil = ()=>{
+                veiled &&= 0;
+                state.shown.overlay(null, []);
             };
 
             /**
@@ -1331,7 +1351,7 @@ export function createGraphicsModule(){
                 fullScreenWindow = window;
                 if (!exclusive)
                 {
-                    state.shown.overlay(null);
+                    unveil();
                 }
                 const screen = services.screen;
                 if (typeof surface === 'number' || state.shown.isClaimed(surface.buffer)
@@ -1767,7 +1787,7 @@ export function createGraphicsModule(){
                             return;
                         }
                     }
-                    state.shown.overlay(null, []);
+                    unveil();
                     if (screen)
                     {
                         desktops.presented++;

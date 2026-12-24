@@ -124,7 +124,8 @@ export function callProgram({ bits, imageBase, imports, cells, variables = [], d
                 method: (object, slot, ...args)=>{
                     pass([{ of: object }, ...args]);
                     load(0, { of: object });
-                    bytes.push(...rex, 0x8b, 0x00, 0xff, 0x50, slot * width); // call [[eax]+slot]
+                    // call [[eax]+slot]
+                    bytes.push(...rex, 0x8b, 0x00, 0xff, 0x90, ...le(slot * width, 4));
                 },
                 keep: name=>{
                     bytes.push(...rex, 0x89, 0xc1); // mov ecx, eax
