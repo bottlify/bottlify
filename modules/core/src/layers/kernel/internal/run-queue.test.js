@@ -73,7 +73,7 @@ for (const executors of [1, 2, 3])
 
 /** Threads of a queue alone, ready, none back from a wait. @param {string} names */
 function queued(names){
-    const queue = createRunQueue(()=>0);
+    const queue = createRunQueue(()=>new Float64Array(1), 0);
     const threads = [...names].map((name, id)=>({ id, name, state: ThreadState.READY,
         priority: 0, suspendCount: 0, rejoined: false, place: null }));
     for (const thread of threads)

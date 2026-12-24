@@ -610,7 +610,7 @@ export function createScheduler(options){
     const threads = [];
     /** The threads by what a turn asks of them: who can run, in the queue's order. */
     const queue = (options.runQueue ?? createRunQueue)(
-        thread=>threadFields.numbers(thread)[HAD]);
+        threadFields.numbers, HAD);
     const { isReady, takesPart } = queue;
     const threadRows = new SlotRows(options.run, threadFields.columns, 32, threadFields.fractions);
     /** @type {any} */
@@ -1474,13 +1474,13 @@ export function createScheduler(options){
         }
         row[SINCE_WAIT] += held;
         // A turn given away is no wait: a thread spinning on Sleep(0) is no short visitor.
-        if (next.state === ThreadState.BLOCKED && !next.gaveTurn)
+        if (queue.state(next) === ThreadState.BLOCKED && !next.gaveTurn)
         {
             row[BETWEEN_WAITS] = row[BETWEEN_WAITS] < 0 ? row[SINCE_WAIT]
                 : row[BETWEEN_WAITS] * 0.75 + row[SINCE_WAIT] * 0.25;
             row[SINCE_WAIT] = 0;
         }
-        if (next.state === ThreadState.RUNNING)
+        if (queue.state(next) === ThreadState.RUNNING)
         {
             next.state = ThreadState.READY;
             row[READY_SINCE] = now();
@@ -1721,8 +1721,10 @@ export function createScheduler(options){
      *
      * @param {any} thread @param {number} index
      */
-    const allowedOn = (thread, index)=>thread.affinityMask === undefined
-        || (thread.affinityMask >>> playedBy(index) & 1) === 1;
+    const allowedOn = (thread, index)=>{
+        const mask = queue.mask(thread);
+        return mask === undefined || (mask >>> playedBy(index) & 1) === 1;
+    };
 
     /**
      * Trades the processor this executor plays with the one executor `index`
@@ -1966,7 +1968,7 @@ export function createScheduler(options){
      * @param {any} thread @param {any[]} remotes
      */
     const waitsForExecutor = (thread, remotes)=>{
-        if (thread.affinityMask === undefined || allowedOn(thread, 0)
+        if (queue.mask(thread) === undefined || allowedOn(thread, 0)
             || freeFor(remotes, thread) >= 0)
         {
             return false;
@@ -2580,7 +2582,7 @@ export function createScheduler(options){
         }
         const switched = switcher.switchTo(current, next, resume);
 
-        if (current && current.state === ThreadState.RUNNING)
+        if (current && queue.state(current) === ThreadState.RUNNING)
         {
             current.state = ThreadState.READY;
             threadFields.numbers(current)[READY_SINCE] = now();
@@ -2687,7 +2689,7 @@ export function createScheduler(options){
         account(next, instructions, from, cpu.eip(), asked);
         // A slice that ended on a host call still answering: the answer is the
         // thread's own call, and once it comes the thread goes on (`pick`).
-        next.hostContinues = next.awaitingHost === true && !next.answeredElsewhere;
+        next.hostContinues = queue.isHeld(next) && !next.answeredElsewhere;
         next.answeredElsewhere = false;
         // A slice that ended on a frame whose bytes this thread's event loop brings: the
         // thread waits for their commit, not a slice per look.
