@@ -322,6 +322,9 @@ sequenceDiagram
   sample or the end of the stream. Run keeps a pending transition
   until that sample arrives. Stopped or flushing video rejects
   Receive with E_FAIL, and video after EndOfStream with E_UNEXPECTED.
+  Empty video samples leave the last picture in place. A nonempty
+  sample shorter than the negotiated picture counts as one dropped
+  frame. Both return S_OK so the source can deliver the next picture.
   EndOfStream closes the renderer to new samples until a stop or flush. An
   unconnected renderer reports completion each time the graph enters Run.
   With a reference clock, a renderer waits for the final sample's stop
