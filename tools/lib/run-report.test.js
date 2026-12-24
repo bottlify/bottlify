@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
     describeShare,
     describeLinks,
-    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeModuleLives, describeProcesses, describeReturns, describeRunCache, describeStoreModules,
     describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint,
     describeMappings, describeTabMemory,
@@ -222,6 +222,16 @@ test('the share line is of what its own executor retired, no share of more than 
     assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 0 }),
         'share not measured (retired 0 of 0)');
     assert.equal(describeShare({}), 'share not measured (retired 0 of not measured)');
+});
+
+test('the regions brought back are told by how long they were gone', ()=>{
+    assert.equal(describeReturns(undefined), 'not measured');
+    const none = { regions: 0, afterSeconds: { 10: 0, 30: 0, more: 0 },
+        byTime: { 1: 0, 2: 0, 3: 0, more: 0 } };
+    assert.equal(describeReturns(none), '0');
+    assert.equal(describeReturns({ regions: 7, afterSeconds: { 10: 1, 30: 4, more: 2 },
+        byTime: { 1: 5, 2: 2, 3: 0, more: 0 } }), '7 regions (gone up to 10 s 1, up to 30 s 4,'
+        + ' longer 2; for the first time 5, the second 2, the third 0, later 0)');
 });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{
