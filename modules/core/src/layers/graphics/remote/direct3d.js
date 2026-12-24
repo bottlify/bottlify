@@ -103,8 +103,8 @@ export function recordedDirect3D(factory, services, transport){
         checkDraws: undefined,
         holdPages: undefined,
         renderedElsewhere: true,
-        allocate: (/** @type {number} */ bytes)=>{
-            const address = guest(Math.max(bytes, 1));
+        allocate: (/** @type {number} */ bytes, /** @type {boolean | undefined} */ cleared)=>{
+            const address = guest(Math.max(bytes, 1), cleared);
             recording?.allocated(address, bytes);
             return address;
         },
