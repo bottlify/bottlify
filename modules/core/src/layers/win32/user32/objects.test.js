@@ -188,6 +188,17 @@ function makeWindow(memory, fns){
         [0, CLASS_NAME, TITLE, 0, 0, 0, 320, 240, 0, 0, HINSTANCE, 0]);
 }
 
+/** The same window made by a 64-bit program. @param {any} memory @param {any} fns */
+function makeLongWindow(memory, fns){
+    memory.putString(CLASS_NAME, 'MainWnd');
+    memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
+        0x33, 0, 0, 0, CLASS_NAME, 0]);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    memory.putString(TITLE, 'Window');
+    return fns.CreateWindowExA.handler(
+        [0, CLASS_NAME, TITLE, 0, 0, 0, 320, 240, 0, 0, HINSTANCE, 0]);
+}
+
 /**
  * Lays out a MENUITEMINFO. Everything the mask does not name is left as the
  * caller had it, which is the behaviour SetMenuItemInfo has to respect.
@@ -847,7 +858,6 @@ test('an accelerator table is six bytes to an entry, not eight', ()=>{
     // its neighbour, which yields a table of plausible rubbish rather than an
     // error.
     const { memory, fns } = setup();
-    const hwnd = makeWindow(memory, fns);
     // Six, written out rather than taken from the code under test: a fixture
     // laid out with the same constant moves with it and can never disagree.
     assert.equal(ACCEL_SIZE, 6);
@@ -859,26 +869,117 @@ test('an accelerator table is six bytes to an entry, not eight', ()=>{
     assert.equal(fns.CopyAcceleratorTableA.handler([wideTable, 0, 0]), 2,
         'the W form reads the same six-byte entries');
 
-    memory.putU32s(MSG, [hwnd, WM_KEYDOWN, 0x71, 0]);
-    assert.equal(fns.TranslateAcceleratorA.handler([hwnd, table, MSG]), 1);
-
-    const posted = fns.GetMessageA.handler([OUT, 0, 0, 0]);
-    assert.equal(posted, 1);
-    assert.equal(memory.u32(OUT + 4), WM_COMMAND);
-    assert.equal(memory.u32(OUT + 8), (1 << 16 | 0x2222) >>> 0,
-        'the high word says an accelerator produced it, not a menu');
+    fns.CopyAcceleratorTableA.handler([table, OUT, 2]);
+    assert.deepEqual([...memory.bytes.subarray(OUT, OUT + 12)],
+        [...memory.bytes.subarray(ACCEL, ACCEL + 12)]);
 });
 
-test('an accelerator that needs a modifier is not matched without one', ()=>{
-    // There is no keyboard state to consult, so firing the command on the
-    // unmodified key would run a menu command the person never asked for.
-    const { memory, fns } = setup();
-    const hwnd = makeWindow(memory, fns);
-    memory.bytes.set([FVIRTKEY | FCONTROL, 0, 0x53, 0, 0x33, 0x33], ACCEL);
-    const table = fns.CreateAcceleratorTableA.handler([ACCEL, 1]);
+/**
+ * A window and a table over keys the test holds down, and what the window's procedure is sent.
+ *
+ * @param {number[][]} entries  flags, key, command
+ * @param {{ pointerSize?: 4 | 8, style?: number }} [how]
+ */
+function accelerating(entries, { pointerSize = 4, style = 0 } = {}){
+    /** @type {number[][]} */
+    const sent = [];
+    const down = new Set();
+    /** What the program does as it is told something. @type {(message: any) => void} */
+    let told = ()=>{};
+    const { memory, fns } = setup({
+        keyState: (/** @type {number} */ key)=>(down.has(key) ? 0x8000 : 0),
+        dispatch: (/** @type {number} */ _procedure, /** @type {any} */ message)=>{
+            sent.push([message.message, message.wParam, message.lParam]);
+            told(message);
+            return 0;
+        },
+    }, pointerSize);
+    const hwnd = pointerSize === 4 ? makeWindow(memory, fns) : makeLongWindow(memory, fns);
+    fns.SetWindowLongA.handler([hwnd, -16, style]);
+    entries.forEach(([flags, key, command], k)=>memory.bytes.set(
+        [flags, 0, key & 0xff, key >> 8, command & 0xff, command >> 8], ACCEL + 6 * k));
+    const table = fns.CreateAcceleratorTableA.handler([ACCEL, entries.length]);
+    return { memory, fns, hwnd, sent, tell: (/** @type {typeof told} */ how)=>{
+        told = how;
+    },
+    /** The answer to a message, and what was sent before it came.
+     * @param {number} message @param {number} key @param {number[]} held */
+    press: async(message, key, ...held)=>{
+        down.clear();
+        held.forEach(one=>down.add(one));
+        sent.length = 0;
+        memory.putU32s(MSG, pointerSize === 4 ? [hwnd, message, key, 0]
+            : [hwnd, 0, message, 0, key, 0, 0, 0]);
+        return [await fns.TranslateAcceleratorA.handler([hwnd, table, MSG]), ...sent];
+    } };
+}
 
-    memory.putU32s(MSG, [hwnd, WM_KEYDOWN, 0x53, 0]);
-    assert.equal(fns.TranslateAcceleratorA.handler([hwnd, table, MSG]), 0);
+const [WM_CHAR, WM_SYSKEYDOWN, WM_SYSCHAR, WM_SYSCOMMAND, WM_INITMENU, WM_INITMENUPOPUP]
+    = [0x0102, 0x0104, 0x0106, 0x0112, 0x0116, 0x0117];
+const [SHIFT, CONTROL, ALT] = [0x10, 0x11, 0x12];
+const [FSHIFT, FALT] = [0x04, 0x10];
+
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`an accelerator is matched by the key with its modifiers and no others, and sends its`
+        + ` command: ${pointerSize * 8} bits`, async()=>{
+        const { press } = accelerating([[FVIRTKEY, 0x70, 1], [FVIRTKEY | FCONTROL, 0x53, 2],
+            [FVIRTKEY | FCONTROL | FSHIFT, 0x53, 3], [FVIRTKEY | FALT, 0x73, 4],
+            [0, 0x13, 5], [FALT, 0x71, 6]], { pointerSize });
+        // The high word says an accelerator made it, not a menu.
+        const command = (/** @type {number} */ id)=>[1, [WM_COMMAND, 0x10000 | id, 0]];
+        assert.deepEqual(await press(WM_KEYDOWN, 0x70), command(1));
+        assert.deepEqual(await press(WM_KEYDOWN, 0x70, SHIFT), [0]);
+        assert.deepEqual(await press(WM_KEYDOWN, 0x53), [0], 'a letter typed');
+        assert.deepEqual(await press(WM_KEYDOWN, 0x53, CONTROL), command(2));
+        assert.deepEqual(await press(WM_KEYDOWN, 0x53, CONTROL, SHIFT), command(3));
+        assert.deepEqual(await press(WM_KEYDOWN, 0x53, CONTROL, ALT), [0]);
+        assert.deepEqual(await press(WM_SYSKEYDOWN, 0x73, ALT), command(4));
+        // An entry of a character is matched by WM_CHAR, whatever made it, and none by a key.
+        assert.deepEqual(await press(WM_CHAR, 0x13, CONTROL), command(5));
+        assert.deepEqual(await press(WM_KEYDOWN, 0x13), [0]);
+        assert.deepEqual(await press(WM_SYSCHAR, 0x71, ALT), command(6));
+        assert.deepEqual(await press(WM_CHAR, 0x71), [0]);
+        assert.deepEqual(await press(WM_CHAR, 0x70), [0], 'a character is no virtual key');
+    });
+}
+
+test('an accelerator whose command is a menu\'s has the menu made ready, and a grayed one is'
+    + ' eaten', async()=>{
+    const { press, memory, fns, hwnd, tell } = accelerating([[FVIRTKEY | FCONTROL, 0x53, 2]]);
+    const [bar, file, edit] = [fns.CreateMenu.handler([]), fns.CreatePopupMenu.handler([]),
+        fns.CreatePopupMenu.handler([])];
+    memory.putString(TITLE, 'x');
+    const MF_POPUP = 0x10;
+    fns.AppendMenuA.handler([bar, MF_POPUP, edit, TITLE]);
+    fns.AppendMenuA.handler([bar, MF_POPUP, file, TITLE]);
+    fns.AppendMenuA.handler([file, 0, 2, TITLE]);
+    fns.SetMenu.handler([hwnd, bar]);
+    const ready = [[WM_INITMENU, bar, 0], [WM_INITMENUPOPUP, file, 1]];
+    assert.deepEqual(await press(WM_KEYDOWN, 0x53, CONTROL),
+        [1, ...ready, [WM_COMMAND, 0x10002, 0]]);
+    // Grayed as the program is told, as many do there alone.
+    tell(({ message })=>message === WM_INITMENUPOPUP
+        && fns.EnableMenuItem.handler([file, 2, 1]));
+    assert.deepEqual(await press(WM_KEYDOWN, 0x53, CONTROL), [1, ...ready]);
+});
+
+test('an accelerator of the system menu, of a disabled window, under a capture', async()=>{
+    const WS_SYSMENU = 0x00080000;
+    const WS_DISABLED = 0x08000000;
+    const SC_CLOSE = 0xf060;
+    const entries = [[FVIRTKEY | FCONTROL, 0x57, SC_CLOSE]];
+    const pressed = (/** @type {object} */ how)=>
+        accelerating(entries, how).press(WM_KEYDOWN, 0x57, CONTROL);
+    assert.deepEqual(await pressed({ style: WS_SYSMENU }),
+        [1, [WM_SYSCOMMAND, SC_CLOSE, 0x10000]]);
+    assert.deepEqual(await pressed({}), [1, [WM_COMMAND, 0x10000 | SC_CLOSE, 0]]);
+    assert.deepEqual(await pressed({ style: WS_DISABLED }), [1]);
+    const { fns, hwnd, press } = accelerating(entries);
+    fns.SetCapture.handler([hwnd]);
+    assert.deepEqual(await press(WM_KEYDOWN, 0x57, CONTROL), [1], 'the mouse is captured');
+    fns.ReleaseCapture.handler([]);
+    assert.equal((await press(WM_KEYDOWN, 0x57, CONTROL)).length, 2);
 });
 
 // --- clipboard ---
@@ -1392,13 +1493,17 @@ function acceleratorHost(/** @type {Uint8Array} */ resource, /** @type {number |
     };
 }
 
-test('LoadAccelerators reads a resource\'s eight-byte entries, its end flag not kept', ()=>{
+test('LoadAccelerators reads a resource\'s eight-byte entries, its end flag not kept', async()=>{
     const VK_F5 = 0x74;
     const source = acceleratorHost(acceleratorResource([
         [FVIRTKEY, VK_F5, 0x100],
         [FVIRTKEY | FCONTROL, 0x53, 0x101],
     ]), 'MAINACCEL');
-    const { memory, fns } = setup(source.host);
+    /** @type {number[][]} */
+    const sent = [];
+    const { memory, fns } = setup({ ...source.host,
+        dispatch: (/** @type {number} */ _procedure, /** @type {any} */ message)=>
+            (sent.push([message.message, message.wParam]), 0) });
     source.plant(memory);
     memory.putString(NAME_A, 'MainAccel');
     const hwnd = makeWindow(memory, fns);
@@ -1418,10 +1523,9 @@ test('LoadAccelerators reads a resource\'s eight-byte entries, its end flag not 
 
     memory.putU32s(MSG, [hwnd, WM_KEYDOWN, VK_F5, 0]);
     assert.equal(argBytesOf(fns.TranslateAcceleratorW), 12);
-    assert.equal(fns.TranslateAcceleratorW.handler([hwnd, table, MSG]), 1);
-    assert.equal(fns.GetMessageA.handler([OUT, 0, 0, 0]), 1);
-    assert.equal(memory.u32(OUT + 4), WM_COMMAND);
-    assert.equal(memory.u32(OUT + 8), (1 << 16 | 0x100) >>> 0);
+    sent.length = 0;
+    assert.equal(await fns.TranslateAcceleratorW.handler([hwnd, table, MSG]), 1);
+    assert.deepEqual(sent, [[WM_COMMAND, 1 << 16 | 0x100]]);
 });
 
 test('a window\'s context help id is read back, and a window that is not one has none', ()=>{

@@ -8723,7 +8723,8 @@ export function createWindowFunctions(host){
                 (/** @type {any} */ (table)).SetWindowPos.handler([hwnd, HWND_BOTTOM, 0, 0, 0, 0,
                     0x0001 | 0x0002 | 0x0010]);
             } }),
-        ...createObjectFunctions({ host, live, send, pictureOf: handle=>pictureOf(handle),
+        ...createObjectFunctions({ host, live, send, capture: ()=>captured,
+            pictureOf: handle=>pictureOf(handle),
             // The bar sits just above the client area, the frame's menu height
             // tall, and as wide as the window inside its edges.
             menuBar: record=>{
