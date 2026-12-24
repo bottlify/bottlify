@@ -395,7 +395,7 @@ function isOpen(remotes, index){
  *        Moves the guest's clock to a deadline when every thread is waiting on
  *        one, and answers how far it actually moved -- which is nothing once the
  *        clock has caught up with the host's.
- * @param {(thread: any, reason: string | number | null, value: number) => void} [options.onResume]
+ * @param {(thread: any, reason: string | null, value: number) => void} [options.onResume]
  *        Told what a parked thread is resumed with, and from which wait.
  * @param {() => number} [options.wall]  The host's clock, for how long a slice held the machine.
  * @param {() => void} [options.refreshClock]  Brings the guest's clock up to the host's: called
@@ -479,11 +479,9 @@ export function createScheduler(options){
     const recentWakes = [];
     const RUNS_AFTER = 'runs after';
     const RUNS_ON = 'runs on executor';
-    const SLEEPS = 'sleeps';
     /** A step of `note` as text. @param {string} step @param {string} who @param {number} count */
     const stepText = (step, who, count)=>(step === RUNS_ON ? `${step} ${count}`
-        : step === SLEEPS ? `waits ${count} ms`
-            : step === RUNS_AFTER ? `${step} ${who} (${count})` : `${step} ${who}`);
+        : step === RUNS_AFTER ? `${step} ${who} (${count})` : `${step} ${who}`);
     /**
      * What a thread did last, newest last, kept on the thread: a thread that
      * has stopped for good is read by its own last steps, which a ring shared
@@ -561,7 +559,7 @@ export function createScheduler(options){
      * -- the call was logged as parked when it began, and the value is put
      * straight into a register when the thread comes back.
      *
-     * @type {((thread: any, reason: string | number | null, value: number) => void) | null}
+     * @type {((thread: any, reason: string | null, value: number) => void) | null}
      */
     const onResume = options.onResume ?? null;
     /**
@@ -882,6 +880,7 @@ export function createScheduler(options){
         thread.waitResult = thread.timeoutResult ?? 0;
         thread.state = ThreadState.READY;
         threadFields.numbers(thread)[READY_SINCE] = expiringAt[0];
+        thread.waitingOn = null;
         rejoin(thread);
         expiries++;
         for (let at = 0; at < onExpiry.length; at++)
@@ -2921,49 +2920,6 @@ export function createScheduler(options){
         return true;
     });
 
-    /**
-     * A sleep's reason is its duration. Keep the number for the thread and
-     * its history until a reader wants the text.
-     * @param {any} thread @param {string | number | undefined} reason
-     * @param {number | null} deadline @param {number} [result] @param {boolean} [yields]
-     */
-    const block = (thread, reason, deadline, result = 0, yields = false)=>{
-        if (typeof reason === 'number')
-        {
-            note(thread, SLEEPS, '', reason);
-        }
-        else
-        {
-            note(thread, 'waits', reason ?? '?');
-        }
-        thread.state = ThreadState.BLOCKED;
-        // The resume still needs the reason after the wake.
-        thread.lastWaitingOn = reason ?? null;
-        thread.deadline = deadline;
-        thread.timeoutResult = result;
-        thread.shortWait = thread.deadline !== null && thread.deadline - now() <= SHORT_WAIT_MS;
-        threadFields.numbers(thread)[BLOCKED_AT] = wall();
-        thread.rejoined = false;
-        thread.gaveTurn = quantumMs > 0 && yields === true;
-        if (thread.gaveTurn)
-        {
-            giveWay(thread);
-        }
-        // Whether a queued APC may end this wait early. Set for the one
-        // block made inside an alertable call and no other, and gone again
-        // at the wake: a later wait that is not alertable must not be
-        // interrupted by an APC queued during it.
-        thread.alertable = thread.enteringAlertable === true;
-        if (thread.deadline === null)
-        {
-            waits.remove(thread.waitId);
-        }
-        else
-        {
-            waits.add(thread.deadline, thread.waitId);
-        }
-    };
-
     const api = {
         // Check before taking a stack, so a failed placement reserves nothing else.
         roomForThread(){
@@ -3085,17 +3041,8 @@ export function createScheduler(options){
                 boosted: false,
                 /** Owed one turn at once, not a boost (`resume`). */
                 takesTurn: false,
-                /** @type {string | number | null} */
-                lastWaitingOn: null,
-                /** What it is waiting for, when blocked, for diagnostics. */
-                get waitingOn(){
-                    if (this.state !== ThreadState.BLOCKED)
-                    {
-                        return null;
-                    }
-                    const reason = this.lastWaitingOn;
-                    return typeof reason === 'number' ? `${reason} ms` : reason;
-                },
+                /** What it is waiting for, when blocked; for diagnostics. */
+                waitingOn: null,
                 /** Its timed wait's id in `waits`, held until it ends. */
                 waitId: waits.claim(),
                 /**
@@ -3356,12 +3303,35 @@ export function createScheduler(options){
          *     (Sleep(0), SwitchToThread): it goes behind its equals.
          */
         block(thread, reason, timed){
-            block(thread, reason, timed?.deadline ?? null, timed?.result ?? 0, timed?.yields);
-        },
-
-        /** @param {any} thread @param {number} milliseconds */
-        sleep(thread, milliseconds){
-            block(thread, milliseconds, now() + milliseconds);
+            note(thread, 'waits', reason ?? '?');
+            thread.state = ThreadState.BLOCKED;
+            thread.waitingOn = reason ?? null;
+            // Kept past the wake, so the resume can still say what was waited
+            // for: the wake clears the live reason.
+            thread.lastWaitingOn = reason ?? null;
+            thread.deadline = timed?.deadline ?? null;
+            thread.timeoutResult = timed?.result ?? 0;
+            thread.shortWait = thread.deadline !== null && thread.deadline - now() <= SHORT_WAIT_MS;
+            threadFields.numbers(thread)[BLOCKED_AT] = wall();
+            thread.rejoined = false;
+            thread.gaveTurn = quantumMs > 0 && timed?.yields === true;
+            if (thread.gaveTurn)
+            {
+                giveWay(thread);
+            }
+            // Whether a queued APC may end this wait early. Set for the one
+            // block made inside an alertable call and no other, and gone again
+            // at the wake: a later wait that is not alertable must not be
+            // interrupted by an APC queued during it.
+            thread.alertable = thread.enteringAlertable === true;
+            if (thread.deadline === null)
+            {
+                waits.remove(thread.waitId);
+            }
+            else
+            {
+                waits.add(thread.deadline, thread.waitId);
+            }
         },
 
         /** @param {any} thread */
@@ -3374,6 +3344,7 @@ export function createScheduler(options){
             thread.wokenOnly = true;
             rejoin(thread);
             threadFields.numbers(thread)[READY_SINCE] = now();
+            thread.waitingOn = null;
             thread.deadline = null;
             waits.remove(thread.waitId);
             thread.alertable = false;
@@ -3801,8 +3772,7 @@ export function createScheduler(options){
                 table.set(row, 4, absolutePriority(thread.priority));
                 table.set(row, 5, thread.boosts);
                 table.set(row, 6, thread.boosted ? 1 : 0);
-                const waitingOn = thread.waitingOn;
-                table.set(row, 7, waitingOn ? intern(waitingOn) : -1);
+                table.set(row, 7, thread.waitingOn ? intern(thread.waitingOn) : -1);
                 const low = lowWater.get(thread);
                 table.set(row, 8, low !== undefined && thread.stackBase !== undefined
                     ? thread.stackBase - low : 0);

@@ -1199,13 +1199,11 @@ test('SetThreadContext puts its groups where the thread next runs: a stopped one
     host.guest.snapshot = ()=>assert.fail('local context read made a snapshot');
     /** @type {any[]} */
     const scheduled = [];
-    /** @param {any} thread @param {number} eip @param {number} esp
-     * @param {number} returnValue @param {any} registers */
-    host.kernel.scheduleResume = (thread, eip, esp, returnValue, registers)=>{
-        scheduled.push({ eip, esp, returnValue, registers });
-        thread.parkedReturn = eip;
-        thread.resumeStack = esp ?? null;
-        thread.resumeRegisters = registers;
+    host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        scheduled.push(where);
+        thread.parkedReturn = where.eip;
+        thread.resumeStack = where.esp ?? null;
+        thread.resumeRegisters = where.registers;
     };
     const fns = createSyncFunctions(host);
     const other = host.threads.second;
@@ -1446,10 +1444,8 @@ test('64-bit local contexts read in place and keep only the state needed on resu
     other.context.reg32[4] = 0x5100;
     block[layout.xmm] = 0x42;
     host.register(0x20, 'thread', other);
-    /** @param {any} thread @param {number} eip @param {number} esp
-     * @param {number} returnValue @param {any} registers */
-    host.kernel.scheduleResume = (thread, eip, esp, returnValue, registers)=>{
-        thread.resumeRegisters = registers;
+    host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        thread.resumeRegisters = where.registers;
     };
     const fns = createSyncFunctions(host);
     const at = 0x400;
@@ -1531,12 +1527,10 @@ test('x64 control addresses survive a wait, a partial edit and a new continuatio
     other.context.reg32[4] = 0x5100;
     new DataView(block.buffer).setUint32(4 * 8 + 4, 2, true);
     host.register(0x20, 'thread', other);
-    /** @param {any} thread @param {number} eip @param {number} esp
-     * @param {number} returnValue @param {any} registers */
-    host.kernel.scheduleResume = (thread, eip, esp, returnValue, registers)=>{
-        thread.parkedReturn = eip;
-        thread.resumeStack = esp;
-        thread.resumeRegisters = registers;
+    host.kernel.scheduleResume = (/** @type {any} */ thread, /** @type {any} */ where)=>{
+        thread.parkedReturn = where.eip;
+        thread.resumeStack = where.esp;
+        thread.resumeRegisters = where.registers;
     };
     const fns = createSyncFunctions(host);
     const at = 0x400;

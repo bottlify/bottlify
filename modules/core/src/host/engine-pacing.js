@@ -32,19 +32,19 @@ export const WORKER_YIELD_MS = 4;
 
 /**
  * With concurrency the translation worker rings the page link's bell after each batch, and the
- * machine sleeps on that; otherwise on its own. What the page sent is taken between two turns.
+ * machine sleeps on that; otherwise on the link. What the page sent is taken between two turns.
  *
  * @param {PacingDeps} deps
  * @returns {{ options: Pick<AppOptions, 'pacing' | 'cork'>, wake?: () => void }}
  *     What the run is given, and what ends its sleep for an input.
  */
-export function enginePacing({ run, link, turn, nap, concurrency = 1, threaded, hidden,
+export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidden,
     now = ()=>performance.now(), cork })
 {
     const yieldMs = threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS;
     if (concurrency <= 1)
     {
-        return { wake: nap.wake, options: { pacing: pagePacing({ macrotask: turn, nap, hidden, now,
+        return { options: { pacing: pagePacing({ macrotask: turn, hidden, now,
             signalled: ()=>!link.closed() && link.pump() > 0, yieldMs, inbound: link }) } };
     }
     const posted = { buffer: /** @type {SharedArrayBuffer} */ (

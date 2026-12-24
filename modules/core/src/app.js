@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { idleOn } from './system/run-link.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -267,17 +266,15 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
-    /** A timer beside another answer needs a way to cancel it.
-     * @param {number} ms @param {{ clear?: () => void }} watch */
-    const watched = (ms, watch)=>{
+    return (ms, watch)=>{
+        if (!watch)
+        {
+            return bell.waitAsync(bell.seen(), ms);
+        }
         const quit = { asleep: false, ended: false };
         watch.clear = ()=>bell.quit(quit);
         return bell.waitAsync(bell.seen(), ms, quit);
     };
-    /** @type {import('./app-options.js').Nap} */
-    const nap = (ms, watch)=>watch ? watched(ms, watch) : bell.waitAsync(bell.seen(), ms);
-    nap.wake = bell.ring;
-    return nap;
 }
 
 /**
@@ -292,9 +289,7 @@ export function napOn(bell){
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
- * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'> &
- *     Partial<Pick<import('@bottlify/cellar').Link, 'pump' | 'closed'>>} [deps.inbound]
- *     A link served beside a nap wakes it on each page request, input or visibility change.
+ * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'>} [deps.inbound]
  * @param {import('./app-options.js').Nap | null} [deps.nap]  A sleep to a deadline, the
  *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
@@ -304,65 +299,33 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    /**
-     * Only a timer needs a cancellation callback. Keep its closure out of
-     * the link wait, which wakes on host answers itself.
-     * @param {number} limit @param {Promise<unknown>[]} wakes
-     */
-    const waitForDevice = (limit, wakes)=>{
-        // Bound the gap between guest device updates even without input.
-        /** @type {{ clear?: () => void } | undefined} */
-        const watch = wakes.length ? {} : undefined;
-        const look = timedWait({
-            hidden,
-            macrotask,
-            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                const deadline = timerAt(deadlineOf(limit), resolve);
-                if (watch)
-                {
-                    watch.clear = deadline.clear;
-                }
-            })),
-        });
-        return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-            : look;
-    };
-    // The link already serves the page. A host answer belongs to
-    // the machine alone. Ringing the link wakes its reader too.
-    const wake = inbound && nap?.wake;
+    // A nap to a deadline is an async wait's timeout, not a timer, so it is
+    // neither clamped to milliseconds as nested timers are nor a message.
+    // Spinning macrotasks to a deadline instead posted one message per lap -- a
+    // program sleeping a millisecond a frame had its engine post 80 000 a
+    // second, whose garbage held 356 MB of a worker's heap in Chromium and more
+    // where JavaScriptCore lets it grow.
     const paced = pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts });
     return {
         counts: ()=>({ ...counts }),
         now,
         yield: paced.yield,
         resumed: paced.resumed,
-        yieldsOnWait: true,
-        wake,
-        wait(until){
+        wait({ timer, sleep, deadlineMs, wakes }){
             paced.waited();
-            const { timer, sleep, deadlineMs, wakes } = until;
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
-            if (timer && !wakes.length && wake && nap)
-            {
-                // Take a post already here. A later one runs on the event loop
-                // after this thread has begun waiting.
-                if (inbound?.closed?.() || inbound?.pump?.())
-                {
-                    return macrotask();
-                }
-                counts.slept = (counts.slept ?? 0) + 1;
-                return nap(limit);
-            }
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return idleOn(until, inbound, Math.max(0, limit));
+                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
             }
             if (!timer)
             {
-                // A nap's own timeout avoids both nested timer clamping and a posted
-                // message per lap. A hidden page keeps its unthrottled macrotasks.
+                // Nothing can run until the guest's own deadline: sleep to it,
+                // a look at most, so a message from the page that wakes a
+                // thread waits no longer than an idle machine's look. A hidden
+                // page keeps its macrotasks, which nothing throttles.
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
@@ -370,7 +333,22 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 }
                 return macrotask();
             }
-            return waitForDevice(limit, wakes);
+            // Bound the gap between guest device updates even without input.
+            /** @type {{ clear?: () => void } | undefined} */
+            const watch = wakes.length ? {} : undefined;
+            const look = timedWait({
+                hidden,
+                macrotask,
+                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                    const deadline = timerAt(deadlineOf(limit), resolve);
+                    if (watch)
+                    {
+                        watch.clear = deadline.clear;
+                    }
+                })),
+            });
+            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
+                : look;
         },
     };
 }
@@ -3512,7 +3490,7 @@ async function buildApp(options){
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
-        const feeding = filmTickedAt !== -Infinity && clockSource() - filmTickedAt < FILM_ACTIVE_MS
+        const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
             || (soundOutput()?.tracks() ?? 0) > 0;
         if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
         {

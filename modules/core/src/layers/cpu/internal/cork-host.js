@@ -32,7 +32,7 @@ import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
     framesBytes, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
-    bufferReaching, copyWithinRun, wordsBytes, zero } from '@bottlify/cellar';
+    bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
@@ -41,7 +41,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { createRunStrays } from './run-strays.js';
-import { LAST_TSC, TSC_SAMPLE, openTsc } from './tsc.js';
+import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
@@ -2272,10 +2272,6 @@ export function createCorkHost(config){
     const copyIn = (bytes, offset, length, address)=>{
         if (length > WORDWISE_BYTES || (address & 3) !== 0)
         {
-            if (length !== bytes.length && copyWithinRun(ram, address, bytes, offset, length))
-            {
-                return;
-            }
             const data = length === bytes.length ? bytes : bytes.subarray(offset, offset + length);
             ram.set(data, address);
             return;
@@ -2678,8 +2674,11 @@ export function createCorkHost(config){
      * The guest's clock as it was last moved, and the host's then, in microseconds: the
      * host's from an origin every thread of the run has.
      */
-    const moved = new Float64Array(TSC_SAMPLE + 1);
+    const moved = new Float64Array(4);
     const originMs = virtualClock ? 0 : performance.timeOrigin;
+    // The local reading and the sample get too large for immediate integers.
+    // Only the first two cells are the clock published to other executors.
+    const [LAST_TSC, TSC_SAMPLE] = [2, 3];
     /** @type {{ words: Int32Array, at: number[] } | null} */
     let mirror = null;
     let mirroredMs = -1;
@@ -2721,15 +2720,10 @@ export function createCorkHost(config){
         {
             sampleTsc(budget);
         }
-        if (shared)
-        {
-            shared.later(moved);
-        }
-        else
-        {
-            moved[LAST_TSC] = Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE]);
-        }
-        const count = moved[LAST_TSC];
+        const count = shared === null
+            ? Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE])
+            : shared.later(moved[TSC_SAMPLE]);
+        moved[LAST_TSC] = count;
         // A read of the shared page after the counter must never go backwards.
         const milliseconds = Math.floor(count / TICKS_PER_MS);
         if (milliseconds !== mirroredMs)

@@ -532,10 +532,13 @@ export function createSyncFunctions(host){
             thread.resumeRegisters = merged;
             return;
         }
-        // A 64-bit stack pointer moves whole with the other registers.
-        kernel.scheduleResume(thread, eip ?? (parked ? thread.parkedReturn : thread.context.eip),
-            esp ?? (parked ? thread.resumeStack ?? undefined : undefined),
-            parked ? thread.waitResult ?? 0 : thread.context.reg32[0] >>> 0, merged);
+        kernel.scheduleResume(thread, {
+            eip: eip ?? (parked ? thread.parkedReturn : thread.context.eip),
+            // A 64-bit stack pointer moves whole with the other registers.
+            esp: esp ?? (parked ? thread.resumeStack ?? undefined : undefined),
+            returnValue: parked ? thread.waitResult ?? 0 : thread.context.reg32[0] >>> 0,
+            registers: merged,
+        });
     };
 
     /**

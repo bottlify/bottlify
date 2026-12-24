@@ -377,12 +377,9 @@ export function createKernelModule(){
                 // The answer a parked call woke with, which the trace has no other
                 // record of: a program that quits a loop on a wait's answer cannot
                 // be read back without it.
-                /** @param {any} thread @param {string | number | null} reason
-                 * @param {number} value */
+                /** @param {any} thread @param {string | null} reason @param {number} value */
                 onResume: (thread, reason, value)=>log.debug('kernel',
-                    typeof reason === 'number' ? '{0} resumed from {1} ms with {2:x}'
-                        : '{0} resumed from {1} with {2:x}',
-                    thread.name, reason ?? 'a park', value),
+                    '{0} resumed from {1} with {2:x}', thread.name, reason ?? 'a park', value),
                 // A turn's length in instructions where the run names none.
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
@@ -741,14 +738,15 @@ export function createKernelModule(){
                  * that is still on the CPU.
                  *
                  * @param {any} thread
-                 * @param {number} eip
-                 * @param {number} [esp]  For a thread being sent somewhere new.
-                 * @param {number | bigint} [returnValue]
-                 * @param {Record<string, number>} [registers]
+                 * @param {Object} where
+                 * @param {number} where.eip
+                 * @param {number} [where.esp]           For a thread being sent somewhere new.
+                 * @param {number} [where.returnValue]
+                 * @param {Record<string, number>} [where.registers]
                  *        The others it continues with, for code that reads them
                  *        before it sets them. EAX here wins over `returnValue`.
                  */
-                scheduleResume(thread, eip, esp, returnValue = 0, registers){
+                scheduleResume(thread, { eip, esp, returnValue = 0, registers }){
                     state.resumeLog.note('schedule', thread.name, eip);
                     thread.parkedReturn = eip;
                     thread.parkedInStub = false;
@@ -1298,7 +1296,10 @@ export function createKernelModule(){
                     // From now: from the clock as last credited, a sleep ended early by
                     // what ran since, on the clock the program reads.
                     state.refreshClock?.();
-                    state.scheduler.sleep(thread, milliseconds);
+                    state.scheduler.block(thread, `${milliseconds} ms`, {
+                        deadline: state.clock.virtualTime() + milliseconds,
+                        result: 0,
+                    });
                 },
                 /**
                  * @param {any[]} objects @param {any} thread

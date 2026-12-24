@@ -11,7 +11,7 @@ import { allocationPerAwait, heapPerCall } from '../../../tools/fixtures/allocat
 import { createSharedCode, sharedCodeBytes }
     from '../../cork/src/runtime/shared-code.js';
 import { openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
-import { createApp, pacedYield } from './app.js';
+import { createApp } from './app.js';
 import { processController } from './process/controller.js';
 import { pointersOf, shapeOf } from './system/signature.js';
 
@@ -96,33 +96,24 @@ test('engine allocation of an executor\'s own stores into code, none of which it
     });
 
 /** A run loop over layers that answer nothing, for so many turns a run. @param {any} parts */
-function idleController({ runOnce, suspended = ()=>0, waitingOnHost = ()=>0, yieldTurn = ()=>null,
-    wait = ()=>{}, microtasksPending = suspended, yieldsOnWait = false, wake, ringOnAnswer,
-    deadline = ()=>null, threads = 2 })
-{
+function idleController({ runOnce, suspended = ()=>0 }){
     const zero = ()=>0;
     const none = ()=>null;
     const loop = { left: 0, retired: 0 };
     const controller = processController({
         core: { modules: [] }, options: {}, wasDisposed: zero, paused: none,
-        kernel: { runOnce, nextDeadline: deadline, threadCount: ()=>threads },
-        cpu: { compiledModules: zero, fault: none },
+        kernel: { runOnce }, cpu: { compiledModules: zero, fault: none },
         win32: { exitCode: ()=>loop.left-- ? null : 0 }, events: { emit: nothing },
-        journal: { begin: nothing, PhaseKind: {}, compiled: nothing, measured: zero,
-            note: nothing,
+        journal: { begin: nothing, PhaseKind: {}, compiled: nothing,
             end(/** @type {string} */ name, /** @type {any} */ data){
                 if (name === 'guest')
                 {
                     loop.retired += data.instructions;
                 }
             } },
-        bridge: { waitingOnHost, suspended, microtasksPending, failure: none, ringOnAnswer,
-            lastSuspended: ()=>'' },
-        idlers: { value: [] },
+        bridge: { waitingOnHost: zero, suspended, failure: none }, idlers: { value: [] },
         clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
-        pacing: { yield: yieldTurn, wait, now: zero, yieldsOnWait, wake }, nextDeadlineMs: deadline,
-        fetched: none,
-        showVideoFrame: nothing,
+        pacing: { yield: none, now: zero }, showVideoFrame: nothing,
     });
     return { loop, drive: (/** @type {number} */ turns)=>{
         loop.left = turns;
@@ -151,81 +142,6 @@ test('a suspended host call goes on between two turns', async()=>{
     } });
     await drive(2);
     assert.deepEqual(order.slice(0, 3), ['turn', 'call', 'turn']);
-});
-
-test('an answer delivered in the yield needs no second trip to the event loop', async()=>{
-    let waiting = 1;
-    let turns = 0;
-    const { drive } = idleController({ suspended: ()=>waiting, waitingOnHost: ()=>waiting,
-        microtasksPending: ()=>false, yieldTurn: ()=>waiting ? Promise.resolve().then(()=>{
-            waiting = 0;
-        }) : null,
-        wait: ()=>assert.fail('the yield delivered the answer'),
-        runOnce: ()=>{
-            assert.equal(waiting, 0);
-            turns++;
-            return { ran: true, instructions: 1 };
-        } });
-    await drive(1);
-    assert.equal(turns, 1);
-});
-
-test('when every thread waits on a device the first wait sleeps on its answer', async()=>{
-    let waiting = 2;
-    let armed = false;
-    let woke = 0;
-    const wake = ()=>{ woke++; };
-    const { drive } = idleController({ threads: 2, suspended: ()=>waiting,
-        waitingOnHost: ()=>waiting, microtasksPending: ()=>false, yieldsOnWait: true, wake,
-        ringOnAnswer: (/** @type {typeof wake | null} */ on)=>{ armed = on === wake; },
-        wait: async(/** @type {any} */ until)=>{
-            assert.ok(until.timer && until.sleep && armed);
-            waiting = 0;
-            wake();
-        },
-        runOnce: ()=>{
-            assert.ok(!armed && !waiting);
-            return { ran: true, instructions: 1 };
-        } });
-    await drive(1);
-    assert.equal(woke, 1);
-});
-
-test('an idle yield gives the event loop one turn, a timed wait still sleeps', async()=>{
-    /** @type {string[]} */
-    const order = [];
-    /** @type {(() => void) | null} */
-    let ring = null;
-    const wake = ()=>order.push('wake');
-    const { drive } = idleController({ suspended: ()=>1, waitingOnHost: ()=>1,
-        microtasksPending: ()=>false, yieldsOnWait: true, wake,
-        ringOnAnswer: (/** @type {typeof wake | null} */ on)=>{ ring = on; },
-        yieldTurn: async()=>{ order.push('yield'); },
-        wait: async(/** @type {any} */ until)=>{
-            assert.ok(until.timer);
-            assert.equal(until.wakes.length, 0);
-            assert.equal(ring, wake);
-            order.push('wait');
-        },
-        runOnce: ()=>({ ran: null, instructions: 0 }) });
-    await drive(5);
-    assert.deepEqual(order, ['yield', 'yield', 'yield', 'yield', 'yield', 'wait', 'yield', 'wait']);
-    assert.equal(ring, null);
-});
-
-test('a turn that ran nothing waits for its deadline, and the next does not go to the event loop'
-    + ' again', async()=>{
-    let trips = 0;
-    let waits = 0;
-    const paced = pacedYield({ macrotask: async()=>{ trips++; }, now: ()=>0, intervalMs: 4 });
-    const { drive } = idleController({ deadline: ()=>1, yieldsOnWait: true, yieldTurn: paced.yield,
-        wait: async()=>{
-            paced.waited();
-            waits++;
-        }, runOnce: ()=>({ ran: null, instructions: 0 }) });
-    await drive(1);
-    assert.equal(waits, 1);
-    assert.equal(trips, 0, 'the wait was on the event loop already');
 });
 
 test('engine allocation parsing the pointer arguments of an export', async t=>{

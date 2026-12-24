@@ -17,10 +17,6 @@ import {
 } from '@bottlify/cellar';
 import { placeWords, wordsAt } from '../../../system/placed-words.js';
 
-/** The host samples into its clock reading and needs the ordered count there too. */
-export const LAST_TSC = 2;
-export const TSC_SAMPLE = 3;
-
 /** The lock's line: its word, then the last count read, two words. */
 const LOCK = 0;
 const LAST_HIGH = 1;
@@ -119,19 +115,18 @@ export function openTsc(place, identity){
                 ? bufferReaching(memory, end) : memory) };
         },
         /**
-         * Order the sample after every earlier read. Keep both wide counts
-         * in the caller's clock words across the lock.
-         * @param {Float64Array} moved
+         * The count to answer for `ticks`: past every count any executor read before.
+         *
+         * @param {number} ticks @returns {number}
          */
-        later(moved){
-            const ticks = moved[TSC_SAMPLE];
+        later(ticks){
             lockOwned(words, LOCK, identity, null, 'time-stamp counter');
             const seen = words[LAST_HIGH] * BASE + words[LAST_LOW];
             const next = ticks > seen ? ticks : seen + 1;
             words[LAST_HIGH] = Math.floor(next / BASE);
             words[LAST_LOW] = next & LOW;
             unlockOwned(words, LOCK, identity);
-            moved[LAST_TSC] = next;
+            return next;
         },
     };
 }

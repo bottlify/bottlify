@@ -8,7 +8,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LinkAnswersNotSent, LinkRecordRefused } from '@bottlify/cellar';
 import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
-import { idleOn, linkSide, retryWait } from './run-link.js';
+import { linkSide } from './run-link.js';
 
 const run = await createMemory({ memory: { hot: 64 << 20 } });
 /** Free pages, including ranges held by the link arena. */
@@ -141,17 +141,6 @@ test('what a pump meets sending a record it gave up is said as a loss and the si
     assert.equal(await asked, 5, 'and the side went on');
 });
 
-test('the idle loop awaits the link itself when the pump handled a record', async()=>{
-    const memory = smallLink();
-    const raw = openLink(memory.a);
-    opened.push(raw, openLink(memory.b));
-    const handled = raw.idleAsync(0, ()=>true);
-    const side = linkSide({ handlers: {}, lost: detail=>assert.fail(detail) });
-    const link = side.open(Object.assign(Object.create(raw), { idleAsync: ()=>handled }));
-    assert.equal(link.idleAsync(1), handled);
-    assert.equal(await handled, 'handled');
-});
-
 test('only typed link failures are reported even when their text changes', async()=>{
     const memory = smallLink();
     const raw = openLink(memory.a);
@@ -172,42 +161,10 @@ test('only typed link failures are reported even when their text changes', async
         idleAsync: async()=>{ throw asyncErrors.shift(); },
     }));
     assert.throws(()=>link.pump(), (/** @type {unknown} */ e)=>e === similar);
-    const until = { wakes: [] };
-    await assert.rejects(idleOn(until, link, 1).catch(e=>retryWait(until, e)),
-        (/** @type {unknown} */ e)=>e === other);
+    await assert.rejects(link.idleAsync(1), (/** @type {unknown} */ e)=>e === other);
     assert.equal(losses.length, 2);
     assert.match(losses[0], /changed refusal/);
     assert.match(losses[1], /changed answers/);
-});
-
-test('a failed idle pump retries with the same deadline, check and host answers', async()=>{
-    const memory = smallLink();
-    const raw = openLink(memory.a);
-    opened.push(raw, openLink(memory.b));
-    const refused = new LinkRecordRefused(8192, true, 4096, 'full');
-    let losses = 0;
-    let attempts = 0;
-    const side = linkSide({ handlers: {}, lost: ()=>losses++ });
-    const until = { wakes: [Promise.resolve()] };
-    const ready = ()=>false;
-    /** @type {import('@bottlify/cellar').Link['idleAsync']} */
-    const idleAsync = async(ms, check, wakes)=>{
-        assert.equal(ms, 1.75);
-        assert.equal(check, ready);
-        assert.equal(wakes, until.wakes);
-        if (++attempts !== 2)
-        {
-            throw refused;
-        }
-        return 'handled';
-    };
-    const link = side.open(Object.assign(Object.create(raw), { idleAsync }));
-    const wait = ()=>idleOn(until, link, 1.75, ready).catch(e=>retryWait(until, e));
-    assert.equal(await wait(), 'handled');
-    await assert.rejects(wait(), (/** @type {unknown} */ e)=>e === refused);
-    assert.equal(losses, 2, 'the same error twice ends the retry');
-    assert.equal(attempts, 4);
-    assert.throws(()=>retryWait({ wakes: [] }, refused), (/** @type {unknown} */ e)=>e === refused);
 });
 
 test('link values are neither prewalked nor mistaken for private placement messages', async()=>{

@@ -25,10 +25,8 @@ function callbacks(threads){
         cpu: { readReg32: ()=>0, bits: ()=>32 },
         kernel: {
             threads: ()=>threads,
-            /** @param {any} thread @param {number} eip @param {number} esp
-             * @param {number} [returnValue] @param {any} [registers] */
-            scheduleResume: (thread, eip, esp, returnValue, registers)=>
-                resumed.push([thread.name, { eip, esp, returnValue, registers }]),
+            /** @param {any} thread @param {any} where */
+            scheduleResume: (thread, where)=>resumed.push([thread.name, where]),
         },
         memory: {
             /** @param {number} address @param {number} value */
@@ -73,9 +71,8 @@ test('a call that answered is no longer named as holding anything', ()=>{
     const report = made.diagnostics();
     assert.equal(report.suspended, 0);
     assert.deepEqual(report.suspendedCalls, []);
-    assert.deepEqual(resumed, [
-        ['thread-2', { eip: 0x50, esp: 0x40, returnValue: 7, registers: undefined }],
-    ], 'and the thread went back to its own code where the call left it');
+    assert.deepEqual(resumed, [['thread-2', { eip: 0x50, esp: 0x40, returnValue: 7 }]],
+        'and the thread went back to its own code where the call left it');
 });
 
 test('a driver waiting for an answer is woken by the next call that finishes', async()=>{
@@ -328,7 +325,7 @@ test('a transfer abandons every call below the line and keeps every one above it
     assert.deepEqual(made.diagnostics().suspendedCalls.map((/** @type {any} */ call)=>call.name),
         ['USER32.dll!DispatchMessageA'], 'the dispatch the procedure runs under is still waiting');
     assert.deepEqual(resumed.at(-1), ['main', {
-        eip: 0x402200, esp: 0x2ff500, returnValue: undefined, registers: { ebp: 0x2ff5a0 },
+        eip: 0x402200, esp: 0x2ff500, registers: { ebp: 0x2ff5a0 },
     }]);
 
     // The procedure returns to its sentinel normally afterwards: the frame it
@@ -639,8 +636,8 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
             cpu: { readReg32: ()=>0, bits: ()=>64 },
             kernel: {
                 threads: ()=>[],
-                /** @param {any} who @param {number} eip @param {number} esp */
-                scheduleResume: (who, eip, esp)=>resumed.push({ eip, esp }),
+                /** @param {any} who @param {any} where */
+                scheduleResume: (who, where)=>resumed.push(where),
             },
             memory: {
                 /** @param {number} address @param {number} value */
@@ -677,8 +674,8 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
         cpu: { readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[],
-            /** @param {any} who @param {number} eip @param {number} esp */
-            scheduleResume: (who, eip, esp)=>resumed.push({ eip, esp }),
+            /** @param {any} who @param {any} where */
+            scheduleResume: (who, where)=>resumed.push(where),
         },
         memory: {
             /** @param {number} address @param {number} value */
