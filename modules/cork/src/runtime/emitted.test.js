@@ -293,6 +293,8 @@ const EMITTED = {
     250: '48bd1fc05cc85f2b',
     // An offset of a quadword is a whole address, where its high half was left out.
     251: '0a186d2b393666dd',
+    // Flat over a run, reads at the code's own addresses are looked at once, at the entry.
+    252: 'cebaf8027ae84ae1',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -463,6 +465,12 @@ function digest(){
     hash.update('far offset:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
         ramSize: 2 << 20, bits: 64, space: 2 ** 33,
         code: [0xa1, 0x00, 0x01, 0x20, 0, 1, 0, 0, 0, 0xc3] }).wasm);
+    // Flat over a run, three reads at the code's own addresses, looked at once at the function's
+    // entry (`reaches`): mov eax, [0x20000]; add eax, [0x20004]; add eax, [0x20008]; hlt.
+    hash.update('own addresses:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8b, 0x05, 0, 0, 2, 0, 0x03, 0x05, 4, 0, 2, 0, 0x03, 0x05, 8, 0, 2, 0, 0xf4],
+    }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

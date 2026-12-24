@@ -325,7 +325,8 @@ export function checkAccess(e, size, options = NO_OPTIONS){
             // Nothing of the run is away, and past it lies memory of others': the null
             // pointer's range and all outside the run leave, by one compare. A loose
             // stack's read is tested no more than a pop or a push of it is.
-            if (!stack || e.context.looseStacks !== true)
+            if ((!stack || e.context.looseStacks !== true)
+                && !(fixed >= NULL_RANGE && e.reaches(fixed + size)))
             {
                 pastRun(e, size, window || whole === true ? undefined : Local.addr);
                 e.openAccessGuard('flagged', EMPTY);
@@ -3048,6 +3049,12 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const width = plan.get(id, WIDTH);
         const lo = plan.offset(id, LOW);
         const start = lo - plan.offset(id, DB) - plan.offset(id, DI) * scale;
+        const own = e.width.bits === 64 ? start : start >>> 0;
+        if (e.frames === null && readsAlone && base < 0 && index < 0
+            && own >= NULL_RANGE && e.reaches(own + width))
+        {
+            continue;
+        }
         if (e.width.bits === 64)
         {
             // Long mode's quadword registers: a window past the 4 GiB one is

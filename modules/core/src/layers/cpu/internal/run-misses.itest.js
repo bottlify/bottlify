@@ -67,9 +67,11 @@ function programOf(seed, bits, home){
     const wide = bits === 64 ? [0x48] : [];
     /** @param {number} rm  6 esi, 7 edi @param {number} reg */
     const at = (rm, reg)=>[0x80 | reg << 3 | rm, ...le(pick(0x80) - 0x40 | 0)];
-    /** An operand at an address of the code's own. @param {number} reg */
+    /** An operand at an address of the code's own: some off the run, in memory laid elsewhere
+     * or past what the run is made of (`raised`). @param {number} reg */
     const fixed = reg=>[...bits === 64 ? [4 | reg << 3, 0x25] : [5 | reg << 3],
-        ...le((pick(4) === 0 && !home ? TWIN : NEAR) + 0x100 + pick(0x80))];
+        ...le((pick(4) !== 0 ? NEAR : !home ? TWIN
+            : raised > 0 && raised < 2 ** 31 ? STACK[0] + raised : NEAR) + 0x100 + pick(0x80))];
     const forms = [
         ()=>[0x8b, ...at(6, 0)], //                      mov eax, [esi+d]
         ()=>[0x33, ...at(7, 3)], //                      xor ebx, [edi+d]
