@@ -1093,6 +1093,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-stale-views.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching?",
+   "command": "node tools/checks/check-stale-views.mjs [src]",
+   "tests": [
+    "tools/checks/check-stale-views.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-machine-buffer.mjs",
    "category": "checks",
    "kind": "check",

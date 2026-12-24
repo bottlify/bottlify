@@ -12,11 +12,10 @@
  * memory. The end there is `screen-here.js`.
  */
 
-import { bufferReaching } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
 import { sharedNow } from './channel.js';
 import { bitmapMaker, handPictures } from './pictures.js';
-import { SHOWN_BYTES, openShown } from './shown.js';
+import { openShown } from './shown.js';
 
 /** @typedef {import('@bottlify/cellar').Link} Link */
 /** @typedef {import('./connect.js').RunMemory} RunMemory */
@@ -68,8 +67,7 @@ export async function giveCanvas(worker, link, canvas, clock, on){
 export async function surfacesThere(run, there, source){
     const { link } = there;
     const at = Number(await link.call('graphics', 'surfaces', [source]));
-    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        bufferReaching(run.memory, at + SHOWN_BYTES))), at, true);
+    const shown = openShown(run.memory, at, true);
     return {
         at,
         handlers: {

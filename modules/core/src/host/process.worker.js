@@ -198,7 +198,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     /** What the translator raises with each batch it posts. */
     const postedAt = here.place(4);
     const posted = { index: postedAt / 4,
-        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (here.memory.buffer)) };
+        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+            bufferReaching(here.memory, postedAt + 4))) };
     // The page's input, while this process stands, measured on the canvas
     // the run shows it on when the run says how large that is.
     const viewport = { width: 0, height: 0 };
