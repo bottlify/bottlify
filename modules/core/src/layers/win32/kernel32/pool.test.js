@@ -273,8 +273,8 @@ test('a context that is no address comes back whole, whichever call gave it to t
             call(m);
             assert.equal(m.ask(m.created[0]), RUN, name);
             const { args } = m.record(m.created[0]);
-            assert.ok(args.map(Number).includes(Number(whole)), `${name}: ${args.map((/** @type {number} */ one)=>
-                one.toString(16))}`);
+            assert.ok(args.map(Number).includes(Number(whole)),
+                `${name}: ${args.map((/** @type {number} */ one)=>one.toString(16))}`);
         }
         const m = machine(8);
         const group = m.fns.CreateThreadpoolCleanupGroup.handler([]);
