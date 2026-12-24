@@ -33,11 +33,12 @@
  *     node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { commitHere } from '../lib/commit.mjs';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 const BASELINE = new URL('./garbage-baseline.json', import.meta.url);
@@ -386,16 +387,8 @@ export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8')).scenarios
 function madeOn(){
     const at = dirname(fileURLToPath(import.meta.resolve('@bottlify/cellar')));
     const { version } = JSON.parse(readFileSync(join(at, '../package.json'), 'utf8'));
-    let commit = 'not recorded';
-    try
-    {
-        commit = execFileSync('git', ['-C', at, 'rev-parse', '--short=9', 'HEAD'],
-            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    }
-    catch {
-        // Installed from npm: the version is its name.
-    }
-    return { cellar: version, commit, node: process.version };
+    // Installed from npm it has no commit: the version is its name.
+    return { cellar: version, commit: commitHere(at), node: process.version };
 }
 
 if (isMain(import.meta.url))

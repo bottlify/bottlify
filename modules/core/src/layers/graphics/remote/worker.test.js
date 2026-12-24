@@ -1461,7 +1461,7 @@ test('debug calls and deferred events use the run link without message listeners
     assert.equal(debug.dumpFrames(2), 2);
     assert.deepEqual((await debug.devices()).devices, []);
     assert.deepEqual(await Promise.all([debug.shader('vs1'), debug.shader('ps2')]), [null, null]);
-    assert.deepEqual(await debug.captured(), { bytes: null, counts: null });
+    assert.deepEqual(await debug.captured(), { counts: null });
     await assert.rejects(debug.pick(), /no frame has been shown/);
     assert.deepEqual(changes, ['pause', 'resume']);
     assert.equal(debug.snapshot('t7'), 't7');

@@ -3320,7 +3320,8 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
         throw new Error('remote: a played root reads the program\'s memory where it lies:'
             + ' it needs the lending of a run whose memory holds that');
     }
-    const memory = createInPlace({ borrower, forward: write, takesIn });
+    const inPlace = createInPlace({ borrower, forward: write, takesIn });
+    const memory = borrower.reading?.(inPlace) ?? inPlace;
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
     const root = make({

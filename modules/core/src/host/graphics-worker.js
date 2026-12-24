@@ -14,7 +14,7 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * @property {number} [timeoutMs]
  * @property {string} [frames]
  * @property {boolean} [software]
- * @property {boolean} [capture]
+ * @property {import('../layers/graphics/remote/worker.js').CaptureAsked | null} [capture]
  * @property {boolean | number} [watchBuffers]
  * @property {(url: URL | string) => any} [make]
  */

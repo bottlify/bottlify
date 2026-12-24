@@ -55,8 +55,9 @@
  *                                    bytes read back, 'count' says only that
  *                                    one was presented; anything else keeps them.
  *                                    Answered every time it is asked. `capture`
- *                                    true writes down everything sent from then
- *                                    on (`capture.js`), for `tools/read/graphics-replay.mjs`.
+ *                                    (`CaptureAsked`) writes down everything sent
+ *                                    from then on (`capture.js`), for
+ *                                    `tools/read/graphics-replay.mjs`.
  *   root({ id, api, options, places, memory, lending, source, frameLatency, cache })
  *                                    `id` the number the messages below name it by,
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
@@ -114,6 +115,30 @@ import { linkSide } from '../../../system/run-link.js';
 /** What OpenGL's texel digests are where no OpenGL root was ever played. */
 const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: FNV_OFFSET },
     compressedDigests: [], pixelDigests: [], imageDigests: [] });
+
+/**
+ * @typedef {Object} CaptureAsked  a capture of what this worker is sent (`capture.js`)
+ * @property {string} to  the URL each piece of it is posted to, in order
+ * @property {boolean} [memory]  the guest memory the calls read is kept too
+ * @property {number} [limit]  the most bytes it may be, before compression
+ * @property {string} [commit]  the engine's, written into it
+ */
+
+/**
+ * A piece of the capture handed to the driver's server, which answers once it has written it
+ * down: this thread waits, so what it is ahead of the disk by is one piece.
+ *
+ * @param {string} to @param {Uint8Array} piece
+ */
+const postPiece = (to, piece)=>{
+    const ask = new XMLHttpRequest();
+    ask.open('POST', to, false);
+    ask.send(/** @type {any} */ (piece));
+    if (ask.status !== 200)
+    {
+        throw new Error(`${ask.status} from where the capture goes: ${ask.responseText}`);
+    }
+};
 
 /**
  * This side's options of the run's link (`joined`'s `calls`): a frame is told as numbers of a
@@ -244,6 +269,8 @@ export function serveGraphics(scope, deps){
      * @type {ReturnType<typeof createCapture> | null}
      */
     let capture = null;
+    /** Whether it was said that the capture stopped before its end. */
+    let captureEnded = false;
     /** What told them, for a client that comes after. @type {{ type: 'lost', reason: string, message: string, recent: string[] } | null} */
     let lostWith = null;
     /** What the device holds, weighed (`ledger.js`). @type {ReturnType<typeof trackDevice> | null} */
@@ -869,6 +896,13 @@ export function serveGraphics(scope, deps){
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
                 length, entryBytes, frameCount), here,
             detail=>post({ type: 'divergence', api, detail, severity: 'loss' }), ramStart);
+        /** The root's number in the capture, once it is written down there. */
+        let captured = 0;
+        if (capture)
+        {
+            const { reading } = capture;
+            borrower.reading = inPlace=>reading(()=>captured, inPlace);
+        }
         /**
          * A read-back may finish after a page was lent or remapped. Its
          * owner must settle holds before writing and translate the destination
@@ -995,7 +1029,7 @@ export function serveGraphics(scope, deps){
         }
         // Written down as made, before any of its batches can come: the
         // capture's roots are made again in its order when it is played.
-        const captured = capture?.root({ api, options, source, lending: lending !== null,
+        captured = capture?.root({ api, options, source, lending: lending !== null,
             memory: memory?.length ?? 0 }) ?? 0;
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
             whileFull: driven?.drain,
@@ -1020,16 +1054,12 @@ export function serveGraphics(scope, deps){
                 {
                     return;
                 }
-                try
+                capture.calls(captured, buffer, length, start);
+                if (!captureEnded && capture.failed() !== '')
                 {
-                    capture.calls(captured, buffer, length, start);
-                }
-                catch (e){
-                    // What is written down never stands in the way of what is
-                    // played: the capture stops, and says why.
-                    capture.fail(e);
-                    post({ type: 'divergence', api: 'capture', detail: 'the capture stopped: '
-                        + String(/** @type {any} */ (e)?.stack ?? e) });
+                    captureEnded = true;
+                    post({ type: 'divergence', api: 'capture',
+                        detail: `the capture stopped: ${capture.failed()}` });
                 }
             } });
         post({ type: 'blockCompression', took: blocks });
@@ -1223,13 +1253,14 @@ export function serveGraphics(scope, deps){
             {
                 watchBuffers('graphics worker', listedFrom(data.watchBuffers));
             }
-            if (data.capture === true && capture === null)
-            {
-                capture = createCapture();
-                capture.open(frames);
-            }
             opened ??= open(data.software === true);
-            const { adapter } = await opened;
+            const { adapter, device } = await opened;
+            if (data.capture && capture === null)
+            {
+                const { to, ...asked } = /** @type {CaptureAsked} */ (data.capture);
+                capture = createCapture({ ...asked, out: piece=>postPiece(to, piece) });
+                capture.open(frames, device);
+            }
             // SwiftShader cannot back the canvas texture without Vulkan.
             if (frames === 'bitmap' && /swiftshader/i.test(
                 `${adapter.architecture} ${adapter.description}`))
@@ -1292,8 +1323,8 @@ export function serveGraphics(scope, deps){
             }
             if (data.captured === true)
             {
-                const counts = capture?.counts() ?? null;
-                return { bytes: capture ? await capture.finish() : null, counts };
+                capture?.finish();
+                return { counts: capture?.counts() ?? null };
             }
             if ('bufferLocks' in data)
             {

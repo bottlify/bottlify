@@ -508,7 +508,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 }
 
 /**
- * @typedef {Object} Borrower @property {ReturnType<typeof createWriteStamps>} stamps
+ * @typedef {Object} BorrowerSide @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  a span's place, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
@@ -516,6 +516,14 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @property {() => Uint8Array} past  its memory from there on, where a place is a small number
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
+ */
+
+/**
+ * With `reading`, what a played device reads through in place of its memory: a capture's,
+ * which writes down what is read.
+ *
+ * @typedef {BorrowerSide & { reading?:
+ *     <M extends import('./capture-memory.js').ReadMemory>(memory: M) => M }} Borrower
  */
 
 /**

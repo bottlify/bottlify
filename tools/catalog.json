@@ -326,7 +326,7 @@
    ],
    "sample": "rep 0: 10 frames, 5.62 ms a frame (median 5.68, p90 7.41), 600 draws, 9.36 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame\nrep 0: 10 frames, 15.21 ms a frame (median 14.56, p90 21.65), 600 draws, 25.35 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame\n  (the device kept its log: the times above are not a measurement)\nconstants over 10 frames: 600 draws a frame, 479 of them through shaders\n  vertex: a draw binds 5.0 float registers, reads 5.0, 1.0 of them changed since its shader last drew\n    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %\n    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %\n    the block of the draw before again 0.0 %, one the frame had 81.0 %\n    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw\n  pixel: a draw binds 1.0 float registers, reads 1.0, 1.0 of them changed since its shader last drew\n    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %\n    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %\n    the block of the draw before again 0.0 %, one the frame had 0.0 %\n    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw\n  samplers: 1.0 bound at a draw, 0.9 of them changed; all as the draw before's 7.3 %",
    "source": "a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), played without and with --constants, node 24.24.0 on a 4-core Linux VM, 2026-12-23",
-   "read": "The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.",
+   "read": "The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture made without --capture-memory has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.",
    "kind": "instrument"
   },
   {
@@ -1097,6 +1097,39 @@
    "sample": "quantum    20011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    30011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    50021  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    70001  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum   100003  100308593 instructions  exit 0, ^wrong (\\d+): 2\nquantum   130003  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   170003  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum   250007  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   500009  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum  1000003  100308575 instructions  exit 0, ^wrong (\\d+): 0\n\n10 runs, outcomes: 3\n  7 x exit 0, ^wrong (\\d+): 0: --quantum 20011 repeats it\n  1 x exit 0, ^wrong (\\d+): 2: --quantum 100003 repeats it\n  2 x exit 0, ^wrong (\\d+): 1: --quantum 130003 repeats it",
    "source": "node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\\Game\\archive.iwd' --count '^wrong (\\d+)' (the archive as repeatable-run.itest.js makes it)",
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
+  },
+  {
+   "path": "tools/lib/capture-borrower.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it",
+   "command": "",
+   "tests": [
+    "tools/lib/capture-borrower.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/piece-file.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A gzip file written a piece at a time as a run makes it, whole up to its last piece however the run ended",
+   "command": "",
+   "tests": [
+    "tools/lib/server.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The commit a tree is at, for what is written down from it",
+   "command": "",
+   "tests": [
+    "tools/lib/commit.test.js"
+   ]
   },
   {
    "path": "tools/lib/draw-changes.mjs",
