@@ -8,7 +8,7 @@
  * Direct3D 10's command ring as a gate: whatever a program does in a frame,
  * the GPU is given what it would be given with every call a trap.
  *
- * The program runs on machines side by side (`call-machine.fixture.js`), in a
+ * The program runs on machines side by side (`call-machine.itest.js`), in a
  * 32-bit process and in a 64-bit one -- one with the guest code off,
  * where every call traps, and one with it on, where the setters and the draws
  * write the device's command ring (`d3d10-inguest.js`) and the host makes
@@ -30,7 +30,7 @@ import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
 import { createGraphicsLibraries } from './exports.js';
-import { TRAPS, callMachine } from './call-machine.fixture.js';
+import { TRAPS, callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { createDirect3D10 } from '../d3d10/root.js';
@@ -265,7 +265,7 @@ function machineOn(space, guestCode, { eleven = false, bits = 32 } = {}){
 
     /**
      * @param {Given} arg
-     * @returns {import('./call-machine.fixture.js').Argument}
+     * @returns {import('./call-machine.itest.js').Argument}
      */
     const argument = arg=>{
         if (typeof arg === 'number')

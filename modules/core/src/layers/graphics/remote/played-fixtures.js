@@ -53,7 +53,7 @@ export async function guestMemory(bits = 32){
     };
     return {
         /** What the program reads at an address. @param {number} address @param {number} length */
-        load: (address, length)=>shared.ram.slice(address - base, address - base + length),
+        load: (address, length)=>shared.ram.subarray(address - base, address - base + length),
         store,
         shared,
         /** @type {import('../d3d10/render.js').GuestStorage} */

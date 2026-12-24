@@ -19,7 +19,7 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { createGraphicsLibraries } from './exports.js';
-import { callMachine } from './call-machine.fixture.js';
+import { callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
