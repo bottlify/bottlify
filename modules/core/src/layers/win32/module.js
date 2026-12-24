@@ -126,6 +126,7 @@ import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
 import { formatToString } from './msvcrt/format.js';
 import { createProgramFunctions } from './programs/functions.js';
+import { TYPE_LIBRARIES } from './oleaut32/builtins.js';
 import { SERVE_CUSTOM_ACTIONS } from './msi/serve.js';
 import { PROGRAMS_LIBRARY, systemProgramAt, systemProgramImage } from './programs/table.js';
 import { createEventLogFunctions } from './advapi32/eventlog.js';
@@ -1927,6 +1928,7 @@ export function createWin32Module(){
                     filters: {
                         guest,
                         openOutput: config?.openOutput,
+                        automation: ()=>arrived('OLEAUT32.dll', ole=>ole[TYPE_LIBRARIES]),
                         // A filter's streaming - samples pushed downstream, the end of
                         // a stream - is made from the graph's streaming thread.
                         notices: {

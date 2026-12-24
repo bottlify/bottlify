@@ -247,6 +247,9 @@ sequenceDiagram
   attenuates the left channel. The graph adjusts decoded PCM in place. The
   DirectSound and waveOut renderers feed PCM and 32-bit float samples into the
   mixer's ring and apply the levels on its track. A flush discards queued sound.
+  IBasicAudio publishes its dispatch type through oleaut32. Property names and
+  Invoke use the same description as the returned ITypeInfo, which holds a
+  reference to its containing library until Release.
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors

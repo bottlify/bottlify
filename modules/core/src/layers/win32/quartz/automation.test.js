@@ -1,0 +1,78 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import assert from 'node:assert/strict';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
+import { createComObject } from '../ole32/objects.js';
+import { createTypeLibraryObjects } from '../oleaut32/objects.js';
+import { createFilterBase } from './filter.js';
+import { createPassThru } from './passthru.js';
+import { CLSID_DSOUND_RENDER, createRenderers } from './renderers.js';
+import { IID_IBASIC_AUDIO } from './interfaces.js';
+
+testAtWidths('audio type information resolves its property names', async width=>{
+    const guest = guestOver(new Uint8Array(4096), width);
+    /** @type {any[]} */
+    const objects = [null];
+    const blocks = new Set();
+    const host = /** @type {any} */ ({
+        guest, publish: (/** @type {any} */ object)=>objects.push(object) - 1,
+        clearVariant: (/** @type {number} */ at)=>guest.set32(at, 0),
+        call: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+            assert.equal(entry, 55);
+            assert.equal(args[0], 1024);
+            guest.set32(args[1], 2300);
+            return 0;
+        },
+        heap: {
+            allocate: ()=>{
+                blocks.add(512);
+                return 512;
+            },
+            free: (/** @type {number} */ at)=>blocks.delete(at),
+        },
+    });
+    const types = createTypeLibraryObjects(host);
+    host.automation = ()=>types;
+    const base = createFilterBase(host);
+    const make = createRenderers(base, host, createPassThru(base, host)).get(CLSID_DSOUND_RENDER);
+    assert.ok(make);
+    const object = createComObject(CLSID_DSOUND_RENDER, make());
+    const face = object.interfaceFor(IID_IBASIC_AUDIO);
+    const call = (/** @type {string} */ name, /** @type {number[]} */ args)=>{
+        const method = face?.methods.find(m=>m.name === name);
+        assert.ok(method?.invoke, name);
+        return method.invoke(object, args);
+    };
+    assert.equal(await call('GetTypeInfoCount', [32]), 0);
+    assert.equal(guest.u32(32), 1);
+    assert.equal(await call('GetTypeInfo', [1, 0, 40]) >>> 0, 0x8002000b);
+    assert.equal(guest.ptr(40), 0);
+    assert.equal(await call('GetTypeInfo', [0, 0, 40]), 0);
+    const address = guest.ptr(40);
+    const info = objects[address];
+    const methods = info.interfaceFor('{00020401-0000-0000-C000-000000000046}').methods;
+    assert.equal(methods[3].invoke(info, [48]), 0);
+    assert.equal(guest.guid(guest.ptr(48)), IID_IBASIC_AUDIO);
+    methods[19].invoke(info, [guest.ptr(48)]);
+    assert.equal(blocks.size, 0);
+    guest.writeWide(128, 'bALance');
+    guest.setPtr(64, 128);
+    assert.equal(await call('GetIDsOfNames', [80, 64, 1, 0, 104]), 0);
+    const id = guest.u32(104);
+    assert.equal(methods[10].invoke(info, [64, 1, 108]), 0);
+    assert.equal(guest.u32(108), id);
+    host.publish = ()=>1024;
+    guest.setPtr(1024, 2048);
+    guest.setPtr(2048 + width * 10, 55);
+    assert.equal(await call('Invoke', [id, 80, 0, 2, 256, 320, 0, 0]), 0);
+    assert.equal(guest.u16(320), 3);
+    assert.equal(guest.i32(328), 2300);
+    assert.equal(blocks.size, 0);
+    assert.equal(info.release(), 0);
+    assert.equal(types.typeInfoAt(address), null);
+    assert.ok(objects.slice(1).every(entry=>entry.destroyed));
+});
