@@ -471,7 +471,7 @@ export function createNtdllFunctions(host){
         if (kernel32.GetSystemTimes)
         {
             const count = host.processors.count();
-            classes[SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION] = { read: ()=>{
+            classes[SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION] = { each: 48, read: ()=>{
                 const times = new DataView(scratch(24, at=>
                     kernel32.GetSystemTimes.handler([at, at + 8, at + 16])).buffer);
                 const out = new DataView(new ArrayBuffer(48 * count));
