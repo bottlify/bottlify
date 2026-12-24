@@ -658,6 +658,30 @@ export function installTextureCalls(context, kernel){
             kernel.side.texCoordsVersion += changed ? 1 : 0;
         },
         activeUnit: ()=>active,
+        /** @param {number} unit  one there is */
+        selectUnit(unit){
+            if (unit !== active)
+            {
+                active = unit;
+                setValue(GL.ACTIVE_TEXTURE, GL.TEXTURE0 + unit);
+            }
+        },
+        /**
+         * And a unit's textures bound as `words` have them from `at`.
+         *
+         * @param {number} unit @param {Int32Array} words @param {number} at
+         */
+        bindUnit(unit, words, at){
+            const { bindings } = units[unit];
+            for (let slot = 0; slot < GL_TEXTURE_SLOTS.length; slot++)
+            {
+                const name = words[at + slot] >>> 0;
+                if (bindings.get(GL_TEXTURE_SLOTS[slot]) !== name)
+                {
+                    bindings.set(GL_TEXTURE_SLOTS[slot], name);
+                }
+            }
+        },
         /**
          * A unit's texture of each of `GL_TEXTURE_SLOTS`, into `words` from `at`.
          *

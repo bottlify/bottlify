@@ -2080,10 +2080,23 @@ export function createWin32Module(){
             };
             /** @param {number} from @param {number} to @param {string} [caller] */
             const arenaUnback = (from, to, caller)=>memory.unback(from, to, caller);
+            /** Who holds blocks let go of till they are read (`whenHeapFull`). @type {(() => boolean)[]} */
+            const heapReturns = [];
+            const returning = ()=>heapReturns.map(ask=>ask()).includes(true);
+            /** A commit's room, looked for again as long as blocks come back.
+             * @param {number} from @param {number} end @param {string} [caller] */
+            const commitBack = (from, end, caller)=>{
+                let held = arenaBack(from, end, caller);
+                while (!held && returning())
+                {
+                    held = arenaBack(from, end, caller);
+                }
+                return held;
+            };
             const viewOwner = Symbol('file view');
             const guestHeap = createGuestHeap({
                 allocator: createHeapAllocator({ ...arena, alignment, back: arenaBack,
-                    unback: arenaUnback,
+                    unback: arenaUnback, returning,
                     // A gone process's bytes under a block handed out, zeroed as
                     // fresh arena is; not before the machine has its memory.
                     clean: (/** @type {number} */ address, /** @type {number} */ length)=>{
@@ -4066,7 +4079,7 @@ export function createWin32Module(){
                         guest,
                         pointerSize,
                         arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
-                        viewAt, back: arenaBack, unback: arenaUnback,
+                        viewAt, back: commitBack, unback: arenaUnback,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>
                             memory.hint(kind, from, to),
@@ -7699,6 +7712,15 @@ export function createWin32Module(){
                  * @param {number} bytes
                  */
                 processHeapAllocate: bytes=>processHeapAllocate(bytes),
+                /**
+                 * Asked before the program is refused memory: blocks it let go of that are
+                 * still read by another thread are waited for and freed, and whether any was.
+                 *
+                 * @param {() => boolean} ask
+                 */
+                whenHeapFull(ask){
+                    heapReturns.push(ask);
+                },
                 /**
                  * Sets the calling thread's last error, as SetLastError does:
                  * for a layer outside win32 whose calls a program checks with
