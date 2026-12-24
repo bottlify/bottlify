@@ -436,6 +436,9 @@ export function createBackend(options){
         },
     });
 
+    /** One for every dynamic buffer. @param {string} label @param {number} bytes */
+    const bufferUploaded = (label, bytes)=>profiler.bufferUpload(label, bytes);
+
     /** Each dynamic buffer's owner, whose frames its backings are numbered by.
      * @type {Map<any, any>} */
     const dynamicBuffers = new Map();
@@ -1892,8 +1895,7 @@ export function createBackend(options){
                 room: descriptor.gpuOnly || descriptor.source ? undefined
                     : options.scratches?.('webgpu/dynamic-buffer'),
                 ...descriptor,
-                onUpload: (/** @type {string} */ label, /** @type {number} */ bytes)=>
-                    profiler.bufferUpload(label, bytes),
+                onUpload: bufferUploaded,
                 carry: descriptor.keep === false ? undefined : carries.add,
                 frames: owner.frames,
                 copied,
