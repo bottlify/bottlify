@@ -58,11 +58,22 @@ engine's store, gone through in `opengl/`:
 - `glArrayElement` and display lists compiled from arrays;
 - a pack buffer and a query buffer write into it, on both sides.
 
-A draw from buffer objects never reads it. So the copy is for questions, and textures show the
-form: the engine keeps no texels, and `glGetTexImage` is answered by the worker (`ANSWERED` in
-`remote/opengl.js`). A buffer's bytes the same: none here; the first question brings them back and
-the buffer keeps them from then on, for a program that asks once asks again. A context that shares
-the buffer finds the same object.
+A draw from buffer objects never reads it, so the copy is for questions; but the bounds, the small
+tables and a copy between buffers cannot wait for an answer from the worker, as `glGetTexImage`
+does. So the engine keeps its store, and the worker's goes: the engine's is a hold in the run's
+cache, which the worker reads in place, and its upload takes the bytes from there. No lend of the
+program's memory is made for buffer data, and none is stashed.
+
+**One rule keeps it right: bytes the worker has yet to read are never written.**
+
+- `glBufferData`, or a map that discards: a new room, the old one given back when the worker is past it.
+- `glBufferSubData` into a range nothing pending reads: written in place.
+- Into a range still pending: a new room for the buffer, the rest of the old one copied over. How often
+  a program does this is counted; done each draw on a large buffer, it asks for pieces.
+
+"Past it" is one number, how far the worker has played, beside each range's last use. The old rooms
+have a budget: a full one is waited for, and said when it hurts. A buffer mapped persistently, one
+the GPU wrote, a pack or a query buffer stay as today, each named by a test.
 
 ## The shape
 
@@ -100,9 +111,9 @@ One context, in the worker, and one ring from the guest to it.
    a draw of the ring can neither fail nor read the program's memory, the engine passes it on and
    makes nothing of it. A third of the playing by the samples; 73 `Map.get` a draw became 46. The mark is the one frame-played wants for Direct3D's setters. Small, and the
    shape needs it whatever comes after.
-2. **One store for a buffer, not two** (item 45). Its form is open: the engine keeps none and asks the
-   worker, which readers that cannot wait stand against, or the worker reads the engine's, which
-   lies in the run's cache already. What of Doom 3's stashed lends is buffer data decides.
+2. **One store for a buffer, the engine's** (item 45), by the rule above. It pays the program's thread
+   only as far as Doom 3's stashed lends, 578 KiB a frame of all kinds, are buffer data: counted
+   first.
 3. **Count the questions** on Doom 3, Call of Duty 4 and a program of each API: which crossing calls
    read state that the ring sets, and how often a frame. This says whether step 4 pays, and it
    changes nothing.
