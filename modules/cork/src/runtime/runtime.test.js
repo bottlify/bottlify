@@ -2689,7 +2689,7 @@ test('with a store, a relinked region runs through collections, its batches held
         const gc = /** @type {() => void} */ (runInNewContext('gc'));
         const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
         const m = machine({ absorb: false,
-            relinkAfter: 1, relinkQuiet: 0, store: memoryTranslationStore(),
+            relinkAfter: 1, relinkQuiet: 0, relinkUnrun: true, store: memoryTranslationStore(),
             bundleId: 'test' });
         m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
         m.runtime.noteHot(CODE + 0x104);
@@ -2736,7 +2736,8 @@ test('a stored region names the module its code is in, the relinked one once rel
         };
         // The store answers through a turn: each batch is published after one.
         const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
-        const m = machine({ relinkAfter: 1, relinkQuiet: 0, store, bundleId: 'test',
+        const m = machine({ relinkAfter: 1, relinkQuiet: 0, relinkUnrun: true,
+            store, bundleId: 'test',
             absorb: false });
         m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
         m.runtime.noteHot(CODE + 0x104);

@@ -714,6 +714,7 @@ const executorPair = (bits, configs, placed = false)=>{
             memory: ram, layout,
             read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
             config: { store: one, bundleId: 'test', relinkAfter: 1, relinkQuiet: 0,
+                relinkUnrun: true,
                 sharedCode: { at, index }, ...configs[index] },
             imports: { trap: ()=>0, rdtsc: ()=>0 },
         }));

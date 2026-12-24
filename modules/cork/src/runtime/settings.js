@@ -470,6 +470,11 @@ export const SETTINGS = {
     // module of cold ones held them all.
     relinkCold: { kind: 'test', value: 128,
         doc: 'Regions in each module a relink builds of those no entry reached lately.' },
+    // A quarter of the wasm Doom 3 held in a level was of regions made ahead of a call that
+    // never came, moved from module to module by each relink.
+    relinkUnrun: { kind: 'test', value: false,
+        doc: '`true` has a relink take along regions no entry ever reached; else they are let go'
+            + ' to the store, which gives them back if one is asked for.' },
     summaries: { kind: 'test', value: true,
         doc: 'A stored region is taken by its record\'s summary, without forming it'
             + ' (`summary.js`); false: formed as its record says, then compared.' },

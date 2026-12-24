@@ -474,6 +474,13 @@ export function createRelink(state){
                 }
                 claimed = true;
             }
+            if (store !== null && !settings.relinkUnrun)
+            {
+                const unrun = [...regions].filter(({ linked, entry })=>!linked
+                    && !rt.entered.ever(entry));
+                rt.letGo(unrun);
+                counts.unrunLetGo += unrun.length;
+            }
             // A single visit during load should not pin code to a busy loop.
             const waiting = [...regions].filter(record=>!record.linked);
             foldHeat(waiting, false);

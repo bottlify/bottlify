@@ -194,6 +194,49 @@ test('a relink puts the regions entered lately in one module and the rest in sma
         }
     });
 
+test('a relink lets go to the store what no entry ever reached, and it comes back when asked for',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x2000, F = 0x3000, STUBS = [0x4000, 0x4010, 0x4020];
+        for (const relinkUnrun of [false, true])
+        {
+            const m = machine({ store: memoryTranslationStore(), leafCalls: false, worker: true,
+                batchRegions: 5, maxBatchRegions: 5, relinkAfter: 1, relinkQuiet: 1000,
+                relinkUnrun });
+            try
+            {
+                m.write(LOOP, [0xb9, ...le32(1000), ...call(LOOP + 5, F), 0x49, 0x75, 0xf8, 0xf4]);
+                m.write(F, [0x42, 0xc3]);
+                STUBS.forEach(at=>m.write(at, [0x42, 0xf4]));
+                await untilWorkerLoaded(m);
+                [LOOP, F, ...STUBS].forEach(at=>m.runtime.noteHot(at, 0, 64));
+                const there = (/** @type {number} */ at)=>m.runtime.entryOf(at) >= 0;
+                await until(m, ()=>[LOOP, F, ...STUBS].every(there));
+                m.setReg(4, 0x80000);
+                await runToHalt(m, LOOP);
+                await until(m, ()=>(diagnostics(m).relinked ?? 0) >= (relinkUnrun ? 5 : 2));
+                assert.deepEqual(STUBS.map(there), STUBS.map(()=>relinkUnrun));
+                assert.equal(diagnostics(m).unrunLetGo, relinkUnrun ? 0 : 3);
+                assert.ok(there(LOOP) && there(F));
+                const { cacheHits } = diagnostics(m);
+                m.runtime.noteHot(STUBS[1], 0, 64);
+                await until(m, ()=>there(STUBS[1]));
+                assert.equal(diagnostics(m).cacheHits, cacheHits + (relinkUnrun ? 0 : 1));
+                m.setReg(2, 0);
+                await runToHalt(m, STUBS[1]);
+                assert.equal(m.reg(2), 1);
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+    });
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     for (const visits of [1, 3])
@@ -553,7 +596,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 hold: (/** @type {string} */ key)=>stored.add(key),
                 retire: (/** @type {string} */ key)=>stored.delete(key) };
             const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 4,
-                relinkQuiet: 0, store, bundleId: 'test', cacheBytes,
+                relinkQuiet: 0, relinkUnrun: true, store, bundleId: 'test', cacheBytes,
                 dispatch: true, crossTailCalls: false }, undefined, bits);
             t.after(()=>m.runtime.flush());
             for (const at of starts)
