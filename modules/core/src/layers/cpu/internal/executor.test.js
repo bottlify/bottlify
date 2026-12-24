@@ -17,6 +17,7 @@ import { test } from 'node:test';
 import { Worker, setEnvironmentData } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
+import { TRANSLATION_WEIGHT } from './shared-charge.js';
 import { createBell, createRemoteExecutor, openWorker } from './executor.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
@@ -1339,7 +1340,7 @@ async function runFull(memoryBudget, given, fill){
         const remoteReport = await remote.diagnostics();
         const there = remoteReport?.translationMemory;
         assert.equal(local.privateWasmBytes, 0, 'only the worker ran guest instructions');
-        assert.equal(there.weight, 5);
+        assert.equal(there.weight, TRANSLATION_WEIGHT);
         assert.ok(there.privateWasmBytes > 0);
         const unit = there.accountUnitBytes;
         assert.equal(there.privateChargedBytes,
