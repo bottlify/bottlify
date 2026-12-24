@@ -2030,6 +2030,8 @@ export function createGraphicsModule(){
                     d3d10Rings: ringLine(seam?.direct3d10),
                     // The bytes its resources hold in the bottle where they are drawn; the
                     // recording side's are the cache's `heldByName`.
+                    // Direct3D 8's and 9's, by pool, in the program's own memory: one copy.
+                    d3d9Held: seam?.device?.held ?? null,
                     d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
