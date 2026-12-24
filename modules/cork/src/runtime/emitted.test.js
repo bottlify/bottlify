@@ -288,6 +288,8 @@ const EMITTED = {
     248: '8487526cc1fffbc1',
     // Flags the next branch alone reads lie beside the record.
     249: 'de0120601215ce26',
+    // Flat over a run, a table is looked at once before the loop that reads it by a bounded index.
+    250: '239cbf7cdf6d609b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -444,6 +446,13 @@ function digest(){
     hash.update('stack in run:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
         looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
         code: [0x89, 0xec, 0x5d, 0xc3] }).wasm);
+    // Flat over a run, a table no turn of the loop writes the base of is looked at before the
+    // loop (`emitAhead`). L: mov cl, [esi]; cmp cl, 5Eh; je B; movzx eax, cl;
+    // add edx, [edi+eax*8+4]; B: inc esi; dec ebp; jnz L; hlt.
+    hash.update('table ahead:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8a, 0x0e, 0x80, 0xf9, 0x5e, 0x74, 0x07, 0x0f, 0xb6, 0xc1, 0x03, 0x54, 0xc7, 0x04,
+            0x46, 0x4d, 0x75, 0xee, 0xf4] }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

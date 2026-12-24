@@ -34,6 +34,7 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
+import { mostAt } from './bounds.js';
 import { closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
     optionalTables, u8Table } from './workspace.js';
 import {
@@ -282,8 +283,10 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     const { b } = e;
     const stack = e.stackNext;
     const fixed = e.fixedNext;
+    const place = e.placeNext;
     e.stackNext = false;
     e.fixedNext = -1;
+    e.placeNext = null;
     /** Where the address is held (`pageIndex`): a fixed one is its own page's. */
     const whole = e.space !== null && fixed >= 0 ? fixed : options.whole ?? window;
     // Each access its own delta: its group's (`planned`), the stack's or its fixed
@@ -307,7 +310,9 @@ export function checkAccess(e, size, options = NO_OPTIONS){
             // Nothing of the run is away, and past it lies memory of others': the null
             // pointer's range and all outside the run leave, by one compare. A loose
             // stack's read is tested no more than a pop or a push of it is.
-            if (!stack || e.context.looseStacks !== true)
+            if ((!stack || e.context.looseStacks !== true) && (place === null
+                || !lookedAhead(e, place.base ?? -1, place.index ?? -1, place.scale ?? 1,
+                    place.disp ?? 0, size)))
             {
                 pastRun(e, size);
                 e.openAccessGuard('flagged', EMPTY);
@@ -3030,6 +3035,11 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const width = plan.get(id, WIDTH);
         const lo = plan.offset(id, LOW);
         const start = lo - plan.offset(id, DB) - plan.offset(id, DI) * scale;
+        if (e.frames === null && readsAlone && at < 0
+            && lookedAhead(e, base, index, scale, start, width))
+        {
+            continue;
+        }
         if (e.width.bits === 64)
         {
             // Long mode's quadword registers: a window past the 4 GiB one is
@@ -3247,6 +3257,124 @@ function exitWindow(e, at){
     e.blockRetired--;
     e.exitAt(e.current.eip, Exit.UNTRANSLATED, HELD);
     e.blockRetired++;
+}
+
+// --- looks before a loop ---
+
+/** The widest reach one look before a loop takes in: a table of a few hundred records. */
+const AHEAD_REACH = 1 << 20;
+/** The bases looked at before one loop, at most. */
+const AHEAD_MOST = 4;
+
+/**
+ * Flat over a run, what a loop's reads reach off a register no turn of it writes, wherever an
+ * index with an end (`mostAt`) takes them: one look before the loop is the look of every turn.
+ * None where a turn may write the registers unseen (a call, the host) or some block has none of
+ * its own.
+ *
+ * @param {E} e @param {number} lo @param {number} hi  the loop's blocks
+ * @returns {{ base: number, low: number, high: number }[]}
+ */
+export function planAhead(e, lo, hi){
+    /** @type {{ base: number, low: number, high: number }[]} */
+    const reads = [];
+    let written = 0;
+    const { startOf, descriptors } = e.sources;
+    for (let t = lo; t <= hi; t++)
+    {
+        const { instructions } = e.region.blocks[t];
+        for (let i = 0; i < instructions.length; i++)
+        {
+            const ins = instructions[i];
+            if (HOST_OPS.has(ins.op) || ins.op === 'ret')
+            {
+                return [];
+            }
+            const descriptor = descriptors[startOf[t] + i];
+            for (let k = 0; k < accessCount(descriptor); k++)
+            {
+                const { base, index, scale, store, disp, size } =
+                    placeOf(ins, descriptor, 4, k, 0);
+                const at = store || base === 4 ? null
+                    : aheadOf(instructions, i, base, index, scale, disp, size);
+                at !== null && reads.push(at);
+            }
+            written |= registersChanged([ins]);
+        }
+    }
+    /** @type {{ base: number, low: number, high: number }[]} */
+    const ahead = [];
+    for (const { base, low, high } of reads)
+    {
+        const one = ahead.find(other=>other.base === base);
+        if ((written & 1 << base) !== 0 || one === undefined && ahead.length === AHEAD_MOST
+            || e.ahead.some(other=>other.base === base && other.low <= low && high <= other.high))
+        {
+            continue;
+        }
+        if (one === undefined)
+        {
+            ahead.push({ base, low, high });
+        }
+        else if (Math.max(one.high, high) - Math.min(one.low, low) <= AHEAD_REACH)
+        {
+            one.low = Math.min(one.low, low);
+            one.high = Math.max(one.high, high);
+        }
+    }
+    return ahead;
+}
+
+/**
+ * The register an access goes off and how far from it, where whatever else is in its address
+ * has an end, or null.
+ *
+ * @param {import('../decode/decoder.js').Instruction[]} instructions @param {number} at
+ * @param {number} base @param {number} index @param {number} scale @param {number} low
+ * @param {number} width
+ */
+function aheadOf(instructions, at, base, index, scale, low, width){
+    const most = index < 0 ? 0 : mostAt(instructions, at, index) * scale;
+    if (base >= 0 && most + width <= AHEAD_REACH)
+    {
+        return { base, low, high: low + most + width };
+    }
+    // `[eax + edi]` with the end on eax: the same address the other way round.
+    const other = base < 0 || index < 0 || scale !== 1 ? Infinity : mostAt(instructions, at, base);
+    return other + width <= AHEAD_REACH
+        ? { base: index, low, high: low + other + width } : null;
+}
+
+/**
+ * Whether a read was looked at before the loop it is in (`planAhead`).
+ *
+ * @param {E} e @param {number} base @param {number} index @param {number} scale
+ * @param {number} low @param {number} width
+ */
+function lookedAhead(e, base, index, scale, low, width){
+    if (e.ahead.length === 0 || e.copying)
+    {
+        return false;
+    }
+    const read = aheadOf(e.region.blocks[e.blockIndex].instructions, e.at, base, index, scale,
+        low, width);
+    return read !== null && e.ahead.some(one=>one.base === read.base && one.low <= read.low
+        && read.high <= one.high);
+}
+
+/**
+ * The looks before a loop: past the run in one, the region is left at the loop's head, held.
+ *
+ * @param {E} e @param {{ base: number, low: number, high: number }[]} ahead @param {number} at
+ */
+export function emitAhead(e, ahead, at){
+    const { b } = e;
+    ahead.forEach(({ base, low, high }, k)=>{
+        b.localGet(registerLocal(e, base)).i32const(low | 0).op(I32.add).localSet(Local.addr);
+        pastRun(e, high - low);
+        k > 0 && b.op(I32.or);
+    });
+    leaveWindowIf(e, at, false, 'ahead');
 }
 
 // --- a loop's access streams ---

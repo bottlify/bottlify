@@ -56,6 +56,7 @@ import { addSlowCall, emitInstruction, keepSwitchIndex, profileCall } from './in
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    emitAhead, planAhead,
     fixedFrameMiss, isStackPointer, leftUnwritten,
     pastRun, planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
     registersChanged, registerValues,
@@ -1922,6 +1923,12 @@ export class RegionEmitter {
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
+        /** And its operand, where nothing but registers and a constant is in it.
+         * @type {import('../decode/decoder.js').Operand | null} */
+        this.placeNext = null;
+        /** What the loops being emitted looked at before their turns (`planAhead`).
+         * @type {ReturnType<typeof planAhead>} */
+        this.ahead = [];
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
@@ -5778,6 +5785,7 @@ export class RegionEmitter {
             this.close();
             if (items[k + 2] === ITEM_LOOP)
             {
+                const looked = this.lookAhead(start, end);
                 // A loop of one block that is its own loop onto itself needs
                 // no second one around it, nor the stack check at its head.
                 if (start === end && this.loopsOntoItself(start))
@@ -5797,6 +5805,7 @@ export class RegionEmitter {
                     this.emitRange(start, end, true);
                 }
                 this.close();
+                this.ahead.length -= looked;
                 continue;
             }
             this.copying = items[k + 2] === ITEM_COPY;
@@ -6089,6 +6098,38 @@ export class RegionEmitter {
             return;
         }
         this.jumpTo(target);
+    }
+
+    /**
+     * Before a loop, the looks all of its turns would make alike; how many. A loop with a way
+     * in past its head makes none, nor code made again since a window kept it from running.
+     *
+     * @param {number} lo @param {number} hi  the loop's blocks
+     */
+    lookAhead(lo, hi){
+        if (this.frames !== null || this.layout.runBase === undefined || this.copyFunction
+            || this.options.ownWindows || this.copyIndex[lo] === ENTERED
+            || !readsWrapped(this.context))
+        {
+            return 0;
+        }
+        const ahead = planAhead(this, lo, hi);
+        if (ahead.length > 0)
+        {
+            this.openSegment(lo, null, true);
+            this.blockRetired = this.countIn[lo];
+            this.blockCarried = this.blockRetired;
+            this.staleCheck = false;
+            this.startBytes(lo);
+            this.current = this.region.blocks[lo].instructions[0];
+            if (this.x87.active)
+            {
+                x87BlockStart(this, lo);
+            }
+            emitAhead(this, ahead, this.region.blocks[lo].start);
+            this.ahead.push(...ahead);
+        }
+        return ahead.length;
     }
 
     /**

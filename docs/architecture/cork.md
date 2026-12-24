@@ -279,7 +279,9 @@ for the access keeps testing one window for several (`closedReached`).
   own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
   read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
-  executor's state page holds (`runTop`), and tests no page. It tests them once one may
+  executor's state page holds (`runTop`), and tests no page. A table a loop reads by an index with an end
+  (a byte widened and scaled, `emit/bounds.js`), off a register no turn writes, is looked at once before
+  the loop. It tests them once one may
   be away: the program mapped one page at two addresses, mapped a file longer than 16 MiB (a
   shorter one is read as it is mapped), or the RAM ran short - until every page is back, a few times
   a run; for good once the program closed memory it had committed. An access to a page that lies
