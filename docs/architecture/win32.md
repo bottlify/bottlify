@@ -242,6 +242,9 @@ sequenceDiagram
   when aggregated. The enumerator retains the inner graph until its own release.
   After the graph changes, Next and Skip give VFW_E_ENUM_OUT_OF_SYNC until
   Reset. A clone shares the graph but has its own cursor.
+  The graph follows connected pins to pause, run and stop downstream filters
+  first. A producer can send a segment and samples before Pause returns.
+  Both passes of Run stay on the calling thread.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects
   allocation only. For 32-bit RGB it offers ARGB32 first, then RGB32.
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own

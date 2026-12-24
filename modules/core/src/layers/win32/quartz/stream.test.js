@@ -14,7 +14,7 @@ import { packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
     IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
-    IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN,
+    IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN, PIN_INFO,
 } from './interfaces.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
@@ -681,3 +681,97 @@ testAtWidths('an aggregated graph delegates its public interfaces and owns its l
             assert.equal(refs, 1);
         }
     });
+
+testAtWidths('a producer can deliver as soon as Pause reaches it, in either insertion order',
+    async width=>{
+        const m = machine(width);
+        const { guest } = m.host;
+        const registry = createComRegistry();
+        registerQuartzClasses(registry, /** @type {any} */ (m.host));
+        /** @type {string[]} */
+        const order = [];
+        let refs = 0;
+        const add = ()=>++refs;
+        const drop = ()=>--refs;
+        const ignored = ()=>0x80004001;
+        /** @param {number} at @param {number} pointer */
+        const give = (at, pointer)=>{
+            guest.setPtr(at, pointer);
+            add();
+            return S_OK;
+        };
+        /** @param {string} name @param {number} downstream */
+        const filter = (name, downstream)=>{
+            const peer = m.guestObject([ignored, add, drop, ignored, ignored, ignored, ignored,
+                ignored, ([, info])=>{
+                    guest.set32(info + PIN_INFO.at(width).dir, 0);
+                    return give(info, downstream);
+                }]);
+            const pin = m.guestObject([ignored, add, drop, ignored, ignored, ignored,
+                ([, out])=>give(out, peer), ignored, ignored,
+                ([, out])=>(guest.set32(out, 1), S_OK)]);
+            let sent = false;
+            const pins = m.guestObject([ignored, add, drop, ([, , out])=>{
+                if (sent || !downstream)
+                {
+                    return S_FALSE;
+                }
+                sent = true;
+                return give(out, pin);
+            }]);
+            return m.guestObject([ignored, add, drop, ignored, ()=>S_OK, async()=>{
+                order.push(name);
+                if (name === 'producer')
+                {
+                    // Run the streaming thread before Pause returns to the graph.
+                    await m.pump();
+                }
+                return S_OK;
+            }, ()=>(order.push('run ' + name), S_OK), ignored, ignored, ignored, ([, out])=>{
+                sent = false;
+                return give(out, pins);
+            }, ignored, ignored, ()=>S_OK]);
+        };
+        const sink = filter('sink', 0);
+        const transform = filter('transform', sink);
+        const producer = filter('producer', transform);
+        const callback = m.guestObject([()=>{
+            order.push('sample');
+            return S_OK;
+        }]);
+        for (const chain of [[producer, sink, transform], [transform, sink, producer]])
+        {
+            order.length = 0;
+            const graph = registry.create(CLSID_FILTER_GRAPH);
+            assert.ok(graph);
+            const builder = m.host.stream.publish(graph, IID_IGRAPH_BUILDER);
+            for (const member of chain)
+            {
+                assert.equal(await m.invoke(builder, 'AddFilter', [member, 0]), S_OK);
+            }
+            const control = m.host.stream.publish(graph, IID_IMEDIA_CONTROL);
+            const held = refs;
+            m.host.stream.notices.deliver(guest.method(callback, 0), []);
+            assert.equal(await m.invoke(control, 'Run'), S_OK);
+            assert.deepEqual(order, ['sink', 'transform', 'producer', 'sample',
+                'run sink', 'run transform', 'run producer']);
+            assert.equal(refs, held);
+            await releaseAll(graph);
+            assert.equal(refs, 0);
+        }
+    });
+
+test('Run keeps its caller when another thread resumes during Pause', async()=>{
+    const { m, graphObject, seen } = await built();
+    const control = m.host.stream.publish(graphObject, IID_IMEDIA_CONTROL);
+    const worker = { name: 'streaming' };
+    const { stream, thread } = m.host;
+    stream.currentThread = ()=>seen.states.length ? worker : thread;
+    const call = stream.callGuest;
+    stream.callGuest = async(entry, args, caller = thread)=>{
+        assert.equal(caller, thread);
+        return call(entry, args);
+    };
+    assert.equal(await m.invoke(control, 'Run'), S_OK);
+    assert.deepEqual(seen.states, ['pause', 'run']);
+});

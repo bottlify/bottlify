@@ -538,16 +538,19 @@ function createQuartz(host, base){
         return S_OK;
     };
 
-    /** @param {FilterGraphState} graph @param {number} slot @param {number} state */
-    const moveFilters = async(graph, slot, state)=>{
+    /**
+     * @param {FilterGraphState} graph @param {number} slot @param {number} state
+     * @param {any} [thread]
+     */
+    const moveFilters = async(graph, slot, state, thread = host.stream?.currentThread())=>{
         playing.delete(graph);
         const filters = /** @type {NonNullable<typeof streaming>} */ (streaming);
-        const result = await filters.each(graph.filters, slot,
+        const result = await filters.each(thread, graph.filters, slot,
             slot === VTABLE.FilterRun ? [0, 0] : undefined);
         if ((result | 0) < 0 && state !== STATE_STOPPED)
         {
             // A failed transition may have left another filter holding its allocator.
-            await filters.each(graph.filters, VTABLE.FilterStop);
+            await filters.each(thread, graph.filters, VTABLE.FilterStop);
             graph.state = STATE_STOPPED;
             return result;
         }
@@ -562,13 +565,15 @@ function createQuartz(host, base){
 
     /** @param {FilterGraphState} graph */
     const startFilters = async graph=>{
+        // Pause can let the streaming thread run before we issue Run.
+        const thread = host.stream?.currentThread();
         const paused = graph.state === STATE_STOPPED
-            ? await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED) : S_OK;
+            ? await moveFilters(graph, VTABLE.FilterPause, STATE_PAUSED, thread) : S_OK;
         if ((paused | 0) < 0)
         {
             return paused;
         }
-        const running = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING);
+        const running = await moveFilters(graph, VTABLE.FilterRun, STATE_RUNNING, thread);
         // A renderer may still be waiting for its first sample after Run returns.
         return running === S_OK ? paused : running;
     };

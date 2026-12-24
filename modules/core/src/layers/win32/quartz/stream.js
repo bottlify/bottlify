@@ -54,6 +54,7 @@ const S_FALSE = 0x00000001;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 /** IMediaFilter::GetState, IUnknown's three and IPersist's one before it. */
 const FILTER_GET_STATE = 7;
+const E_OUTOFMEMORY = 0x8007000e;
 const E_POINTER = 0x80004003;
 const E_UNEXPECTED = 0x8000ffff;
 const VFW_E_NOT_FOUND = 0x80040216;
@@ -585,23 +586,75 @@ export function createStreaming(host){
     };
 
     /**
-     * Calls one IMediaFilter method on each of the program's filters in turn,
-     * on the calling thread; the first failure is the answer.
+     * A producer can send NewSegment and samples before Pause returns.
+     * Visit the receiving filters first, even if they joined the graph last.
      *
-     * @param {number[]} filters @param {number} slot @param {number[]} [args]
+     * @param {any} thread @param {number[]} filters @param {number} slot @param {number[]} [args]
      */
-    const each = async(filters, slot, args = [])=>{
-        const thread = host.currentThread();
-        let result = S_OK;
-        for (const filter of filters)
+    const each = async(thread, filters, slot, args = [])=>{
+        const count = filters.length;
+        if (count === 0)
         {
+            return S_OK;
+        }
+        if (count === 1)
+        {
+            const answer = await call(thread, filters[0], slot, args);
+            return failed(answer) || answer === S_FALSE ? answer : S_OK;
+        }
+        const info = PIN_INFO.at(guest.pointerSize);
+        const out = host.allocate(info.SIZE + count);
+        if (!out)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const seen = out + info.SIZE;
+        let result = S_OK;
+        /** @param {number} pin @param {number} peer */
+        const downstream = async(pin, peer)=>{
+            guest.setPtr(out + info.pFilter, 0);
+            if (failed(await call(thread, peer, VTABLE.PinQueryPinInfo, [out])))
+            {
+                return;
+            }
+            const next = guest.ptr(out + info.pFilter);
+            if (next)
+            {
+                const index = guest.u32(out + info.dir) === 0 ? filters.indexOf(next) : -1;
+                await call(thread, next, VTABLE.Release);
+                if (index >= 0 && index < count)
+                {
+                    await visit(index);
+                }
+            }
+        };
+        /** @param {number} index @returns {Promise<void>} */
+        const visit = async index=>{
+            if (guest.u8(seen + index) || !filters[index])
+            {
+                return;
+            }
+            guest.set8(seen + index, 1);
+            const filter = filters[index];
+            await connections(thread, filter, out, downstream);
             const answer = await call(thread, filter, slot, args);
-            // A filter still on its way (a renderer pausing with no sample yet
-            // answers S_FALSE) makes the graph's answer S_FALSE too.
+            // Preserve the first failure or an intermediate state from any renderer.
             result = failed(result) ? result
                 : failed(answer) || answer === S_FALSE ? answer : result;
+        };
+        try
+        {
+            guest.fill(seen, 0, count);
+            for (let i = 0; i < count; i++)
+            {
+                await visit(i);
+            }
+            return result;
         }
-        return result;
+        finally
+        {
+            host.free(out);
+        }
     };
 
     /**
@@ -648,46 +701,77 @@ export function createStreaming(host){
     };
 
     /**
-     * Disconnects both ends of every connected pin of a filter, as a graph's
-     * RemoveFilter does: two filters connected hold each other through their
-     * pins, and a filter taken out of its graph with its connections left
-     * would keep its peer - and the file a source has open - for ever.
-     *
-     * @param {any} thread @param {number} filter
+     * Each returned pointer is read before the next call reuses the same out slot.
+     * @param {any} thread @param {number} filter @param {number} out
+     * @param {(pin: number, peer: number) => Promise<void>} visit
      */
-    const disconnectPins = async(thread, filter)=>{
-        const { pointerSize } = guest;
-        const slot = host.allocate(pointerSize * 3);
-        guest.fill(slot, 0, pointerSize * 3);
-        if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [slot])))
+    const connections = async(thread, filter, out, visit)=>{
+        guest.setPtr(out, 0);
+        if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [out])))
         {
-            host.free(slot);
             return;
         }
-        // A filter that answered and handed out nothing has nothing to list.
-        const pins = guest.ptr(slot);
-        if (pins === 0)
+        const pins = guest.ptr(out);
+        if (!pins)
         {
-            host.free(slot);
             return;
         }
-        const [pinAt, peerAt] = [slot + pointerSize, slot + pointerSize * 2];
-        while (await call(thread, pins, VTABLE.EnumNext, [1, pinAt, 0]) === S_OK)
+        try
         {
-            const pin = guest.ptr(pinAt);
-            guest.setPtr(peerAt, 0);
-            if (await call(thread, pin, VTABLE.PinConnectedTo, [peerAt]) === S_OK
-                && guest.ptr(peerAt) !== 0)
+            while (await call(thread, pins, VTABLE.EnumNext, [1, out, 0]) === S_OK)
             {
-                const peer = guest.ptr(peerAt);
+                const pin = guest.ptr(out);
+                guest.setPtr(out, 0);
+                try
+                {
+                    if (await call(thread, pin, VTABLE.PinConnectedTo, [out]) !== S_OK)
+                    {
+                        continue;
+                    }
+                    const peer = guest.ptr(out);
+                    if (!peer)
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        await visit(pin, peer);
+                    }
+                    finally
+                    {
+                        await call(thread, peer, VTABLE.Release);
+                    }
+                }
+                finally
+                {
+                    await call(thread, pin, VTABLE.Release);
+                }
+            }
+        }
+        finally
+        {
+            await call(thread, pins, VTABLE.Release);
+        }
+    };
+
+    /** Connected pins hold their filters alive. @param {any} thread @param {number} filter */
+    const disconnectPins = async(thread, filter)=>{
+        const out = host.allocate(guest.pointerSize);
+        if (!out)
+        {
+            return;
+        }
+        try
+        {
+            await connections(thread, filter, out, async(pin, peer)=>{
                 await call(thread, peer, VTABLE.PinDisconnect);
                 await call(thread, pin, VTABLE.PinDisconnect);
-                await call(thread, peer, VTABLE.Release);
-            }
-            await call(thread, pin, VTABLE.Release);
+            });
         }
-        await call(thread, pins, VTABLE.Release);
-        host.free(slot);
+        finally
+        {
+            host.free(out);
+        }
     };
 
     /** The same, on the calling thread. @param {number} filter */
@@ -728,10 +812,7 @@ export function createStreaming(host){
         }
         if (running)
         {
-            for (const filter of filters)
-            {
-                await call(thread, filter, VTABLE.FilterStop);
-            }
+            await each(thread, filters, VTABLE.FilterStop);
         }
         if (source && source.peer !== 0)
         {
