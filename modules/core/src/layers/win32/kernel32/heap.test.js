@@ -3758,3 +3758,30 @@ test('a 64-bit process\'s whole block crosses no frame\'s edge or is backed in o
         }
     }
 });
+
+test('an arena about to refuse a block asks for those on their way back, while any comes', ()=>{
+    /** @type {number[]} */
+    const leaving = [];
+    let asked = 0;
+    /** @type {ReturnType<typeof createHeapAllocator>} */
+    const allocator = createHeapAllocator({ base: 0x10000, size: 0x10000, returning: ()=>{
+        asked++;
+        const at = leaving.shift();
+        if (at !== undefined)
+        {
+            allocator.free(at);
+        }
+        return at !== undefined;
+    } });
+    const blocks = [1, 2, 3, 4].map(()=>allocator.allocate(0x3000));
+    assert.ok(blocks.every(at=>at !== 0));
+    assert.equal(asked, 0, 'nothing is waited for while there is room');
+    leaving.push(blocks[0], blocks[1]);
+    assert.notEqual(allocator.allocate(0x6000), 0, 'both had to come');
+    assert.equal(asked, 2);
+    assert.equal(allocator.diagnostics().refused.count, 0, 'and nothing was refused');
+    assert.equal(allocator.allocate(0x8000), 0);
+    assert.deepEqual([asked, allocator.diagnostics().refused.count], [3, 1]);
+    assert.equal(allocator.allocate(0x20000), 0, 'larger than the arena');
+    assert.equal(asked, 3, 'which nothing that comes back would cure');
+});

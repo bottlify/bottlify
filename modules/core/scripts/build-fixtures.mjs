@@ -287,6 +287,9 @@ const PROGRAMS = [
     // Devices of Direct3D 8, 9 and 11 let go of one after another, their calls still played.
     { name: 'devices', source: 'devices.c', cxx: false },
     { name: 'devices64', source: 'devices.c', cxx: false, x64: true },
+    // Textures let go of faster than a graphics worker reads them, in a memory they fill.
+    { name: 'full-heap', source: 'full-heap.c', cxx: false },
+    { name: 'full-heap64', source: 'full-heap.c', cxx: false, x64: true },
     // Which card the machine has, asked of every API at both widths.
     { name: 'card', source: 'card.c', cxx: false },
     { name: 'card64', source: 'card.c', cxx: false, x64: true },
