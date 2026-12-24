@@ -12965,9 +12965,7 @@ export function createRenderer(options){
         const constant = command.state?.blendConstant;
         if (constant !== undefined)
         {
-            // D3DCOLOR is ARGB in a DWORD.
-            pass.setBlendConstant({ r: (constant >>> 16 & 0xff) / 255, g: (constant >>> 8 & 0xff) / 255,
-                b: (constant & 0xff) / 255, a: (constant >>> 24) / 255 });
+            pass.setBlendColour(constant);
         }
     }
 
