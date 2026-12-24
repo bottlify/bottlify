@@ -119,6 +119,7 @@
  "layers/graphics/webgpu/internal/viewport.js",
  "layers/index.js",
  "layers/input/route.js",
+ "layers/kernel/internal/contention.js",
  "layers/kernel/internal/handles.js",
  "layers/kernel/internal/processes.js",
  "layers/kernel/internal/sync.js",
