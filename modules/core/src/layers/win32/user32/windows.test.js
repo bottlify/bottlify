@@ -9181,6 +9181,70 @@ test('GetMenuBarInfo says a followed bar has the focus, its item and the popup f
     assert.deepEqual(info(), still, 'over');
 });
 
+test('Alt, F10 and Alt with a letter open the bar\'s menu by WM_SYSCOMMAND, SC_KEYMENU', async()=>{
+    // Microsoft's WM_SYSKEYUP and WM_SYSCHAR pages; Wine's menu.c, test_menu_input.
+    const [KEYDOWN, SYSDOWN, SYSUP, SYSCHAR, SYSCOMMAND] = [0x100, 0x104, 0x105, 0x106, 0x112];
+    const [ENTER, SELECT, INITPOPUP] = [0x211, 0x11f, 0x117];
+    const [MENU, F10, ESCAPE, SC_KEYMENU, MF_GRAYED] = [0x12, 0x79, 0x1b, 0xf100, 1];
+    /** @type {number[][]} */
+    const seen = [];
+    let presses = 0;
+    const { fns, memory, queue } = listening(({ hwnd: to, message, wParam, lParam })=>{
+        if ([SYSCOMMAND, ENTER, INITPOPUP].includes(message)
+            || (message === SELECT && wParam >>> 0 !== 0xffff0000))
+        {
+            seen.push([to, message, message === ENTER || message === INITPOPUP ? 0
+                : message === SELECT ? wParam & 0xffff : wParam >>> 0,
+            message === SYSCOMMAND ? lParam : 0]);
+        }
+        if (message === WM_ENTERIDLE)
+        {
+            assert.ok(++presses < 4, 'Escape ends it');
+            queue.post({ hwnd, message: KEYDOWN, wParam: ESCAPE, lParam: 0 });
+        }
+        return undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    const [popup, bar] = [fns.CreatePopupMenu.handler(), fns.CreateMenu.handler([])];
+    memory.putString(TEXT_BUFFER, '&Open');
+    fns.AppendMenuA.handler([popup, 0, 7, TEXT_BUFFER]);
+    memory.putString(TEXT_BUFFER, '&File');
+    fns.AppendMenuA.handler([bar, 0x10, popup, TEXT_BUFFER]);
+    memory.putString(TEXT_BUFFER, '&Gray');
+    fns.AppendMenuA.handler([bar, MF_GRAYED, 8, TEXT_BUFFER]);
+    /** @param {number[][]} messages @param {number} [to] */
+    const told = async(messages, to = hwnd)=>{
+        seen.length = 0;
+        presses = 0;
+        for (const [message, wParam] of messages)
+        {
+            await fns.SendMessageA.handler([to, message, wParam, 0]);
+        }
+        return seen.map(each=>each.slice(1));
+    };
+    const alt = [[SYSDOWN, MENU], [SYSUP, MENU]];
+    assert.deepEqual(await told(alt), [[SYSCOMMAND, SC_KEYMENU, 0]], 'no menu: the command alone');
+    assert.equal(await fns.SetMenu.handler([hwnd, bar]), 1);
+    const opened = [[SYSCOMMAND, SC_KEYMENU, 0], [ENTER, 0, 0], [SELECT, 0, 0]];
+    assert.deepEqual(await told(alt), opened, 'the first item chosen, nothing open');
+    assert.deepEqual(await told([[SYSDOWN, F10], [SYSUP, F10]]), opened);
+    assert.deepEqual(await told(alt, child), opened);
+    assert.ok(seen.every(([to])=>to === hwnd), 'to the top-level window');
+    assert.deepEqual(await told([[SYSDOWN, MENU], [SYSDOWN, 0x41], [SYSUP, MENU]]), [],
+        'Alt let go after another key is no menu\'s');
+    assert.deepEqual(await told([[SYSCHAR, 0x66]]), [[SYSCOMMAND, SC_KEYMENU, 0x66],
+        [ENTER, 0, 0], [SELECT, 0, 0], [INITPOPUP, 0, 0], [SELECT, 7, 0]],
+    'Alt+F: the menu of the letter');
+    assert.deepEqual(await told([[SYSCHAR, 0x67]]),
+        [[SYSCOMMAND, SC_KEYMENU, 0x67], [ENTER, 0, 0], [SELECT, 8, 0]], 'a gray one ends it');
+    assert.deepEqual(await told([[SYSCHAR, 0x78]]),
+        [[SYSCOMMAND, SC_KEYMENU, 0x78], [ENTER, 0, 0]], 'no such letter');
+    assert.deepEqual(await told([[SYSCHAR, 0x0d]]), [], 'Alt+Enter is the program\'s');
+    assert.deepEqual(await told([[SYSCHAR, 0x20]]), [[SYSCOMMAND, SC_KEYMENU, 0x20]],
+        'the window\'s own menu, which is not there');
+});
+
 test('an item the program draws is offered the system font\'s height', async()=>{
     // user32's menu tests (test_menu_ownerdraw): as GetDialogBaseUnits says it.
     const [MEASURE, OWNERDRAW] = [0x002c, 0x100];

@@ -2113,4 +2113,25 @@ test('the menu bar is laid out for GetMenuItemRect, its layout stale once it cha
     memory.putString(TITLE, 'Edit');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 2, TITLE]), 'text');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 7, TITLE]), 'id');
+    // Wine's menu.c, invalidate_menu_bar: other items of the same text, added in their place.
+    staleAfter(()=>{
+        fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+        fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+    }, 'item');
+    // The same test: these two lay it out again as GetMenuItemRect does.
+    fns.GetMenuItemRect.handler([hwnd, menu, 0, OUT]);
+    const [left, top] = [memory.u32(OUT) | 0, memory.u32(OUT + 4) | 0];
+    for (const [what, call] of /** @type {[string, () => number][]} */ ([
+        ['MenuItemFromPoint', ()=>fns.MenuItemFromPoint.handler([hwnd, menu, left, top]) + 1],
+        ['HiliteMenuItem', ()=>fns.HiliteMenuItem.handler([hwnd, menu, 0, 0x80 | MF_BYPOSITION])]]))
+    {
+        staleAfter(()=>{
+            fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+            fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+        }, 'item');
+        assert.equal(call(), 1, what);
+        memory.putU32s(OUT, [32]);
+        fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 1, OUT]);
+        assert.ok(memory.u32(OUT + 12) > 0, `${what} laid it out`);
+    }
 });

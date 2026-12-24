@@ -111,18 +111,22 @@ export const POPUP_CLASS = '#32768';
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
  * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen;
- * `laidOut`, told how a popup is shown, for whoever asks once it is not; `lineHeight`, the
- * system font's.
+ * `laidOut`, told how a popup is shown, for whoever asks once it is not; `lineHeight`, the system
+ * font's, which an item the program measures begins with.
  */
 
 /**
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
- *     laidOut: (menu: any, layout: Layout) => void,
+ *     laidOut: (menu: any, layout: Layout) => void, lineHeight: () => number,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, lineHeight: () => number, repaintBar: (of: any) => any }} TrackingHost
+ *     translate: Function, repaintBar: (of: any) => any }} TrackingHost
  */
+
+/** The text of WM_CHAR's character. @param {number} code @param {boolean} unicode */
+export const letterOf = (code, unicode)=>(unicode ? String.fromCharCode(code & 0xffff)
+    : decodeAnsi(Uint8Array.of(code & 0xff)));
 
 /** @param {TrackingHost} given */
 export function createMenuTracking(given){
@@ -137,12 +141,12 @@ export function createMenuTracking(given){
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed; `typed`, the letter a key opens the bar with, or none for the bar alone;
-     * `place`, where a popup of the size goes. Answers the command, or 0, and
-     * whether there was anything to choose from.
+     * bar pressed, or `typed`, the letter a key opened it with, or none; `place`, where a
+     * popup of the size goes. Answers the command, or 0, and whether there was any to choose.
      *
      * @param {any} owner  The window told of it. @param {any} menu
-     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number, place?: Place }} how
+     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number,
+     *     place?: Place }} how
      * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
     const follow = async(owner, menu, how, thread)=>{
@@ -452,6 +456,8 @@ export function createMenuTracking(given){
             {
                 await select(depth, index);
                 await key(VK_RETURN);
+                // A gray one is not chosen, and the menu is over all the same.
+                tracked.ended ||= !usable(shown.items[index]);
                 return;
             }
             const answer = await say(WM_MENUCHAR, (levels[depth].bar ? 0 : MF_POPUP) << 16
@@ -472,6 +478,23 @@ export function createMenuTracking(given){
         const letGo = async()=>{
             tracked.holding = false;
             await (controls.capture() === owner.hwnd ? controls.releaseCapture(thread) : 0);
+        };
+
+        /** The bar's item pressed, its popup open. @param {number} index */
+        const pressed = async index=>{
+            await select(0, index, true);
+            await enter(0, index);
+        };
+
+        /** The bar opened by a key: its first item chosen, or the letter's opened. @param {string} typed */
+        const keyed = async typed=>{
+            if (typed === '')
+            {
+                await select(0, next(levels[0], 0, 1));
+                return;
+            }
+            await letter(typed);
+            tracked.ended ||= levels[0].selected < 0;
         };
 
         /**
@@ -541,9 +564,7 @@ export function createMenuTracking(given){
                 if (placed)
                 {
                     levels.push({ menu, hwnd: 0, bar: true, ...placed, selected: -1 });
-                    await select(0, start, how.typed === undefined);
-                    await (how.typed === undefined ? enter(0, start)
-                        : how.typed === '' ? 0 : letter(how.typed));
+                    await (how.typed === undefined ? pressed(start) : keyed(how.typed));
                 }
             }
             else
@@ -586,8 +607,7 @@ export function createMenuTracking(given){
                 }
                 else if (message === WM_CHAR || message === WM_SYSCHAR)
                 {
-                    const typedText = entry.unicode ? String.fromCharCode(entry.wParam & 0xffff)
-                        : decodeAnsi(Uint8Array.of(entry.wParam & 0xff));
+                    const typedText = letterOf(entry.wParam, entry.unicode);
                     await (typedText > ' ' && typedText !== '\x7f' ? letter(typedText) : 0);
                 }
                 else if (message === WM_KEYDOWN || message === WM_SYSKEYDOWN)
@@ -724,9 +744,8 @@ export function createMenuTracking(given){
             {
                 return 0;
             }
-            const start = menu.items.findIndex((/** @type {any} */ item)=>!isSeparator(item));
-            return start < 0 ? 0
-                : follow(record, menu, { bar: true, start, typed }, thread).then(()=>0);
+            return menu.items.length === 0 ? 0
+                : follow(record, menu, { bar: true, typed }, thread).then(()=>0);
         },
 
         /**
