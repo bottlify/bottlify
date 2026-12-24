@@ -1656,7 +1656,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, sound, OpenGL, Direct3D 8 and 9? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list",
+   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8 and 9? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list",
    "command": "node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]",
    "tests": [
     "tools/checks/check-garbage.test.js"
@@ -2370,6 +2370,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "The pieces of an OpenGL test program",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/file-rounds-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that reads a file by 4 KB into its heap and writes each piece to another, for ever",
    "command": "",
    "tests": []
   },
