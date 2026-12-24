@@ -228,8 +228,8 @@ for the access keeps testing one window for several (`closedReached`).
   [`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)); one of them pays the tab's
   account for the code, the others a third of it (`sharedModulePart`), and another takes the whole
   charge up as the payer goes. Past 10 MiB (`sharedWholeBytes`) a module is cut as before, its
-  bytes being walked again on the thread that takes it. JavaScriptCore is not known to keep code by
-  bytes, so there every module is cut and paid for as if nobody else ran it (`codeByBytes`). A batch module is read where the store keeps it (`withRecord`) and
+  bytes being walked again on the thread that takes it. No engine but V8 is known to keep code
+  by bytes, so in any other every module is cut and paid for as if nobody else ran it (`codeByBytes`). A batch module is read where the store keeps it (`withRecord`) and
   compiled inside that read, its bytes never copied out - where the work is bounded (an executor
   in a worker), off the thread a share at a call, read again as its compile starts; one moved
   to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they
