@@ -901,7 +901,6 @@ export function createFileTimeFunctions(host){
         },
 
         /**
-         * BOOL SetLocalTime(const SYSTEMTIME *lpSystemTime) and
          * Refused as Windows refuses a process without SE_SYSTEMTIME_NAME
          * enabled, whether it enabled it or not: ERROR_PRIVILEGE_NOT_HELD. The
          * clock is what every timestamp and elapsed time in the run is taken
@@ -977,6 +976,7 @@ export function createFileTimeFunctions(host){
         EnumDynamicTimeZoneInformation: {
             sig: 'DWORD EnumDynamicTimeZoneInformation(DWORD dwIndex, '
                 + 'PDYNAMIC_TIME_ZONE_INFORMATION)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([index, information])=>{
                 if (information === 0)

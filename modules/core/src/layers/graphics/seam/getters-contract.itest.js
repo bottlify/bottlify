@@ -35,6 +35,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
+import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createGraphicsLibraries } from './exports.js';
@@ -269,7 +270,9 @@ function machine(version, options){
         graphics: {
             create: ()=>(space
                 ? loopbackDirect3D(version.factory,
-                    { ...deviceRooms(), divergence, guest: services.guest },
+                    { ...deviceRooms(), divergence, guest: services.guest,
+                        watchWrites: createWriteClock({ take: host.takeWrites,
+                            epochs: ()=>[] }, space).watch },
                     spaceLending(space, host.framesAt(), services.writeMemory))
                 : version.factory({ divergence })),
             available: ()=>false,

@@ -120,6 +120,15 @@ own source in every win32 library as built, a helper's spec too (`check-wide-add
 while its handler runs: a high half the handler never read (`pointerArg` reads it) is a loss,
 said once a function - its bytes would be read or written 4 GiB below.
 
+When the machine has no memory for a call, the program gets Windows' own answer and the run goes
+on. The bridge takes it from the type its `sig` returns (`noRoomFor` in `system/signature.js`):
+E_OUTOFMEMORY for an HRESULT, STATUS_NO_MEMORY for an NTSTATUS, 0 with the last error
+ERROR_NOT_ENOUGH_MEMORY for a BOOL or a pointer. Where the type does not tell - WaitForSingleObject's
+DWORD, whose 0 is success - the entry says it by `noRoom`. A function that tells neither way answers 0
+and is a loss in the journal; `check-no-room.mjs` keeps their number from growing. Each function is
+said once and counted in the report (`refusedRoom`). A handler takes its memory before it changes
+anything: the bridge undoes nothing.
+
 The memory layer's `readInto` fills the requested span of a caller's buffer and returns the
 number of bytes read. After disposal it clears just that span and returns zero. A counted
 ANSI read then returns an empty string, while a live read keeps any embedded NULs.
@@ -429,7 +438,9 @@ flowchart TD
   `Wow6432Node`, but for the keys both widths share (Windows 7's list), and in the classes only
   CLSID, DirectShow, Interface, Media Type and MediaFoundation have a 32-bit view, under
   `Classes\Wow6432Node`. KEY_WOW64_32KEY and KEY_WOW64_64KEY name a view per call, and a key keeps
-  the view it was reached through for the keys opened under it. Every layer of the process gets
+  the view it was reached through for the keys opened under it. A path that names `Wow6432Node`
+  itself is the 32-bit view's key for a process of either width, and one of its own keys opened
+  in that view has no 64-bit ones under it, KEY_WOW64_64KEY or not. Every layer of the process gets
   the view, so COM's lookups and the rest read what the process's own calls would. A 64-bit
   machine's own keys are in both views, as its setup writes them (`bothViews`). The Windows
   Installer writes each component's keys where its width's view has them (`registryPath`), as

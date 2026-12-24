@@ -54,7 +54,6 @@ import { allows, mappedAccess } from './access.js';
 import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { foldName } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -2855,7 +2854,8 @@ export function createNamedPipes(host){
      * @param {boolean} wide
      */
     const callNamedPipe = wide=>({
-        argBytes: 28,
+        sig: 'BOOL CallNamedPipe(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize, '
+            + 'LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut)',
         /** @param {number[]} args */
         handler: async([name, input, inputSize, output, outputSize, count, timeout])=>{
             const call = host.call;
@@ -3130,7 +3130,7 @@ export function createNamedPipes(host){
 
     /** @param {boolean} wide */
     const waitNamedPipe = wide=>({
-        argBytes: 8,
+        sig: 'BOOL WaitNamedPipe(LPCSTR lpNamedPipeName, DWORD nTimeOut)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer, timeout])=>
             waitForInstance(pointer, timeout, wide),
@@ -3138,7 +3138,9 @@ export function createNamedPipes(host){
 
     /** @param {boolean} wide */
     const handleState = wide=>({
-        argBytes: 28,
+        sig: 'BOOL GetNamedPipeHandleState(HANDLE, LPDWORD lpState, LPDWORD lpCurInstances, '
+            + 'LPDWORD lpMaxCollectionCount, LPDWORD lpCollectDataTimeout, LPSTR lpUserName, '
+            + 'DWORD nMaxUserNameSize)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, state, instances, , , user, room])=>{
             const pipe = queried(handle);
@@ -3166,8 +3168,8 @@ export function createNamedPipes(host){
     });
 
     /** A pipe end's session, either side's. */
-    const sessionOf = ()=>({
-        argBytes: 8,
+    const sessionOf = (/** @type {string} */ sig)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([handle, out])=>{
             if (!endOf(handle) && !standInOf(handle))
@@ -3185,7 +3187,8 @@ export function createNamedPipes(host){
 
     /** A pipe client's computer name, which a local client has none of. */
     const clientComputerName = ()=>({
-        argBytes: 12,
+        sig: 'BOOL GetNamedPipeClientComputerName(HANDLE Pipe, LPSTR ClientComputerName, '
+            + 'ULONG ClientComputerNameLength)',
         /** @param {number[]} args */
         handler: ([handle, , length])=>{
             if (!endOf(handle) && !standInOf(handle))
@@ -3353,11 +3356,6 @@ export function createNamedPipes(host){
             return pipe.heard ? 'client' : 'unknown';
         },
 
-        /**
-         * HANDLE CreateNamedPipeA(LPCSTR lpName, DWORD dwOpenMode, DWORD dwPipeMode,
-         *   DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize,
-         *   DWORD nDefaultTimeOut, LPSECURITY_ATTRIBUTES lpSecurityAttributes), and W
-         */
         CreateNamedPipeA: {
             sig: 'HANDLE CreateNamedPipeA(LPCSTR lpName, DWORD dwOpenMode, DWORD dwPipeMode, '
                 + 'DWORD nMaxInstances, DWORD nOutBufferSize, DWORD nInBufferSize, '
@@ -3432,26 +3430,11 @@ export function createNamedPipes(host){
             },
         },
 
-        /**
-         * BOOL CallNamedPipeA(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize,
-         *   LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut), and W
-         */
-        CallNamedPipeA: signed(
-            'BOOL CallNamedPipeA(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize, '
-                + 'LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut)',
-            callNamedPipe(false)),
-        CallNamedPipeW: signed(
-            'BOOL CallNamedPipeW(LPCSTR lpNamedPipeName, LPVOID lpInBuffer, DWORD nInBufferSize, '
-                + 'LPVOID lpOutBuffer, DWORD nOutBufferSize, LPDWORD lpBytesRead, DWORD nTimeOut)',
-            callNamedPipe(true)),
+        CallNamedPipeA: callNamedPipe(false),
+        CallNamedPipeW: callNamedPipe(true),
 
-        /** BOOL WaitNamedPipeA(LPCSTR lpNamedPipeName, DWORD nTimeOut), and W */
-        WaitNamedPipeA: signed(
-            'BOOL WaitNamedPipeA(LPCSTR lpNamedPipeName, DWORD nTimeOut)',
-            waitNamedPipe(false)),
-        WaitNamedPipeW: signed(
-            'BOOL WaitNamedPipeW(LPCSTR lpNamedPipeName, DWORD nTimeOut)',
-            waitNamedPipe(true)),
+        WaitNamedPipeA: waitNamedPipe(false),
+        WaitNamedPipeW: waitNamedPipe(true),
 
         /**
          * A message written, then the answer read, on a message pipe read as one.
@@ -3486,21 +3469,8 @@ export function createNamedPipes(host){
             },
         },
 
-        /**
-         * BOOL GetNamedPipeHandleStateA(HANDLE, LPDWORD lpState, LPDWORD lpCurInstances,
-         *   LPDWORD lpMaxCollectionCount, LPDWORD lpCollectDataTimeout,
-         *   LPSTR lpUserName, DWORD nMaxUserNameSize), and W
-         */
-        GetNamedPipeHandleStateA: signed(
-            'BOOL GetNamedPipeHandleStateA(HANDLE, '
-                + 'LPDWORD lpState, LPDWORD lpCurInstances, LPDWORD lpMaxCollectionCount, '
-                + 'LPDWORD lpCollectDataTimeout, LPSTR lpUserName, DWORD nMaxUserNameSize)',
-            handleState(false)),
-        GetNamedPipeHandleStateW: signed(
-            'BOOL GetNamedPipeHandleStateW(HANDLE, '
-                + 'LPDWORD lpState, LPDWORD lpCurInstances, LPDWORD lpMaxCollectionCount, '
-                + 'LPDWORD lpCollectDataTimeout, LPSTR lpUserName, DWORD nMaxUserNameSize)',
-            handleState(true)),
+        GetNamedPipeHandleStateA: handleState(false),
+        GetNamedPipeHandleStateW: handleState(true),
 
         /**
          * The read mode and the wait mode; message reading of a byte pipe is
@@ -3583,28 +3553,18 @@ export function createNamedPipes(host){
          * BOOL GetNamedPipeClientSessionId(HANDLE Pipe, PULONG ClientSessionId), and the
          * server's: both ends are the interactive user's, in its one session.
          */
-        GetNamedPipeClientSessionId: signed(
-            'BOOL GetNamedPipeClientSessionId(HANDLE Pipe, '
-                + 'PULONG ClientSessionId)',
-            sessionOf()),
-        GetNamedPipeServerSessionId: sessionOf(),
+        GetNamedPipeClientSessionId: sessionOf('BOOL GetNamedPipeClientSessionId(HANDLE Pipe, '
+            + 'PULONG ClientSessionId)'),
+        GetNamedPipeServerSessionId: sessionOf('BOOL GetNamedPipeServerSessionId(HANDLE Pipe, '
+            + 'PULONG ServerSessionId)'),
 
         /**
-         * BOOL GetNamedPipeClientComputerNameA(HANDLE Pipe, LPSTR ClientComputerName,
-         *   ULONG ClientComputerNameLength), and W
-         *
          * The name of a client across the network. Every client here is on
          * this machine: no room is ERROR_INSUFFICIENT_BUFFER, any other call
          * ERROR_PIPE_LOCAL, and the buffer is left as it was.
          */
-        GetNamedPipeClientComputerNameA: signed(
-            'BOOL GetNamedPipeClientComputerNameA(HANDLE Pipe, '
-                + 'LPSTR ClientComputerName, ULONG ClientComputerNameLength)',
-            clientComputerName()),
-        GetNamedPipeClientComputerNameW: signed(
-            'BOOL GetNamedPipeClientComputerNameW(HANDLE Pipe, '
-                + 'LPSTR ClientComputerName, ULONG ClientComputerNameLength)',
-            clientComputerName()),
+        GetNamedPipeClientComputerNameA: clientComputerName(),
+        GetNamedPipeClientComputerNameW: clientComputerName(),
 
         /**
          * FILE_SKIP_COMPLETION_PORT_ON_SUCCESS: an operation that finishes in

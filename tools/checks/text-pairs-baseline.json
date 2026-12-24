@@ -101,12 +101,6 @@
   "flags": 10,
   "factories": 0
  },
- "win32/d3dx11": {
-  "pairs": 1,
-  "bodies": 0,
-  "flags": 0,
-  "factories": 0
- },
  "win32/d3dx9": {
   "pairs": 4,
   "bodies": 0,
@@ -152,7 +146,7 @@
  "win32/gdiplus": {
   "pairs": 2,
   "bodies": 1,
-  "flags": 4,
+  "flags": 3,
   "factories": 0
  },
  "win32/imm32": {
@@ -168,7 +162,7 @@
   "factories": 0
  },
  "win32/kernel32": {
-  "pairs": 161,
+  "pairs": 154,
   "bodies": 12,
   "flags": 94,
   "factories": 0
@@ -198,7 +192,7 @@
   "factories": 0
  },
  "win32/msacm32": {
-  "pairs": 5,
+  "pairs": 0,
   "bodies": 0,
   "flags": 8,
   "factories": 0
@@ -264,7 +258,7 @@
   "factories": 0
  },
  "win32/secur32": {
-  "pairs": 8,
+  "pairs": 4,
   "bodies": 1,
   "flags": 1,
   "factories": 0
@@ -285,7 +279,7 @@
   "pairs": 51,
   "bodies": 3,
   "flags": 4,
-  "factories": 4
+  "factories": 1
  },
  "win32/user32": {
   "pairs": 0,
@@ -300,13 +294,13 @@
   "factories": 0
  },
  "win32/wininet": {
-  "pairs": 44,
+  "pairs": 28,
   "bodies": 0,
   "flags": 24,
   "factories": 0
  },
  "win32/winspool": {
-  "pairs": 10,
+  "pairs": 9,
   "bodies": 0,
   "flags": 4,
   "factories": 0

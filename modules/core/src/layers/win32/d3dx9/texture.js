@@ -1314,8 +1314,9 @@ export function createTextureLoader(host){
                 size, edge, ...rest])=>({ device, given: data !== 0 && size !== 0,
                 found: use=>use(sources.memory(data, size)), ask: askOf([edge, edge, ...rest]) })),
         },
-        /** The same without Ex: (pDevice, pSrcData, SrcDataSize, ppCubeTexture). */
-        D3DXCreateCubeTextureFromFileInMemory: { argBytes: 16,
+        D3DXCreateCubeTextureFromFileInMemory: {
+            sig: 'HRESULT D3DXCreateCubeTextureFromFileInMemory(LPDIRECT3DDEVICE9 pDevice, '
+                + 'LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
             handler: loader('D3DXCreateCubeTextureFromFileInMemory', true, ([device, data,
                 size, out])=>({ device, given: data !== 0 && size !== 0,
                 found: use=>use(sources.memory(data, size)), ask: plainAsk(out) })) },
@@ -1377,127 +1378,119 @@ export function createTextureLoader(host){
         /** @param {string} name */
         const named = name=>`${name}${suffix}`;
         Object.assign(exports, {
-            /**
-             * HRESULT D3DXCreateTextureFromFile(LPDIRECT3DDEVICE9 pDevice, LPCTSTR pSrcFile,
-             *     LPDIRECT3DTEXTURE9 *ppTexture)
-             */
-            [named('D3DXCreateTextureFromFile')]: { argBytes: 12,
+            [named('D3DXCreateTextureFromFile')]: {
+                sig: 'HRESULT D3DXCreateTextureFromFile(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'LPCTSTR pSrcFile, LPDIRECT3DTEXTURE9 *ppTexture)',
                 handler: loader(named('D3DXCreateTextureFromFile'), false, ([device, file,
                     out])=>({ device, given: file !== 0, ask: plainAsk(out),
                     found: use=>sources.file(named('D3DXCreateTextureFromFile'), file,
                         wide, use) })) },
-            /**
-             * HRESULT D3DXCreateTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice, LPCTSTR pSrcFile,
-             *     UINT Width, UINT Height, UINT MipLevels, DWORD Usage, D3DFORMAT Format,
-             *     D3DPOOL Pool, DWORD Filter, DWORD MipFilter, D3DCOLOR ColorKey,
-             *     D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette,
-             *     LPDIRECT3DTEXTURE9 *ppTexture)
-             */
-            [named('D3DXCreateTextureFromFileEx')]: { argBytes: 56,
+            [named('D3DXCreateTextureFromFileEx')]: {
+                sig: 'HRESULT D3DXCreateTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'LPCTSTR pSrcFile, UINT Width, UINT Height, UINT MipLevels, DWORD Usage, '
+                    + 'D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, DWORD MipFilter, '
+                    + 'D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette, '
+                    + 'LPDIRECT3DTEXTURE9 *ppTexture)',
                 handler: loader(named('D3DXCreateTextureFromFileEx'), false, ([device, file,
                     ...rest])=>({ device, given: file !== 0, ask: askOf(rest),
                     found: use=>sources.file(named('D3DXCreateTextureFromFileEx'), file,
                         wide, use) })) },
-            /**
-             * HRESULT D3DXCreateTextureFromResource(LPDIRECT3DDEVICE9 pDevice,
-             *     HMODULE hSrcModule, LPCTSTR pSrcResource, LPDIRECT3DTEXTURE9 *ppTexture)
-             */
-            [named('D3DXCreateTextureFromResource')]: { argBytes: 16,
+            [named('D3DXCreateTextureFromResource')]: {
+                sig: 'HRESULT D3DXCreateTextureFromResource(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'HMODULE hSrcModule, LPCTSTR pSrcResource, LPDIRECT3DTEXTURE9 *ppTexture)',
                 handler: loader(named('D3DXCreateTextureFromResource'), false, ([device, module,
                     name, out])=>({ device, given: true, ask: plainAsk(out),
                     found: use=>sources.resource(named('D3DXCreateTextureFromResource'), module,
                         name, wide, use) })) },
-            /** The Ex form: the module and resource, then as D3DXCreateTextureFromFileEx. */
-            [named('D3DXCreateTextureFromResourceEx')]: { argBytes: 60,
+            [named('D3DXCreateTextureFromResourceEx')]: {
+                sig: 'HRESULT D3DXCreateTextureFromResourceEx(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'HMODULE hSrcModule, LPCTSTR pSrcResource, UINT Width, UINT Height, '
+                    + 'UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, '
+                    + 'DWORD MipFilter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, '
+                    + 'PALETTEENTRY *pPalette, LPDIRECT3DTEXTURE9 *ppTexture)',
                 handler: loader(named('D3DXCreateTextureFromResourceEx'), false, ([device,
                     module, name, ...rest])=>({ device, given: true, ask: askOf(rest),
                     found: use=>sources.resource(named('D3DXCreateTextureFromResourceEx'),
                         module, name, wide, use) })) },
-            /**
-             * HRESULT D3DXCreateCubeTextureFromFile(LPDIRECT3DDEVICE9 pDevice,
-             *     LPCTSTR pSrcFile, LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
-             */
-            [named('D3DXCreateCubeTextureFromFile')]: { argBytes: 12,
+            [named('D3DXCreateCubeTextureFromFile')]: {
+                sig: 'HRESULT D3DXCreateCubeTextureFromFile(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'LPCTSTR pSrcFile, LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
                 handler: loader(named('D3DXCreateCubeTextureFromFile'), true, ([device, file,
                     out])=>({ device, given: file !== 0, ask: plainAsk(out),
                     found: use=>sources.file(named('D3DXCreateCubeTextureFromFile'), file,
                         wide, use) })) },
-            /**
-             * HRESULT D3DXCreateCubeTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice,
-             *     LPCTSTR pSrcFile, UINT Size, UINT MipLevels, DWORD Usage, D3DFORMAT Format,
-             *     D3DPOOL Pool, DWORD Filter, DWORD MipFilter, D3DCOLOR ColorKey,
-             *     D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette,
-             *     LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
-             */
-            [named('D3DXCreateCubeTextureFromFileEx')]: { argBytes: 52,
+            [named('D3DXCreateCubeTextureFromFileEx')]: {
+                sig: 'HRESULT D3DXCreateCubeTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'LPCTSTR pSrcFile, UINT Size, UINT MipLevels, DWORD Usage, '
+                    + 'D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, DWORD MipFilter, '
+                    + 'D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, PALETTEENTRY *pPalette, '
+                    + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
                 handler: loader(named('D3DXCreateCubeTextureFromFileEx'), true, ([device, file,
                     edge, ...rest])=>({ device, given: file !== 0, ask: askOf([edge, edge,
                     ...rest]), found: use=>sources.file(named('D3DXCreateCubeTextureFromFileEx'),
                     file, wide, use) })) },
-            /**
-             * HRESULT D3DXCreateCubeTextureFromResource(LPDIRECT3DDEVICE9 pDevice,
-             *     HMODULE hSrcModule, LPCTSTR pSrcResource,
-             *     LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
-             */
-            [named('D3DXCreateCubeTextureFromResource')]: { argBytes: 16,
+            [named('D3DXCreateCubeTextureFromResource')]: {
+                sig: 'HRESULT D3DXCreateCubeTextureFromResource(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'HMODULE hSrcModule, LPCTSTR pSrcResource, '
+                    + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
                 handler: loader(named('D3DXCreateCubeTextureFromResource'), true, ([device,
                     module, name, out])=>({ device, given: true, ask: plainAsk(out),
                     found: use=>sources.resource(named('D3DXCreateCubeTextureFromResource'),
                         module, name, wide, use) })) },
-            /** The Ex form: the module and resource, then as D3DXCreateCubeTextureFromFileEx. */
-            [named('D3DXCreateCubeTextureFromResourceEx')]: { argBytes: 56,
+            [named('D3DXCreateCubeTextureFromResourceEx')]: {
+                sig: 'HRESULT D3DXCreateCubeTextureFromResourceEx(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'HMODULE hSrcModule, LPCTSTR pSrcResource, UINT Size, UINT MipLevels, '
+                    + 'DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, '
+                    + 'DWORD MipFilter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, '
+                    + 'PALETTEENTRY *pPalette, LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
                 handler: loader(named('D3DXCreateCubeTextureFromResourceEx'), true, ([device,
                     module, name, edge, ...rest])=>({ device, given: true,
                     ask: askOf([edge, edge, ...rest]),
                     found: use=>sources.resource(named('D3DXCreateCubeTextureFromResourceEx'),
                         module, name, wide, use) })) },
-            /**
-             * HRESULT D3DXCreateVolumeTextureFromFile(LPDIRECT3DDEVICE9 pDevice,
-             *     LPCTSTR pSrcFile, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)
-             */
-            [named('D3DXCreateVolumeTextureFromFile')]: { argBytes: 12,
+            [named('D3DXCreateVolumeTextureFromFile')]: {
+                sig: 'HRESULT D3DXCreateVolumeTextureFromFile(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'LPCTSTR pSrcFile, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
                 handler: volumeLoader(named('D3DXCreateVolumeTextureFromFile'), ([device, file,
                     out])=>({ device, given: file !== 0, ask: plainVolumeAsk(out),
                     found: use=>sources.file(named('D3DXCreateVolumeTextureFromFile'), file,
                         wide, use) })) },
-            /** The Ex form: the file, then as D3DXCreateVolumeTextureFromFileInMemoryEx. */
-            [named('D3DXCreateVolumeTextureFromFileEx')]: { argBytes: 60,
+            [named('D3DXCreateVolumeTextureFromFileEx')]: {
+                sig: 'HRESULT D3DXCreateVolumeTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice, '
+                    + 'LPCTSTR pSrcFile, UINT Width, UINT Height, UINT Depth, UINT MipLevels, '
+                    + 'DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, DWORD Filter, '
+                    + 'DWORD MipFilter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo, '
+                    + 'PALETTEENTRY *pPalette, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
                 handler: volumeLoader(named('D3DXCreateVolumeTextureFromFileEx'), ([device, file,
                     ...rest])=>({ device, given: file !== 0, ask: volumeAskOf(rest),
                     found: use=>sources.file(named('D3DXCreateVolumeTextureFromFileEx'), file,
                         wide, use) })) },
-            /** HRESULT D3DXGetImageInfoFromFile(LPCTSTR pSrcFile, D3DXIMAGE_INFO *pSrcInfo) */
-            [named('D3DXGetImageInfoFromFile')]: { argBytes: 8,
+            [named('D3DXGetImageInfoFromFile')]: {
+                sig: 'HRESULT D3DXGetImageInfoFromFile(LPCTSTR pSrcFile, D3DXIMAGE_INFO *pSrcInfo)',
                 handler: (/** @type {number[]} */ [file, info])=>(wholeAddress(file) === 0
                     ? D3DERR_INVALIDCALL : sources.file(named('D3DXGetImageInfoFromFile'), file,
                         wide, async bytes=>describe(named('D3DXGetImageInfoFromFile'), bytes,
                             info))) },
-            /**
-             * HRESULT D3DXGetImageInfoFromResource(HMODULE hSrcModule, LPCTSTR pSrcResource,
-             *     D3DXIMAGE_INFO *pSrcInfo)
-             */
-            [named('D3DXGetImageInfoFromResource')]: { argBytes: 12,
+            [named('D3DXGetImageInfoFromResource')]: {
+                sig: 'HRESULT D3DXGetImageInfoFromResource(HMODULE hSrcModule, '
+                    + 'LPCTSTR pSrcResource, D3DXIMAGE_INFO *pSrcInfo)',
                 handler: (/** @type {number[]} */ [module, name, info])=>sources.resource(
                     named('D3DXGetImageInfoFromResource'), module, name, wide,
                     async bytes=>describe(named('D3DXGetImageInfoFromResource'), bytes, info)) },
-            /**
-             * HRESULT D3DXLoadSurfaceFromFile(LPDIRECT3DSURFACE9 pDestSurface,
-             *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect, LPCTSTR pSrcFile,
-             *     const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey,
-             *     D3DXIMAGE_INFO *pSrcInfo)
-             */
-            [named('D3DXLoadSurfaceFromFile')]: { argBytes: 32,
+            [named('D3DXLoadSurfaceFromFile')]: {
+                sig: 'HRESULT D3DXLoadSurfaceFromFile(LPDIRECT3DSURFACE9 pDestSurface, '
+                    + 'const PALETTEENTRY *pDestPalette, const RECT *pDestRect, LPCTSTR pSrcFile, '
+                    + 'const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey, '
+                    + 'D3DXIMAGE_INFO *pSrcInfo)',
                 handler: surfaceLoader(named('D3DXLoadSurfaceFromFile'), ([, , , file,
                     sourceRect, , colorKey, info])=>({ given: file !== 0, sourceRect, colorKey,
                     info, found: use=>sources.file(named('D3DXLoadSurfaceFromFile'), file,
                         wide, use) })) },
-            /**
-             * HRESULT D3DXLoadSurfaceFromResource(LPDIRECT3DSURFACE9 pDestSurface,
-             *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect,
-             *     HMODULE hSrcModule, LPCTSTR pSrcResource, const RECT *pSrcRect,
-             *     DWORD Filter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo)
-             */
-            [named('D3DXLoadSurfaceFromResource')]: { argBytes: 36,
+            [named('D3DXLoadSurfaceFromResource')]: {
+                sig: 'HRESULT D3DXLoadSurfaceFromResource(LPDIRECT3DSURFACE9 pDestSurface, '
+                    + 'const PALETTEENTRY *pDestPalette, const RECT *pDestRect, '
+                    + 'HMODULE hSrcModule, LPCTSTR pSrcResource, const RECT *pSrcRect, '
+                    + 'DWORD Filter, D3DCOLOR ColorKey, D3DXIMAGE_INFO *pSrcInfo)',
                 handler: surfaceLoader(named('D3DXLoadSurfaceFromResource'), ([, , , module,
                     name, sourceRect, , colorKey, info])=>({ given: true, sourceRect, colorKey,
                     info, found: use=>sources.resource(named('D3DXLoadSurfaceFromResource'),

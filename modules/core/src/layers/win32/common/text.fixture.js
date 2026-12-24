@@ -116,6 +116,12 @@ export function sideOf({ wide, size = 0x80000, pointerSize = 4, base = 0, make }
             guest.set32s(at, values.map(value=>(value >= 2 ** 32 ? value - base : value)));
             return at;
         },
+        /** A list of pointer-sized values, as a `va_list` is. @param {number[]} values */
+        pointers: values=>{
+            const at = place(values.length * pointerSize);
+            values.forEach((value, index)=>guest.setPtr(at + index * pointerSize, value));
+            return at;
+        },
         /**
          * A structure at the process's width, the fields not named zero.
          *

@@ -66,7 +66,7 @@ import { COMPILED as VECTOR } from './inguest-vector.calls.js';
 import { COMPILED as QUATERNION } from './inguest-quaternion.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createCompile } from './compile-cache.js';
-import { signedAll } from '../../../system/signature.js';
+import { partsOf } from '../../../system/signature.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
 const E_NOTIMPL = 0x80004001;
@@ -77,20 +77,31 @@ const D3DXERR_INVALIDDATA = 0x88760b59;
 const IID_ID3DXBUFFER = '{8BA5FB08-5195-40E2-AC58-0D989C3A0102}';
 
 /**
- * The facilities this surface does not build: each one's argument width, in
- * bytes, then which of its arguments are out-pointers it leaves null -- a
- * caller that does not check the answer finds no object rather than whatever
- * its variable held. Widths are the documented signatures'.
+ * The facilities this surface does not build, and which arguments of each are
+ * out-pointers it leaves null: a caller that does not check the answer finds
+ * no object rather than whatever its variable held.
  *
- * @type {Record<string, number[]>}
+ * @type {[sig: string, outs: number[]][]}
  */
-const NOT_BUILT = {
-    D3DXComputeNormalMap: [24],
-    D3DXCreateTeapot: [12, 1, 2],
-    D3DXCreateTextA: [32, 5, 6],
-    D3DXSimplifyMesh: [28, 6],
-    D3DXUVAtlasPartition: [68, 11, 12, 13, 14],
-};
+const NOT_BUILT = [
+    ['HRESULT D3DXComputeNormalMap(LPDIRECT3DTEXTURE9 pTexture, LPDIRECT3DTEXTURE9 pSrcTexture, '
+        + 'const PALETTEENTRY *pSrcPalette, DWORD Flags, DWORD Channel, FLOAT Amplitude)', []],
+    ['HRESULT D3DXCreateTeapot(LPDIRECT3DDEVICE9 pDevice, LPD3DXMESH *ppMesh, '
+        + 'LPD3DXBUFFER *ppAdjacency)', [1, 2]],
+    ['HRESULT D3DXCreateTextA(LPDIRECT3DDEVICE9 pDevice, HDC hDC, LPCSTR pText, FLOAT Deviation, '
+        + 'FLOAT Extrusion, LPD3DXMESH *ppMesh, LPD3DXBUFFER *ppAdjacency, '
+        + 'LPGLYPHMETRICSFLOAT pGlyphMetrics)', [5, 6]],
+    ['HRESULT D3DXSimplifyMesh(LPD3DXMESH pMesh, const DWORD *pAdjacency, '
+        + 'const D3DXATTRIBUTEWEIGHTS *pVertexAttributeWeights, const FLOAT *pVertexWeights, '
+        + 'DWORD MinValue, DWORD Options, LPD3DXMESH *ppMesh)', [6]],
+    ['HRESULT D3DXUVAtlasPartition(LPD3DXMESH pMesh, UINT uMaxChartNumber, FLOAT fMaxStretch, '
+        + 'DWORD dwTextureIndex, const DWORD *pdwAdjacency, const DWORD *pdwFalseEdgeAdjacency, '
+        + 'const FLOAT *pfIMTArray, LPD3DXUVATLASCB pStatusCallback, FLOAT fCallbackFrequency, '
+        + 'LPVOID pUserContext, DWORD dwOptions, LPD3DXMESH *ppMeshOut, '
+        + 'LPD3DXBUFFER *ppFacePartitioning, LPD3DXBUFFER *ppVertexRemapArray, '
+        + 'LPD3DXBUFFER *ppPartitionResultAdjacency, FLOAT *pfMaxStretchOut, '
+        + 'UINT *puNumChartsOut)', [11, 12, 13, 14]],
+];
 
 /** D3D_SDK_VERSION of the DirectX 9 headers every d3dx9 version was built against. */
 const D3D_SDK_VERSION = 32;
@@ -520,28 +531,30 @@ export function createD3dxFunctions(host, options = {}){
      * the in-memory form takes after its size.
      *
      * @param {string} name  The in-memory form's.
-     * @param {number} argBytes  The in-memory form's; FromFile's is four fewer.
+     * @param {string} params  What each takes after its source.
      * @param {(api: string, rest: number[], source: (include: number) => ShaderSource,
      *     given: boolean) => number | Promise<number>} run
      *     `given` false where the call names no source at all.
      * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any
      *     }>}
      */
-    const shaderForms = (name, argBytes, run)=>Object.fromEntries([
-        [name, { argBytes, handler: (/** @type {number[]} */ [data, size, ...rest])=>
-            run(name, rest, include=>shaderSources.memory(data, size, include),
+    const shaderForms = (name, params, run)=>Object.fromEntries([
+        [name, { sig: `HRESULT ${name}(LPCSTR pSrcData, UINT SrcDataLen, ${params})`,
+            handler: (/** @type {number[]} */ [data, size, ...rest])=>run(name, rest, include=>shaderSources.memory(data, size, include),
                 (data >>> 0) !== 0) }],
         ...['A', 'W'].flatMap(suffix=>{
             const wide = suffix === 'W';
             const fromFile = `${name}FromFile${suffix}`;
             const fromResource = `${name}FromResource${suffix}`;
             return [
-                [fromFile, { argBytes: argBytes - 4, handler: (/** @type {number[]} */ [file,
-                    ...rest])=>run(fromFile, rest, include=>shaderSources.file(fromFile, file,
-                    wide, include), (file >>> 0) !== 0) }],
-                [fromResource, { argBytes, handler: (/** @type {number[]} */ [module, resource,
-                    ...rest])=>run(fromResource, rest, include=>shaderSources.resource(
-                    fromResource, module, resource, wide, include), true) }],
+                [fromFile, { sig: `HRESULT ${fromFile}(LPCTSTR pSrcFile, ${params})`,
+                    handler: (/** @type {number[]} */ [file, ...rest])=>run(fromFile, rest, include=>shaderSources.file(fromFile, file,
+                        wide, include), (file >>> 0) !== 0) }],
+                [fromResource, {
+                    sig: `HRESULT ${fromResource}(HMODULE hSrcModule, LPCTSTR pSrcResource, `
+                        + `${params})`,
+                    handler: (/** @type {number[]} */ [module, resource, ...rest])=>run(fromResource, rest, include=>shaderSources.resource(
+                        fromResource, module, resource, wide, include), true) }],
             ];
         }),
     ]);
@@ -753,18 +766,19 @@ export function createD3dxFunctions(host, options = {}){
         /** See effect.js. */
         ...effects.exports,
 
-        ...Object.fromEntries(Object.entries(NOT_BUILT).map(([name, [argBytes, ...outs]])=>[name, {
-            argBytes,
+        ...Object.fromEntries(NOT_BUILT.map(([sig, outs])=>[partsOf(sig).name, {
+            sig,
             /** @param {number[]} args */
             handler: args=>{
                 for (const at of outs)
                 {
-                    if ((args[at] >>> 0) !== 0)
+                    if (args[at] !== 0)
                     {
-                        guest.fill(args[at] >>> 0, 0, 4);
+                        guest.setPtr(args[at], 0);
                     }
                 }
-                host.divergence?.(name, 'answered E_NOTIMPL: nothing is built on a device here');
+                host.divergence?.(partsOf(sig).name,
+                    'answered E_NOTIMPL: nothing is built on a device here');
                 return E_NOTIMPL;
             },
         }])),
@@ -858,26 +872,17 @@ export function createD3dxFunctions(host, options = {}){
         },
 
         /** And its FromFile and FromResource forms. See preprocessWork. */
-        ...signedAll(
-            'HRESULT D3DXPreprocessShader(LPCSTR pSrcData, UINT SrcDataSize, '
-                + 'const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, LPD3DXBUFFER *ppShaderText, '
-                + 'LPD3DXBUFFER *ppErrorMsgs)',
-            shaderForms('D3DXPreprocessShader', 24, preprocessRun)),
+        ...shaderForms('D3DXPreprocessShader', 'const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, '
+            + 'LPD3DXBUFFER *ppShaderText, LPD3DXBUFFER *ppErrorMsgs', preprocessRun),
 
         /** And its FromFile and FromResource forms. See compileWork. */
-        ...signedAll(
-            'HRESULT D3DXCompileShader(LPCSTR pSrcData, UINT SrcDataLen, '
-                + 'const D3DXMACRO*, LPD3DXINCLUDE, LPCSTR pFunctionName, LPCSTR pProfile, '
-                + 'DWORD Flags, LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs, '
-                + 'LPD3DXCONSTANTTABLE *ppConstantTable)',
-            shaderForms('D3DXCompileShader', 40, compileRun)),
+        ...shaderForms('D3DXCompileShader', 'const D3DXMACRO*, LPD3DXINCLUDE, '
+            + 'LPCSTR pFunctionName, LPCSTR pProfile, DWORD Flags, LPD3DXBUFFER *ppShader, '
+            + 'LPD3DXBUFFER *ppErrorMsgs, LPD3DXCONSTANTTABLE *ppConstantTable', compileRun),
 
         /** And its FromFile and FromResource forms. See assembleWork. */
-        ...signedAll(
-            'HRESULT D3DXAssembleShader(LPCSTR pSrcData, UINT SrcDataLen, '
-                + 'const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, DWORD Flags, '
-                + 'LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs)',
-            shaderForms('D3DXAssembleShader', 28, assembleRun)),
+        ...shaderForms('D3DXAssembleShader', 'const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, '
+            + 'DWORD Flags, LPD3DXBUFFER *ppShader, LPD3DXBUFFER *ppErrorMsgs', assembleRun),
 
         /**
          * The listing of a shader (`shader-asm.js`) as text in a buffer, the

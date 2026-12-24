@@ -42,7 +42,7 @@ import { wholeAddress } from '../../../system/address.js';
  * two visibility rules.
  *
  * @typedef {Object} VulkanRuntime
- * @property {Record<string, (args: number[]) => number>} handlers
+ * @property {Record<string, (args: number[]) => number | Promise<number>>} handlers
  * @property {(instance: number, name: string) => boolean} instanceProcVisible
  * @property {(device: number, name: string) => boolean} deviceProcVisible
  * @property {() => { objects: Record<string, number>,
@@ -106,12 +106,13 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
         },
     };
 
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => number }>} */
+    /** @type {Record<string, { sig: string, handler: (args: number[]) => any }>}  a promise
+     *     where the call waits */
     const table = {};
     for (const [name, abi] of Object.entries(COMMANDS))
     {
         table[name] = {
-            argBytes: abi.argBytes,
+            sig: abi.sig,
             handler: addressing[name] ?? (args=>vulkan().handlers[name](args)),
         };
     }
@@ -133,9 +134,8 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
         }
     };
 
-    /** @type {Record<string, { argBytes?: number,
-        * sig?: string, handler: (args: number[]) => number,
-     *                          guest: (builder: GuestBuilder) => number }>} */
+    /** @type {Record<string, { sig: string, handler: (args: number[]) => number,
+     *     guest: (builder: GuestBuilder) => number }>} */
     const library = {};
     for (const [name, entry] of Object.entries(table))
     {

@@ -208,12 +208,15 @@ test('an ifstream reads a file through its filebuf', ()=>{
 
 test('each virtual method pops what its caller pushed', ()=>{
     const { table } = harness();
-    assert.equal(argBytesOf(table['?seekoff@strstreambuf@@UAEJJW4seek_dir@ios@@H@Z']), 16);
-    assert.equal(argBytesOf(table['?underflow@strstreambuf@@UAEHXZ']), 4);
-    assert.equal(argBytesOf(table['?xsputn@streambuf@@UAEHPBDH@Z']), 12);
-    assert.equal(argBytesOf(table['??_Eistrstream@@UAEPAXI@Z']), 8);
-    assert.equal(argBytesOf(table['??0istrstream@@QAE@PADH@Z']), 16,
-        'buffer, length, most derived');
+    for (const [name, bytes] of /** @type {[string, number][]} */ ([
+        ['?seekoff@strstreambuf@@UAEJJW4seek_dir@ios@@H@Z', 16],
+        ['?underflow@strstreambuf@@UAEHXZ', 4], ['?xsputn@streambuf@@UAEHPBDH@Z', 12],
+        ['??_Eistrstream@@UAEPAXI@Z', 8],
+        // buffer, length, and the hidden flag of the most derived.
+        ['??0istrstream@@QAE@PADH@Z', 16]]))
+    {
+        assert.equal(argBytesOf(table[name], { name, thiscall: true }), bytes, name);
+    }
     assert.equal(table._mtlock.convention, 'cdecl');
 });
 

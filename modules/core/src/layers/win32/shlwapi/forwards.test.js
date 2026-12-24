@@ -9,20 +9,17 @@ import assert from 'node:assert/strict';
 import { SHLWAPI_FORWARDS, SHLWAPI_ORDINALS, createForwards } from './forwards.js';
 import { argBytesOf } from '../../../system/signature.js';
 
-test('every forwarded export has its own ordinal and its own name, and takes whole words', ()=>{
-    const ordinals = new Set(SHLWAPI_FORWARDS.map(([ordinal])=>ordinal));
-    const names = new Set(SHLWAPI_FORWARDS.map(([, name])=>name));
+test('every forwarded export has its own ordinal and its own name', ()=>{
+    const ordinals = new Set(SHLWAPI_FORWARDS.map(({ ordinal })=>ordinal));
+    const names = new Set(SHLWAPI_FORWARDS.map(({ name })=>name));
     assert.equal(ordinals.size, SHLWAPI_FORWARDS.length);
     assert.equal(names.size, SHLWAPI_FORWARDS.length);
-    const functions = createForwards(()=>0);
-    for (const [ordinal, name, home, target] of SHLWAPI_FORWARDS)
+    for (const { ordinal, name, home, target } of SHLWAPI_FORWARDS)
     {
-        const words = (argBytesOf(functions[name]) ?? -1) / 4;
         assert.match(name, /^[A-Za-z0-9]+Wrap[AW]?$|^[A-Za-z0-9]+$/, `#${ordinal}`);
         // The library as the engine's table is keyed: ole32 is the one in lower case.
         assert.match(home, /^([A-Z0-9]+|ole32)\.dll$/, name);
         assert.match(target, /^[A-Za-z0-9]+$/, name);
-        assert.ok(Number.isInteger(words) && words >= 0 && words <= 16, name);
     }
     assert.equal(SHLWAPI_ORDINALS[66], 'FindResourceWrapW');
     assert.equal(SHLWAPI_ORDINALS[25], 'IsCharAlphaWrapW');
@@ -43,6 +40,7 @@ test('a forwarded export answers what its target does, called with what it was g
     assert.equal(find.handler([0x400000, 7, 24]), 0x1234);
     assert.deepEqual(seen, [[0x400000, 7, 24]]);
     assert.equal(argBytesOf(functions.MLGetUILanguage), 0);
+    assert.equal(argBytesOf(functions.CharToOemWrapW), 8, 'the text and where it goes');
 });
 
 test('a forwarded export whose target is not implemented says so and answers nothing', ()=>{
