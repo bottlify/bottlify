@@ -717,8 +717,9 @@ export function createScheduler(options){
     // than a state of its own: a thread suspended in the middle of a wait is
     // still in that wait, with its deadline, and has to come back to it.
     /** @param {any} thread */
-    const isReady = thread=>thread.state === ThreadState.READY && !thread.awaitingHost
-        && !(thread.suspendCount > 0);
+    const isAway = thread=>thread.awaitingHost === true || thread.suspendCount > 0;
+    /** @param {any} thread */
+    const isReady = thread=>thread.state === ThreadState.READY && !isAway(thread);
     /** The ready threads, into a list the caller keeps. @param {any[]} into */
     const ready = into=>{
         emptied(into);
@@ -987,8 +988,13 @@ export function createScheduler(options){
         threadFields.numbers(thread)[QUANTUM_USED] = 0;
         moveTo(threads, threads.indexOf(thread), threads.length - 1);
     };
-    /** @param {any} thread */
-    const takesPart = thread=>thread.state === ThreadState.RUNNING || isReady(thread);
+    /**
+     * Ready or running, and not leaving with the slice it is in: its state says RUNNING to the
+     * slice's end, whatever stopped it there.
+     * @param {any} thread
+     */
+    const takesPart = thread=>(thread.state === ThreadState.RUNNING
+        || thread.state === ThreadState.READY) && !isAway(thread);
     /** Set where `leastHad` met a thread that is back and not settled (`settleReturned`). */
     let metReturned = false;
     /**
