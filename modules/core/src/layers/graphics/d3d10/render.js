@@ -701,21 +701,33 @@ export function createRenderer(services){
             maker.destroyDynamicBuffer(uniform);
         }
     };
+    /** @param {typeof leaving[number]} one */
+    const settleOne = ({ backing, buffer, maker, texture })=>{
+        if (buffer)
+        {
+            (maker ?? backend).releaseDynamicBuffer(buffer);
+        }
+        else if (texture)
+        {
+            backend.destroyTexture(texture);
+        }
+        else if (--backing.holders === 0)
+        {
+            retire(backing);
+        }
+    };
     /** @param {typeof leaving} list */
     const settleLeft = list=>{
-        for (const { backing, buffer, maker, texture } of list)
+        for (const one of list)
         {
-            if (buffer)
+            // One that cannot be destroyed neither keeps the rest nor ends the frames after it.
+            try
             {
-                (maker ?? backend).releaseDynamicBuffer(buffer);
+                settleOne(one);
             }
-            else if (texture)
-            {
-                backend.destroyTexture(texture);
-            }
-            else if (--backing.holders === 0)
-            {
-                retire(backing);
+            catch (e){
+                lose(`an object let go of is not destroyed: ${
+                    /** @type {any} */ (e)?.message ?? e}`);
             }
         }
     };
@@ -6172,22 +6184,31 @@ export function createRenderer(services){
                 counter.failed = true;
             }
         }).then(()=>{
-            for (const counter of counting)
+            try
             {
-                counter.outstanding--;
-                settle(counter);
-            }
-            // A read back that never arrived leaves the host bytes as they
-            // were, rather than a map waiting for ever.
-            for (const command of recorded)
-            {
-                if (command.kind === 'readback' || command.kind === 'readbackBuffer')
+                for (const counter of counting)
                 {
-                    command.deliver(null);
+                    counter.outstanding--;
+                    settle(counter);
+                }
+                // A read back that never arrived leaves the host bytes as they
+                // were, rather than a map waiting for ever.
+                for (const command of recorded)
+                {
+                    if (command.kind === 'readback' || command.kind === 'readbackBuffer')
+                    {
+                        command.deliver(null);
+                    }
                 }
             }
-            settleLeft(list);
-            replaying--;
+            catch (e){
+                lose(`a frame's end: ${/** @type {any} */ (e)?.message ?? e}`);
+            }
+            finally
+            {
+                replaying--;
+                settleLeft(list);
+            }
         });
         return chain;
     }
