@@ -22,6 +22,7 @@
  * (`sync.js`).
  */
 
+import { liesIn } from './system/buffer-now.js';
 import { volumeHandlers, remoteVolume } from './layers/filesystem/internal/volume-link.js';
 import { takeId } from './layers/kernel/internal/processes.js';
 import { openWords } from '@bottlify/cellar';
@@ -61,7 +62,7 @@ export function askSystem(link, run, target, method, args){
     const source = carried.bytes;
     // A synchronous ask can pump another guest call. Only a placement
     // owned for the duration of the outer call survives that re-entry.
-    if (!(source instanceof GuestSpan) && source.buffer === run.memory.buffer)
+    if (!(source instanceof GuestSpan) && liesIn(source, run.memory))
     {
         return link.ask(target, method, args);
     }

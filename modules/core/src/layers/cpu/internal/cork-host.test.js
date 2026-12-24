@@ -11,6 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
+import { bufferNow } from '../../../system/buffer-now.js';
 import { FRAME_CHECK, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
@@ -482,6 +483,26 @@ test('readInto copies into a place of the memory beside the RAM, as a graphics r
     assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
     assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
 });
+
+test('readInto copies within the memory into a place of it seen through another of its buffers',
+    async t=>{
+        const run = await spaceRun();
+        const h = spaceHost({ run });
+        const source = 0x40000000;
+        assert.ok(h.back(source, source + 0x10000));
+        const bytes = Uint8Array.from({ length: 0x3000 }, (_, i)=>(i * 7 + 3) & 0xff);
+        h.writePhysical(source, bytes);
+        // The memory asked how long it is answers with another object, and again after.
+        const at = run.place(0x4000);
+        const into = new Uint8Array(bufferNow(run.memory), at, 0x4000);
+        bufferNow(run.memory);
+        assert.notEqual(into.buffer, run.memory.buffer);
+        const set = t.mock.method(into, 'set');
+        h.readInto(source, bytes.length, into, 0x100);
+        assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
+        assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
+        run.give(at);
+    });
 
 test('a short read into overlapping RAM preserves the source bytes', ()=>{
     const h = host();

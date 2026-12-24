@@ -10,8 +10,9 @@ import { testScratch } from '../../cache/testing.fixture.js';
 import { createPresenter } from '../webgpu/internal/presenter.js';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
-import { connectGraphicsWorker, lendBackend, lentOf } from './connect.js';
+import { connectGraphicsWorker, lendBackend, lentOf, toldFrames } from './connect.js';
 import { processDisplay } from './pictures.js';
+import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { SAID_STRINGS, sharedNow } from './channel.js';
 import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
@@ -1137,3 +1138,20 @@ test('what two roots lent is summed, and of their claims\' waits the longest is 
     ]), { lent: 7, lentBytes: 70,
         waitedFor: { read: waits(3, 17, 8, 4096), room: waits(1, 5, 5, 16) } });
 });
+
+test('a frame is shown from where the worker laid it, though this thread sees the memory short',
+    ()=>{
+        const real = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        new Uint8Array(real.buffer, 4096, 512).fill(7);
+        const { memory, goStale } = staleMemory(real);
+        /** @type {Uint8Array[]} */
+        const shown = [];
+        const told = toldFrames(/** @type {any} */ ({ memory }), data=>shown.push(data.pixels));
+        goStale();
+        const frame = (/** @type {number} */ at)=>told.frame(1, -1, at, 256, 2, 2, 0, 1, 0, 0, 0,
+            0, 0, 0);
+        frame(4096);
+        assert.deepEqual([shown[0].length, shown[0][511]], [512, 7]);
+        frame(4096);
+        assert.equal(shown[1], shown[0], 'the view of a place is kept');
+    });

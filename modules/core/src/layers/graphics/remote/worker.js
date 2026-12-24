@@ -132,6 +132,10 @@ export const GRAPHICS_LINK = Object.freeze({
         toldFailure(e, target, method)}`),
 });
 
+/** The dwords of a root's view of the guest's memory, or null. @param {Uint8Array | null} ram */
+const wordsOver = ram=>ram && new Int32Array(ram.buffer, ram.byteOffset,
+    Math.floor(ram.byteLength / 4));
+
 /** GPUTextureUsage.COPY_SRC and COPY_DST, here without the browser's global. */
 const COPY_SRC = 0x01;
 const COPY_DST = 0x02;
@@ -906,9 +910,7 @@ export function serveGraphics(scope, deps){
          *
          * @param {number} block @param {number} measurement @param {number} count
          */
-        let words = memory
-            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.byteLength / 4))
-            : null;
+        let words = wordsOver(memory);
         /**
          * Whether the count the renderer settled last landed in its block:
          * the renderer stores a count, then says it has come (`occlusionCounted`),
@@ -1116,10 +1118,7 @@ export function serveGraphics(scope, deps){
                 ramEnd = memory?.byteLength ?? 0;
                 ramStart = memory === null ? 0 : memory.byteOffset - countedFrom;
                 memoryNumber = Math.max(memoryNumber, number);
-                words = memory
-                    ? new Int32Array(memory.buffer, memory.byteOffset,
-                        Math.floor(memory.byteLength / 4))
-                    : null;
+                words = wordsOver(memory);
                 if (waitingFor > 0 && waitingFor <= memoryNumber)
                 {
                     waitingFor = 0;
@@ -1422,8 +1421,7 @@ export function serveGraphics(scope, deps){
          */
         showing: at=>{
             const before = shownBy;
-            shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-                /** @type {WebAssembly.Memory} */ (runMemory).buffer)), at);
+            shownBy = openShown(/** @type {WebAssembly.Memory} */ (runMemory), at);
             before?.bell.ring();
             if (sending)
             {

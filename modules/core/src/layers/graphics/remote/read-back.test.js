@@ -14,6 +14,7 @@ import { placeRings } from './ring.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { lendingOver } from './lending.fixture.js';
+import { staleMemory } from '../../../system/stale-memory.fixture.js';
 
 const address = 2 ** 34 + 127;
 
@@ -207,3 +208,17 @@ test('the two ends send no pixel record on a grant and exactly one on refusal',
         assert.deepEqual([...new Set(target)], [0x11]);
         assert.equal(sender.received().wrote, 1);
     });
+
+test('pixels are stored where they are wanted, though this thread sees the memory short', ()=>{
+    const real = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    const { memory, goStale } = staleMemory(real);
+    const owner = grantWrites({ memory: real, at: 0 }, (from, length, stop)=>({ at: 4096,
+        close: ()=>void stop() }), ()=>{});
+    const write = requestWrites({ memory, at: 0 }, (request, from, length)=>{
+        owner.grant(request, from, length);
+        goStale();
+        return true;
+    }, ()=>owner.finish());
+    assert.equal(write(address, Uint8Array.of(1, 2, 3)), true);
+    assert.deepEqual([...new Uint8Array(real.buffer, 4096, 3)], [1, 2, 3]);
+});
