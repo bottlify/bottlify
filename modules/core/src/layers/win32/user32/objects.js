@@ -39,7 +39,7 @@ import {
     bitsFromPicture, blankBits, maskFromPixels, maskStride, pictureFromBits, scaleBits,
 } from './icon-bits.js';
 import { charactersOf } from '../common/scan-windows.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
 import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
@@ -1202,7 +1202,8 @@ export function createObjectFunctions(options){
      * the text unless the item is a separator, a bitmap or owner-drawn --
      * when it is a handle or data the program will read back, not a string.
      *
-     * @param {number} uFlags @param {number} id @param {number} newItem
+     * @param {number} uFlags
+     * @param {number | bigint} id  a UINT_PTR as it came @param {number} newItem
      * @param {Text} form
      */
     const flaggedItem = (uFlags, id, newItem, form)=>{
@@ -1213,8 +1214,8 @@ export function createObjectFunctions(options){
         const text = !separator && !bitmap && (flags & MF_OWNERDRAW) === 0;
         return {
             // A popup's id is its submenu's handle, as MENUITEMINFO's wID
-            // reads it back.
-            id: id >>> 0,
+            // reads it back: a UINT, all that is kept of a wider one.
+            id: lowDword(id),
             // The layout flags are the item's type as MENUITEMINFO reads it
             // back, MF_BITMAP among them.
             type: (separator ? MFT_SEPARATOR : 0)
@@ -1223,14 +1224,13 @@ export function createObjectFunctions(options){
             // the flags say (Wine's menu test_CheckMenuRadioItem).
             state: (flags & (MF_GRAYED | MF_DISABLED | MF_CHECKED | MF_HILITE))
                 | (separator ? MF_GRAYED | MF_DISABLED : 0),
-            submenu: popup ? id >>> 0 : 0,
-            data: (flags & MF_OWNERDRAW) !== 0 ? newItem >>> 0 : 0,
+            submenu: popup ? lowDword(id) : 0,
+            data: (flags & MF_OWNERDRAW) !== 0 ? wholeAddress(newItem) : 0,
             // A bitmap item's last argument is its HBITMAP, a magic
             // HBMMENU value or a handle.
-            bitmap: bitmap ? newItem >>> 0 : 0,
-            text: !text || (newItem >>> 0) === 0 ? ''
-                : form.read(newItem >>> 0, MAX_TEXT),
-            noText: text && (newItem >>> 0) === 0,
+            bitmap: bitmap ? lowDword(newItem) : 0,
+            text: !text || !newItem ? '' : form.read(wholeAddress(newItem), MAX_TEXT),
+            noText: text && !newItem,
         };
     };
 
@@ -1399,7 +1399,8 @@ export function createObjectFunctions(options){
             return menu.handle === (parent >>> 0)
                 || menu.items.some((/** @type {any} */ item)=>holds(item.submenu, seen));
         };
-        return !holds(submenu, new Set()) && depthOf(submenu) < MAX_MENU_DEPTH;
+        const hung = lowDword(submenu);
+        return !holds(hung, new Set()) && depthOf(hung) < MAX_MENU_DEPTH;
     };
 
     /** ModifyMenuA or ModifyMenuW. @type {PairedHandler} */
