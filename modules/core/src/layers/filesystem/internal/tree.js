@@ -159,8 +159,8 @@ const IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003;
 const tagOf = (/** @type {Node} */ node)=>node.reparse?.tag
     ?? (node.junction ? IO_REPARSE_TAG_MOUNT_POINT : 0);
 
-/** How many junctions a path may pass through before it is a loop. */
-const MAX_JUNCTIONS = 32;
+/** How many junctions a path may pass through before it is a loop: Windows' own limit. */
+const MAX_JUNCTIONS = 63;
 
 /**
  * The longest name an NTFS volume holds, in UTF-16 units: the maximum
@@ -438,8 +438,9 @@ export function createOverlay({
     }
     settleKeys(root);
 
-    /** Junctions followed for the path being looked up (`follow`). */
-    let nested = 0;
+    /** Whether a junction is being followed, and those followed for it so far (`follow`). */
+    let following = false;
+    let followed = 0;
     /** @param {string[]} components @returns {Node | null} */
     const lookUp = components=>{
         let node = root;
@@ -492,13 +493,19 @@ export function createOverlay({
      */
     const follow = node=>{
         let at = /** @type {Node | null} */ (node);
-        const outer = nested;
+        const outermost = !following;
         while (at?.junction)
         {
-            // Counted through the paths they stand for too: one may lead into itself.
-            at = nested++ < MAX_JUNCTIONS ? find(at.junction) : null;
+            following = true;
+            // Counted through the paths they stand for too: one may lead into itself, and two
+            // into each other at every step of the way.
+            at = followed++ < MAX_JUNCTIONS ? find(at.junction) : null;
         }
-        nested = outer;
+        if (outermost)
+        {
+            following = false;
+            followed = 0;
+        }
         return at;
     };
 
@@ -1451,6 +1458,24 @@ export function createOverlay({
             {
                 passFile(leaving, arriving);
             }
+        },
+
+        /**
+         * Whether a name made at `to` would lie under the directory at `from`, by whichever
+         * junctions the way to it leads.
+         *
+         * @param {string[]} from @param {string[]} to
+         */
+        holds(from, to){
+            const holder = find(from);
+            for (let at = /** @type {Node | null} */ (parentOf(to)); at !== null; at = at.parent)
+            {
+                if (at === holder)
+                {
+                    return true;
+                }
+            }
+            return false;
         },
 
         /**

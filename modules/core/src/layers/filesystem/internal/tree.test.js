@@ -778,6 +778,22 @@ test('a junction that leads into itself stands for nothing, by itself or by anot
     }
 });
 
+test('junctions that lead through each other at every step are counted for the whole path', ()=>{
+    const tree = createOverlay({ writable: createMemoryStore() });
+    tree.createDirectory(['d']);
+    tree.createDirectory(['d', 'j0']);
+    tree.setReparse(['d', 'j0'], { tag: MOUNT_POINT, data: null, target: ['d'] });
+    // j(n) is d, by way of j(n - 1) twice: 2 ^ n of them on the way.
+    for (let n = 1; n < 30; n++)
+    {
+        tree.createDirectory(['d', `j${n}`]);
+        tree.setReparse(['d', `j${n}`], { tag: MOUNT_POINT, data: null,
+            target: ['d', `j${n - 1}`, `j${n - 1}`] });
+    }
+    assert.ok(tree.stat(['d', 'j3', 'j0']), 'few enough');
+    assert.equal(tree.stat(['d', 'j29', 'j0']), null, 'past what a path may pass through');
+});
+
 test('a path an open file goes by leads where the path itself does, whatever is made, moved,'
     + ' removed or pointed elsewhere', ()=>{
     const names = ['A', 'b', 'C', 'd'];
