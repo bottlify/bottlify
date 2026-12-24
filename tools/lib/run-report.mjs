@@ -525,6 +525,62 @@ function describeCacheDisk(figures){
 }
 
 /**
+ * What the cache's segments hold beside its bodies, and the memory they lie in.
+ *
+ * @param {any} figures  the cache's `figures()`
+ */
+function describeFreeRoom(figures){
+    const size = (/** @type {number | undefined} */ value)=>(value === undefined ? 'not measured'
+        : `${mib(value)} MiB`);
+    return `free in its segments: whole pages between bodies ${size(figures.freeInsideBytes)},`
+        + ` past the last ${size(figures.freeEndBytes)}, in pages a body lies in`
+        + ` ${size(figures.holeBytes)}; the run's memory is ${size(figures.memoryBytes)} long,`
+        + ` ${describeTouched(figures.touched)}`;
+}
+
+/**
+ * What of the run's memory was ever touched, which the tab pays for to the end, and who held it
+ * as it last grew.
+ *
+ * @param {any} touched  the cache's `figures().touched`
+ */
+function describeTouched(touched){
+    if (!touched)
+    {
+        return 'touched not measured';
+    }
+    const { most } = touched;
+    return `touched ever ${mib(touched.bytes)} MiB (free of it now ${mib(touched.freeBytes)});`
+        + ` at ${mib(most.atBytes)} MiB: the program ${mib(most.frames)}, the cache`
+        + ` ${mib(most.cache)}, the engine's own places ${mib(most.placed + most.taken)}, free`
+        + ` ${mib(most.free)}`;
+}
+
+/**
+ * What each space wrote to the disk and read back: written and never read was work for nothing.
+ *
+ * @param {any} figures  the cache's `figures()`
+ */
+function describeDiskWays({ spacesWritten, spacesBack }){
+    if (!spacesWritten)
+    {
+        return 'disk by space not measured';
+    }
+    const went = Object.entries(spacesWritten).filter(([name, one])=>one === null
+        || one.times > 0 || spacesBack?.[name]?.times > 0);
+    return `disk by space: ${went.map(([name, one])=>{
+        if (one === null)
+        {
+            return `${name} not counted`;
+        }
+        const back = spacesBack?.[name];
+        return `${name} written ${one.times} (${mib(one.bytes)} MiB), gone unread ${one.unread}`
+            + ` (${mib(one.unreadBytes)} MiB), read back ${back ? `${back.times}`
+                + ` (${mib(back.bytes)} MiB)` : 'not measured'}`;
+    }).join(', ') || 'nothing'}`;
+}
+
+/**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
  *
@@ -554,7 +610,8 @@ export function describeRunCache(figures){
             + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
             + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
             + ` their sums, ${figures.sumsWrong} of them wrong`)
-        + `, ${describeCacheDisk(figures)}`
+        + `, ${describeCacheDisk(figures)}; ${describeDiskWays(figures)}`
+        + `; ${describeFreeRoom(figures)}`
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`
