@@ -48,6 +48,7 @@ import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
+import { createColdRegions } from './cold-regions.js';
 import { createFirstAsked } from './first-asked.js';
 import { createForming } from './forming.js';
 
@@ -140,6 +141,7 @@ export function createCorkRuntime(env){
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt));
     join(rt, createRelink(rt));
+    join(rt, createColdRegions(rt));
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
@@ -574,7 +576,10 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
-                rt.entered.step();
+                if (rt.entered.step())
+                {
+                    rt.endQuietWindow();
+                }
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);

@@ -52,7 +52,7 @@ export function createForming(state){
         refused,
         refusedWhy,
         regionOfRecord,
-        relinkStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
+        relinkStep, coldStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
         translatable, translatorLoading, translatorReady, translators, unqueue, waitedFor,
         workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
@@ -344,7 +344,8 @@ export function createForming(state){
                     return 0;
                 }
                 if (!hasHot()
-                    && (profileAt >= 0 && reformStep(keeps) || relinkStep(keeps)))
+                    && (profileAt >= 0 && reformStep(keeps) || relinkStep(keeps)
+                        || coldStep(keeps)))
                 {
                     return 0;
                 }

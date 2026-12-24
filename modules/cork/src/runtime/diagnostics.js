@@ -262,6 +262,9 @@ export function createDiagnostics(state){
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
         evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
+        // The regions let go for being quiet (`cold-regions.js`), the relinks that moved the
+        // rest of their modules, and the wasm bytes given back.
+        coldRegions: 0, coldRelinks: 0, coldGiven: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -675,6 +678,10 @@ export function createDiagnostics(state){
             evictedCold: counts.evictedCold,
             evictedColdBytes: counts.evictedColdBytes,
             evictedRegions: counts.evictedRegions,
+            // And the regions let go for not being entered for `quietWindows` windows.
+            coldRegions: counts.coldRegions,
+            coldRelinks: counts.coldRelinks,
+            coldGivenBytes: counts.coldGiven,
             // Where the host bounds the modules (`charge`): the times it had no
             // room for one, and the bytes taken past it where nothing was left
             // to let go (`overdraw`).

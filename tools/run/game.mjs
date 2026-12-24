@@ -990,6 +990,8 @@ function describeCork(cork, say){
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
+        + `; quiet regions ${cork.coldRegions ?? 0} let go, the rest of their modules built anew`
+        + ` ${cork.coldRelinks ?? 0} times (${mib(cork.coldGivenBytes ?? 0)} MB given back)`
         + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.

@@ -1057,6 +1057,9 @@ export function createRelink(state){
         pagesFor,
         sweepHeat: ()=>foldHeat(regions, true),
         relinkStep,
+        relinkChunk,
+        /** Whether a relink of the running regions is under way, between its chunks too. */
+        relinking: ()=>relinkQueue !== null || adopting !== null || claimed,
         relinkEnded,
         relinkPending: ()=>claimed || rt.relinkPuts.length > 0,
         readModules,

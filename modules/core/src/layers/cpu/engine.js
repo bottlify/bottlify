@@ -232,7 +232,12 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [copyCauses]  A diagnostic: the guest code held more than once, by what
  *     brought each copy (`copies` in the figures).
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
- *     was entered is known (`entered` in the figures).
+ *     was entered is known (`entered` in the figures). Default 10000.
+ * @property {number} [quietWindows]  Those windows in a row a region is not entered in before it
+ *     is let go to the store, once half of its module is so and a translator can build the rest
+ *     anew (0: never). Default 3.
+ * @property {number} [leastGiven]  Wasm bytes a relink for those is to give back at least.
+ *     Default 131072.
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
  *     phases and the host's slices, for the milliseconds of `EngineDiagnostics` and the record of
  *     long holds. Default false -- a shipped build reads no clock for its own account, and those
@@ -833,6 +838,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedCold]  Modules let go for not being entered for `coldMs`.
  * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
+ * @property {number} [coldRegions]  Regions let go for not being entered for `quietWindows`.
+ * @property {number} [coldRelinks]  The relinks that moved the rest of their modules.
+ * @property {number} [coldGivenBytes]  The wasm bytes those gave back.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
  * @property {string} [emitLayout]  The id of the layout translations are made for: the
  *     process's shared one on every executor of a process of several.

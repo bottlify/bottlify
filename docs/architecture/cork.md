@@ -120,8 +120,9 @@ for the access keeps testing one window for several (`closedReached`).
   The others stay so: half of what a game holds is not entered again. A stored
   batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
   (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
-  Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
-  `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
+  Which regions were entered lately is a byte each marks as it is entered, in its executor's own
+  table, moved a bit up every `enteredMs` the executor ran in
+  ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
   They count over the last completed sweep interval and the current one. With sweeps off
   (`coldMs = 0`), they accumulate until relink.
@@ -130,6 +131,11 @@ for the access keeps testing one window for several (`closedReached`).
   millisecond. It releases a whole module after `coldMs` without an observed entry.
   Every function sets the same Wasm mark, even on a tail call the host never sees. One
   active function therefore keeps its neighbours, including any that went idle after relink.
+  Those go by [region](../../modules/cork/src/runtime/cold-regions.js): one its executor has not
+  entered for `quietWindows` windows of `enteredMs` is let go to the store once at least half of
+  its module is so, and a translator builds one new module of what is left of such modules, one
+  relink at a time. The regions kept run where they are until they move between slices. One asked
+  for again stays twice as long the next time, and time an executor slept counts for nothing.
   When the last region leaves a batch, the runtime removes the instance from its
   lookup table immediately. Eviction and replacement by a different stored module
   also retire the compiled code here and at the store. A paid shared module stays
