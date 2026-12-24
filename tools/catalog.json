@@ -1765,6 +1765,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/audio-thread.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/endless-programs.mjs",
    "category": "lib",
    "kind": "library",

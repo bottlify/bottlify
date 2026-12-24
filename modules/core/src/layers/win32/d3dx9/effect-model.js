@@ -602,7 +602,7 @@ function setSamplers(model, lists){
  * Reads an effect.
  *
  * @param {string} source
- * @param {BuildOptions} [options]
+ * @param {BuildOptions & { compiler?: import('./compile-cache.js').Compile }} [options]
  * @returns {Promise<BuildResult>}
  */
 export async function buildEffect(source, options = {}){
@@ -928,8 +928,9 @@ export async function buildEffect(source, options = {}){
         for (const { index, args } of pending)
         {
             const shader = shaders[index];
-            const result = await compileShader(source, { profile: shader.profile,
-                entry: shader.entry, flags, defines: options.defines, arguments: args,
+            const result = await (options.compiler ?? compileShader)(source, {
+                profile: shader.profile, entry: shader.entry, flags, defines: options.defines,
+                arguments: args,
                 include: (name, system)=>files.find(f=>f.name === name && f.system === system)
                     ?.text ?? files.find(f=>f.name === name)?.text ?? null });
             shader.tokens = result.ok ? result.tokens : null;
