@@ -564,13 +564,13 @@ export function recordedDirect3D7(ddraw, services, transport){
         };
         /** @type {Record<string, Function>} */
         const own = {
-            /** @param {number} stage @param {any} surface */
-            SetTexture(stage, surface){
+            /** @param {number} stage @param {any} surface @param {{ unheld?: boolean }} [how] */
+            SetTexture(stage, surface, how){
                 if (surface)
                 {
                     ensure(surface);
                 }
-                return proxy.SetTexture(stage, surface);
+                return proxy.SetTexture(stage, surface, how);
             },
             /**
              * A run of the command ring: what a draw reads brought up to
@@ -578,9 +578,9 @@ export function recordedDirect3D7(ddraw, services, transport){
              * textures the run binds described and their bytes sent.
              *
              * @param {import('../internal/guest-span.js').ByteSource} records
-             * @param {any[]} objects
+             * @param {any[]} objects @param {number} [from] @param {number} [to]
              */
-            commands(records, objects){
+            commands(records, objects, from, to){
                 sync();
                 for (const object of objects)
                 {
@@ -589,15 +589,15 @@ export function recordedDirect3D7(ddraw, services, transport){
                         shipTexture(object);
                     }
                 }
-                return proxy.commands(records, objects);
+                return proxy.commands(records, objects, from, to);
             },
-            /** @param {any} surface */
-            SetRenderTarget(surface){
+            /** @param {any} surface @param {{ unheldDepth?: boolean }} [how] */
+            SetRenderTarget(surface, how){
                 if (surface)
                 {
                     ensure(surface);
                 }
-                const hr = proxy.SetRenderTarget(surface);
+                const hr = proxy.SetRenderTarget(surface, how);
                 if (hr === D3D_OK)
                 {
                     state.target = surface;
