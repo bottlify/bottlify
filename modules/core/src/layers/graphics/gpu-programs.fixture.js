@@ -32,6 +32,9 @@ import { graphicsWin32 } from './win32.fixture.js';
 import { roomy, testCache } from '../cache/testing.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
+import { bringDrawingApis } from './api-code.fixture.js';
+
+await bringDrawingApis();
 
 /**
  * The device's textures as it holds them: each live one by its format and its

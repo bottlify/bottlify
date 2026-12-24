@@ -70,6 +70,9 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { callPastSlots } from './slot-runs.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { bringDrawingApis } from '../api-code.fixture.js';
+
+await bringDrawingApis();
 
 const E_NOTIMPL = 0x80004001;
 
