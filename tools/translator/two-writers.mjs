@@ -22,7 +22,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
-import { KINDS, compareRows } from '../lib/region-pairs.mjs';
+import { KINDS, compareRows, cutsOf } from '../lib/region-pairs.mjs';
 import { isMain } from '../lib/common.mjs';
 
 /** @typedef {import('../lib/region-pairs.mjs').Row} Row */
@@ -62,6 +62,7 @@ export function rowsOf(report){
 /** @param {number} first @param {number} later @param {Row[]} one @param {Row[]} other */
 export function tell(first, later, one, other){
     const { total, kinds, why, copied } = compareRows(one, other);
+    const { all, live, twice, modules, whole } = cutsOf(one, other);
     const kb = (/** @type {number} */ bytes)=>(bytes / 1024).toFixed(0).padStart(7);
     const share = (/** @type {number} */ part)=>
         `${(100 * part / Math.max(1, total.later.wasm)).toFixed(1).padStart(5)} %`;
@@ -78,6 +79,11 @@ export function tell(first, later, one, other){
             .sort((a, b)=>b[1].wasm - a[1].wasm).map(([name, sum])=>line(`  ${name}`, sum))]),
         line('all', total.later),
         `  for guest code executor ${first} holds:${kb(copied)} KB, ${share(copied).trim()}`,
+        `  cut out of stored modules:${kb(all.wasm)} KB, ${all.regions} regions`,
+        `    of modules executor ${first} runs whole now:${kb(live.wasm)} KB, ${
+            live.regions} regions; the modules: ${modules},${kb(whole)} KB there`,
+        `    of modules executor ${later} runs whole itself:${kb(twice.wasm)} KB, ${
+            twice.regions} regions, held twice`,
     ].join('\n');
 }
 

@@ -124,7 +124,7 @@ export function compareRows(first, later){
         /** @param {Row} one */
         const shared = one=>sizeOf(blocksOf(one).filter(([start])=>starts.has(start)));
         const kind = same.some(one=>one.module !== null && one.module === row.module) ? 'shared'
-            : same.length > 0 ? (row.cut || same.some(one=>one.cut) ? 'cut' : 'twin')
+            : same.length > 0 ? ([row, ...same].some(one=>one.cutFrom !== null) ? 'cut' : 'twin')
                 : rivals.length > 0 ? 'entry'
                     : holders.has(row.entry) ? 'inside'
                         : common === 0 ? 'alone'
@@ -140,4 +140,39 @@ export function compareRows(first, later){
         }
     }
     return { total, kinds, why, copied: Math.round(copied) };
+}
+
+/**
+ * The later's regions cut out of stored modules, and those of them whose module the first runs
+ * whole as the rows were read, or the later itself, which then holds their code twice. `modules`
+ * and `whole`: the modules the first runs that they were cut out of, and the wasm of the first's
+ * regions there - what the later would have had by taking them whole, functions no region of
+ * the first runs left out.
+ *
+ * @param {Row[]} first @param {Row[]} later
+ */
+export function cutsOf(first, later){
+    /** By the stored module, the wasm of the regions that run in it. @param {Row[]} rows */
+    const wholeOf = rows=>{
+        /** @type {Map<string, number>} */
+        const whole = new Map();
+        for (const { module, wasm } of rows)
+        {
+            if (module !== null)
+            {
+                whole.set(module, (whole.get(module) ?? 0) + wasm);
+            }
+        }
+        return whole;
+    };
+    const [there, here] = [wholeOf(first), wholeOf(later)];
+    const cuts = later.filter(({ cutFrom })=>cutFrom !== null);
+    /** @param {Row[]} rows */
+    const sum = rows=>({ regions: rows.length, wasm: rows.reduce((all, { wasm })=>all + wasm, 0) });
+    /** @param {Map<string, number>} whole */
+    const run = whole=>cuts.filter(({ cutFrom })=>whole.has(/** @type {string} */ (cutFrom)));
+    const live = run(there);
+    const modules = [...new Set(live.map(({ cutFrom })=>/** @type {string} */ (cutFrom)))];
+    return { all: sum(cuts), live: sum(live), twice: sum(run(here)), modules: modules.length,
+        whole: modules.reduce((all, key)=>all + (there.get(key) ?? 0), 0) };
 }
