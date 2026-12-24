@@ -29,7 +29,7 @@
  */
 
 import { createHeldByHolder, heldKind } from './held-bytes.js';
-import { noteRead, putBytes, putRows } from '../internal/guest-span.js';
+import { GuestSpan, noteRead, putBytes, putRows } from '../internal/guest-span.js';
 import {
     D3D10_BIND, D3D10_MAP,
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
@@ -969,7 +969,7 @@ export function createRenderer(services){
     };
     /**
      * The first sixteen floats a draw's vertices start at in each bound
-     * vertex buffer.
+     * vertex buffer the program maps; the GPU alone has the others'.
      *
      * @param {PipelineSnapshot} pipeline @param {number} first
      */
@@ -977,7 +977,7 @@ export function createRenderer(services){
         const bytes = buffer && backingOf(buffer).looked ? backingOf(buffer).bytes : null;
         if (!bytes)
         {
-            return [];
+            return buffer && backingOf(buffer).unkept ? [` vb${slot}=on the GPU`] : [];
         }
         const from = Math.min(bytes.length, (pipeline.vertexOffsets[slot] ?? 0)
             + first * (pipeline.vertexStrides[slot] ?? 0));
@@ -1331,11 +1331,10 @@ export function createRenderer(services){
             maker: isShared(desc) ? services.backend : backend,
             holders: 0,
         };
-        if (services.side === 'recorded' && !mappable(resource)
-            && resource.dimension !== D3D10_RESOURCE_DIMENSION.BUFFER)
-        {
-            backing.unkept = true;
-        }
+        const buffer = resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER;
+        const elsewhere = services.side === 'recorded';
+        backing.unkept = buffer ? (elsewhere || !!backend) && !keptBuffer(resource)
+            : elsewhere && !mappable(resource);
         if (!backend)
         {
             backings.set(resource, backing);
@@ -1349,6 +1348,7 @@ export function createRenderer(services){
                     label: `d3d10:buffer#${desc.ByteWidth}`,
                     size: desc.ByteWidth,
                     usage: bufferUsageOf(desc),
+                    ...(backing.unkept ? { gpuOnly: true } : {}),
                 });
             }
         }
@@ -2095,7 +2095,11 @@ export function createRenderer(services){
         // A map of the source after this may write what the copy has yet to read.
         const waits = [waitingOn(to), ...from.readback ? [waitingOn(from)] : []];
         let delivered = false;
-        touch(to);
+        if (to.gpu || to.texture)
+        {
+            // What is written there after this comes after it.
+            wroteOnGpu(to);
+        }
         record({ kind: 'behind',
             /** @param {any} done  null where the frame was lost */
             deliver(done){
@@ -2175,21 +2179,199 @@ export function createRenderer(services){
      */
     const orderedWrite = (backing, start, end)=>{
         const from = start & ~3;
-        const size = Math.min(backing.gpu.size, Math.ceil(end / 4) * 4) - from;
+        const size = Math.min(backing.gpu.size, backing.size, Math.ceil(end / 4) * 4) - from;
+        if (size > 0)
+        {
+            orderedBytes(backing, from, backing.bytes, from, size);
+        }
+    };
+
+    /**
+     * @param {any} backing @param {number} at  a whole word
+     * @param {import('../internal/guest-span.js').ByteSource} data @param {number} from
+     * @param {number} length  up to a whole word, or the buffer's end
+     */
+    const orderedBytes = (backing, at, data, from, length)=>{
+        const size = roundUp(length, 4);
+        const staged = backend.createDynamicBuffer({
+            label: 'd3d10:ordered-write', size, usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
+            keep: false, gpuOnly: true,
+        });
+        staged.replace(data, from, length);
+        staged.markRead();
+        record({ kind: 'copyBuffer', source: staged.gpu, sourceOffset: 0,
+            destination: backing.gpu.gpu, destinationOffset: at, size, release: staged });
+    };
+
+    /**
+     * The program's bytes into a buffer whose bytes are the GPU's alone, read where they lie.
+     *
+     * @param {any} resource @param {number} start
+     * @param {import('../internal/guest-span.js').ByteSource} data @param {number} from
+     * @param {number} length @param {boolean} [fresh]  nothing recorded names the buffer yet
+     */
+    const sendBytes = (resource, start, data, from, length, fresh = false)=>{
+        const backing = backingOf(resource);
+        if (!backing.gpu)
+        {
+            // A recorded device's: the one that plays the call reads the bytes.
+            noteRead(data);
+            return;
+        }
+        const end = start + length;
+        if (length <= 0)
+        {
+            return;
+        }
+        if (!(data instanceof GuestSpan || data instanceof Uint8Array)
+            || (start & 3) !== 0 || ((end & 3) !== 0 && end !== backing.size))
+        {
+            const room = holds('d3d10/passing', length, true);
+            putBytes(room.bytes, 0, data, from, length);
+            mergeBehind(resource, resource, start, length, ()=>room.bytes, room.release);
+            return;
+        }
+        if (!fresh && gpuWritten(resource))
+        {
+            orderedBytes(backing, start, data, from, length);
+            return;
+        }
+        backing.gpu.replace(data, from, length, start);
+    };
+
+    /**
+     * Bytes into a buffer on the GPU at the frame's end, any number of them at any place: the
+     * words they begin and end in are read back for the bytes beside them, as the GPU writes whole
+     * words alone.
+     *
+     * @param {any} destination @param {any} source  what `bytesOf` answers out of
+     * @param {number} start @param {number} length
+     * @param {() => Uint8Array | null} bytesOf @param {() => void} [ended]  as `behindFrame`'s
+     */
+    const mergeBehind = (destination, source, start, length, bytesOf, ended)=>{
+        const to = backingOf(destination);
+        const first = start & ~3;
+        const last = (start + length - 1) & ~3;
+        /** @type {Uint8Array[] | null} */
+        let around = null;
+        to.gpu.markRead();
+        record({
+            kind: 'readbackBuffer',
+            ranges: [first, last].map(offset=>({ buffer: to.gpu.gpu, offset, size: 4 })),
+            /** @param {Uint8Array[] | null} results */
+            deliver(results){
+                around ??= results;
+            },
+        });
+        behindFrame(destination, source, ()=>{
+            const bytes = bytesOf();
+            if (!bytes || !around)
+            {
+                return;
+            }
+            const room = holds('d3d10/passing', last + 4 - first, true);
+            putBytes(room.bytes, last - first, around[1]);
+            putBytes(room.bytes, 0, around[0]);
+            putBytes(room.bytes, start - first, bytes, 0, length);
+            if (!to.unkept)
+            {
+                putBytes(to.bytes, start, bytes, 0, length);
+            }
+            to.gpu.land(first, room.bytes, last + 4 - first);
+            room.release();
+        }, ended);
+    };
+
+    /**
+     * One element over and over from `start` to `end` of a buffer, in its turn.
+     *
+     * @param {any} resource @param {number} start @param {number} end @param {Uint8Array} element
+     */
+    const fillBytes = (resource, start, end, element)=>{
+        const most = Math.min(end - start, PASSING_BYTES);
+        const room = holds('d3d10/passing', most, true);
+        try
+        {
+            for (let at = 0; at < most; at++)
+            {
+                room.bytes[at] = element[at % element.length];
+            }
+            for (let at = start; at < end; at += most)
+            {
+                sendBytes(resource, at, room.bytes, 0, Math.min(most, end - at));
+            }
+        }
+        finally
+        {
+            room.release();
+        }
+    };
+
+    /**
+     * A copy between buffers: the GPU's where both are there and it is of whole words, else
+     * through the processor, once the bytes a frame under way brings either are there.
+     *
+     * @param {any} destination @param {number} offset
+     * @param {any} source @param {Box | null} box
+     */
+    const bufferCopy = (destination, offset, source, box)=>{
+        const from = backingOf(source);
+        const to = backingOf(destination);
+        const left = box ? box.left : 0;
+        const size = Math.min((box ? box.right : from.size) - left, to.size - offset,
+            from.size - left);
         if (size <= 0)
         {
             return;
         }
-        const staged = backend.createDynamicBuffer({
-            label: 'd3d10:ordered-write', size, usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
-            keep: false,
+        if (from.gpu && (from.unkept || gpuWritten(source)))
+        {
+            if (gpuBufferCopy(destination, to, offset, from, left, size))
+            {
+                return;
+            }
+            /** @type {Uint8Array[] | null} */
+            let read = null;
+            from.gpu.markRead();
+            record({ kind: 'readbackBuffer', ranges: [{ buffer: from.gpu.gpu, offset: left, size }],
+                /** @param {Uint8Array[] | null} results */
+                deliver(results){
+                    read ??= results;
+                } });
+            mergeBehind(destination, source, offset, size, ()=>read && read[0]);
+            return;
+        }
+        asLoss('a copy', ()=>{
+            /** @param {Uint8Array} bytes @param {number} at */
+            const put = (bytes, at)=>{
+                if (to.unkept)
+                {
+                    sendBytes(destination, offset, bytes, at, size);
+                    return;
+                }
+                putBytes(to.bytes, offset, bytes, at, size);
+                upload(destination, 0, LockFlags.NONE, null, { start: offset, end: offset + size });
+            };
+            if (!from.readback && !to.readback)
+            {
+                put(from.bytes, left);
+                return;
+            }
+            // The bytes a frame under way brings come first. The program may write the source
+            // meanwhile, unless it waits for it too.
+            const room = from.readback ? null : holds('d3d10/passing', size, true);
+            if (room)
+            {
+                putBytes(room.bytes, 0, from.bytes, left, size);
+            }
+            const bytesOf = ()=>(room ? room.bytes : from.bytes.subarray(left, left + size));
+            if (to.gpu)
+            {
+                mergeBehind(destination, source, offset, size, bytesOf, room?.release);
+                return;
+            }
+            behindFrame(destination, source, ()=>put(bytesOf(), 0), room?.release);
         });
-        const lock = staged.lock(0, size, LockFlags.DISCARD);
-        lock.data.set(backing.bytes.subarray(from, from + size));
-        staged.unlock(lock);
-        staged.markRead();
-        record({ kind: 'copyBuffer', source: staged.gpu, sourceOffset: 0,
-            destination: backing.gpu.gpu, destinationOffset: from, size, release: staged });
     };
 
     /** Whether the GPU keeps a compressed format as its blocks. @param {ResourceLayout} layout */
@@ -3725,6 +3907,17 @@ export function createRenderer(services){
     const mappable = ({ desc })=>desc.CPUAccessFlags !== 0;
 
     /**
+     * Whether a buffer's bytes are held here too: what the program maps, a constant buffer, which
+     * is written whole and may be bound past its end, and the arguments of an indirect draw, which
+     * are read here.
+     *
+     * @param {any} resource
+     */
+    const keptBuffer = resource=>mappable(resource)
+        || (resource.desc.BindFlags & D3D10_BIND.CONSTANT_BUFFER) !== 0
+        || ((resource.desc.MiscFlags11 ?? 0) & D3D11_RESOURCE_MISC.DRAWINDIRECT_ARGS) !== 0;
+
+    /**
      * Whether a copy is the played device's alone, on the recorded one: a staging resource that is
      * copied into out of one the GPU may have written. What it holds from then on is the played
      * device's to say (`playedHolds`, which both sides mark, and a map of it asks there).
@@ -3732,8 +3925,9 @@ export function createRenderer(services){
      * @param {any} destination @param {any} source
      */
     const playedCopy = (destination, source)=>{
-        // A texture whose bytes the recorded one does not keep is written by the played one.
-        if (services.side === 'recorded' && backingOf(destination).unkept)
+        // What the recorded one keeps no bytes of is written, and read, by the played one.
+        if (services.side === 'recorded' && (backingOf(destination).unkept
+            || (backingOf(source).unkept && destination.desc.Usage !== D3D10_USAGE.STAGING)))
         {
             return true;
         }
@@ -3869,10 +4063,6 @@ export function createRenderer(services){
         const from = backingOf(source);
         const to = backingOf(destination);
         touch(from);
-        if (source.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
-        {
-            return gpuBufferCopy(destination, to, at.x, from, box);
-        }
         // One depth texture into another of its format: WebGPU copies a depth
         // subresource whole, which is the only copy Direct3D makes of one.
         if (from.texture && from.layout.storage.depth && to.texture
@@ -4275,21 +4465,10 @@ export function createRenderer(services){
      * a map of it waits for.
      *
      * @param {any} destination @param {any} to @param {number} offset
-     * @param {any} from @param {Box | null} box
+     * @param {any} from @param {number} left @param {number} size
      * @returns {boolean} whether the GPU makes it
      */
-    const gpuBufferCopy = (destination, to, offset, from, box)=>{
-        const left = box ? box.left : 0;
-        const size = Math.min((box ? box.right : from.size) - left,
-            to.size - offset, from.size - left);
-        if (!from.gpu)
-        {
-            return false;
-        }
-        if (size <= 0)
-        {
-            return true;
-        }
+    const gpuBufferCopy = (destination, to, offset, from, left, size)=>{
         if (to.gpu)
         {
             if (((left | offset | size) & 3) !== 0)
@@ -5151,6 +5330,11 @@ export function createRenderer(services){
                 {
                     continue;
                 }
+                if (backing.unkept && resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+                {
+                    sendBytes(resource, 0, source.pSysMem, 0, resource.desc.ByteWidth, true);
+                    continue;
+                }
                 if (backing.unkept)
                 {
                     const { rowPitch, rows } = backing.layout.levels[index % levels];
@@ -5278,8 +5462,15 @@ export function createRenderer(services){
         updateSubresource(resource, subresource, box, data, rowPitch, depthPitch){
             if (backingOf(resource).unkept)
             {
-                asLoss('UpdateSubresource', ()=>sendPassing(resource, subresource, box, data,
-                    rowPitch, depthPitch));
+                asLoss('UpdateSubresource', ()=>{
+                    if (resource.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+                    {
+                        const { left, right } = box ?? { left: 0, right: resource.desc.ByteWidth };
+                        sendBytes(resource, left, data, 0, right - left);
+                        return;
+                    }
+                    sendPassing(resource, subresource, box, data, rowPitch, depthPitch);
+                });
                 return;
             }
             if (!hasBytes(resource, 'UpdateSubresource'))
@@ -5326,6 +5517,11 @@ export function createRenderer(services){
         {
             if (playedCopy(destination, source))
             {
+                return;
+            }
+            if (source.dimension === D3D10_RESOURCE_DIMENSION.BUFFER)
+            {
+                bufferCopy(destination, at.x, source, box);
                 return;
             }
             if (backend && gpuWritten(source))
@@ -5382,7 +5578,8 @@ export function createRenderer(services){
             const from = backingOf(source);
             const to = backingOf(destination);
             const count = (source.desc.MipLevels ?? 1) * from.layout.slices;
-            if (to.unkept || from.readback || to.readback || (backend && gpuWritten(source)))
+            if (to.unkept || from.unkept || from.readback || to.readback
+                || (backend && gpuWritten(source)))
             {
                 for (let index = 0; index < count; index++)
                 {
@@ -5572,6 +5769,10 @@ export function createRenderer(services){
          */
         bufferBytes(resource){
             const backing = backingOf(resource);
+            if (backing.unkept)
+            {
+                return null;
+            }
             if (backing.guest)
             {
                 guestWritten(backing, 0, backing.size);
@@ -5638,7 +5839,8 @@ export function createRenderer(services){
             const resource = view.resource;
             const backing = backingOf(resource);
             const desc = stateDesc(view);
-            const onHost = view.dimensionName === 'BUFFER' ? !!backend : !backing.texture;
+            const onHost = view.dimensionName === 'BUFFER' ? !!backend && !backing.unkept
+                : !backing.texture;
             if (onHost && !hasBytes(resource, 'a clear of an unordered access view'))
             {
                 return;
@@ -5678,6 +5880,12 @@ export function createRenderer(services){
                 }
                 const start = desc.FirstElement * desc.elementBytes;
                 const end = start + desc.NumElements * desc.elementBytes;
+                if (backing.unkept)
+                {
+                    asLoss('a clear of an unordered access view', ()=>
+                        fillBytes(resource, start, end, element));
+                    return;
+                }
                 for (let at = start; at < end; at += element.length)
                 {
                     backing.bytes.set(element.subarray(0, Math.min(element.length, end - at)), at);
@@ -5772,9 +5980,10 @@ export function createRenderer(services){
             // The count is a buffer of one word on the GPU, copied as any
             // buffer the GPU wrote is: into a buffer it keeps, or read back
             // into a staging one.
-            const counted = { gpu: { gpu: counterOf(view), markRead(){} },
-                bytes: new Uint8Array(4) };
-            if (!gpuBufferCopy(destination, backingOf(destination), offset, counted, null))
+            const counted = { gpu: { gpu: counterOf(view), markRead(){} } };
+            const room = Math.min(4, backingOf(destination).size - offset);
+            if (room > 0
+                && !gpuBufferCopy(destination, backingOf(destination), offset, counted, 0, room))
             {
                 diverge('a structure count copied to an unaligned offset is not copied');
                 return;
