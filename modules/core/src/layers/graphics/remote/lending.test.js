@@ -11,6 +11,7 @@ import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/c
 import { settledBytes } from '../opengl/allocation.fixture.js';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { staleMemory } from '../../../system/stale-memory.fixture.js';
 import { NumberList } from '../internal/number-list.js';
 
 /** Room asked for and not waited for: -1 where there is none. */
@@ -526,3 +527,21 @@ test('the page reader answers what reads a range in place by guest address, and 
         assert.equal(lender.reader.closed(), true);
         assert.equal(lender.reader.reads(0x10000, 4096), -1);
     });
+
+test('the played side sees a place whole, though its thread sees the memory short', async()=>{
+    const { ram, lending, placed, borrowing } = await lendingOver(1 << 16);
+    ram.set([5, 6, 7], 0x200);
+    const { memory, goStale } = staleMemory(/** @type {WebAssembly.Memory} */ (lending.memory));
+    const from = ram.byteOffset;
+    const borrower = createBorrower({ ...lending, memory }, placed, borrowing, unexpected, from);
+    goStale();
+    const at = from + 0x200;
+    assert.deepEqual([...borrower.memory(at + 3).subarray(at, at + 3)], [5, 6, 7]);
+    goStale();
+    assert.deepEqual([...borrower.past(0x203).subarray(0x200, 0x203)], [5, 6, 7]);
+    const { memory: seen } = borrower;
+    goStale();
+    assert.equal(seen(at), seen(at + 3), 'one that reaches is kept, the memory not asked');
+    assert.throws(()=>borrower.memory(2 ** 33), RangeError, 'never one cut short');
+    borrower.close();
+});

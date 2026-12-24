@@ -33,9 +33,11 @@
    "category": "run",
    "kind": "gate",
    "browser": false,
-   "question": "How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed.",
-   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)",
-   "tests": []
+   "question": "Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed.",
+   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [--limit 180]  (state: tools/run/reports/test-progress.txt)",
+   "tests": [
+    "tools/run/test-stages.test.js"
+   ]
   },
   {
    "path": "tools/run/frames.mjs",
@@ -359,6 +361,19 @@
    "sample": "$ frame-calls.mjs main.log --skip 40 --seconds 30\n376 frames, #377-#752 over 29.960 s; a frame 79.7 ms on average, median 70.2, longest 405.8\n\nframe  at  ms  calls  functions (count)\n#378  40.297 s  188.5  390  KERNEL32.dll!WaitForSingleObject 237, IDirectSoundBuffer8::GetCurrentPosition 66, IDirectSoundBuffer8::Lock 21, IDirectSoundBuffer8::Unlock 21, KERNEL32.dll!SetEvent 17, USER32.dll!PeekMessageA 4, USER32.dll!ShowCursor 4, USER32.dll!DispatchMessageA 3, USER32.dll!GetCursorPos 3, USER32.dll!GetForegroundWindow 3, KERNEL32.dll!ReleaseMutex 2, USER32.dll!GetWindowRect 2, USER32.dll!ScreenToClient 2, IDirect3DDevice9::UpdateTexture 1, IDirect3DSwapChain9::Present 1, IDirect3DTexture9::LockRect 1, USER32.dll!GetMessageA 1, USER32.dll!TranslateMessage 1\n...\nevery function that crossed: frames it crossed in (of 376), a frame where it did (min/median/max), in all\n  IDirect3DSwapChain9::Present  376  1/1/1  376\n  KERNEL32.dll!WaitForSingleObject  374  3/109/472  42640\n  IDirectSoundBuffer8::Unlock  374  2/9/45  3650\n...\n$ frame-calls.mjs diff main.log dev.log --skip 40 --seconds 30\nmain.log: 376 frames; dev.log: 44 frames\n\ncrossing on dev.log in frames and never on main.log: 11\n  IDirect3DDevice9::StretchRect: 8 of 44 frames, a frame 1 (max 1), 8 in all; #51 x1, #60 x1, #62 x1, #71 x1, #74 x1, #88-#89 x1, #91 x1\n  IDirect3DDevice9::SetRenderTarget: 8 of 44 frames, a frame 1 (max 1), 8 in all; #56 x1, #66 x1, #68-#69 x1, #72 x1, #81 x1, #83-#84 x1\n  IDirect3DDevice9::SetScissorRect: 1 of 44 frames, a frame 1 (max 1), 1 in all; #55 x1\n...\ncrossing on main.log in frames and never on dev.log: 6\n  IDirect3DTexture9::UnlockRect: 1 of 376 frames, a frame 1 (max 1), 1 in all; #656 x1\ncrossing on both, calls a frame (over all frames) differing by a tenth and at least 0.5: 15\n  KERNEL32.dll!WaitForSingleObject: main.log 113.4, dev.log 396.7",
    "source": "two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11",
    "read": "A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/read/first-calls.mjs",
+   "category": "read",
+   "question": "Which long slices are V8 compiling a wasm function as it is first called, on which thread, and how large are those functions?",
+   "command": "node tools/read/first-calls.mjs <trace.json> [<reports/game-STAMP>] [--window 300] [--top 5] (a run of game.mjs with a --chrome-flag for each flag the file's head names, and --journal kernel.slice=debug)",
+   "tests": [
+    "tools/read/first-calls.test.js"
+   ],
+   "sample": "$ first-calls.mjs trace.json tools/run/reports/game-<stamp> --top 3\nthread 21231:21260: 5688 first calls, 6784 ms; the longest #28 145 KB 87 ms (cpu 42), #23 120 KB 83 ms (cpu 39), #27 149 KB 78 ms (cpu 39), ...\n     96.26 s: 296 of 300 ms in 9: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), #23 145 KB 52 ms (cpu 41), #26 144 KB 43 ms (cpu 40), #24 145 KB 38 ms (cpu 34)\n     83.11 s: 244 of 300 ms in 62: #23 115 KB 46 ms (cpu 26), #63 93 KB 41 ms (cpu 17), ...\n...\nslices of 60 ms and more: 590 of their 747 ms in first calls of thread 21231:21260, the clocks laid where that is most\n     96.60 s main 297 ms, 106535 instructions: 296 ms in 9 first calls: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), ...\n     63.44 s main 90 ms, 811536 instructions: 0 ms in 0 first calls\n    100.71 s main 86 ms, 100094 instructions: 84 ms in 3 first calls: #23 120 KB 83 ms (cpu 39), ...\n...",
+   "source": "Doom 3's demo in game/demo_mc_underground, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 2 --run-seconds 150 --journal kernel.slice=debug on 9ef811f0c with throwaway clocks in the run loop, headless Chromium 1243, a 4-core cloud VM, 2026-12-24",
+   "read": "V8 compiles most wasm functions when they are first called, on the thread that calls, and a slice of guest code then lasts long with few instructions. 'cpu' is the processor time of the compile: far under its ms, the machine was busy with something else. The number after # is the function's index in its module; the trace does not name the module. The two files have no clock in common: the journal is laid on the trace where the long slices hold the most first calls, so a small share of them held means no fit and nothing learnt. A thread is a number; the engine's is the one the slices fit. A slice with no first call in it was long for another reason: long-frames.mjs.",
    "kind": "instrument"
   },
   {
@@ -1093,6 +1108,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-stale-views.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching?",
+   "command": "node tools/checks/check-stale-views.mjs [src]",
+   "tests": [
+    "tools/checks/check-stale-views.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-machine-buffer.mjs",
    "category": "checks",
    "kind": "check",
@@ -1153,6 +1179,17 @@
    "kind": "library",
    "browser": false,
    "question": "A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run",
+   "command": "",
+   "tests": [
+    "tools/lib/test-run.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/test-preload.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Loaded into every test file by test-run.mjs: a turn of the event loop after each test, so that a file whose tests await nothing is heard of, and each t.after hook dropped once it has run, so that a file does not hold every engine it made",
    "command": "",
    "tests": [
     "tools/lib/test-run.test.js"

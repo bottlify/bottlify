@@ -75,7 +75,8 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describePageFile, describeRelinked, describeShare,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -1434,6 +1435,7 @@ function describe(result, context, calls, symbols){
             say('    held by the process: not measured');
         }
     }
+    say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
@@ -1538,6 +1540,7 @@ function describe(result, context, calls, symbols){
         : 'not measured'}`);
     say(`  ${describeFootprint(result.footprint ?? [])}`);
     say(`  ${describeTabMemory(result.tabMemory)}`);
+    say(`  ${describeMappings(result.fileMappings)}`);
     for (const line of describeLinks(result))
     {
         say(`  ${line}`);
@@ -3064,6 +3067,7 @@ export async function game(options){
             memoryTimers.forEach(clearTimeout);
             clearInterval(footprintTimer);
             result.footprint = footprint;
+            result.browser = browser.browser;
             result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
                 dump: await memoryDumped.find(one=>one.at === at)?.dumped
                     ?? 'not measured: the run ended first' })));
@@ -3458,6 +3462,7 @@ the run as it stands: ${path}`;
             ok: result.ok === true,
             measured: true,
             adapter: gpu.adapter,
+            browser: browser.browser,
             pageUrl,
             report: text,
             reportPath,

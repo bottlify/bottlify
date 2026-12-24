@@ -15,6 +15,7 @@
  * can instead lay an immutable module in STORE_SPACE for the executors.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
 import { asFramed, fileNameOf } from './translation-store.js';
@@ -267,7 +268,7 @@ export function storeClient({ call, tell }, frames){
         let written = false;
         try
         {
-            fill(new Uint8Array(memory.buffer, at, length));
+            fill(new Uint8Array(bufferReaching(memory, at + length), at, length));
             written = true;
             return true;
         }

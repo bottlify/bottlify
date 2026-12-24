@@ -62,7 +62,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
+import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
@@ -3658,7 +3658,9 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
     const revisionsAt = run.place(26 * 4);
-    return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
+    const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
+        revisionsAt, 26).fill(0);
+    return { revisions,
         sharing: openSharedSharing(sharingMemory, run.identity), sharingMemory };
 }
 

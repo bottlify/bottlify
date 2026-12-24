@@ -11,7 +11,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
-    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
+    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint,
+    describeMappings, describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
@@ -364,4 +365,14 @@ test('the page file is said with its holds, their peak and its refusals, or as n
         /at most not measured/);
     assert.match(said({}), /none/);
     assert.equal(describePageFile(undefined), 'page file: not measured');
+});
+
+test('the mappings line says what mapping files held the thread for, and its waits for pages', ()=>{
+    const mappings = { count: 4, ms: 63.3, most: 40.6, missed: 3, left: 1 };
+    const roomWaits = { count: 2, ms: 1100, most: 1000.4, refused: 0 };
+    assert.equal(describeMappings({ mappings, roomWaits }),
+        'files mapped: 4, 63 ms in all, the longest 41 ms; 3 met bytes not here yet, 1 of them left'
+        + ' to their first access; the thread waited for pages 2 times, 1100 ms in all, the'
+        + ' longest 1000 ms, 0 refused');
+    assert.equal(describeMappings(null), 'files mapped: not measured');
 });
