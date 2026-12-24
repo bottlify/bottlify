@@ -1,0 +1,72 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The live regions told whole (`regionRows`, a run under observation): what each holds and what
+ * forming it was told, so two runtimes' can be laid side by side
+ * (`tools/translator/two-writers.mjs`) - two executors of one process, whose translations have
+ * the same bytes where these say the same.
+ */
+
+/** @typedef {import('./state.js').RegionRecord} RegionRecord */
+
+/**
+ * `top`: the x87 top it was formed for, -1 where any does. `form`: what else its code was
+ * compiled for. `wasm`: its share of its module's bytes, by its guest code's (a module keeps no
+ * function's own size). `module`: the stored module it runs in, whole; `cutFrom`: the stored
+ * module it was cut out of, into one of its own that it runs in (`cut-module.js`). `spans`:
+ * each block's start and end, one after another.
+ *
+ * @typedef {{ entry: number, hash: string, top: number, form: string, wasm: number,
+ *     module: string | null, cutFrom: string | null, spans: number[],
+ *     targets: [number, number[]][], stops: number[], bases: [number, number][] }} HeldRow
+ */
+
+/** The ways a region is compiled that its record names (`RegionRecord`). */
+const FORMS = /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat',
+    'checked', 'copies', 'ownWindows']);
+
+/**
+ * @param {Iterable<RegionRecord>} regions
+ * @param {(record: RegionRecord) => [number, number][]} spansOf
+ * @param {(instance: WebAssembly.Instance) => string | undefined} keyOf  the stored module an
+ *     instance is of, whole
+ * @returns {HeldRow[]}
+ */
+export function heldRows(regions, spansOf, keyOf){
+    const rows = [...regions].map(record=>({ record, spans: spansOf(record) }));
+    /** @param {[number, number][]} spans */
+    const guest = spans=>spans.reduce((sum, [start, end])=>sum + end - start, 0);
+    /** By module, the guest bytes of its live regions. @type {Map<object, number>} */
+    const live = new Map();
+    for (const { record: { held }, spans } of rows)
+    {
+        if (held)
+        {
+            live.set(held, (live.get(held) ?? 0) + guest(spans));
+        }
+    }
+    return rows.map(({ record, spans })=>{
+        const { held } = record;
+        const module = held && keyOf(held.instance);
+        // Its functions no region runs any more are none of these regions' bytes.
+        const bytes = !held ? 0 : held.functions > 0
+            ? held.bytes * Math.min(1, held.records.size / held.functions) : held.bytes;
+        return {
+            entry: record.entry,
+            hash: record.hash,
+            top: record.anyTop ? -1 : record.entryTop,
+            form: FORMS.filter(name=>record[name] === true).join(' '),
+            wasm: held ? Math.round(bytes * guest(spans) / Math.max(1, live.get(held) ?? 1)) : 0,
+            module: module ?? null,
+            cutFrom: module === undefined ? record.moduleKey ?? null : null,
+            spans: spans.flat(),
+            targets: record.targets ?? [],
+            stops: record.stops ?? [],
+            bases: record.bases ?? [],
+        };
+    });
+}

@@ -694,6 +694,9 @@ export function createModules(state){
         evictCold,
         instantiate,
         batchInstances,
+        /** The stored module an instance is of, whole: none for one cut out of it.
+         * @param {WebAssembly.Instance} instance */
+        keyOfInstance: instance=>instanceKeys.get(instance),
         keepBatch,
         share,
         sharedModule,

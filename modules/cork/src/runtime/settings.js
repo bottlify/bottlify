@@ -309,6 +309,9 @@ export const SETTINGS = {
         doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
             + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
             + ' run each time the diagnostics are asked.' },
+    regionRows: { kind: 'debug', value: false,
+        doc: '`regionRows` in the diagnostics: every live region, what it holds and what forming it'
+            + ' was told, so the regions of two executors can be compared. Megabytes for a game.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
