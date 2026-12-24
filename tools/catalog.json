@@ -715,6 +715,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/bench/turn-bench.mjs",
+   "category": "bench",
+   "browser": false,
+   "question": "What does a turn of the scheduler cost, and does it grow with the threads a program has made?",
+   "command": "node tools/bench/turn-bench.mjs [--root DIR]",
+   "tests": [],
+   "sample": "a turn, executors 1: 10 threads 1.66 us, 100 threads 1.99 us, 1000 threads 1.95 us\na turn, executors 2: 10 threads 2.58 us, 100 threads 2.84 us, 1000 threads 2.66 us",
+   "source": "node tools/bench/turn-bench.mjs, Node 24.24.0, a 4-core VM with other work on it, 2026-12-24",
+   "read": "Microseconds of the scheduler alone, two threads ready, a third blocked, the rest ended. A line that grows from left to right is a walk over every thread in a turn; the numbers are this machine's. --root measures another checkout.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/bench/stand.mjs",
    "category": "bench",
    "browser": false,
