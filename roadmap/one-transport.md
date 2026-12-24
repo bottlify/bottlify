@@ -101,8 +101,9 @@ One context, in the worker, and one ring from the guest to it.
    a draw of the ring can neither fail nor read the program's memory, the engine passes it on and
    makes nothing of it. A third of the playing by the samples; 73 `Map.get` a draw became 46. The mark is the one frame-played wants for Direct3D's setters. Small, and the
    shape needs it whatever comes after.
-2. **No store on the engine's side** (item 45): two of a vertex buffer's three copies go, the
-   engine's own and, as the lend is then read sooner, most of those stashed.
+2. **One store for a buffer, not two** (item 45). Its form is open: the engine keeps none and asks the
+   worker, which readers that cannot wait stand against, or the worker reads the engine's, which
+   lies in the run's cache already. What of Doom 3's stashed lends is buffer data decides.
 3. **Count the questions** on Doom 3, Call of Duty 4 and a program of each API: which crossing calls
    read state that the ring sets, and how often a frame. This says whether step 4 pays, and it
    changes nothing.
