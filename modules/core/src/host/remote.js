@@ -488,20 +488,7 @@ export async function createRemoteApp(wiring){
             const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
             tellSeen();
             page.addEventListener('visibilitychange', tellSeen);
-            // A page that goes for good asks for the run's end as a dispose does: a browser's
-            // graphics process may keep what no one destroyed after the tab is gone.
-            const view = page.defaultView;
-            const leaving = (/** @type {any} */ event)=>{
-                if (!event.persisted)
-                {
-                    request('dispose').catch(()=>{});
-                }
-            };
-            view?.addEventListener('pagehide', leaving);
-            stopWatching = ()=>{
-                page.removeEventListener('visibilitychange', tellSeen);
-                view?.removeEventListener('pagehide', leaving);
-            };
+            stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
         }
 
         const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
