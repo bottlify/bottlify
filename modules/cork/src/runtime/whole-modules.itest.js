@@ -97,7 +97,11 @@ function process(config){
             },
             /** @returns {import('./held-rows.js').HeldRow[]} */
             rows: ()=>/** @type {any} */ (runtime.diagnostics()).regionRows,
-            held: ()=>runtime.diagnostics().heldBytes ?? 0,
+            held(){
+                const { heldBytes = 0, heldElsewhereBytes = 0 } = runtime.diagnostics();
+                return heldBytes + heldElsewhereBytes;
+            },
+            counted: ()=>runtime.diagnostics().heldBytes ?? 0,
             end: ()=>runtime.releaseModules?.() };
     }) };
 }
@@ -160,6 +164,39 @@ test('the executor left with a module takes up its whole charge', async()=>{
     clock.ms += 2000;
     await second.runtime.translatePending();
     assert.equal(second.charged.bytes, held);
+});
+
+test('what executors hold adds up to each module once, whoever pays for it', async()=>{
+    const { clock, executors: [first, second] } = process({});
+    /** The distinct modules live regions lie in, by the wasm each run says. */
+    const both = ()=>{
+        const modules = new Map();
+        for (const { runtime } of [first, second])
+        {
+            const { heldDigests } = /** @type {any} */ (runtime.diagnostics());
+            heldDigests.modules.forEach((/** @type {[string, number]} */ [key, bytes])=>{
+                assert.notEqual(key, '');
+                modules.set(key, bytes);
+            });
+        }
+        return [...modules.values()].reduce((sum, bytes)=>sum + bytes, 0);
+    };
+    await first.translate(ALL.slice(0, 40), 40);
+    await second.translate(shuffled(ALL, 5), 8);
+    await first.translate(ALL, FUNCTIONS);
+    const all = both();
+    assert.ok(first.held() + second.held() > all, 'some are run by both');
+    assert.equal(first.counted() + second.counted(), all);
+    for (const { runtime } of [first, second])
+    {
+        const { heldBytes = 0, adoptedBytes = 0 } = runtime.diagnostics();
+        assert.ok(adoptedBytes >= 0 && adoptedBytes <= heldBytes);
+    }
+    // The payer's end: the other counts them from its next turn.
+    first.end();
+    clock.ms += 2000;
+    await second.runtime.translatePending();
+    assert.equal(second.counted(), second.held());
 });
 
 test('an engine that keeps no code by bytes cuts as before, and each pays for what it holds',

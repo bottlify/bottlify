@@ -202,8 +202,8 @@ const NOT_MEASURED = 'not measured';
 
 /**
  * The bytes a translator's runtime holds of its modules, as its diagnostics
- * say them (`heldBytes`, kept under `EngineConfig.cacheBytes`). A runtime that
- * does not say is not measured, not zero.
+ * say them (`heldBytes`: one that several executors run is counted by one of them).
+ * A runtime that does not say is not measured, not zero.
  *
  * @param {any} figures  the runtime's diagnostics, or null
  * @returns {number | string}

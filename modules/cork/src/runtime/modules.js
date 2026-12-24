@@ -112,9 +112,19 @@ export function createModules(state){
     /** @type {Map<WebAssembly.Instance, Held>} */
     const heldModules = new Map();
     let heldBytes = 0;
-    /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`): what
-     * a sum over executors counts again where another holds them too. */
+    /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`). */
     let takenBytes = 0;
+    /** Of the two, the modules another executor runs whole and pays for: it counts them. */
+    const elsewhere = { bytes: 0, taken: 0 };
+    /** @param {Held} held @param {boolean} is */
+    const setElsewhere = (held, is)=>{
+        if (held.elsewhere !== is)
+        {
+            held.elsewhere = is;
+            elsewhere.bytes += is ? held.bytes : -held.bytes;
+            elsewhere.taken += held.taken ? is ? held.bytes : -held.bytes : 0;
+        }
+    };
     /** Instances of modules this runtime did not make. @type {WeakSet<WebAssembly.Instance>} */
     const taken = new WeakSet();
     /** Each instance's wasm bytes, and the store key its batch is kept under.
@@ -358,12 +368,13 @@ export function createModules(state){
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, charged, sharedKey,
                     wholeKey: whole === null ? undefined : runs,
-                    part: whole === 'paid' && sharedKey === undefined,
+                    elsewhere: false,
                     taken: taken.has(instance),
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
                 takenBytes += held.taken ? bytes : 0;
+                setElsewhere(held, whole === 'paid');
             }
             held.records.add(record);
             record.held = held;
@@ -402,7 +413,7 @@ export function createModules(state){
         {
             rt.codeShared?.dropModule(held.wholeKey);
             held.wholeKey = undefined;
-            held.part = false;
+            setElsewhere(held, false);
         }
     };
     /** An engine ending can still have live regions on its table. */
@@ -512,10 +523,15 @@ export function createModules(state){
         chargesAt = now;
         for (const held of [...heldModules.values()])
         {
-            if (held.part === true && heldModules.has(held.instance)
+            if (held.elsewhere && heldModules.has(held.instance)
                 && rt.codeShared.payForModule(/** @type {string} */ (held.wholeKey)))
             {
-                held.part = false;
+                setElsewhere(held, false);
+                if (held.sharedKey !== undefined)
+                {
+                    // The store's holder on this thread pays.
+                    continue;
+                }
                 const rest = chargeFor(held.bytes - held.charged);
                 if (heldModules.has(held.instance))
                 {
@@ -727,8 +743,10 @@ export function createModules(state){
         placedLive,
         recordAt,
         heldModules,
-        get heldBytes(){ return heldBytes; },
-        get takenBytes(){ return takenBytes; },
+        /** What it holds and counts itself; `elsewhereBytes`, what another executor counts. */
+        get heldBytes(){ return heldBytes - elsewhere.bytes; },
+        get takenBytes(){ return takenBytes - elsewhere.taken; },
+        get elsewhereBytes(){ return elsewhere.bytes; },
         /** An instance of a module read from the store or another runtime.
          * @param {WebAssembly.Instance} instance */
         noteTaken: instance=>taken.add(instance),
