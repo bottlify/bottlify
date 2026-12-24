@@ -136,16 +136,15 @@ const executorAccount = cork=>{
     return account;
 };
 
-/** When what it took is looked at again for what ran of it, in ms from its first slice. */
+/** When what it took is looked at again for what ran of it, in ms from its opening. */
 const TAKEN_LOOKS_MS = [10_000, 30_000];
-/** What it took, asked what of it ran (`takeAhead`), when its first slice was, and the looks.
+/** What it took, asked what of it ran (`takeAhead`), when it had it, and the looks.
  * @type {{ entered: () => object, from: number, looks: object[] } | null} */
 let took = null;
 /** Looks at what ran of it where a look is due: between slices. @param {number} now */
 const lookAtTaken = now=>{
     if (took !== null && took.looks.length < TAKEN_LOOKS_MS.length)
     {
-        took.from ||= now;
         const after = TAKEN_LOOKS_MS[took.looks.length];
         if (now - took.from >= after)
         {
@@ -177,7 +176,7 @@ async function takeAhead(keys){
         await new Promise(resolve=>setTimeout(resolve, 1));
     }
     taking.end();
-    took = { entered: taking.entered, from: 0, looks: [] };
+    took = { entered: taking.entered, from: performance.now(), looks: [] };
     return { ms: performance.now() - began, settled: taking.settled(),
         regions: runtime.counters().regions };
 }

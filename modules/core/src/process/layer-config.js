@@ -190,6 +190,7 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            executorTakesBytes: options.cpu?.executorTakesBytes,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,

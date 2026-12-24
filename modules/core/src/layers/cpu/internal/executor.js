@@ -216,11 +216,6 @@ export function createBell(run){
 
 /** How long a slice waited for with the event loop held may say nothing (`runSlice`). */
 const SILENT_MS = 60_000;
-/**
- * The most a new executor takes of the process's code before its first thread, in bytes of wasm:
- * it holds them beside the process's own, and a game's region weighs some sixteen kilobytes.
- */
-const TAKEN_BYTES = 16 << 20;
 /** How long this thread lists them at a stretch. */
 const LISTED_MS = 1;
 
@@ -926,8 +921,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * refused at once where it is closed or lost meanwhile.
          *
          * @param {ReturnType<NonNullable<import('../engine.js').Runtime['enteredLately']>>} walk
+         * @param {number} most  bytes of wasm
          */
-        async takeAhead(walk){
+        async takeAhead(walk, most){
             opening.again();
             const over = ()=>closing;
             while (!over() && walk.more(LISTED_MS))
@@ -936,7 +932,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 await new Promise(resolve=>setTimeout(resolve, 0));
                 opening.again();
             }
-            const { keys, ...asked } = walk.taken(TAKEN_BYTES);
+            const { keys, ...asked } = walk.taken(most);
             const coming = askWorker('takeAhead', [keys]);
             opening.part('the process\'s regions listed');
             ahead = { asked: keys.length, ...asked, ...await coming };
