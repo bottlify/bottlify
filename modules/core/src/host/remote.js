@@ -209,7 +209,11 @@ export async function createRemoteApp(wiring){
     let frames = 0;
     let gone = false;
     /** Why the worker went, told to every request after it, not only those waiting then. */
-    let goneWhy = '';
+    let goneWhy = /** @type {Error & { reason?: string }} */ (new Error(''));
+    /** What is asked once it went, refused with why. @param {string} what */
+    const refused = what=>Object.assign(
+        new Error(`${what}: the worker is gone (${goneWhy.message})`),
+        goneWhy.reason === undefined ? {} : { reason: goneWhy.reason });
 
     /**
      * @param {string} method
@@ -220,7 +224,7 @@ export async function createRemoteApp(wiring){
     const request = (method, args = [], handOver = [])=>new Promise((resolve, reject)=>{
         if (gone)
         {
-            reject(new Error(`${method}: the worker is gone (${goneWhy})`));
+            reject(refused(method));
             return;
         }
         // Only start precedes the run's link.
@@ -231,7 +235,7 @@ export async function createRemoteApp(wiring){
                 link.call('engine', 'request', [method, args]).then(value=>{
                     traffic.answer++;
                     resolve(value);
-                }, e=>reject(gone ? new Error(`${method}: ${goneWhy}`) : e));
+                }, e=>reject(gone ? refused(method) : e));
             });
             return;
         }
@@ -250,7 +254,7 @@ export async function createRemoteApp(wiring){
     /** @param {Error} why */
     const abandon = why=>{
         gone = true;
-        goneWhy = why.message;
+        goneWhy = why;
         if (!/disposed/.test(why.message))
         {
             // The engine's own thread failed while the page goes on: said, not only
@@ -314,7 +318,7 @@ export async function createRemoteApp(wiring){
     const ask = (name, args = [])=>new Promise((resolve, reject)=>{
         if (gone || keeperGone || !keeperLink)
         {
-            reject(new Error(`${name}: the keeper is gone`));
+            reject(gone ? refused(`log.${name}`) : new Error(`${name}: the keeper is gone`));
             return;
         }
         keeperLink.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
@@ -423,6 +427,13 @@ export async function createRemoteApp(wiring){
 
     /** @type {import('./messages.js').Started['audio']} */
     let audio = null;
+    const sound = ()=>{
+        if (!audio)
+        {
+            throw gone ? refused('audio') : new Error('this run has no sound output');
+        }
+        return audio;
+    };
     const stopInput = ()=>{
         stopWatching?.();
         stopWatching = null;
@@ -796,27 +807,19 @@ export async function createRemoteApp(wiring){
         },
 
         soundOutput(){
-            if (!audio?.output)
+            const { output } = sound();
+            if (!output)
             {
                 throw new Error('this run has no sound output');
             }
-            return audio.output;
+            return output;
         },
         audio: {
             /** `{ table }` or `{ control, samples }`; see `Started` in messages.js. */
-            memory: ()=>{
-                if (!audio)
-                {
-                    throw new Error('this run has no sound output');
-                }
-                return audio.memory ?? (runTable ? { table: runTable } : null);
-            },
+            memory: ()=>sound().memory ?? (runTable ? { table: runTable } : null),
             format: ()=>{
-                if (!audio)
-                {
-                    throw new Error('this run has no sound output');
-                }
-                return { sampleRate: audio.sampleRate, channels: audio.channels };
+                const { sampleRate, channels } = sound();
+                return { sampleRate, channels };
             },
         },
         adapter: started.adapter,
@@ -904,7 +907,8 @@ export async function createRemoteApp(wiring){
             }
             finally
             {
-                release(new Error('the engine was disposed'));
+                release(Object.assign(new Error('the engine was disposed'),
+                    { reason: 'disposed' }));
             }
         },
     };

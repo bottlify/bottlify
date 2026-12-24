@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { freshSpace, testScratch } from '../../cache/testing.fixture.js';
-import { NONANTIALIASED_QUALITY, createFontEngine, familyOf } from './fonts.js';
+import { NONANTIALIASED_QUALITY } from '../../win32/gdi32/faces.js';
+import { createFontEngine, familyOf } from './fonts.js';
 import { extTextOut, textExtent } from './text.js';
 import { createGdiDrawing } from './context.js';
 import { TRANSPARENT } from './brush.js';
@@ -288,6 +289,32 @@ test('a drawing with an engine draws its glyphs for the selected font', ()=>{
     drawing.textOutA(1, 0, 0, 'AB');
     assert.equal(fake.calls.fillText, 2);
     assert.equal(surface.read(1, 5), INK);
+});
+
+test('on eight bits a pixel and fewer the font\'s unsmoothed glyphs are drawn', ()=>{
+    /** @type {any[]} */
+    const asked = [];
+    const engine = createFontEngine({ ...glyphRooms(), canvas: fakeCanvas().canvas });
+    const watched = { ...engine, string: (/** @type {any[]} */ ...args)=>{
+        asked.push(args[1]);
+        return /** @type {any} */ (engine).string(...args);
+    } };
+    const attributes = font({ height: -10 });
+    const drawing = createGdiDrawing({ fonts: watched, objects: { get: handle=>(handle === 7
+        ? { handle, type: 'font', attributes, selectCount: 0, stock: false } : null) } });
+    const palette = Array.from({ length: 256 }, (_, index)=>index * 0x010101);
+    for (const [bitCount, quality] of [[32, undefined], [16, undefined], [8, 3], [4, 3], [1, 3]])
+    {
+        asked.length = 0;
+        drawing.bind(1, createSurface({ width: 40, height: 16, bitCount,
+            palette: Number(bitCount) <= 8 ? palette.slice(0, 2 ** Number(bitCount)) : undefined }),
+        { font: 7, textColor: INK_COLOR, bkColor: 0, bkMode: TRANSPARENT,
+            position: { x: 0, y: 0 } });
+        drawing.textOutA(1, 0, 0, 'A');
+        drawing.textOutA(1, 9, 0, 'B');
+        assert.equal(asked.at(-1).quality, quality, `${bitCount} bits`);
+        assert.equal(asked[0], asked.at(-1), 'one request for as long as the font lives');
+    }
 });
 
 test('a glyph or the metrics of a font measured before make nothing: no key a character', async()=>{

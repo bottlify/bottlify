@@ -119,7 +119,7 @@ async function runHere(argv){
         text += said.text;
     });
     const code = await app.run({ maxTurns: Number.MAX_SAFE_INTEGER, timeoutMs: null });
-    const cpu = /** @type {any[]} */ (app.diagnostics()).find(({ name })=>name === 'cpu');
+    const cpu = /** @type {any[]} */ (app.debug.tables()).find(({ name })=>name === 'cpu');
     const result = JSON.stringify({ code, text, instructions: cpu.metrics.instructions });
     process.stdout.write(`\n${result}\n`, ()=>process.exit(0));
 }

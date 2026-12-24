@@ -392,6 +392,10 @@ export function serveKeeper(port, options = {}){
                 port.onmessage = null;
             }
             link?.close();
+            // Of the run's memory, both: a keeper on the page's own thread is held as long
+            // as the page holds its app, and the run's memory would be with it.
+            link = null;
+            reader = null;
         },
         poll,
     };

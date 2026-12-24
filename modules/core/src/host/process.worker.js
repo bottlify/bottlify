@@ -224,16 +224,19 @@ export async function serveProcess(start, here, handlers, link, built, loans){
         },
     };
     /** The machine's tables, and what it waited on the system for. */
-    const tables = ()=>[...app.diagnostics(),
+    const tables = (/** @type {boolean} */ whole)=>[
+        ...whole ? app.debug.tables() : app.diagnostics(),
         { name: 'link', status: 'ready', metrics: link.figures() },
         { name: 'heap', status: 'ready', metrics: heapNow() }];
     /** The tables as data, or a table that says why they could not be read: a
      * report that loses them unsaid looks like a process that had none. */
-    const plainTables = (final = false)=>plainOf(tables, message=>[
+    const plainTables = (final = false, whole = final)=>plainOf(()=>tables(whole), message=>[
         { name: 'diagnostics', status: 'error', metrics: { error: message } },
     ], final);
     handlers.report = {
-        diagnostics: ()=>(app ? plainTables() : null),
+        // Its counts, or `whole` with what takes a walk (`debug.tables`).
+        diagnostics: (/** @type {boolean} */ whole)=>(app ? plainTables(false, whole === true)
+            : null),
         // Bytes of its memory: what a tool reads of a loop a profile named.
         read: (/** @type {number} */ address, /** @type {number} */ length)=>
             (app ? app.debug.read(address, length) : null),

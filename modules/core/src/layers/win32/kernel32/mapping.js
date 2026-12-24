@@ -25,7 +25,6 @@ import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
 import { PROCESS_VM_OPERATION } from './process-target.js';
 import { sizeOf, wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -927,7 +926,8 @@ export function createMappingFunctions(host){
      * @param {boolean} wide
      */
     const createFileMapping = wide=>({
-        argBytes: 24,
+        sig: 'HANDLE CreateFileMapping(HANDLE hFile, LPSECURITY_ATTRIBUTES, DWORD flProtect, '
+            + 'DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow, LPCSTR/LPCWSTR lpName)',
         /** @param {number[]} args */
         handler: ([file, , protect, sizeHigh, sizeLow, namePointer])=>{
             const name = nameOf(namePointer, wide);
@@ -997,7 +997,8 @@ export function createMappingFunctions(host){
      * @param {boolean} wide
      */
     const openFileMapping = wide=>({
-        argBytes: 12,
+        sig: 'HANDLE OpenFileMapping(DWORD dwDesiredAccess, BOOL bInheritHandle, '
+            + 'LPCSTR/LPCWSTR lpName)',
         /** @param {number[]} args */
         handler: ([access, , namePointer])=>{
             const name = nameOf(namePointer, wide);
@@ -1407,26 +1408,12 @@ export function createMappingFunctions(host){
     };
 
     const table = {
-        CreateFileMappingA: signed(
-            'HANDLE CreateFileMappingA(HANDLE hFile, '
-                + 'LPSECURITY_ATTRIBUTES, DWORD flProtect, DWORD dwMaximumSizeHigh, '
-                + 'DWORD dwMaximumSizeLow, LPCSTR/LPCWSTR lpName)',
-            createFileMapping(false)),
+        CreateFileMappingA: createFileMapping(false),
         CreateFileMappingW: {
-            sig: 'HANDLE CreateFileMappingW(HANDLE hFile, '
-                + 'LPSECURITY_ATTRIBUTES, DWORD flProtect, '
-                + 'DWORD dwMaximumSizeHigh, DWORD dwMaximumSizeLow, '
-                + 'LPCSTR/LPCWSTR lpName)',
             ...createFileMapping(true), natives,
         },
-        OpenFileMappingA: signed(
-            'HANDLE OpenFileMappingA(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR/LPCWSTR lpName)',
-            openFileMapping(false)),
-        OpenFileMappingW: signed(
-            'HANDLE OpenFileMappingW(DWORD dwDesiredAccess, '
-                + 'BOOL bInheritHandle, LPCSTR/LPCWSTR lpName)',
-            openFileMapping(true)),
+        OpenFileMappingA: openFileMapping(false),
+        OpenFileMappingW: openFileMapping(true),
 
         /**
          * A length of zero means "to the end of the mapping", which for an

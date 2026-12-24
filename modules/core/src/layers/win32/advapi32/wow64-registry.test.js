@@ -22,11 +22,13 @@ test('a 32-bit view has HKLM\\SOFTWARE under Wow6432Node, but for the keys both 
         assert.equal(seen(HKEY_LOCAL_MACHINE, 'SOFTWARE\\Vendor\\App', 64),
             'SOFTWARE\\Vendor\\App');
         assert.equal(seen(HKEY_LOCAL_MACHINE, 'SOFTWARE\\Wow6432Node\\Vendor', 64),
-            'SOFTWARE\\Vendor',
+            'SOFTWARE\\Wow6432Node\\Vendor',
             'the node itself is the 32-bit view, whichever view names it');
         assert.equal(seen(HKEY_LOCAL_MACHINE,
             'Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-18', 32),
         'Software\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-18', 'shared');
+        assert.equal(seen(HKEY_LOCAL_MACHINE, 'SOFTWARE\\Clients\\Mail', 32),
+            'SOFTWARE\\Clients\\Mail');
         assert.equal(seen(HKEY_LOCAL_MACHINE, 'SOFTWARE\\Policies\\Vendor', 32),
             'SOFTWARE\\Policies\\Vendor');
         assert.equal(seen(HKEY_LOCAL_MACHINE,
@@ -111,3 +113,110 @@ test('each view\'s CurrentVersion names its own program folder, and both widths\
         assert.equal(value(width, 'ProgramW6432Dir'), 'C:\\Program Files');
     }
 });
+
+/** A process of `width` with a key of 64 and of 32 in the views of SOFTWARE\Wine\Winetest. */
+const twoViews = (/** @type {32 | 64} */ width)=>{
+    const hive = wow64Hive(createHive({ machine64: true }), width);
+    const machine = hive.root(HKEY_LOCAL_MACHINE);
+    /** The number a key holds, 0 for no key. @param {any} from @param {string} path */
+    const held = (from, path, sam = 0)=>{
+        const key = hive.open(from, path, sam);
+        return key ? hive.getValue(key, 'value')?.data[0] ?? 0 : 0;
+    };
+    /** @param {string} path @param {number} sam @param {number} [value] */
+    const make = (path, sam, value)=>{
+        const { key } = hive.create(machine, path, '', sam);
+        if (value !== undefined)
+        {
+            hive.setValue(key, 'value', 4, Uint8Array.of(value, 0, 0, 0));
+        }
+        return key;
+    };
+    /** As it is named, and by KEY_WOW64_64KEY and _32KEY. @param {any} from @param {string} path */
+    const thrice = (from, path)=>[0, KEY_WOW64_64KEY, KEY_WOW64_32KEY]
+        .map(sam=>held(from, path, sam));
+    make('Software\\Wine\\Winetest', KEY_WOW64_64KEY, 64);
+    make('Software\\Wine\\Winetest', KEY_WOW64_32KEY, 32);
+    return { hive, machine, make, thrice };
+};
+
+for (const width of /** @type {const} */ ([64, 32]))
+{
+    test(`Wow6432Node names the 32-bit keys, and a key of theirs has no others, to a ${width}-bit`
+        + ' process', ()=>{
+        // Wine's registry.c, test_redirection, as Windows answers it, and Microsoft's page
+        // "Registry Keys Affected by WOW64", its links for paths that name Wow6432Node.
+        const { hive, machine, make, thrice } = twoViews(width);
+        const [plain, node] = ['Wine\\Winetest', 'Wow6432Node\\Wine\\Winetest'];
+        assert.deepEqual(thrice(machine, `Software\\${plain}`), [width, 64, 32]);
+        assert.deepEqual(thrice(machine, `Software\\${node}`), [32, 32, 32]);
+        /** @type {[string, number, number[], number[]][]} */
+        const cases = [
+            ['Software', 0, width === 64 ? [64, 64, 32] : [32, 32, 32],
+                width === 64 ? [32, 32, 32] : [0, 0, 0]],
+            ['Software', KEY_WOW64_64KEY, [64, 64, 32], [32, 32, 32]],
+            ['Software', KEY_WOW64_32KEY, [32, 32, 32], [0, 0, 0]],
+            ...[0, KEY_WOW64_64KEY, KEY_WOW64_32KEY].map(sam=>
+                /** @type {[string, number, number[], number[]]} */ (
+                    ['Software\\Wow6432Node', sam, [32, 32, 32], [0, 0, 0]])),
+        ];
+        for (const [path, sam, ofPlain, ofNode] of cases)
+        {
+            const key = make(path, sam);
+            assert.deepEqual([thrice(key, plain), thrice(key, node)], [ofPlain, ofNode],
+                `under ${path}, opened with 0x${sam.toString(16)}`);
+        }
+        for (const [path, sam, wanted] of /** @type {[string, number, number[]][]} */ ([
+            ['Software\\Wine', 0, width === 64 ? [64, 64, 32] : [32, 32, 32]],
+            ['Software\\Wine', KEY_WOW64_64KEY, [64, 64, 32]],
+            ['Software\\Wine', KEY_WOW64_32KEY, [32, 32, 32]],
+            ['Software\\Wow6432Node\\Wine', 0, [32, 32, 32]],
+            ['Software\\Wow6432Node\\Wine', KEY_WOW64_64KEY, [32, 32, 32]],
+        ]))
+        {
+            assert.deepEqual(thrice(make(path, sam), 'Winetest'), wanted, `${path} ${sam}`);
+        }
+        assert.equal(hive.remove(machine, 'Software\\Wow6432Node\\Wine\\Winetest'), 'deleted');
+        assert.deepEqual(thrice(machine, `Software\\${plain}`),
+            [width === 64 ? 64 : 0, 64, 0], 'the 32-bit one alone');
+    });
+
+    test(`the classes' Wow6432Node, to a ${width}-bit process`, ()=>{
+        const { hive, machine, make, thrice } = twoViews(width);
+        const classes = 'Software\\Classes';
+        make(`${classes}\\Wine`, KEY_WOW64_64KEY, 64);
+        assert.deepEqual(thrice(machine, `${classes}\\Wine`), [64, 64, 64], 'one for both');
+        assert.deepEqual(thrice(machine, `${classes}\\Wow6432Node\\Wine`),
+            [width === 64 ? 0 : 64, 0, 64], 'below the node only what has a 32-bit view');
+        make(`${classes}\\Interface\\Wine`, KEY_WOW64_64KEY, 64);
+        make(`${classes}\\Interface\\Wine`, KEY_WOW64_32KEY, 32);
+        assert.deepEqual(thrice(machine, `${classes}\\Interface\\Wine`), [width, 64, 32]);
+        assert.deepEqual(thrice(machine, `${classes}\\Wow6432Node\\Interface\\Wine`),
+            [32, 32, 32]);
+        assert.deepEqual(thrice(make(`${classes}\\Interface`, KEY_WOW64_32KEY), 'Wine'),
+            [32, 32, 32]);
+
+        // The keys its node links to the shared ones, by the page, and one it does not.
+        for (const [name, wanted] of /** @type {const} */ ([['AppID', 64], ['PROTOCOLS', 64],
+            ['TypeLib', 64], ['CLSID', 0]]))
+        {
+            make(`${classes}\\${name}\\Wine`, KEY_WOW64_64KEY, 64);
+            assert.equal(thrice(machine, `${classes}\\Wow6432Node\\${name}\\Wine`)[1], wanted,
+                name);
+        }
+
+        // The node by itself is a key of its own, and SOFTWARE's node links to it.
+        /** @param {string} path @param {number} sam */
+        const names = (path, sam)=>hive.subkeys(hive.open(machine, path, sam));
+        const whole = names(classes, KEY_WOW64_64KEY);
+        const own = names(`${classes}\\Wow6432Node`, KEY_WOW64_64KEY);
+        assert.ok(own.length > 0 && own.length < whole.length);
+        for (const sam of [0, KEY_WOW64_32KEY])
+        {
+            assert.deepEqual(names(`${classes}\\Wow6432Node`, sam), own);
+        }
+        assert.deepEqual([0, KEY_WOW64_64KEY, KEY_WOW64_32KEY]
+            .map(sam=>names('Software\\Wow6432Node\\Classes', sam)),
+        [width === 64 ? own : whole, own, whole]);
+    });
+}

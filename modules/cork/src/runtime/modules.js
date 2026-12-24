@@ -692,7 +692,8 @@ export function createModules(state){
         evictCold,
         instantiate,
         batchInstances,
-        /** The store's key of an instance's module, a digest of its bytes; none for one not kept.
+        /** The store's key of an instance's module, a digest of its bytes: none for one not kept,
+         * or cut out of a stored one.
          * @param {WebAssembly.Instance} instance */
         keyOfInstance: instance=>instanceKeys.get(instance),
         keepBatch,

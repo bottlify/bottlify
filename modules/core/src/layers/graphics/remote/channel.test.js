@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
+import { RoomRefused } from '@bottlify/cellar';
 import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { createPlayer } from './replay.js';
 import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRingOut, placeRings }
@@ -479,9 +480,30 @@ test('a present still releases its caller when the run has no room for diagnosti
     assert.equal(made.phases(), null);
 });
 
+test('what the worker\'s device holds comes with each frame, none asked for it', ()=>{
+    const { back, made } = sender(0);
+    assert.equal(made.deviceBytes(), null, 'before the first frame');
+    writePresent(back, 1);
+    made.take();
+    assert.equal(made.deviceBytes(), null, 'a frame of a device with no ledger says nothing');
+    writePresent(back, 2, 4, [1000, 70_000]);
+    made.take();
+    const { at, ...held } = /** @type {any} */ (made.deviceBytes());
+    assert.deepEqual(held, { buffers: { bytes: 1000 }, textures: { bytes: 70_000 } });
+    assert.ok(at > 0);
+    // Beside the clocks and the device's own figures, each where it was.
+    writePresent(back, 3, 7, [1, 2, 3, 4, 5, 6, 7, 8, 2000, 0, 21, 3, 0.125]);
+    made.take();
+    assert.equal(made.deviceBytes()?.buffers.bytes, 2000);
+    assert.equal(made.sample?.[FRAME.DRAWS], 21);
+    assert.equal(made.sample?.[FRAME.GPU], 8);
+});
+
 test('a malformed present advances neither the count nor any of the sample', ()=>{
     for (const [flags, words, reason] of /** @type {[number, number, string][]} */ ([
         [-1, 0, 'a short present'], [2, 3, 'a short frame clock'], [4, 0, 'a short frame clock'],
+        [6, 5, 'a short frame clock'], [5, 6, 'a short frame clock'],
+        [8, 0, 'a short frame clock'], [7, 11, 'wrong size of device figures'],
         [1, 4, 'a short frame clock'], [3, 7, 'a short frame clock'],
         [1, 6, 'wrong size of device figures'], [3, 12, 'wrong size of device figures'],
     ]))
@@ -883,6 +905,41 @@ test('losing the graphics worker rejects a pending call and releases paced frame
     await assert.rejects(pending, /played device stopped/);
     assert.equal(await paced, 7);
     assert.equal(sent.closed(), true);
+});
+
+test('a played side with no memory to read a record tells the sender so', async t=>{
+    const { run } = await lendingOver();
+    const rings = ownRings({ calls: 16 << 10, replies: 65536 });
+    const unlent = ()=>assert.fail('no guest data');
+    const receiver = createReceiver({ rings, run, played: /** @type {any} */ (createPlayer({
+        root: { refCount: 1, Fill: ()=>0 },
+        lend: { ahead: unlent, take: unlent, inPlace: unlent } })) });
+    /** @type {string[]} */
+    const failed = [];
+    const sent = createSender({ rings, run, on: { failed: message=>failed.push(message) },
+        later: ()=>{} });
+    t.after(()=>{
+        sent.close();
+        receiver.close();
+        run.close();
+    });
+    // Both ends have what they take as they are made.
+    t.mock.method(run, 'place', ()=>{
+        throw new RoomRefused('memory: no page for the record', 'none');
+    });
+    // Each look at the clock is a minute on: the second refusal is past the wait.
+    let ms = 0;
+    t.mock.method(performance, 'now', ()=>ms += 60_000);
+    const { writer } = sent;
+    writer.u8(OP.CALL);
+    writer.u32(0);
+    writer.string('Fill');
+    writer.u8(1);
+    writer.value(new Uint8Array(10000), NONE);
+    writer.u8(0);
+    await assert.rejects(Promise.all([sent.called(WAIT.ANSWER, 'Fill'),
+        assert.rejects(receiver.served(), RoomRefused)]), /played device stopped.*no page/);
+    assert.match(failed.join(), /no page for the record/);
 });
 
 test('a deferred answer owns its arguments even when gathered outside the ring', async t=>{

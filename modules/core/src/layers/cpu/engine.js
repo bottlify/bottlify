@@ -239,11 +239,13 @@ export function engineContractProblem(engineModule, url){
  *           counts start over.
  * @property {boolean} [copyCauses]  A diagnostic: the guest code held more than once, by what
  *     brought each copy (`copies` in the figures).
+ * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
+ *     its wasm bytes (`heldDigests` in the figures).
+ * @property {boolean} [regionRows]  A diagnostic: every live region, what it holds and what
+ *     forming it was told (`regionRows` in the figures).
  * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
  *     translator to compile it, rather than its first call on the engine's thread; the rest of
  *     its batch does not wait. Default 16384.
- * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
- *     its wasm bytes (`heldDigests` in the figures).
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
@@ -549,6 +551,7 @@ export function engineContractProblem(engineModule, url){
  *     store's from the call on, as `put`'s are. Optional.
  * @property {(key: string) => void} [touch]  Counts a record as used without reading it (a
  *     module whose instance the run holds already). Optional.
+ * @property {() => any} [heldModules]  The compiled modules it keeps alive (`withHeldModules`).
  * @property {() => any} [stats]  What the store holds and what its opening kept, for the
  *     report. Optional.
  * @property {(key: string, module: WebAssembly.Module, bytes: number) => void} [hold]  Keeps a
@@ -985,6 +988,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(kindOf?: import('@bottlify/cellar').Frames['kindOf']) => EngineDiagnostics}
  *     diagnostics  The whole snapshot, for a report: it
  *     sorts and explains the exit targets, so it is not for a slice.
+ * @property {() => Record<string, any>} [figures]  Of it, what the engine counts as it runs: no
+ *     walk of what it holds, so it may be asked while the program plays.
  * @property {() => Pick<EngineDiagnostics, 'regions' | 'modules' | 'invalidations'
  *     | 'translatedShare' | 'retired' | 'translateMs' | 'exits' | 'transferChecks'>
  *     & { timed: boolean }} counters

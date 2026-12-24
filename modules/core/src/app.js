@@ -73,6 +73,7 @@ import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
 import { runOver } from './system/run-scratch.js';
+import { teardown } from './teardown.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -108,7 +109,7 @@ import { layerConfig } from './process/layer-config.js';
 import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
-    openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
+    openImageFile, pathDirectories, placeLibrary, runtimesOf, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
 import { takeId } from './layers/kernel/internal/processes.js';
@@ -1456,6 +1457,12 @@ function handedDown(options){
  */
 export const APP_COUNTERS = ['bundle.distinct', 'bundle.rangeBytes'];
 
+/** Once every one is settled, what the first that failed threw. @param {Promise<unknown>[]} all */
+const everyOf = async all=>{
+    await Promise.allSettled(all);
+    await Promise.all(all);
+};
+
 /**
  * One machine, running one image.
  *
@@ -2492,10 +2499,28 @@ async function buildApp(options){
     const allLibraries = merged([win32.libraries(), graphics.libraries?.() ?? {},
         audio.libraries?.() ?? {}, input.libraries?.() ?? {},
         core.api('media').libraries?.() ?? {}]);
+    // The directories Windows looks in for a program's imports past its own
+    // and the system's: the current one, and the PATH it starts with - its
+    // parent's, or for a session's first program the one the registry builds.
+    const searchedLast = { currentDirectory: filesystem.currentDirectory(),
+        path: pathDirectories(Object.entries(options.environment ?? win32.environment?.() ?? {})
+            .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]) };
+    // A runtime the bottle carries has no table here at all, so whatever asks
+    // for it finds the file.
+    const runtimes = runtimesOf(
+        /** @type {() => import('./layers/win32/module.js').RuntimePair[]} */ (
+            win32.runtimePairs)?.() ?? [],
+        name=>libraryCandidates(name, options.imagePath ?? 'C:\\app.exe',
+            searchedLast.currentDirectory, { path: searchedLast.path }).some(standsAt));
+    for (const name of runtimes.files)
+    {
+        delete allLibraries[name];
+    }
     /**
      * The names answered from this engine's table even beside a file the
-     * program brought: the KnownDLLs, and the redistributable runtimes the
-     * layers stand in for (`answeredByEngine`).
+     * program brought: the KnownDLLs, the redistributable runtimes the layers
+     * stand in for (`answeredByEngine`), and a Visual C++ runtime's file passed
+     * over (`runtimesOf`).
      *
      * Everything else this engine provides -- `d3dx9_*`, `d3d9`, `ddraw`,
      * `dinput8`, `comctl32`, `version` -- is put aside when the program brought
@@ -2509,6 +2534,7 @@ async function buildApp(options){
             ...(/** @type {() => string[]} */ (win32.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (audio.runtimes)?.() ?? []),
             ...(/** @type {() => string[]} */ (core.api('media').runtimes)?.() ?? []),
+            ...runtimes.passed,
         ]);
     /**
      * The spans `claim` took from the heap's arena, by base, with the region
@@ -2806,12 +2832,7 @@ async function buildApp(options){
         },
         isKnownDll,
         redirect: (/** @type {string} */ name)=>activation?.redirect(name) ?? null,
-        // Where else Windows looks for a program's imports: its current
-        // directory and the PATH it starts with - its parent's, or for a
-        // session's first program the one the registry builds.
-        currentDirectory: filesystem.currentDirectory(),
-        path: pathDirectories(Object.entries(options.environment ?? win32.environment?.() ?? {})
-            .find(([variable])=>variable.toUpperCase() === 'PATH')?.[1]),
+        ...searchedLast,
         modules,
         // Straight after the system modules, which is the first address nothing
         // else has claimed, and up to the pool of thread stacks.
@@ -4715,7 +4736,7 @@ async function startApp(options, onFailure){
      * running beside it there.
      *
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
-     *     diagnostics: () => Promise<any>,
+     *     diagnostics: (whole?: boolean) => Promise<any>,
      *     profile: (worst: number) => Promise<any>,
      *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
@@ -4729,7 +4750,7 @@ async function startApp(options, onFailure){
      * their memory, and a list without it says the run has one process.
      *
      * @type {Set<{ image: string, id: number, beside: true,
-     *     diagnostics: () => Promise<any>,
+     *     diagnostics: (whole?: boolean) => Promise<any>,
      *     read: (address: number, length: number) => Uint8Array,
      *     hook: (address: number, how: any) => any }>}
      */
@@ -4948,25 +4969,25 @@ async function startApp(options, onFailure){
         return held;
     };
 
-    const stopProcesses = async()=>{
+    /** The run's processes ended, a step each whatever the one before did. */
+    const stopProcesses = ()=>[
         // Includes children still building and workers outside standing.
-        for (const child of reachable.values())
-        {
-            child.terminate(0);
-        }
+        ()=>reachable.forEach(child=>child.terminate(0)),
         // Every machine of the run on this thread, not only the servers: a child
         // beside its parent turns on a loop of its own, which ends when its
         // machine is disposed and not when the program's does.
-        await Promise.all([...new Set([...[...serving].map(line=>line.current), ...standing])]
-            .filter(one=>one !== current).map(one=>one.dispose()));
-        await current.dispose();
+        ()=>everyOf([...new Set([...[...serving].map(line=>line.current), ...standing])]
+            .filter(one=>one !== current).map(one=>one.dispose())),
+        ()=>current.dispose(),
         // The child exit callbacks still read and update their directory
         // rows. A machine stopping does not finish those callbacks.
-        while (besides.size)
-        {
-            await Promise.allSettled([...besides]);
-        }
-    };
+        async()=>{
+            while (besides.size)
+            {
+                await Promise.allSettled([...besides]);
+            }
+        },
+    ];
 
     const processesBesideParts = processesBeside({
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
@@ -5048,7 +5069,7 @@ async function startApp(options, onFailure){
          * (`withHeldModules`), including how many it dropped on a runtime's
          * request after replacement or eviction. A run that keeps none says so.
          */
-        storeModules: ()=>translationStore?.stats?.()?.heldModules
+        storeModules: ()=>translationStore?.heldModules?.()
             ?? `${NOT_MEASURED}: this run keeps no compiled modules for its processes`,
         /**
          * A worker of the run's pool lent to a process of this app: its own
@@ -5083,7 +5104,7 @@ async function startApp(options, onFailure){
         // Its parent's TerminateProcess: this process's, not a server's that stands beside it.
         terminate: (/** @type {number} */ code)=>mainLine.current.terminate(code),
         /**
-         * Every process standing, each with its image and its own diagnostics:
+         * Every process standing, each with its image and its own diagnostics, whole:
          * the facade speaks for one of them, and an install several processes
          * deep that waits on itself shows nothing through one.
          *
@@ -5100,7 +5121,7 @@ async function startApp(options, onFailure){
             return Promise.all([
                 ...[...machines].map(async made=>({
                     image: images.get(made) || imagePath,
-                    diagnostics: await made.diagnostics(),
+                    diagnostics: await (made.debug.tables ?? made.diagnostics)(),
                     ...journal > 0 ? { journal: (made.log?.recent?.(journal) ?? [])
                         .map((/** @type {any} */ entry)=>({ time: entry.time,
                             text: String(entry.text) })) } : {},
@@ -5179,32 +5200,38 @@ async function startApp(options, onFailure){
          * earlier, because the process that takes this one's place still needs
          * them.
          */
-        dispose: ()=>stopProcesses()
-            // The last save reads its files of the bundle and the page file.
-            .then(()=>/** @type {any} */ (system).session?.saved)
-            .then(()=>{
+        async dispose(){
+            /** @type {unknown[]} */
+            const causes = [];
+            await teardown([
+                ...stopProcesses(),
+                // The last save reads its files of the bundle and the page file.
+                ()=>/** @type {any} */ (system).session?.saved,
                 // The run is over: what its last processes held goes with them.
-                [...serving.values()].map(line=>line.current).concat(current)
-                    .forEach(processGone);
-                system.bundle?.stop();
-                if (!options.system)
-                {
-                    system.processDirectory?.clear();
-                    system.volume.pageFile?.close();
-                }
+                ()=>[...serving.values()].map(line=>line.current).concat(current)
+                    .forEach(processGone),
+                ()=>system.bundle?.stop(),
+                ()=>options.system || system.processDirectory?.clear(),
+                ()=>options.system || system.volume.pageFile?.close(),
                 // The run's store outlives each machine it was handed to, and
                 // goes with the last of them, its records bodies of the run's
                 // cache: closed first, the cache then saving them with the rest.
-                joinedRooms?.close();
-                const storeClosed = runStoreSpec === 'local'
-                    ? Promise.resolve(translationStore?.close?.()) : Promise.resolve();
-                return storeClosed.finally(()=>runCache?.close());
-            })
-            .finally(async()=>{
-                await shownHere?.dispose();
-                presenter?.dispose?.();
-                return translationPool?.dispose();
-            }).finally(runOver),
+                ()=>joinedRooms?.close(),
+                ()=>(runStoreSpec === 'local' ? translationStore?.close?.() : undefined),
+                ()=>runCache?.close(),
+                ()=>shownHere?.dispose(),
+                ()=>presenter?.dispose?.(),
+                ()=>translationPool?.dispose(),
+                runOver,
+            ], e=>{
+                causes.push(e);
+                events.emit('error', { reason: 'teardown', error: e });
+            });
+            if (causes.length > 0)
+            {
+                throw causes[0];
+            }
+        },
 
         /**
          * The presenter this run draws through: the canvas, the format it was

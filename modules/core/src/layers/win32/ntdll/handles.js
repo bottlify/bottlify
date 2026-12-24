@@ -74,8 +74,7 @@ export function createHandleNatives({ kernel32 }){
         },
 
         /**
-         * NTSTATUS NtCallbackReturn(PVOID Result, ULONG ResultLength, NTSTATUS):
-         * the end of a callback the kernel made into user mode; no window
+         * The end of a callback the kernel made into user mode; no window
          * procedure here is entered that way, so there is none to return from.
          */
         NtCallbackReturn: {

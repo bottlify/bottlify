@@ -14,7 +14,6 @@
 import { Convention } from './conventions.js';
 import { createParking } from './parking.js';
 import { createDispatcher } from './dispatch.js';
-import { wholeAddress } from '../../../system/address.js';
 import { shapeOf } from '../../../system/signature.js';
 
 /** Where the stack is: the return address at RSP, the fifth slot at RSP + 0x28. */
@@ -25,12 +24,13 @@ export const LONG_RSP = 0x8000;
  * @param {Record<string, bigint>} [options.registers]
  * @param {Map<number, number[]>} [options.xmm]  Each register's four lanes.
  * @param {Map<number, number>} [options.words]  Guest memory, by dword address.
+ * @param {number} [options.top]  Where the stack ends, a read at or past it a fault.
  * @param {(answer: any, frame: any) => void} [options.suspend]  Told of a call whose handler
  *     has not finished, as the bridge is.
  * @param {(api: string, detail: string, kind?: string) => void} [options.divergence]
  */
 export function longMachine({ registers = {}, xmm = new Map(), words = new Map(),
-    suspend = ()=>{}, divergence } = {})
+    top = Infinity, suspend = ()=>{}, divergence } = {})
 {
     /** @type {Map<string, bigint>} */
     const r = new Map(Object.entries({ rsp: BigInt(LONG_RSP), rax: 0n, ...registers }));
@@ -56,7 +56,15 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
     const memory = {
         writer: ()=>-1,
         /** @param {number} address */
-        readU32: address=>words.get(address) ?? 0,
+        readU32: address=>{
+            if (address >= top)
+            {
+                throw new Error(`Unmapped read at 0x${address.toString(16)}`);
+            }
+            return words.get(address) ?? 0;
+        },
+        /** @param {number} address */
+        find: address=>(address >= 0 && address < top ? { base: 0, size: top } : null),
         writeU32: ()=>{},
     };
     const kernel = { currentThread: ()=>({ name: 'main' }), parkThread: ()=>{} };
@@ -81,16 +89,9 @@ export function callLong(method, object, machine){
     const { dispatcher, r } = longMachine(machine);
     const declared = shapeOf(method, { method: true });
     dispatcher.register(1, { name: 'X!Method', convention: Convention.STDCALL,
-        argBytes: declared.argBytes,
-        ...declared.quadwords ? { quadwords: declared.quadwords } : {},
-        ...declared.floats ? { floats: declared.floats } : {},
-        ...declared.structs ? { structs: declared.structs } : {},
-        ...declared.addresses ? { addresses: declared.addresses } : {},
-        ...declared.sizes ? { sizes: declared.sizes } : {},
-        ...declared.numbers ? { numbers: declared.numbers } : {},
+        ...declared,
         /** @param {number[]} args */
-        handler: args=>method.invoke?.(object, args.map((value, at)=>(
-            declared.addresses?.includes(at) ? wholeAddress(value) : value)).slice(1)) ?? 0 });
+        handler: args=>method.invoke?.(object, args.slice(1)) ?? 0 });
     dispatcher.dispatch(1);
     return Number(BigInt.asIntN(32, /** @type {bigint} */ (r.get('rax'))));
 }

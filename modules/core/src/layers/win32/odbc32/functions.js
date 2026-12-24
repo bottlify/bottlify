@@ -18,6 +18,8 @@
  * IM002 in the handle's diagnostics.
  */
 
+import { lowDword } from '../common/pointers.js';
+
 const SQL_SUCCESS = 0;
 const SQL_SUCCESS_WITH_INFO = 1;
 const SQL_ERROR = -1;
@@ -245,7 +247,7 @@ export function createOdbcFunctions(host){
                 }
                 if ((attribute | 0) === SQL_ATTR_ODBC_VERSION)
                 {
-                    held.version = value >>> 0;
+                    held.version = lowDword(value);
                 }
                 return SQL_SUCCESS;
             },
@@ -273,14 +275,17 @@ export function createOdbcFunctions(host){
                 : find(handle, SQL_HANDLE_STMT) ? SQL_SUCCESS : SQL_INVALID_HANDLE),
         },
         SQLConnect: {
-            sig: 'SQLRETURN SQLConnect(SQLHDBC, SQLCHAR *ServerName, ..., 7 arguments)',
-            argBytes: 28,
+            sig: 'SQLRETURN SQLConnect(SQLHDBC ConnectionHandle, SQLCHAR *ServerName, '
+                + 'SQLSMALLINT NameLength1, SQLCHAR *UserName, SQLSMALLINT NameLength2, '
+                + 'SQLCHAR *Authentication, SQLSMALLINT NameLength3)',
             /** @param {number[]} args */
             handler: ([connection])=>connect(connection),
         },
         SQLDriverConnect: {
-            sig: 'SQLRETURN SQLDriverConnect(SQLHDBC, SQLHWND, SQLCHAR *In, ..., 8 arguments)',
-            argBytes: 32,
+            sig: 'SQLRETURN SQLDriverConnect(SQLHDBC ConnectionHandle, SQLHWND WindowHandle, '
+                + 'SQLCHAR *InConnectionString, SQLSMALLINT StringLength1, '
+                + 'SQLCHAR *OutConnectionString, SQLSMALLINT BufferLength, '
+                + 'SQLSMALLINT *StringLength2Ptr, SQLUSMALLINT DriverCompletion)',
             /** @param {number[]} args */
             handler: ([connection])=>connect(connection),
         },
@@ -298,13 +303,12 @@ export function createOdbcFunctions(host){
                 return SQL_ERROR;
             },
         },
-        /**
-         * SQLRETURN SQLDataSources(SQLHENV, SQLUSMALLINT Direction, ..., 8 arguments):
-         * the list of data sources, which holds none.
-         */
+        /** The list of data sources, which holds none. */
         SQLDataSources: {
-            sig: 'SQLRETURN SQLDataSources(SQLHENV, SQLUSMALLINT Direction, ..., 8 arguments)',
-            argBytes: 32,
+            sig: 'SQLRETURN SQLDataSources(SQLHENV EnvironmentHandle, SQLUSMALLINT Direction, '
+                + 'SQLCHAR *ServerName, SQLSMALLINT BufferLength1, SQLSMALLINT *NameLength1Ptr, '
+                + 'SQLCHAR *Description, SQLSMALLINT BufferLength2, '
+                + 'SQLSMALLINT *NameLength2Ptr)',
             /** @param {number[]} args */
             handler: ([environment])=>(find(environment, SQL_HANDLE_ENV)
                 ? SQL_NO_DATA : SQL_INVALID_HANDLE),

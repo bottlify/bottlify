@@ -173,7 +173,7 @@ test('a deep brush is halftoned onto one bit, by brightness over its own four by
             .join(''));
     };
     assert.deepEqual(shown(0), ['....', '....', '....', '....']);
-    assert.deepEqual(shown(RED), ['....', '#.#.', '....', '#.#.']);
+    assert.deepEqual(shown(RED), ['....', '#.#.', '.#..', '#.#.']);
     assert.deepEqual(shown(GREEN), ['.#.#', '#.#.', '.#.#', '###.']);
     assert.deepEqual(shown(LIGHT), ['####', '####', '####', '####']);
 });

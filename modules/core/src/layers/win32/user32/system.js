@@ -18,7 +18,7 @@
  * input layer is a stub in this build, and saying "no key is down" is true.
  */
 
-import { varargsSlots } from '../msvcrt/format.js';
+import { varargsSlots, variadicSlots } from '../msvcrt/format.js';
 import { formatWsprintf } from './wsprintf.js';
 import {
     ANSI_PAGE, LANGID_EN_US, OEM_PAGE, ansiCaseByte, decodeAnsi, decodeOem, encodeAnsi,
@@ -58,7 +58,9 @@ import { textAs } from './unicode.js';
 import { HWND_BROADCAST } from './directory.js';
 import { LOGFONT, logFontBytes, logFontWith, readLogFont } from '../gdi32/structs.js';
 import { ANY_WINDOW, keyStateOf, threadIdOf } from './messages.js';
-import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
+import {
+    DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME, videoCard, videoHardwareId,
+} from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
 import { afterWait } from './after-wait.js';
 import { paired } from '../common/text.js';
@@ -70,7 +72,6 @@ import {
     forwarded, halvesOf, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
 } from '../common/pointers.js';
 import { downcaseName, foldName } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -2857,7 +2858,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const who = adapter
             ? { name: DISPLAY_DEVICE_NAME, description: VIDEO_ADAPTER_NAME,
                 flags: DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_PRIMARY_DEVICE,
-                id: '' }
+                id: videoHardwareId(host.videoCard ?? videoCard()) }
             : { name: '', description: 'Default Monitor',
                 flags: DISPLAY_DEVICE_ATTACHED_TO_DESKTOP | DISPLAY_DEVICE_ACTIVE,
                 id: DEFAULT_MONITOR_ID };
@@ -4677,7 +4678,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 SWP_NOZORDER | SWP_NOACTIVATE | ((repaint | 0) === 0 ? SWP_NOREDRAW : 0)]),
         },
 
-        /** HWND BringWindowToTop(HWND hWnd) */
         /** SetWindowPos to HWND_TOP, as Windows does it. */
         BringWindowToTop: {
             sig: 'BOOL BringWindowToTop(HWND hWnd)',
@@ -4908,7 +4908,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'int wsprintf(LPTSTR lpOut, LPCTSTR lpFmt, ...)',
             convention: 'cdecl',
             argBytes: 8 + 4 * 32,
-            handler: ([out, format, ...slots], text)=>storeFormatted(out, format, slots, text),
+            handler: (args, text)=>storeFormatted(args[0], args[1], variadicSlots(args, 2), text),
         },
 
         /**
@@ -5249,24 +5249,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
          * so each answers the failure it documents for one it does not
          * know: FALSE, or no bytes copied.
          */
-        DdeFreeDataHandle: signed(
-            'BOOL DdeFreeDataHandle(HDDEDATA hData)',
-            refuse('DdeFreeDataHandle', { argBytes: 4, why: NO_DDE })),
-        DdeAbandonTransaction: signed(
-            'BOOL DdeAbandonTransaction(DWORD idInst, '
-                + 'HCONV hConv, DWORD idTransaction)',
-            refuse('DdeAbandonTransaction', { argBytes: 12, why: NO_DDE })),
-        DdePostAdvise: signed(
-            'BOOL DdePostAdvise(DWORD idInst, HSZ hszTopic, HSZ hszItem)',
-            refuse('DdePostAdvise', { argBytes: 12, why: NO_DDE })),
-        DdeQueryConvInfo: signed(
-            'UINT DdeQueryConvInfo(HCONV hConv, DWORD idTransaction, '
-                + 'PCONVINFO pConvInfo)',
-            refuse('DdeQueryConvInfo', { argBytes: 12, why: NO_DDE })),
-        DdeSetUserHandle: signed(
-            'BOOL DdeSetUserHandle(HCONV hConv, DWORD id, '
-                + 'DWORD_PTR hUser)',
-            refuse('DdeSetUserHandle', { argBytes: 12, why: NO_DDE })),
+        DdeFreeDataHandle: refuse('BOOL DdeFreeDataHandle(HDDEDATA hData)', { why: NO_DDE }),
+        DdeAbandonTransaction: refuse('BOOL DdeAbandonTransaction(DWORD idInst, HCONV hConv, '
+            + 'DWORD idTransaction)', { why: NO_DDE }),
+        DdePostAdvise: refuse('BOOL DdePostAdvise(DWORD idInst, HSZ hszTopic, '
+            + 'HSZ hszItem)', { why: NO_DDE }),
+        DdeQueryConvInfo: refuse('UINT DdeQueryConvInfo(HCONV hConv, DWORD idTransaction, '
+            + 'PCONVINFO pConvInfo)', { why: NO_DDE }),
+        DdeSetUserHandle: refuse('BOOL DdeSetUserHandle(HCONV hConv, DWORD id, '
+            + 'DWORD_PTR hUser)', { why: NO_DDE }),
 
         /**
          * The handles' values compared, which is all the call compares: the
@@ -5672,8 +5663,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 + 'UINT32 *numModeInfoArrayElements)',
             handler: ()=>ERROR_NOT_SUPPORTED,
         },
-        QueryDisplayConfig: { argBytes: 24, handler: ()=>ERROR_NOT_SUPPORTED },
-        DisplayConfigGetDeviceInfo: { argBytes: 4, handler: ()=>ERROR_NOT_SUPPORTED },
+        QueryDisplayConfig: {
+            sig: 'LONG QueryDisplayConfig(UINT32 flags, UINT32 *numPathArrayElements, '
+                + 'DISPLAYCONFIG_PATH_INFO *pathArray, UINT32 *numModeInfoArrayElements, '
+                + 'DISPLAYCONFIG_MODE_INFO *modeInfoArray, '
+                + 'DISPLAYCONFIG_TOPOLOGY_ID *currentTopologyId)',
+            handler: ()=>ERROR_NOT_SUPPORTED,
+        },
+        DisplayConfigGetDeviceInfo: {
+            sig: 'LONG DisplayConfigGetDeviceInfo('
+                + 'DISPLAYCONFIG_DEVICE_INFO_HEADER *requestPacket)',
+            handler: ()=>ERROR_NOT_SUPPORTED,
+        },
 
         /**
          * HPOWERNOTIFY RegisterPowerSettingNotification(HANDLE hRecipient,
@@ -5699,7 +5700,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
         RegisterSuspendResumeNotification: {
-            argBytes: 8,
+            sig: 'HPOWERNOTIFY RegisterSuspendResumeNotification(HANDLE hRecipient, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([recipient])=>{
                 if ((recipient >>> 0) === 0)
@@ -5711,14 +5712,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /** BOOL UnregisterPowerSettingNotification(HPOWERNOTIFY), UnregisterSuspendResumeNotification alike */
+        /** UnregisterPowerSettingNotification, UnregisterSuspendResumeNotification alike */
         UnregisterPowerSettingNotification: {
             sig: 'BOOL UnregisterPowerSettingNotification(HPOWERNOTIFY)',
             /** @param {number[]} args */
             handler: ([handle])=>unregisterPower(handle),
         },
         UnregisterSuspendResumeNotification: {
-            argBytes: 4,
+            sig: 'BOOL UnregisterSuspendResumeNotification(HPOWERNOTIFY Handle)',
             /** @param {number[]} args */
             handler: ([handle])=>unregisterPower(handle),
         },
@@ -6406,7 +6407,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
         SetClassWord: {
-            argBytes: 12,
+            sig: 'WORD SetClassWord(HWND hWnd, int nIndex, WORD wNewWord)',
             /** @param {number[]} args */
             handler: ([hwnd, index, value])=>{
                 const cls = classOfWindow(hwnd);
@@ -6578,7 +6579,6 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /**
-         * int LookupIconIdFromDirectory(PBYTE presbits, BOOL fIcon) and
          * The id of the image an RT_GROUP_ICON or RT_GROUP_CURSOR directory
          * offers at the size asked for (the system's icon or cursor size for
          * zero), the deepest of those; its first image where none is that
@@ -6865,7 +6865,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         GetMessagePos: {
-            argBytes: 0,
+            sig: 'DWORD GetMessagePos(void)',
             handler: ()=>{
                 const at = host.queue.last?.();
                 return at ? (at.x & 0xffff) | (at.y & 0xffff) << 16 : 0;
