@@ -11,26 +11,31 @@
  * loaded it.
  */
 
-import { reserveFlags } from '@bottlify/cellar';
 import { CODE_MAP_VERSION, isCodeMap, packCodeMap } from './code-map.js';
 
 /** @typedef {import('../../../core/src/system/laid-image.js').BodiesPlace} BodiesPlace */
 /** @typedef {import('@bottlify/cellar').Reader} Reader */
+/** The maps' names in the run's cache, kept for the next run (`cacheSpace`).
+ * @typedef {{ look: (key: string) => 'hot' | 'cold' | null,
+ *     put: (key: string, map: Uint8Array) => boolean }} CodeMaps */
 
-const KEPT = reserveFlags({ disk: 'kept' });
+/** The space of the run's cache the maps lie in. */
+export const CODE_MAPS = 'code-maps';
+/** An image's word: its code runs hot; its map is made or being made. */
+export const SCAN_HOT = 1, SCAN_TAKEN = 2;
 /** Of an image with no code: kept as any, or every start would look at the file again. */
 const NONE = packCodeMap({ blocks: new Int32Array(0), marks: new Uint8Array(0) });
 
-/** @param {BodiesPlace} place */
-export const codeMapName = ({ space, prefix, firstBlock, size })=>
-    `code-maps/${CODE_MAP_VERSION}/${space}/${prefix}${firstBlock}/${size}`;
+/** A map's name in its space. @param {BodiesPlace} place */
+export const codeMapKey = ({ space, prefix, firstBlock, size })=>
+    `${CODE_MAP_VERSION}/${space}/${prefix}${firstBlock}/${size}`;
 
 /**
  * An image's file read where it lies in the run's cache, for `codeMapSteps`: what is not in
- * memory is told to `missing` by its body's name, and the read answers false.
+ * memory is told to `missing` by its key in the file's space, and the read answers false.
  *
  * @param {Pick<Reader, 'with'>} reader @param {BodiesPlace} place
- * @param {(name: string) => void} missing
+ * @param {(key: string) => void} missing
  * @returns {(offset: number, into: Uint8Array) => boolean}
  */
 export function fileIn(reader, { space, prefix, firstBlock, blockSize, size }, missing){
@@ -43,11 +48,12 @@ export function fileIn(reader, { space, prefix, firstBlock, blockSize, size }, m
             const block = Math.floor(at / blockSize);
             const from = at - block * blockSize;
             const to = Math.min(end - block * blockSize, blockSize);
-            const name = `${space}/${prefix}${firstBlock + block}`;
+            const key = `${prefix}${firstBlock + block}`;
             const place = at - offset;
-            if (reader.with(name, body=>(into.set(body.subarray(from, to), place), true)) !== true)
+            if (reader.with(`${space}/${key}`,
+                body=>(into.set(body.subarray(from, to), place), true)) !== true)
             {
-                missing(name);
+                missing(key);
                 here = false;
             }
             at += to - from;
@@ -61,41 +67,44 @@ export function fileIn(reader, { space, prefix, firstBlock, blockSize, size }, m
  * memory, and the code is formed as without one. One gone to the disk is asked back for later.
  *
  * @template T
- * @param {Pick<Reader, 'with'>} reader @param {string} name  `codeMapName`'s
+ * @param {Pick<Reader, 'with'>} reader @param {BodiesPlace} place
  * @param {(map: Uint8Array) => T} read
  * @returns {T | undefined}
  */
-export const withCodeMap = (reader, name, read)=>
-    reader.with(name, map=>(isCodeMap(map) ? read(map) : undefined));
+export const withCodeMap = (reader, place, read)=>
+    reader.with(`${CODE_MAPS}/${codeMapKey(place)}`, map=>(isCodeMap(map) ? read(map) : undefined));
 
 /**
  * Has an image's map made and kept, unless the run has one or another thread of the process
  * makes it: whether this call kept it. Two processes at one image at once may both scan it, to
- * the same bytes. `turns` at `at` is the image's word, shared by the process's threads and 0 as
+ * the same bytes. `words` at `at` is the image's word, shared by the process's threads and 0 as
  * it is mapped; `make` answers null for no code.
  *
- * @param {Pick<Reader, 'look' | 'put'>} reader @param {BodiesPlace} place
+ * @param {CodeMaps} maps @param {BodiesPlace} place
  * @param {(place: BodiesPlace) => Promise<Uint8Array | null>} make
- * @param {Int32Array} turns @param {number} at @returns {Promise<boolean>}
+ * @param {Int32Array} words @param {number} at @returns {Promise<boolean>}
  */
-export async function keepCodeMap(reader, place, make, turns, at){
-    const name = codeMapName(place);
-    if (Atomics.load(turns, at) !== 0 || reader.look(name) !== null
-        || Atomics.compareExchange(turns, at, 0, 1) !== 0)
+export async function keepCodeMap(maps, place, make, words, at){
+    const key = codeMapKey(place);
+    if (Atomics.or(words, at, SCAN_TAKEN) & SCAN_TAKEN || maps.look(key) !== null)
     {
         return false;
     }
     let kept = false;
     try
     {
-        kept = reader.put(name, await make(place) ?? NONE, KEPT);
-        return kept;
+        kept = maps.put(key, await make(place) ?? NONE);
+        if (!kept)
+        {
+            throw new Error('no room for the map');
+        }
+        return true;
     }
     finally
     {
         if (!kept)
         {
-            Atomics.store(turns, at, 0);
+            Atomics.and(words, at, ~SCAN_TAKEN);
         }
     }
 }

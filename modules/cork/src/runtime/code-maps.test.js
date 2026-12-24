@@ -14,11 +14,12 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
+import { cacheSpace } from '../../../core/src/layers/cache/module.js';
 import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixture.js';
 import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { finish, imageFile, little, readerOf } from '../testing/images.js';
 import { codeMapSteps, functionAt, isBlockIn } from './code-map.js';
-import { codeMapName, fileIn, keepCodeMap, withCodeMap } from './code-maps.js';
+import { codeMapKey, fileIn, keepCodeMap, withCodeMap } from './code-maps.js';
 
 const RET = 0xc3, BLOCK = 0x300;
 
@@ -35,6 +36,9 @@ const imageOf = functions=>{
     return imageFile({ bits: 32, base: 0x400000, entry: 0x1000,
         sections: [{ at: 0x1000, bytes: code, code: true }] });
 };
+
+/** The maps' names in a run's cache, as a host opens them. @param {any} run */
+const mapsOf = run=>cacheSpace(run.reader, 'code-maps', { disk: 'kept' });
 
 /** An image's word, as a process has it once the image is mapped. */
 const turn = ()=>new Int32Array(new SharedArrayBuffer(4));
@@ -77,12 +81,12 @@ test('an image is scanned once for all who ask, a later process and the next sta
                 const made = maker(run);
                 const turns = turn();
                 const kept = await Promise.all([turns, turns, turns].map(of=>
-                    keepCodeMap(run.reader, place, made.make, of, 0)));
-                assert.equal(await keepCodeMap(run.reader, place, made.make, turn(), 0), false,
+                    keepCodeMap(mapsOf(run), place, made.make, of, 0)));
+                assert.equal(await keepCodeMap(mapsOf(run), place, made.make, turn(), 0), false,
                     'another process finds it made');
                 assert.equal(made.count, scans, `${start} start`);
                 assert.equal(kept.filter(Boolean).length, scans);
-                const map = run.reader.with(codeMapName(place), body=>body.slice(), { wait: true });
+                const map = mapsOf(run).with(codeMapKey(place), body=>body.slice(), { wait: true });
                 assert.deepEqual(map, whole);
             }
             finally
@@ -98,16 +102,16 @@ test('a scan that failed is asked for again, and an image with no code is not', 
     {
         const place = placed(run, imageOf(3), 0);
         const turns = turn();
-        await assert.rejects(keepCodeMap(run.reader, place, ()=>Promise.reject(
+        await assert.rejects(keepCodeMap(mapsOf(run), place, ()=>Promise.reject(
             new Error('the worker went')), turns, 0), /the worker went/);
-        assert.equal(withCodeMap(run.reader, codeMapName(place), ()=>true), undefined);
+        assert.equal(withCodeMap(run.reader, place, ()=>true), undefined);
         const made = maker(run);
-        assert.ok(await keepCodeMap(run.reader, place, made.make, turns, 0));
+        assert.ok(await keepCodeMap(mapsOf(run), place, made.make, turns, 0));
         const text = placed(run, new Uint8Array(0x500).fill(0x20), 100);
-        assert.ok(await keepCodeMap(run.reader, text, made.make, turn(), 0));
-        assert.equal(await keepCodeMap(run.reader, text, made.make, turn(), 0), false);
+        assert.ok(await keepCodeMap(mapsOf(run), text, made.make, turn(), 0));
+        assert.equal(await keepCodeMap(mapsOf(run), text, made.make, turn(), 0), false);
         assert.equal(made.count, 2);
-        assert.equal(withCodeMap(run.reader, codeMapName(text), map=>functionAt(map, 0)), -1);
+        assert.equal(withCodeMap(run.reader, text, map=>functionAt(map, 0)), -1);
     }
     finally
     {
@@ -126,7 +130,7 @@ test('a block of the file not in memory is named, and the scan goes on once it i
         const missing = [];
         const steps = codeMapSteps(fileIn(run.reader, place, name=>missing.push(name)));
         assert.equal(steps.next().value, 'later');
-        assert.deepEqual(missing, ['files/game/1']);
+        assert.deepEqual(missing, ['game/1']);
         run.reader.put('files/game/1', file.subarray(BLOCK, 2 * BLOCK));
         assert.deepEqual(finish(steps), finish(codeMapSteps(readerOf(file))));
     }
@@ -156,10 +160,10 @@ test('two threads read maps whole while a third writes them, each its own image\
         {
             for (const [i, place] of places.entries())
             {
-                assert.ok(await keepCodeMap(run.reader, place, async()=>expected[i],
+                assert.ok(await keepCodeMap(mapsOf(run), place, async()=>expected[i],
                     turn(), 0));
                 await new Promise(resolve=>setTimeout(resolve, 2));
-                run.reader.drop(codeMapName(place));
+                mapsOf(run).drop(codeMapKey(place));
             }
         }
         Atomics.store(new Int32Array(stop), 0, 1);

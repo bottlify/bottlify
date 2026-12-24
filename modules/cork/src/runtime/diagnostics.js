@@ -955,6 +955,7 @@ export function createDiagnostics(state){
             worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
+            imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };

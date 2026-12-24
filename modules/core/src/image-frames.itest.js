@@ -94,6 +94,59 @@ for (const seed of [2, 3])
         });
 }
 
+test('each executor tells its runtime of an image by one word, gone with the image', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const { length } = layOutWhole(file, base);
+    const run = await createMemory({ memory: { hot: RAM } });
+    /** @type {Set<string>} */
+    const cold = new Set();
+    const { cacheSpace: blocks, commit } = blocksOf(file, cold);
+    /** @type {any[]} */
+    const opened = [];
+    const cacheSpace = (/** @type {string} */ name, /** @type {any} */ options)=>{
+        opened.push([name, options]);
+        return { ...blocks(), look: ()=>null, put: ()=>true };
+    };
+    const first = host({ run, cacheSpace, warmBody: ()=>false,
+        cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
+    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt() });
+    /** @type {any[]} */
+    const [here, there] = [[], []];
+    first.cork().imageMapped = (/** @type {any} */ told)=>here.push(told);
+    other.cork().imageMapped = (/** @type {any} */ told)=>there.push(told);
+    const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+        size: file.length };
+    const layout = imageLayout(image, base, file.length);
+    const map = (/** @type {boolean} */ whole)=>{
+        assert.equal(first.mapFile(base, base + length, { layout, place }, whole), true);
+        other.readPhysical(base, 16);
+    };
+    map(true);
+    const [one, seen] = [here[0], there[0]];
+    assert.deepEqual([one.from, one.end, one.place], [base, base + layout.size, place]);
+    assert.deepEqual([seen.from, seen.end, seen.place, seen.maps],
+        [base, base + layout.size, undefined, undefined], 'only the process\'s reaches the cache');
+    assert.ok(opened.some(([name, options])=>name === 'code-maps' && options.disk === 'kept'));
+    Atomics.store(seen.words, seen.at, 1);
+    assert.equal(Atomics.load(one.words, one.at), 1, 'one word for both');
+    cold.add('f/1');
+    const came = one.bring('f/1');
+    commit('f/1');
+    assert.equal(await came, true, 'a block another thread fetches is waited for');
+    // The last frame of it, its word still held: what the image left is no other's.
+    const frames = Math.ceil(length / 0x10000);
+    first.unback(base, base + frames * 0x10000);
+    assert.deepEqual([one.live(), seen.live()], [false, false]);
+    map(true);
+    assert.equal(Atomics.load(here[1].words, here[1].at), 0, 'nothing known of the next');
+    assert.deepEqual([one.live(), here[1].live(), there[1].live()], [false, true, true]);
+    first.unback(base, base + frames * 0x10000);
+    map(false);
+    assert.equal(here.length, 2, 'a view of a file is no image that runs');
+});
+
 // The image's relocations gone cold in the run's cache when another executor first
 // faults a frame of it: brought back through the process (`warmBody`), as any cold
 // block of the image is. The executor threw "the relocations of the image are not here

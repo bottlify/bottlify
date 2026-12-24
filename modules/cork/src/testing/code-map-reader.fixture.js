@@ -11,21 +11,20 @@
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { createReader } from '@bottlify/cellar';
-import { codeMapName, withCodeMap } from '../runtime/code-maps.js';
+import { withCodeMap } from '../runtime/code-maps.js';
 import { functionAt } from '../runtime/code-map.js';
 
 const { shared, places, expected, stop } = workerData;
 const reader = createReader({ shared, keeper: { ownThread: false, reserve: ()=>false,
     raise: ()=>false, raiseLater(){}, drop(){} } });
-const names = places.map(codeMapName);
 const flag = new Int32Array(stop);
 const seen = { read: [0, 0], none: 0, wrong: 0 };
 parentPort?.postMessage('ready');
 while (Atomics.load(flag, 0) === 0)
 {
-    for (const [i, name] of names.entries())
+    for (const [i, place] of places.entries())
     {
-        const same = withCodeMap(reader, name, map=>map.length === expected[i].length
+        const same = withCodeMap(reader, place, map=>map.length === expected[i].length
             && map.every((byte, k)=>byte === expected[i][k])
             && functionAt(map, 0x1000) === 0x1000);
         seen.none += same === undefined ? 1 : 0;

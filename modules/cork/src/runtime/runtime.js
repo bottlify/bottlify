@@ -658,6 +658,8 @@ export function createCorkRuntime(env){
         },
         seedRecords,
         attachTranslator,
+        /** An image is mapped from its file, which a translator may scan (`image-scans.js`). */
+        imageMapped: rt.imageScans.mapped,
         translatedHere: rt.translatorDemand,
         detachTranslator,
         /** The runtime's end: nothing of it runs after, and what it shared is given back. */
