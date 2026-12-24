@@ -30,7 +30,7 @@
  */
 
 import { createThreadpoolApi } from './threadpool-api.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
 import { ENDED, JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, waitLoopCode, writeJob }
     from '../common/job-loop.js';
@@ -631,7 +631,7 @@ export function createThreadPool(host){
     };
 
     /**
-     * @param {number} queueHandle @param {number} callback @param {number} parameter
+     * @param {number} queueHandle @param {number} callback @param {number | bigint} parameter
      * @param {number} due @param {number} period @param {number} flags
      * @returns {Timer | number}  the timer, or the error that refused it
      */
@@ -992,7 +992,7 @@ export function createThreadPool(host){
     /**
      * A wait on one of the wait threads, its callback run on the pool's.
      *
-     * @param {number} object @param {number} callback @param {number} context
+     * @param {number} object @param {number} callback @param {number | bigint} context
      * @param {number} timeout @param {number} flags
      * @returns {Wait | number}  the wait, or the error that refused it
      */
@@ -1167,12 +1167,14 @@ export function createThreadPool(host){
                     + 'WAITORTIMERCALLBACK Callback, PVOID Parameter, DWORD DueTime, '
                     + 'DWORD Period, ULONG Flags)',
                 /** @param {number[]} args */
-                handler: ([out, queue, callback, parameter, due, period, flags])=>{
+                handler: args=>{
+                    const [out, queue, callback, , due, period, flags] = args;
                     if (wholeAddress(out) === 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const made = createTimer(queue, callback, parameter, due, period, flags);
+                    const made = createTimer(queue, callback, forwarded(args, 3), due, period,
+                        flags);
                     if (typeof made === 'number')
                     {
                         return fail(made);
@@ -1187,8 +1189,9 @@ export function createThreadPool(host){
                 sig: 'HANDLE SetTimerQueueTimer(HANDLE TimerQueue, WAITORTIMERCALLBACK Callback, '
                     + 'PVOID Parameter, DWORD DueTime, DWORD Period, BOOL PreferIo)',
                 /** @param {number[]} args */
-                handler: ([queue, callback, parameter, due, period])=>{
-                    const made = createTimer(queue, callback, parameter, due, period, 0);
+                handler: args=>{
+                    const [queue, callback, , due, period] = args;
+                    const made = createTimer(queue, callback, forwarded(args, 2), due, period, 0);
                     return typeof made === 'number' ? fail(made) : made.handle;
                 },
             },
@@ -1264,12 +1267,13 @@ export function createThreadPool(host){
                     + 'WAITORTIMERCALLBACK Callback, PVOID Context, ULONG dwMilliseconds, '
                     + 'ULONG dwFlags)',
                 /** @param {number[]} args */
-                handler: ([out, object, callback, context, timeout, flags])=>{
+                handler: args=>{
+                    const [out, object, callback, , timeout, flags] = args;
                     if (wholeAddress(out) === 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const made = registerWait(object, callback, context, timeout, flags);
+                    const made = registerWait(object, callback, forwarded(args, 3), timeout, flags);
                     if (typeof made === 'number')
                     {
                         return fail(made);
@@ -1285,8 +1289,9 @@ export function createThreadPool(host){
                     + 'WAITORTIMERCALLBACK Callback, PVOID Context, ULONG dwMilliseconds, '
                     + 'ULONG dwFlags)',
                 /** @param {number[]} args */
-                handler: ([object, callback, context, timeout, flags])=>{
-                    const made = registerWait(object, callback, context, timeout, flags);
+                handler: args=>{
+                    const [object, callback, , timeout, flags] = args;
+                    const made = registerWait(object, callback, forwarded(args, 2), timeout, flags);
                     return typeof made === 'number' ? fail(made) : made.handle;
                 },
             },
@@ -1318,12 +1323,13 @@ export function createThreadPool(host){
                 sig: 'BOOL QueueUserWorkItem(LPTHREAD_START_ROUTINE Function, PVOID Context, '
                     + 'ULONG Flags)',
                 /** @param {number[]} args */
-                handler: ([routine, context])=>{
+                handler: args=>{
+                    const [routine] = args;
                     if (wholeAddress(routine) === 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    dispatch({ entry: routine, args: [context],
+                    dispatch({ entry: routine, args: [forwarded(args, 1)],
                         owner: workItems });
                     return 1;
                 },

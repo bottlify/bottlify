@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { ENDED, RAN, RUN } from '../common/job-loop.js';
@@ -244,6 +245,45 @@ testAtWidths('QueueUserWorkItem hands its routine and its context to a pool thre
 
     assert.equal(m.fns.QueueUserWorkItem.handler([0, 0xcafe, 0]), 0, 'no routine to run');
     assert.equal(m.errors.at(-1), 87, 'ERROR_INVALID_PARAMETER');
+});
+
+test('a context that is no address comes back whole, whichever call gave it to the pool', async()=>{
+    // As the bridge hands them on: the low dword signed, the high one beside it. An address past
+    // 4 GiB it hands on whole itself.
+    for (const [low, high, whole] of /** @type {[number, number, bigint][]} */ ([
+        [0x9abcdef0 | 0, 0x12345678, 0x123456789abcdef0n], [0xdeadbeef | 0, 0, 0xdeadbeefn]]))
+    {
+        /** A call's arguments, the context at `at`. @param {number} at @param {number[]} args */
+        const given = (at, args)=>Object.assign(
+            args.map((value, index)=>(index === at ? low : value)),
+            { high: args.map((_, index)=>(index === at ? high : 0)) });
+        /** @type {[string, (m: any) => void][]} */
+        const calls = [
+            ['QueueUserWorkItem', m=>m.fns.QueueUserWorkItem.handler(given(1, [0x402000, 0, 0]))],
+            ['TrySubmitThreadpoolCallback', m=>m.fns.TrySubmitThreadpoolCallback.handler(
+                given(1, [0x402000, 0, 0]))],
+            ['SubmitThreadpoolWork', m=>m.fns.SubmitThreadpoolWork.handler(
+                [m.fns.CreateThreadpoolWork.handler(given(1, [0x402000, 0, 0]))])],
+            ['CreateTimerQueueTimer', m=>m.fns.CreateTimerQueueTimer.handler(
+                given(3, [0x7000, m.fns.CreateTimerQueue.handler(), 0x402000, 0, 0, 0, 0]))],
+        ];
+        for (const [name, call] of calls)
+        {
+            const m = machine(8);
+            call(m);
+            assert.equal(m.ask(m.created[0]), RUN, name);
+            const { args } = m.record(m.created[0]);
+            assert.ok(args.map(Number).includes(Number(whole)), `${name}: ${args.map((/** @type {number} */ one)=>
+                one.toString(16))}`);
+        }
+        const m = machine(8);
+        const group = m.fns.CreateThreadpoolCleanupGroup.handler([]);
+        const env = callbackEnvironment(m, 0x6000, { group, cancel: 0x409000 });
+        m.fns.CreateThreadpoolWork.handler(given(1, [0x402000, 0, env]));
+        await m.fns.CloseThreadpoolCleanupGroupMembers.handler(given(2, [group, 1, 0]));
+        assert.deepEqual(m.guestCalls.map((/** @type {any} */ each)=>each.args.map(BigInt)),
+            [[whole, whole]], 'the member\'s and the call\'s own');
+    }
 });
 
 testAtWidths('the pool grows a thread at a time while callbacks wait, not a thread a callback',
