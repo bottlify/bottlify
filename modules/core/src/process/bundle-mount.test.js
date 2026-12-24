@@ -496,6 +496,47 @@ test('a forward reader has the next blocks on their way while it works, and one 
     }
 });
 
+test('a block on its way as another request beside it fails is not asked for twice', async()=>{
+    const small = 32 << 10;
+    const { file, container } = await containerOf('S'.repeat(400), small);
+    const plain = fromBytes(container);
+    const start = Buffer.from(container).indexOf(Buffer.from(file.subarray(0, small)));
+    const at = (/** @type {number} */ block)=>start + block * small;
+    const [failing, late] = [at(0), at(300)];
+    let release = ()=>{};
+    const held = new Promise(resolve=>{
+        release = ()=>resolve(undefined);
+    });
+    let asked = 0;
+    const run = await mounted(async(offset, places, watch)=>{
+        const end = offset + placesLength(places);
+        if (offset <= failing && failing < end)
+        {
+            throw new Error('refused');
+        }
+        if (offset <= late && late < end)
+        {
+            asked++;
+            await held;
+        }
+        await plain(offset, places, watch);
+    }, { budget: 32 << 20, retry: { attempts: 1 } });
+    try
+    {
+        const block = (/** @type {number} */ index)=>({ index, offset: at(index), packed: small });
+        await assert.rejects(run.bundle.fetch([block(0), block(300)]), /refused/);
+        const read = readOf(run.bundle, 300 * small, small);
+        await new Promise(resolve=>setImmediate(resolve));
+        release();
+        assert.deepEqual(await read, file.subarray(300 * small, 301 * small));
+        assert.equal(asked, 1);
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
 test('what was on its way for a reader is let go of once the program reads elsewhere, no failure',
     async()=>{
         const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
