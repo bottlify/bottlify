@@ -136,6 +136,23 @@ const executorAccount = cork=>{
     return account;
 };
 
+/** When what it took is looked at again for what ran of it, in ms from its first slice. */
+const TAKEN_LOOKS_MS = [10_000, 30_000];
+/** What it took, asked what of it ran (`takeAhead`), when its first slice was, and the looks.
+ * @type {{ entered: () => object, from: number, looks: object[] } | null} */
+let took = null;
+/** Looks at what ran of it where a look is due: between slices. @param {number} now */
+const lookAtTaken = now=>{
+    if (took !== null && took.looks.length < TAKEN_LOOKS_MS.length)
+    {
+        took.from ||= now;
+        const after = TAKEN_LOOKS_MS[took.looks.length];
+        if (now - took.from >= after)
+        {
+            took.looks.push({ after, ...took.entered() });
+        }
+    }
+};
 /** The longest it takes the process's regions before its first thread (`takeAhead`). */
 const TAKE_AHEAD_MS = 3000;
 
@@ -160,6 +177,7 @@ async function takeAhead(keys){
         await new Promise(resolve=>setTimeout(resolve, 1));
     }
     taking.end();
+    took = { entered: taking.entered, from: 0, looks: [] };
     return { ms: performance.now() - began, settled: taking.settled(),
         regions: runtime.counters().regions };
 }
@@ -167,6 +185,7 @@ async function takeAhead(keys){
 /** What its translator did and where its time went, for the process's account. */
 const report = ()=>(running === null ? null : { ...executorAccount(running.corkDiagnostics()),
     interpreterReused,
+    taken: took && [...took.looks, took.entered()],
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
         waits: waits?.figures() ?? null },
     storeRecords: { ...storeRelay?.counts } });
@@ -498,6 +517,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             if (time.sliceEnd - time.fedAt >= FEED_MS)
             {
                 time.fedAt = time.sliceEnd;
+                lookAtTaken(time.sliceEnd);
                 host.formPending();
             }
         }
@@ -517,6 +537,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // The executor's own feed, as the process's is once a frame: what its
         // interpreters found hot is formed while it waits for the next slice.
         const feedFrom = performance.now();
+        lookAtTaken(feedFrom);
         host.formPending();
         spent.feedMs += performance.now() - feedFrom;
         words.store(Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));

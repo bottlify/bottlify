@@ -216,8 +216,11 @@ export function createBell(run){
 
 /** How long a slice waited for with the event loop held may say nothing (`runSlice`). */
 const SILENT_MS = 60_000;
-/** The most of the process's regions a new executor takes before its first thread, the last. */
-const TAKEN_MOST = 8192;
+/**
+ * The most a new executor takes of the process's code before its first thread, in bytes of wasm:
+ * it holds them beside the process's own, and a game's region weighs some sixteen kilobytes.
+ */
+const TAKEN_BYTES = 16 << 20;
 /** How long this thread lists them at a stretch. */
 const LISTED_MS = 1;
 
@@ -691,7 +694,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }
     }, { bell: bell.memory });
     const loans = translatorSender(link, worker);
-    /** @type {{ asked: number, regions: number, ms: number, settled: boolean } | null} */
+    /** `bytes` weigh the `asked`; `of` and `ofBytes` all it ran lately. @type {{ asked: number,
+     *     bytes: number, of: number, ofBytes: number, regions: number, ms: number,
+     *     settled: boolean } | null} */
     let ahead = null;
     /**
      * A call of its worker's, answered between its runs of guest code. A slice out has its side
@@ -920,7 +925,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * the frame waited for it. Resolved once it has them, or has had `TAKE_AHEAD_MS`;
          * refused at once where it is closed or lost meanwhile.
          *
-         * @param {{ keys: number[], more: (ms: number) => boolean }} walk
+         * @param {ReturnType<NonNullable<import('../engine.js').Runtime['enteredLately']>>} walk
          */
         async takeAhead(walk){
             opening.again();
@@ -931,9 +936,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 await new Promise(resolve=>setTimeout(resolve, 0));
                 opening.again();
             }
-            const coming = askWorker('takeAhead', [walk.keys.slice(-TAKEN_MOST)]);
+            const { keys, ...asked } = walk.taken(TAKEN_BYTES);
+            const coming = askWorker('takeAhead', [keys]);
             opening.part('the process\'s regions listed');
-            ahead = { asked: Math.min(walk.keys.length, TAKEN_MOST), ...await coming };
+            ahead = { asked: keys.length, ...asked, ...await coming };
             opening.again();
             opening.part('');
         },

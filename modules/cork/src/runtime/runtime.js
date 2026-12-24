@@ -57,6 +57,11 @@ export { translatorWorkerUrl } from './translators.js';
 /** The heat of code another executor runs already (`takeAhead`): past every sampled start's. */
 const TAKEN_HEAT = 256;
 
+/** A region's share of the wasm of the module it is in, in whole bytes, which sum alike in any
+ * order. @param {RegionRecord} record */
+const wasmShare = ({ held })=>(held && held.functions > 0
+    ? Math.round(held.bytes / held.functions) : 0);
+
 /** Exit codes by number, as the region functions answer them. */
 const KINDS = /** @type {ExitKind[]} */ (
     ['untranslated', 'budget', 'trap', 'halt', 'fault', 'stale', 'interpreted',
@@ -637,17 +642,21 @@ export function createCorkRuntime(env){
         invalidatePage,
         stored,
         /**
-         * The regions entered lately, by key: what another executor needs to run what this one
-         * runs (`takeAhead`). Walked a stretch at a time, as a game has tens of thousands: `more`
-         * goes on for about `ms` and says whether any are left.
+         * The regions entered lately: what another executor needs to run what this one runs
+         * (`takeAhead`). Walked a stretch at a time, as a game has tens of thousands: `more`
+         * goes on for about `ms` and says whether any are left. `taken` picks of them, those
+         * entered in both windows first and each kind from the last published, as many as weigh
+         * `most` bytes of wasm, a region its share of its module.
          *
-         * @returns {{ keys: number[], more: (ms: number) => boolean }}
+         * @returns {{ more: (ms: number) => boolean, taken: (most: number) =>
+         *     { keys: number[], bytes: number, of: number, ofBytes: number } }}
          */
         enteredLately(){
-            /** @type {number[]} */
-            const keys = [];
+            /** @type {[RegionRecord[], RegionRecord[]]} */
+            const kinds = [[], []];
             const each = rt.regions.values();
-            return { keys, more(ms){
+            let ofBytes = 0;
+            return { more(ms){
                 const until = performance.now() + ms;
                 for (let looked = 1; ; looked++)
                 {
@@ -658,23 +667,41 @@ export function createCorkRuntime(env){
                     }
                     if (rt.entered.lately(value.entry))
                     {
-                        keys.push(keyOf(value.entry, value.entryTop));
+                        kinds[rt.entered.steadily(value.entry) ? 0 : 1].push(value);
+                        ofBytes += wasmShare(value);
                     }
                     if (looked % 64 === 0 && performance.now() >= until)
                     {
                         return true;
                     }
                 }
+            }, taken(most){
+                /** @type {number[]} */
+                const keys = [];
+                let bytes = 0;
+                for (const records of kinds)
+                {
+                    for (let at = records.length - 1; at >= 0; at--)
+                    {
+                        const share = wasmShare(records[at]);
+                        if (bytes + share > most)
+                        {
+                            break;
+                        }
+                        bytes += share;
+                        keys.push(keyOf(records[at].entry, records[at].entryTop));
+                    }
+                }
+                return { keys, bytes, of: kinds[0].length + kinds[1].length, ofBytes };
             } };
         },
         /**
          * Asks for regions another executor runs already (`enteredLately`), before this one has
          * a thread. Until `end`, a batch's functions are compiled by the translator that makes
          * it: called first by a thread that comes to all of them at once, they were one frame's.
+         * What it answers is said with the contract (engine.js).
          *
          * @param {number[]} keys
-         * @returns {{ settled: () => boolean, end: () => void }}  `settled`: whether nothing
-         *     asked for is left to translate, or out with the store or a worker
          */
         takeAhead(keys){
             rt.takingAhead = true;
@@ -682,10 +709,29 @@ export function createCorkRuntime(env){
             {
                 api.noteHot(Math.floor(key / 16), key % 16, TAKEN_HEAT);
             }
+            const asked = new Set(keys);
             return {
                 settled: ()=>queue.size === 0 && inFlight.size === 0 && !rt.formingNow(),
                 end(){
                     rt.takingAhead = false;
+                },
+                entered(){
+                    const seen = { regions: 0, bytes: 0, entered: 0, enteredBytes: 0 };
+                    for (const record of rt.regions)
+                    {
+                        if (asked.has(keyOf(record.entry, record.entryTop)))
+                        {
+                            const share = wasmShare(record);
+                            seen.regions++;
+                            seen.bytes += share;
+                            if (rt.entered.ever(record.entry))
+                            {
+                                seen.entered++;
+                                seen.enteredBytes += share;
+                            }
+                        }
+                    }
+                    return seen;
                 },
             };
         },

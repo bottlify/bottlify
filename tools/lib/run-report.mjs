@@ -43,15 +43,34 @@ export function describeRelinked(cork){
  * stretch and by what, and the process's regions it took before its first thread.
  *
  * @param {{ opened?: { ms: number, heldMs: number, heldBy: string } | null,
- *     ahead?: { asked: number, regions: number, ms: number, settled: boolean } | null }} row
+ *     ahead?: { asked: number, bytes: number, of: number, ofBytes: number, regions: number,
+ *     ms: number, settled: boolean } | null }} row
  * @returns {string}
  */
 export function describeOpening({ opened, ahead }){
     return opened ? `opened in ${opened.ms.toFixed(0)} ms, holding the engine's thread for`
         + ` ${opened.heldMs.toFixed(1)} ms at most (${opened.heldBy}); ${ahead
-            ? `${ahead.regions} regions taken of ${ahead.asked} the process ran, in ${
-                ahead.ms.toFixed(0)} ms${ahead.settled ? '' : ', more left'}`
+            ? `${ahead.regions} regions taken of ${ahead.asked} asked, ${mib(ahead.bytes)} MiB of`
+                + ` wasm (the process ran ${ahead.of} lately, ${mib(ahead.ofBytes)} MiB), in ${
+                    ahead.ms.toFixed(0)} ms${ahead.settled ? '' : ', more left'}`
             : 'no region taken ahead'}` : 'its opening: not measured';
+}
+
+/**
+ * What of the regions an executor took before its first thread it ran since: ten seconds
+ * and thirty after its first slice, and at its last report. A region is told by a mark it shares
+ * with those of the same slot, so a few may be counted that did not run.
+ *
+ * @param {{ after?: number, regions: number, bytes: number, entered: number,
+ *     enteredBytes: number }[] | null | undefined} taken
+ * @returns {string}
+ */
+export function describeTaken(taken){
+    return taken ? `of what it took it ran ${taken.map(look=>`${look.entered} of ${look.regions}`
+        + ` regions, ${mib(look.enteredBytes)} of ${mib(look.bytes)} MiB, ${
+            look.after === undefined ? 'by its last report' : `in ${look.after / 1000} s`}`)
+        .join('; ')}`
+        : 'what ran of the regions taken: not measured';
 }
 
 /**

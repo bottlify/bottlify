@@ -871,11 +871,14 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} Runtime
  * @property {(eip: number, x87Top?: number) => number} entryOf  Function index, or -1.
- * @property {() => { keys: number[], more: (ms: number) => boolean }} [enteredLately]  The
- *     regions entered lately, by key, walked about `ms` at a time while `more` says some are left.
- * @property {(keys: number[]) => { settled: () => boolean, end: () => void }} [takeAhead]
+ * @property {() => { more: (ms: number) => boolean, taken: (most: number) =>
+ *     { keys: number[], bytes: number, of: number, ofBytes: number } }} [enteredLately]  The
+ *     regions entered lately, walked about `ms` at a time while `more` says some are left;
+ *     `taken`: the keys of the steadiest, `most` bytes of wasm of them, out of how many.
+ * @property {(keys: number[]) => { settled: () => boolean, end: () => void, entered: () =>
+ *     { regions: number, bytes: number, entered: number, enteredBytes: number } }} [takeAhead]
  *     Asks for those of another executor, before this one has a thread; `settled`: whether
- *     nothing asked for is left to translate.
+ *     nothing asked for is left to translate; `entered`: what of them it holds, and ran.
  * @property {(entry: number) => object | undefined} [recordOf]  The record of the region an
  *     entry is in, for a reader: what the runtime keeps of it while it runs.
  * @property {(entry: number, budget: number) => ExitRecord} run

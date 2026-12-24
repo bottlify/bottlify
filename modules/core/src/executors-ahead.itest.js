@@ -44,6 +44,12 @@ test('an executor opened in mid-run has the process\'s code before its first thr
         const { ahead, cork } = row;
         assert.ok(ahead.settled && ahead.asked >= FUNCTIONS && ahead.regions >= FUNCTIONS,
             JSON.stringify(ahead));
+        assert.ok(ahead.bytes > 0 && ahead.bytes <= ahead.ofBytes && ahead.of >= ahead.asked,
+            JSON.stringify(ahead));
+        // The program calls every function each frame: what was taken for it, it ran.
+        const [taken] = cork.taken.slice(-1);
+        assert.ok(taken.entered >= FUNCTIONS && taken.enteredBytes <= taken.bytes,
+            JSON.stringify(taken));
         assert.ok(cork.compiledAhead >= FUNCTIONS, `${cork.compiledAhead} functions compiled there`
             + ' before their first call');
         assert.ok(cork.retired > PASS, `${cork.retired} retired there`);
