@@ -153,7 +153,8 @@ export const lentOf = senders=>{
     const sum = { lentBytes: 0 };
     for (const sender of senders)
     {
-        const { waitedFor = null, ...counts } = sender.lender?.diagnostics() ?? {};
+        const { waitedFor = null, longWaits = null, ...counts }
+            = sender.lender?.diagnostics() ?? {};
         for (const [key, value] of Object.entries(counts))
         {
             sum[key] = (sum[key] ?? 0) + value;
@@ -162,6 +163,12 @@ export const lentOf = senders=>{
         {
             sum.waitedFor = { read: withWaits(sum.waitedFor?.read, waitedFor.read),
                 room: withWaits(sum.waitedFor?.room, waitedFor.room) };
+        }
+        if (typeof longWaits === 'object' && longWaits !== null)
+        {
+            sum.longWaits ??= { overMs: longWaits.overMs, long: 0, longest: [] };
+            sum.longWaits.long += longWaits.long;
+            sum.longWaits.longest.push(...longWaits.longest);
         }
         for (const bytes of Object.values(sender.lentBy()))
         {
@@ -776,7 +783,7 @@ export function connectGraphicsWorker(options){
                 memory: lending && memory ? { at: memory.byteOffset, length: memory.byteLength }
                     : null,
                 lending: lending && { at: lending.at, slots: lending.slots,
-                    stash: lending.stash, ...tableShape },
+                    stash: lending.stash, watch: lending.watch, ...tableShape },
                 cache: joined && served ? cachePlace(joined, served) : null }]);
             const sender = createSender({
                 rings,

@@ -17,11 +17,13 @@ import { noIndexReads } from './d3d8/drawn.js';
 import { ringPlay } from './seam/ring-tally.js';
 import { createDirect3D9 } from './d3d9/device.js';
 import { createDirect3D10 } from './d3d10/root.js';
-import { profileBehaviour, profileCaps } from './seam/adapter.js';
+import { cardCaps } from './seam/adapter.js';
+import { videoCard } from '../win32/devices.js';
 import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { commandPlacement } from './seam/shadow.js';
 import { createOpengl } from './opengl/exports.js';
+import { createPresentedWindow } from './seam/present-window.js';
 import { createVulkan } from './vulkan/runtime.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
@@ -33,7 +35,7 @@ import {
 import { rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
 import { textExtent } from './gdi/text.js';
 import { createScreen } from './gdi/screen.js';
-import { DEFAULT_VIDEO_MEMORY, GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
+import { GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
 
 /**
  * A window as the window manager lists it: enough to know where it is on
@@ -452,12 +454,8 @@ export function createGraphicsModule(){
             // libraries alone are built. Refused before anything else if unknown.
             const choice = graphicsChoice(config?.choice);
             const stack = choice ? GRAPHICS_CHOICES[choice] : null;
-            // The card's memory, in bytes: the configuration's figure where it
-            // names one, else the choice's era, else a DirectX 9 card's. Every
-            // API reports this one figure; a program that asks two of them
-            // and compares is asking whether it is on one card.
-            const videoMemory = (Number.isFinite(config?.videoMemory) && config.videoMemory > 0
-                ? config.videoMemory : stack?.videoMemory ?? DEFAULT_VIDEO_MEMORY) * 1024 * 1024;
+            // The card the machine is shown with, one for every API and for win32's own answers.
+            const card = videoCard(config?.card);
             const memory = host.requireApi('memory');
             const kernel = host.requireApi('kernel');
             const placement = { framesAt: memory.framesAt, placedRun: memory.placedRun };
@@ -855,11 +853,7 @@ export function createGraphicsModule(){
                  *
                  * @param {number} address @param {number} length
                  */
-                writable: (address, length)=>{
-                    const region = memory.find(address >>> 0);
-                    return !!region && (address >>> 0) + length <= region.base + region.size
-                        && region.access.includes('w');
-                },
+                writable: (address, length)=>win32.writable(address, length),
                 /** How many bytes a surface of this size needs. */
                 allocate: (/** @type {number} */ bytes)=>new Uint8Array(bytes),
                 screen: config?.screen ?? { width: 640, height: 480, bitsPerPixel: 32 },
@@ -891,7 +885,7 @@ export function createGraphicsModule(){
                     // draws: kept blocks are four to eight times less to upload
                     // and to hold, and spare the program decoding every texture.
                     compressedTextures: blocksFor(caps).on,
-                    videoMemory,
+                    videoMemory: card.memory,
                     // Asked for only when this build has a GPU, as Direct3D 9's
                     // is: a device made in a headless assembly still keeps and
                     // answers every state a program sets.
@@ -931,7 +925,8 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(gpu),
+                    ...cardCaps(card, { vertex: { major: 1, minor: 1 },
+                        pixel: { major: 1, minor: 4 } }),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     // Where a full-screen device's gamma ramp is shown.
@@ -945,12 +940,12 @@ export function createGraphicsModule(){
                 /** @returns {any} */
                 d3d9: (/** @type {any} */ caps)=>direct3d('d3d9', createDirect3D9, {
                     ...caps,
-                    // The adapter shown with a profile has that profile's shaders.
-                    ...profileCaps(gpu),
+                    ...cardCaps(card, { vertex: { major: 3, minor: 0 },
+                        pixel: { major: 3, minor: 0 } }),
                     // The answer Direct3D 8 gets. DXT is legal whatever it is
                     // (CheckDeviceFormat): a device told no decodes the blocks.
                     compressedTextures: blocksFor(caps).on,
-                    videoMemory,
+                    videoMemory: card.memory,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
                     // everything was seen, so the program culls nothing it would
@@ -983,7 +978,6 @@ export function createGraphicsModule(){
                     mips: knobs?.mips,
                     nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
-                    ...profileBehaviour(gpu),
                     verifyDynamic: config?.verifyDynamic,
                     onDeviceLost,
                     gamma: displayGamma,
@@ -1211,8 +1205,8 @@ export function createGraphicsModule(){
                  */
                 adapter: ()=>gpu,
 
-                /** The card's memory in bytes, as every API reports it. */
-                videoMemory: ()=>videoMemory,
+                /** The card the machine is shown with, as every API reports it. */
+                card: ()=>card,
 
                 /**
                  * Shows a surface the guest owns.
@@ -1231,9 +1225,11 @@ export function createGraphicsModule(){
                  * @param {number} [window]  The window the picture belongs to; zero
                  *     for the program's topmost.
                  * @param {boolean} [exclusive]  Whether it covers the screen.
+                 * @param {import('./seam/present-window.js').Maker} [maker]  What drew it, with
+                 *     which it goes.
                  */
-                present: (surface, window = 0, exclusive = false)=>
-                    presentPrimary(surface, window, exclusive),
+                present: (surface, window = 0, exclusive = false, maker = undefined)=>
+                    presentPrimary(surface, window, exclusive, maker),
 
                 /**
                  * The display the program asked for. Anything drawn outside the
@@ -1315,7 +1311,8 @@ export function createGraphicsModule(){
             /** @typedef {import('./webgpu/internal/presenter.js').Picture} Picture */
             /** @type {Picture | null} The exclusive picture, kept across desktop paints. */
             let fullScreen = null;
-            let fullScreenWindow = 0;
+            /** Its window, for as long as what made it is there. */
+            const screenHolder = createPresentedWindow();
 
             /**
              * Copies the rectangles of a primary surface into a surface of the
@@ -1422,14 +1419,39 @@ export function createGraphicsModule(){
              * @param {Picture} surface
              * @param {number} [window]  The cooperative window, or zero.
              * @param {boolean} [exclusive]
+             * @param {import('./seam/present-window.js').Maker} [maker]  an OpenGL context's
              */
-            const presentPrimary = (surface, window = 0, exclusive = false)=>{
+            const presentPrimary = (surface, window = 0, exclusive = false, maker)=>{
+                const onDevice = typeof surface === 'number'
+                    || state.shown.isClaimed(surface.buffer);
                 fullScreen = exclusive ? surface : null;
-                fullScreenWindow = window;
-                if (!exclusive)
+                if (exclusive)
                 {
-                    unveil();
+                    screenHolder.shownIn(window, true, maker);
                 }
+                else
+                {
+                    screenHolder.clear();
+                    unveil();
+                    // Guest pixels go into the window's own surface, which the desktop shows.
+                    if (onDevice && window !== 0)
+                    {
+                        state.seam?.shownIn(window, false, maker);
+                    }
+                    else
+                    {
+                        state.seam?.windowRepainted();
+                    }
+                }
+                showPrimary(surface, window, exclusive);
+            };
+
+            /**
+             * Shows it, as it is presented or again.
+             *
+             * @param {Picture} surface @param {number} window @param {boolean} exclusive
+             */
+            const showPrimary = (surface, window, exclusive)=>{
                 const screen = services.screen;
                 if (typeof surface === 'number' || state.shown.isClaimed(surface.buffer)
                     || surface.width !== screen.width || surface.height !== screen.height)
@@ -1812,8 +1834,8 @@ export function createGraphicsModule(){
                     // dialog and loads in a window of its own leaves the last
                     // flip on the screen, and showing the desktop instead kept
                     // the dialog's controls drawn over the picture.
-                    const held = fullScreen;
-                    const window = fullScreenWindow;
+                    const window = screenHolder.read()?.window ?? 0;
+                    const held = screenHolder.read() ? fullScreen : null;
                     const owner = held && `0x${(window >>> 0).toString(16)}`;
                     if (held && !win32.applicationDeactivated()
                         && win32.windows().some(
@@ -1823,7 +1845,7 @@ export function createGraphicsModule(){
                         {
                             veilOver(window);
                         }
-                        presentPrimary(held, window, true);
+                        showPrimary(held, window, true);
                         return;
                     }
                     // A full-screen Direct3D device's picture is the screen too,
@@ -1917,7 +1939,7 @@ export function createGraphicsModule(){
                 backend: guarded('backend', api.backend),
                 available: guarded('available', api.available),
                 adapter: guarded('adapter', api.adapter),
-                videoMemory: guarded('videoMemory', api.videoMemory),
+                card: guarded('card', api.card),
                 present: guarded('present', api.present),
                 screen: guarded('screen', api.screen),
                 create: guarded('create', api.create),
@@ -2030,6 +2052,10 @@ export function createGraphicsModule(){
                     d3d10Rings: ringLine(seam?.direct3d10),
                     // The bytes its resources hold in the bottle where they are drawn; the
                     // recording side's are the cache's `heldByName`.
+                    // Direct3D 8's and 9's, by pool, in the program's own memory: one copy.
+                    d3d9Held: seam?.device?.held ?? null,
+                    // And what the backend keeps beside it, which nobody is owed.
+                    d3d9Shadows: seam?.device?.shadows ?? null,
                     d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.

@@ -97,6 +97,7 @@ import { trackDevice } from '../webgpu/ledger.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut, ringsAt } from './ring.js';
 import { openShown } from './shown.js';
+import { watchDevice, watchPlayed } from './worker-watch.js';
 import { createBorrower, placeOf } from './lending.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { blockTexturesOn, gpuFacts, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
@@ -121,7 +122,6 @@ const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: 
 /**
  * @typedef {Object} CaptureAsked  a capture of what this worker is sent (`capture.js`)
  * @property {string} to  the URL each piece of it is posted to, in order
- * @property {boolean} [memory]  the guest memory the calls read is kept too
  * @property {number} [limit]  the most bytes it may be, before compression
  * @property {string} [commit]  the engine's, written into it
  */
@@ -737,6 +737,10 @@ export function serveGraphics(scope, deps){
         return adapter;
     };
 
+    /** What each root tells the thread that waits for it (`worker-watch.js`). */
+    const watches = /** @type {Set<ReturnType<typeof watchPlayed>>} */ (new Set());
+    /** The call being played, or played last: one at a time, whichever root's. */
+    const doing = { name: '' };
     /** @param {boolean} software */
     const open = async software=>{
         const adapter = await adapterFor(software);
@@ -744,6 +748,8 @@ export function serveGraphics(scope, deps){
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
+        watchDevice(device, name=>watches.forEach(watch=>watch.did(name)),
+            ()=>doing.name);
         device.lost?.then((/** @type {{ reason?: string, message?: string }} */ info)=>{
             if (info?.reason === 'destroyed')
             {
@@ -801,7 +807,7 @@ export function serveGraphics(scope, deps){
      * @param {string} api @param {any} options
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
-     * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number,
+     * @param {{ lending: import('./lending.js').Lending, frames?: number,
      *     entryBytes?: number, frameCount?: number, base?: number } | null}
      *     lending  where the engine lends guest memory rather than copying it: the lending
      *     placed in the run's memory (`lending.js`) and the frame table's place in it
@@ -869,8 +875,8 @@ export function serveGraphics(scope, deps){
         const rooms = createScratches(texelCache ? texelCache.space.hold : hold);
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
-            holds: (/** @type {string} */ name, /** @type {number} */ length)=>
-                rooms.hold(name, length),
+            holds: (/** @type {string} */ name, /** @type {number} */ length,
+                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;
@@ -1038,7 +1044,14 @@ export function serveGraphics(scope, deps){
         // capture's roots are made again in its order when it is played.
         captured = capture?.root({ api, options, source, lending: lending !== null,
             memory: memory?.length ?? 0 }) ?? 0;
+        let watch = lending?.lending.watch === undefined ? null
+            : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
+        if (watch)
+        {
+            watches.add(watch);
+        }
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
+            doing, did: (name, kind)=>watch?.did(name, kind),
             whileFull: driven?.drain,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
@@ -1102,6 +1115,11 @@ export function serveGraphics(scope, deps){
                 texelCache?.close();
                 resolve();
             })));
+            if (watch)
+            {
+                watches.delete(watch);
+                watch = null;
+            }
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
@@ -1237,7 +1255,7 @@ export function serveGraphics(scope, deps){
                 lending: loan && { frames: loan.frames, entryBytes: loan.entryBytes,
                     frameCount: loan.frameCount, base: loan.base,
                     lending: { memory: runMemory, at: loan.at, slots: loan.slots,
-                        stash: loan.stash } },
+                        stash: loan.stash, watch: loan.watch } },
                 cache: data.cache && cacheAt(data.cache) }, group);
         },
         /**

@@ -5745,3 +5745,47 @@ test('a report says what the textures take of the program\'s memory, by pool and
     assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
         { count: 0, bytes: 0 });
 });
+
+test('the report counts a managed texture\'s bytes apart from a default one\'s, till it goes', ()=>{
+    const h = harness();
+    const said = ()=>h.device.diagnostics().held;
+    /** @param {number} pool */
+    const texture = pool=>{
+        /** @type {{ texture?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture(512, 512, 1, 0, D3DFMT.A8R8G8B8, pool, out), 0);
+        return out.texture;
+    };
+    const managed = texture(1);
+    texture(0);
+    assert.match(said(), /texture-managed 1: 1\.00 MiB/);
+    assert.match(said(), /texture-default 1: 1\.00 MiB/);
+    managed.release();
+    assert.match(said(), /texture-managed 0: 0\.00 MiB \(most 1\.00\)/);
+});
+
+test('the report counts a default buffer by its being dynamic, and the copy kept beside it', ()=>{
+    const h = harness();
+    /** @param {number} usage @param {number} pool */
+    const buffer = (usage, pool)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(h.device.CreateVertexBuffer(1 << 20, usage, 0, pool, out), 0);
+        const made = out.buffer ?? out.vertexBuffer;
+        /** @type {any} */
+        const lock = {};
+        assert.equal(made.Lock(0, 0, lock, 0), 0);
+        made.Unlock();
+        return made;
+    };
+    const [fixed] = [buffer(0, 0), buffer(0x200, 0), buffer(0, 1)];
+    const { held, shadows } = h.device.diagnostics();
+    for (const kind of ['buffer-default-static', 'buffer-default-dynamic', 'buffer-managed'])
+    {
+        assert.match(held, new RegExp(`${kind} 1: 1\\.00 MiB`));
+    }
+    assert.match(shadows, /buffer-default-static 1: 1\.00 MiB/);
+    assert.match(shadows, /buffer-default-dynamic 1: 1\.00 MiB/);
+    fixed.release();
+    assert.match(h.device.diagnostics().held, /buffer-default-static 0: 0\.00 MiB/);
+});

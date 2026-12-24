@@ -44,7 +44,7 @@ function machine(){
 }
 
 const create = ()=>createSamplings({ onesOf: texture=>texture.ones,
-    compared: texture=>texture?.shadow === true });
+    depthRead: ()=>false, compared: texture=>texture?.shadow === true });
 
 /** What a translation takes of a sampling: how far a sampler biases is the draw's own. */
 const taken = (/** @type {any} */ sampling)=>JSON.stringify(sampling, (key, value)=>(

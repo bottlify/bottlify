@@ -326,8 +326,16 @@ flowchart TB
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
-  program may map or gives its first bytes, and for a DEFAULT one from the first call that writes or
-  reads them, so a target only the GPU draws into holds none. It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
+  program may map, for another from the first call that writes or reads them. A texture or buffer the
+  program cannot map holds none (`unkept`), nor does the backend a copy of the buffer: its bytes go
+  to the GPU out of the program's memory, a texture's through room held for the passing, and what is
+  asked of them later is copied or read back there; a buffer's bytes that are no whole words are
+  merged with the words they lie in at the frame's end (`mergeBehind`). Kept as before are constant
+  buffers and an indirect draw's arguments (`keptBuffer`), the textures the GPU holds in another
+  format than the program's, those of a depth buffer's typeless families, and multisampled ones. A
+  device recorded for the graphics worker holds no texture's bytes but the mapped ones', and of
+  buffers those named above; a staging resource copied into out of the GPU's is mapped through the
+  device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
   worker; refused (`NoRoom`: the maker fails, a later call is a loss) where the cache has no room. It is let go of with the
@@ -447,8 +455,9 @@ flowchart TB
   frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
   `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
-  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect` and `GetDC` on a render
-  target, and `CopyRects` out of one something has drawn into since it was last read back. And
+  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect`, `GetDC` and `CopyRects`
+  out of a render target something has drawn into since it was last read back
+  (`graphics/internal/target-pictures.js`). And
   what waits is the program's thread, not the engine's: the bridge parks it in the scheduler,
   and the program's other threads keep running. An event query answers on the program's side.
   An occlusion query's count is asked of the renderer once its end is issued, and the program's

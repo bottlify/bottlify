@@ -68,7 +68,8 @@ import { vertexCountOf } from '../d3d8/primitives.js';
 import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createCursorTeller } from './cursor.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { writeCard } from './adapter.js';
+import { VIDEO_ADAPTER_NAME, videoCard } from '../../win32/devices.js';
 import { capabilityWords } from '../d3d9/caps.js';
 import { D3DCREATE, D3DDEVTYPE, DISPLAY_MODE_FORMATS, EX_SURFACE_USAGE, PALETTE_BYTES }
     from '../d3d9/device.js';
@@ -237,7 +238,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  *     screen -- and which window it presents into, so a fullscreen one can be
  *     placed. `announce` asks that the window be told its size even if it
  *     did not change.
- * @param {() => import('./adapter.js').AdapterIdentity | null} [deps.identity]
+ * @param {import('./adapter.js').VideoCard} [deps.card]
  * @param {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [deps.callGuest]  A call into the program: its own objects' AddRef and
  *     Release, which private data holds them by.
@@ -251,7 +252,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {import('../d3d9/resources.js').SurfaceGdi} [deps.gdi]
  *     Device contexts over a surface's pixels, for GetDC; absent, none is handed out.
@@ -282,7 +283,7 @@ export function createDirect3D9Seam(
     { focus: focusWindows = null, publisher, memory, screen, divergence, cursor, placeCursor,
         privateHeap,
         cursorAt, devicePublished, resolution,
-        identity, callGuest, currentThread,
+        card = videoCard(), callGuest, currentThread,
         windowClientSize, windowShown, shownIn, gdi, now = ()=>performance.now(), waitUntil,
         presented,
         refresh = ()=>REFRESH_HZ,
@@ -512,8 +513,10 @@ export function createDirect3D9Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * Each device's block (`shadow.js`): its command ring, the buffers its
@@ -1577,7 +1580,7 @@ export function createDirect3D9Seam(
         Present: (chain, [sourceRect, destinationRect, window])=>{
             presentRects(sourceRect, destinationRect);
             const shown = shows(owners.get(chain),
-                (window >>> 0) || chainWindows.get(chain) || deviceWindow);
+                (window >>> 0) || chainWindows.get(chain) || deviceWindow, chain);
             if (shown)
             {
                 showScreen(chainOwners.get(chain));
@@ -3417,7 +3420,6 @@ export function createDirect3D9Seam(
      * @param {number} address @param {number} flags D3DENUM_*
      */
     const writeAdapterIdentifier = (address, flags)=>{
-        const { vendorId, deviceId, description } = describeAdapter(identity?.() ?? null);
         const block = new Uint8Array(D3DADAPTER_IDENTIFIER9_FIELDS);
         /** @param {string} text @param {number} at @param {number} room */
         const ascii = (text, at, room)=>{
@@ -3427,13 +3429,10 @@ export function createDirect3D9Seam(
             }
         };
         ascii(DISPLAY_DRIVER.file, D3DADAPTER_IDENTIFIER9.Driver, ADAPTER_STRING_LENGTH);
-        ascii(description, D3DADAPTER_IDENTIFIER9.Description, ADAPTER_STRING_LENGTH);
+        ascii(VIDEO_ADAPTER_NAME, D3DADAPTER_IDENTIFIER9.Description, ADAPTER_STRING_LENGTH);
         ascii('\\\\.\\DISPLAY1', D3DADAPTER_IDENTIFIER9.DeviceName, 32);
         const view = new DataView(block.buffer);
-        view.setUint32(D3DADAPTER_IDENTIFIER9.DriverVersion + 4, 0x00010000, true);
-        view.setUint32(D3DADAPTER_IDENTIFIER9.VendorId, vendorId, true);
-        view.setUint32(D3DADAPTER_IDENTIFIER9.DeviceId, deviceId, true);
-        block.set(ADAPTER_GUID, D3DADAPTER_IDENTIFIER9.DeviceIdentifier);
+        writeCard(block, D3DADAPTER_IDENTIFIER9.DriverVersion, card);
         view.setUint32(D3DADAPTER_IDENTIFIER9.WHQLLevel,
             (flags & D3DENUM_NO_WHQL_LEVEL) !== 0 ? 0 : 1, true);
         memory.writeMemory(address, block);

@@ -110,7 +110,7 @@ From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --ev
 
 ### What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?
 
-[`run/thread-heaps.mjs`](run/thread-heaps.mjs): `node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--json]`
+[`run/thread-heaps.mjs`](run/thread-heaps.mjs): `node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--shown-there] [--snapshots DIR] [--json]`
 
 ```
 dist  engine  heap MiB 5.72 [5.72-5.72] of 1
@@ -308,6 +308,25 @@ process 3600: the engine's own nudges in the window for code let go 0 (on its pr
 
 From `live.mjs phases, profile and memory gc attached read-only to the shared launcher: Doom 3 (OpenGL) in its demo map on two executors, Chrome on the Parallels VM, 2026-12-03`. Attached commands need the shared browser; profile --file and diff read files. phases: frames are the presents the screen showed (by the device that owns the surface or by the presenter); e0 is the process's own executor, e1.. the others over their own clocks. Here main runs on e2, which spends a third of its slices waiting for answers, while e0 spends half the window waiting for e2: the thread crosses back about 7000 times a second, nearly all glDrawElements. profile: a line a worker, shares of its sampled time that overlap (a host call that waits is both); executors are executor-eN with their threads where the build names its workers, executor#n in attach order where it does not. memory gc: each thread by its worker; the engine's low memory notification collections are the ones the command asked for. In a view, self time is the function itself, inclusive with what it called; a stretch is time outside translated code.
 
+### Whose is a thread's heap, by module of the source: compiled code, and the data its functions and variables hold?
+
+[`read/heap-by-module.mjs`](read/heap-by-module.mjs): `node tools/read/heap-by-module.mjs <DIR/thread.heapsnapshot> --dist DIST [--top 25] [--diff <earlier.heapsnapshot>] [--within MODULE]`
+
+```
+  code KB   data KB  module
+   9931.6    9666.0  all 1136
+   2342.8    2733.4  (none)
+    183.1     239.6  src/layers/audio/asi/mp3.js
+     62.8     343.9  src/layers/bridge/internal/dispatch.js
+    316.2      57.3  src/app.js
+     54.1     299.2  src/system/layout.js
+    294.8      32.7  src/layers/cpu/internal/cork-host.js
+    179.5     146.0  src/layers/win32/module.js
+      7.5     279.1  src/layers/graphics/opengl/glsl-library.js
+```
+
+From `the engine's thread of a program that only sleeps: thread-heaps.mjs none.exe --dist DIST --runs 1 --shown-there --concurrency 1 --snapshots DIR on a build made with --readable, headless Chrome 159 on SwiftShader, a 4-core VM, 2026-12-24`. Code is what V8 compiled and what it needs to compile again; data is everything else in the heap. What two modules hold alike is given to the nearer, so a small module can stand for a shared table: read a surprise with `--within`. `(none)` is V8's own and hidden classes. A readable build's heap is a tenth to an eighth larger than the shipped one's: take shares from here and totals from thread-heaps on the shipped build.
+
 ### What does a worker's heap hold at a moment, what owns it (what would be freed with each owner), what grew between two moments, and what keeps a kind alive - not what was allocated?
 
 [`read/heap-held.mjs`](read/heap-held.mjs): `node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] [--tree MB] [--diff <earlier.heapsnapshot>] [--path PATTERN] (game.mjs --heap-snapshot S[,S...] writes the engine worker's; --cpu-profile N --control PORT then /snapshot every worker's)`
@@ -421,7 +440,7 @@ From `game.mjs --worker --graphics-worker --coi --fake-gpu --memory 128 --execut
        60 of 134 MB ->      33 of 35 MB, buffers 11 MB  /sandbox/src/layers/cpu/internal/executor.worker.js
 ```
 
-From `game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --wait 330 --run-seconds 330 --steady-frames 600 --memory-dump 290 (Doom 3 demo in its map, median frame 48.1 ms, Chrome 159 headless on an 8 GB Mac); the renderer's accounted block, read again from its trace. That trace was taken before game.mjs named the guest's memory and before the second dump once collected (so no second column here): the guest's memory (512 MiB) was added to the trace as game.mjs now passes it`. Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). "measured" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; "made inaccessible, still held" is pages V8 made inaccessible that the system still counts, split where the trace kept it into those the system had compressed before V8 let them go (macOS drops a let-go page from the footprint, not its compressed copy, so this row grows with the machine's memory pressure) and those still resident. "from the dump" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). "derived" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A "rest" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest.
+From `game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{"compressedTextures":true}' --wait 330 --run-seconds 330 --steady-frames 600 --memory-dump 290 (Doom 3 demo in its map, median frame 48.1 ms, Chrome 159 headless on an 8 GB Mac); the renderer's accounted block, read again from its trace. That trace was taken before game.mjs named the guest's memory and before the second dump once collected (so no second column here): the guest's memory (512 MiB) was added to the trace as game.mjs now passes it`. Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). "measured" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; "made inaccessible, still held" is pages V8 made inaccessible that the system still counts, split where the trace kept it into those the system had compressed before V8 let them go (macOS drops a let-go page from the footprint, not its compressed copy, so this row grows with the machine's memory pressure) and those still resident. "from the dump" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). "derived" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A "rest" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest. On Linux the regions are the process's map (`/proc/PID/smaps`), which names no owner: compiled code is told by protection, the heaps, malloc and Blink's partitions by the dump, and what is left of the anonymous memory is one row, a wasm memory that grows (the run's) in it, to be read off the largest span.
 
 ### Which native code - Blink, V8, Dawn's wire client, Skia - holds a renderer's live malloc and PartitionAlloc, by function and by whole stack?
 
@@ -463,40 +482,17 @@ machine's data. Run `node tools/read/trace-summary.mjs <Trace-*.json.gz> (a trac
 
 From `headless Chromium 1243 (/opt/pw-browsers) on the project's 4-core VM, 2026-11-22`. Each line is one arm: memories of GIB GiB, HOLDERS of them held by one worker. The global limit follows what the thread holds, its memories counted by their length, up to about 8 GiB; once it is there, full collections are made for "external memory pressure" every few megabytes allocated (139 of 163 here). A run whose threads' guest memories sum past that collects half the time (C19 on the board).
 
-### What do a title's real frames cost the graphics worker, played again in Node, and how much of the constants and samplers bound at a draw did the draw change?
+### What do a title's real frames cost the graphics worker, played again in Node?
 
-[`read/graphics-replay.mjs`](read/graphics-replay.mjs): `node tools/read/graphics-replay.mjs <capture> [--constants] (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)`
-
-```
-rep 0: 10 frames, 5.62 ms a frame (median 5.68, p90 7.41), 600 draws, 9.36 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame
-rep 0: 10 frames, 15.21 ms a frame (median 14.56, p90 21.65), 600 draws, 25.35 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame
-  (the device kept its log: the times above are not a measurement)
-constants over 10 frames: 600 draws a frame, 479 of them through shaders
-  vertex: a draw binds 5.0 float registers, reads 5.0, 1.0 of them changed since its shader last drew
-    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %
-    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %
-    the block of the draw before again 0.0 %, one the frame had 81.0 %
-    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw
-  pixel: a draw binds 1.0 float registers, reads 1.0, 1.0 of them changed since its shader last drew
-    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %
-    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %
-    the block of the draw before again 0.0 %, one the frame had 0.0 %
-    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw
-  samplers: 1.0 bound at a draw, 0.9 of them changed; all as the draw before's 7.3 %
-```
-
-From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), played without and with --constants, node 24.24.0 on a 4-core Linux VM, 2026-12-23`. The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture made without --capture-memory has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.
-
-### Was the graphics worker lent a lock without its first bytes, so that a batch of indices behind another drew a wrong first one?
-
-[`read/lock-lends.mjs`](read/lock-lends.mjs): `node tools/read/lock-lends.mjs <capture> [--json] (from game.mjs --graphics-capture FILE; the program's memory is not needed)`
+[`read/graphics-replay.mjs`](read/graphics-replay.mjs): `node tools/read/graphics-replay.mjs <capture> (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)`
 
 ```
-2875 locks of a part of a buffer in 0 presents; 436 begin inside a word, 110 of them right behind the buffer's last
-lent without their first bytes: 6 (12 bytes), in 3 buffers
+a capture of 66a97adcb
+rep 0: 10 frames, 7.63 ms a frame (median 7.60, p90 8.38), 600 draws, 12.71 us a draw, 1523 bind groups, 2 buffer writes of 454 KB, 16 KB of texels a frame
+every read had its bytes in the capture
 ```
 
-From `the calls of the seam's frames gate for Direct3D 9 (frames-contract-9-worker.itest.js) on a884f189b, which had the defect, counted as they were played, node 24 on a 4-core Linux VM, 2026-12-24`. The second line is the finding: any number but 0 is a lock whose first bytes the worker never had, and the draws that read them read older ones. On the engine with d4317e5b2 it is 0. The first line says how much there was to go wrong: only a lock that begins inside a word right behind the buffer's last can lose any. Locks of a whole buffer, or several held at once, are not counted. A capture with no lock of a part of a buffer is said to be not measured.
+From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), node 24 on a 4-core Linux VM, 2026-12-24`. The first line names the engine captured. A line a rep: the played side's time a frame, calls and replay, and what the device was given. The last says whether every read had its bytes in the capture: a checkout that reads more than the one captured reads zeros there, the tool fails, and its times are not of the program's frames.
 
 ### Does our HLSL compiler agree with Microsoft's on a title's own shaders?
 
@@ -1330,7 +1326,6 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/capture-borrower.mjs`](lib/capture-borrower.mjs) - The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it
 - [`lib/piece-file.mjs`](lib/piece-file.mjs) - A gzip file written a piece at a time as a run makes it, whole up to its last piece however the run ended
 - [`lib/commit.mjs`](lib/commit.mjs) - The commit a tree is at, for what is written down from it
-- [`lib/draw-changes.mjs`](lib/draw-changes.mjs) - What each draw of a played frame changes of the constants and samplers bound to it, counted from the fake GPU's log
 - [`lib/test-run.mjs`](lib/test-run.mjs) - A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run
 - [`lib/test-preload.mjs`](lib/test-preload.mjs) - Loaded into every test file by test-run.mjs: a turn of the event loop after each test, so that a file whose tests await nothing is heard of, and each t.after hook dropped once it has run, so that a file does not hold every engine it made
 - [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long; a test past its limit (30 s) has its file's process ended and is said as failed - written to a status file every few seconds
@@ -1362,6 +1357,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/connect.mjs`](lib/connect.mjs) - Attach to the shared browser and the launcher tab, for live.mjs
 - [`lib/profile.mjs`](lib/profile.mjs) - Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs
 - [`lib/copy-probe.mjs`](lib/copy-probe.mjs) - Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, for game.mjs --copies and --allocations
+- [`lib/tab-account.mjs`](lib/tab-account.mjs) - Put a tab's whole memory in one table that adds up to its footprint: the bottle by who has room in it, both threads' heaps by section, the unnamed rest last
+- [`lib/take-tab.mjs`](lib/take-tab.mjs) - Take that table from a run going on (`game.mjs --tab S`)
 - [`lib/memory-dump.mjs`](lib/memory-dump.mjs) - What each browser process holds by allocator (malloc, PartitionAlloc, V8 by isolate, Blink GC, the GPU's) and, on macOS, by page tag, span and owner (regions with vmmap's protections), the page's isolates measured in play and collected, for game.mjs --memory-dump and its /memory order
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
@@ -1379,6 +1376,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
 - [`fixtures/width-code.mjs`](fixtures/width-code.mjs) - Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)
 - [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
+- [`fixtures/once-programs.mjs`](fixtures/once-programs.mjs) - Programs that show one picture through one drawing API (OpenGL, Direct3D 7, 8, 9, DirectDraw 7) in a window that owes a paint, then sleep, or let the API go and draw there with GDI
 - [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program from its instance to the shown frame: a swapchain, a render pass that clears to each colour in turn, the last left standing
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test

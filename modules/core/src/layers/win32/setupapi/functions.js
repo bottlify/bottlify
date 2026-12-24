@@ -351,6 +351,7 @@ const SOURCE_MEDIA_SIZE = 24;
  *              resolve: (handle: number, type?: string) => any,
  *              close: (handle: number) => any }} handles
  * @property {Readonly<Record<string, string>>} folders  The shell's folders, for DIRIDs.
+ * @property {import('../devices.js').VideoCard} [videoCard]  The machine's; absent, one not known.
  * @property {any} [registry]  The hive: where registered OS components are kept, and
  *           what an install section's AddReg and DelReg write.
  * @property {(service: { name: string, displayName: string, binary: string, type: number,
@@ -1348,7 +1349,7 @@ export function createSetupapiFunctions(host){
 
     /** Where devices and their interfaces are kept: the registry. */
     const devices = host.registry ? createDeviceStore(host.registry) : null;
-    devices?.seedMachine();
+    devices?.seedMachine(host.videoCard);
 
     /**
      * The set a HDEVINFO names, or null for a handle that is not one.

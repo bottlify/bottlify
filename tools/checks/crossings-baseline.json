@@ -232,6 +232,13 @@
     "reason": "one decoder per captureRecords call, outside the record loop"
    }
   },
+  "core/src/layers/graphics/remote/screen-here.js": {
+   "postMessage": {
+    "count": 1,
+    "repeating": 1,
+    "reason": "a picture a tool asked to read (screenRead), its bytes moved and not cloned: no player's run asks"
+   }
+  },
   "core/src/layers/graphics/remote/screen-there.js": {
    "postMessage": {
     "count": 2,

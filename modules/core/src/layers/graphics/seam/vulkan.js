@@ -35,6 +35,8 @@ import { wholeAddress } from '../../../system/address.js';
  * @property {import('../../../system/port.js').Port} guest  the guest's memory
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {(width: number, height: number) => void} [resolution]
+ * @property {import('./present-window.js').ShownIn} [shownIn]  hears each picture
+ *     presented, with its window (`present-window.js`)
  */
 
 /**
@@ -58,11 +60,11 @@ import { wholeAddress } from '../../../system/address.js';
 /**
  * @param {VulkanSeamOptions} options
  */
-export function createVulkanSeam({ graphics, guest, divergence, resolution }){
+export function createVulkanSeam({ graphics, guest, divergence, resolution, shownIn }){
     /** @type {VulkanRuntime | null} */
     let runtime = null;
     const vulkan = ()=>{
-        runtime ??= graphics.create('vulkan', { divergence, resolution });
+        runtime ??= graphics.create('vulkan', { divergence, resolution, shownIn });
         return runtime;
     };
 

@@ -159,7 +159,15 @@ needed: a message box over a stopped game is laid on its last frame.
 
 ## For the gates
 
-`mapAsync` failed once a canvas had a context with `--use-webgpu-adapter=swiftshader
---enable-features=Vulkan` alone, which is why frames are sent as bytes there. With
-`--use-vulkan=swiftshader --use-angle=swiftshader --disable-vulkan-surface` beside them it worked and
-the canvas was seen (tried once): the gates may be able to test the real way.
+SwiftShader beside a canvas in a worker (tried 2026-12-24, headless Chrome 159 on Linux, five runs
+of each set, all five alike):
+
+| Flags | `mapAsync` once the canvas has a context | The canvas is seen |
+| --- | --- | --- |
+| `--use-webgpu-adapter=swiftshader --enable-features=Vulkan` | fails, the device is lost with it | no |
+| and `--use-vulkan=swiftshader --use-angle=swiftshader` | works | yes |
+| and `--disable-vulkan-surface` | works | no; the headless shell needs it |
+
+With no canvas it works under the first set too. `cdp:player` tests the real way so. Without
+`--enable-unsafe-webgpu` that Chrome gave no adapter at all, SwiftShader's neither (two starts): a
+player there has no WebGPU rather than SwiftShader. Windows, macOS and other browsers: not tried.

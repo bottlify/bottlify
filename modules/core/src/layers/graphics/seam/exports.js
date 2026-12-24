@@ -246,7 +246,8 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *             figures: () => import('../figures.js').FrameFigures | null,
  *             drainRings: (least: number) => number,
  *             shadow: () => any, screenHeld: () => number,
- *             presentedWindow: () => { window: number, fullscreen: boolean } | null }}
+ *             presentedWindow: () => { window: number, fullscreen: boolean } | null,
+ *             shownIn: import('./present-window.js').ShownIn, windowRepainted: () => void }}
  */
 export function createGraphicsLibraries(
     { graphics, only, memory, publishInterface, unpublishInterface, screen, gdi, present,
@@ -430,7 +431,7 @@ export function createGraphicsLibraries(
             answering })
         : null;
     // The desktop follows the last picture shown through any graphics API.
-    const { shownIn, read: presentedWindow } = createPresentedWindow();
+    const { shownIn, read: presentedWindow, clear: windowRepainted } = createPresentedWindow();
     // Where SetPrivateData keeps the bytes it is given: the process heap.
     const privateHeap = allocate && free ? { allocate, free } : undefined;
     const d3d8 = built('D3D8.dll', ()=>createDirect3D8Seam({
@@ -441,7 +442,7 @@ export function createGraphicsLibraries(
         windowClientSize, windowExists, windowShown, shownIn, now, waitUntil, presented, refresh,
         phases,
         focus, callGuest,
-        currentThread, identity: ()=>graphics.adapter(),
+        currentThread, card: graphics.card(),
     }));
     const d3d9 = built('D3D9.dll', ()=>createDirect3D9Seam({
         publisher, memory, screen, divergence, cursor, placeCursor, cursorAt, resolution,
@@ -452,7 +453,7 @@ export function createGraphicsLibraries(
         waitUntil, presented, refresh, phases, allocate: guestCode9 ? allocate : undefined,
         allocateCode: guestCode9 ? allocateCode : undefined,
         traps: new Set(guestTraps), ringBytes, pointerSize, floatResult,
-        identity: ()=>graphics.adapter(),
+        card: graphics.card(),
     }));
     // Direct3D 10 and 11 are one seam over one device, and DXGI is theirs.
     const d3d10 = built(DXGI_LIBRARIES, ()=>createDirect3D10Seam({
@@ -462,8 +463,7 @@ export function createGraphicsLibraries(
         allocateCode: guestCode9 ? allocateCode : undefined, traps: new Set(guestTraps), ringBytes,
         floatResult,
         pointerSize,
-        identity: ()=>graphics.adapter(),
-        videoMemory: ()=>graphics.videoMemory(),
+        card: graphics.card(),
         events,
         sharedHandles,
         shownIn,
@@ -474,7 +474,8 @@ export function createGraphicsLibraries(
         factoryOptions: { windowClientSize: window=>windowClientSize?.(window) ?? screen() },
     }));
     const vulkan = built('vulkan-1.dll',
-        ()=>createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution }));
+        ()=>createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution,
+            shownIn }));
     const d3d7 = built('DDRAW.dll', ()=>createDirect3D7Seam({
         publisher, memory, render, callGuest, currentThread, scratch, divergence,
         allocate: guestAllocate, allocateCode: guestAllocateCode, traps: new Set(guestTraps),
@@ -495,8 +496,7 @@ export function createGraphicsLibraries(
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],
         extraSurfaceInterfaces: d3dLegacy().surfaceInterfaces,
-        identity: ()=>graphics.adapter(),
-        videoMemory: ()=>graphics.videoMemory(),
+        card: graphics.card(),
         divergence,
         gamma,
         deactivated,
@@ -1054,5 +1054,7 @@ export function createGraphicsLibraries(
          * or not: a DXGI swap chain's, or a Direct3D 8 or 9 device's or chain's.
          */
         presentedWindow,
+        shownIn,
+        windowRepainted,
     };
 }

@@ -49,6 +49,24 @@ test('an outward alignment never trims the written bytes off either end', ()=>{
         'an already-aligned range is left alone');
 });
 
+test('bytes put into a lock are what a view of it written gives, few or many', ()=>{
+    const source = Uint8Array.from({ length: 2048 }, (_, at)=>(at * 7 + (at >> 8)) & 0xff);
+    for (const length of [1, 4, 255, 256, 257, 1024])
+    {
+        const [put, viewed] = [carrying(4096), carrying(4096)].map(({ dynamic })=>dynamic);
+        fill(put, 0, 4096, LockFlags.DISCARD);
+        fill(viewed, 0, 4096, LockFlags.DISCARD);
+        const [one, other] = [put, viewed].map(dynamic=>dynamic.lock(260, length, LockFlags.NONE));
+        one.put(source, 13, 13 + length);
+        other.data.set(source.subarray(13, 13 + length));
+        put.unlock(one);
+        viewed.unlock(other);
+        const [written, expected] = [put, viewed].map(dynamic=>
+            [...dynamic.lock(0, 4096, LockFlags.NOOVERWRITE).data]);
+        assert.deepEqual(written, expected, `${length} bytes`);
+    }
+});
+
 test('DISCARD sends only the dirty range, from that range own offset', ()=>{
     // The rest of the contents is carried on the GPU, not sent.
     const { gpu, dynamic } = carrying(4096);
