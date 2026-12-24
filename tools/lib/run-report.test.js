@@ -433,7 +433,8 @@ test('what the run\'s memory holds beside the cache, in how many places, the lon
 });
 
 test('a run on the slow road to its memory is said loudly, and one that does not say so too', ()=>{
-    assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf), 'memory: oneRun true, read at a constant');
+    assert.equal(describeMemoryRoad({ oneRun: true }, flatBytesOf),
+        'memory: oneRun true, read at a constant');
     const slow = describeMemoryRoad({ oneRun: false,
         noRunFor: 'the bottle has too few places' }, mb=>(mb >= 384 * MIB ? 1 : 0));
     assert.match(slow, /^!!! oneRun: false, THE SLOW ROAD: .*the bottle has too few places/);
