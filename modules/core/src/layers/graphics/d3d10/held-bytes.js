@@ -9,6 +9,7 @@
  * of the program's bytes a run pays for is read off a real title's report.
  */
 
+import { createHeldBy } from '../internal/held-by.js';
 import { D3D10_RESOURCE_DIMENSION } from './constants.js';
 
 /**
@@ -42,29 +43,17 @@ export function heldKind(resource, layout, given){
     return `${shape}-${given ? 'given' : 'later'}`;
 }
 
-/** The bytes held now by kind, and the most each came to. */
-export function createHeldBy(){
-    /** @type {Map<string, { count: number, bytes: number, most: number }>} */
-    const kinds = new Map();
+/** The bytes held by holders the collector may be the one to let go of. */
+export function createHeldByHolder(){
+    const by = createHeldBy();
     /** Each holder's kind and bytes. @type {WeakMap<object, { kind: string, bytes: number }>} */
     const holders = new WeakMap();
-    // One let go of by the collector is taken off as its bytes are.
     const collected = new FinalizationRegistry(
-        (/** @type {{ kind: string, bytes: number }} */ one)=>takeOff(one));
-    /** @param {{ kind: string, bytes: number }} one */
-    const takeOff = ({ kind, bytes })=>{
-        const now = /** @type {{ count: number, bytes: number }} */ (kinds.get(kind));
-        now.count--;
-        now.bytes -= bytes;
-    };
+        (/** @type {{ kind: string, bytes: number }} */ one)=>by.gave(one.kind, one.bytes));
     return {
         /** @param {object} holder @param {string} kind @param {number} bytes */
         held(holder, kind, bytes){
-            const now = kinds.get(kind) ?? { count: 0, bytes: 0, most: 0 };
-            kinds.set(kind, now);
-            now.count++;
-            now.bytes += bytes;
-            now.most = Math.max(now.most, now.bytes);
+            by.took(kind, bytes);
             const one = { kind, bytes };
             holders.set(holder, one);
             collected.register(holder, one, holder);
@@ -76,15 +65,9 @@ export function createHeldBy(){
             {
                 holders.delete(holder);
                 collected.unregister(holder);
-                takeOff(one);
+                by.gave(one.kind, one.bytes);
             }
         },
-        /** As one line, which a report keeps where it drops a deeper structure. */
-        line: ()=>[...kinds].sort(([, one], [, two])=>two.most - one.most)
-            .map(([kind, { count, bytes, most }])=>`${kind} ${count}: ${mib(bytes)} MiB`
-                + ` (most ${mib(most)})`).join('; ') || 'nothing',
+        line: by.line,
     };
 }
-
-/** @param {number} bytes */
-const mib = bytes=>(bytes / (1 << 20)).toFixed(2);

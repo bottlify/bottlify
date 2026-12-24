@@ -49,7 +49,7 @@ import {
     DISPLAY_FORMATS, backBufferUsage, highestAccessibleBuffer, swapChainDescResult,
 } from './validity.js';
 import { displayModes, refreshOf } from '../../win32/user32/display.js';
-import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
+import { VIDEO_ADAPTER_NAME, driverVersionWords, videoCard } from '../../win32/devices.js';
 
 /**
  * @typedef {Object} ModeFields
@@ -94,9 +94,6 @@ export function outputModes(size, format){
         }));
 }
 
-/** The user-mode driver's version, 1.0.0.0: its high dword, then its low one. */
-const DRIVER_VERSION = Object.freeze({ high: 0x00010000, low: 0 });
-
 /** DXGI_PRESENT_TEST: a present that only asks whether it would be shown. */
 const DXGI_PRESENT_TEST = 0x1;
 
@@ -125,8 +122,8 @@ const FLIP_EFFECTS = new Set([3, 4]);
 /**
  * @typedef {Object} AdapterConfig
  * @property {string} description
- * @property {number | (() => number)} [vendorId]
- * @property {number} [deviceId]
+ * @property {import('../../win32/devices.js').VideoCard} [card]  Whose ids and driver it has;
+ *     absent, one not known.
  * @property {OutputConfig[]} [outputs]
  * @property {boolean} [software]  A software rasteriser (DXGI_ADAPTER_FLAG_SOFTWARE).
  */
@@ -138,8 +135,8 @@ const FLIP_EFFECTS = new Set([3, 4]);
  * @property {() => { width: number, height: number, displayWidth?: number,
  *                     displayHeight?: number, refresh?: number }} [display]
  *     The desktop the machine's one output shows, as user32 reports it.
- * @property {() => number} [vendorId]
- *     The PCI vendor of the machine's one adapter, as Direct3D 9 reports it.
+ * @property {import('../../win32/devices.js').VideoCard} [card]
+ *     The card of the machine's one adapter, as Direct3D 9 reports it.
  * @property {number} [creationFlags]  What CreateDXGIFactory2 was given (GetCreationFlags).
  * @property {(options: { manualReset: boolean, signalled: boolean }) => number} [createEvent]
  *     A kernel event, as the handle a program waits on: a swap chain's frame
@@ -172,8 +169,7 @@ const PRIMARY_MONITOR = 0x00010001;
 function machineAdapters(options){
     return [{
         description: VIDEO_ADAPTER_NAME,
-        vendorId: options.vendorId,
-        deviceId: 0,
+        card: options.card,
         outputs: [{
             deviceName: DISPLAY_DEVICE_NAME,
             monitor: PRIMARY_MONITOR,
@@ -478,7 +474,8 @@ function adapterLuid(index){
 
 /** Windows's software rasteriser, as its description names it. */
 const WARP_ADAPTER = Object.freeze({ description: 'Microsoft Basic Render Driver',
-    vendorId: 0x1414, deviceId: 0x8c, outputs: [], software: true });
+    card: Object.freeze({ ...videoCard({ vendor: 'microsoft' }), deviceId: 0x8c }), outputs: [],
+    software: true });
 
 /**
  * @param {AdapterConfig} config
@@ -486,6 +483,7 @@ const WARP_ADAPTER = Object.freeze({ description: 'Microsoft Basic Render Driver
  * @param {{ low: number, high: number }} luid
  */
 function createAdapter(config, factory, luid){
+    const card = config.card ?? videoCard();
     /** What a program reserved of each memory segment group (QueryVideoMemoryInfo). */
     const reserved = [0, 0];
     /** @type {any[]} */
@@ -503,12 +501,10 @@ function createAdapter(config, factory, luid){
             }
             out.desc = {
                 Description: config.description,
-                VendorId: (typeof config.vendorId === 'function'
-                    ? config.vendorId()
-                    : config.vendorId) ?? 0,
-                DeviceId: config.deviceId ?? 0,
-                SubSysId: 0,
-                Revision: 0,
+                VendorId: card.vendorId,
+                DeviceId: card.deviceId,
+                SubSysId: card.subsystemId,
+                Revision: card.revision,
                 AdapterLuid: { ...luid },
                 // DXGI_ADAPTER_FLAG_SOFTWARE for the software rasteriser.
                 Flags: config.software ? 2 : 0,
@@ -571,7 +567,7 @@ function createAdapter(config, factory, luid){
             {
                 return DXGI_ERROR_UNSUPPORTED;
             }
-            out.version = { ...DRIVER_VERSION };
+            out.version = driverVersionWords(card);
             return S_OK;
         },
 

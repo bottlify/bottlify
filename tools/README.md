@@ -110,7 +110,7 @@ From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --ev
 
 ### What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?
 
-[`run/thread-heaps.mjs`](run/thread-heaps.mjs): `node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--json]`
+[`run/thread-heaps.mjs`](run/thread-heaps.mjs): `node tools/run/thread-heaps.mjs <program.exe | bundle-id> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas | --shown-there | --fake-gpu] [--args '...'] [--memory MB] [--snapshots DIR] [--js-flags '...'] [--json]`
 
 ```
 dist  engine  heap MiB 5.72 [5.72-5.72] of 1
@@ -121,7 +121,7 @@ dist  graphics  heap MiB 4.12 [4.12-4.12] of 1
 dist  renderer  RSS MiB 277.95 [277.95-277.95] of 1
 ```
 
-From `node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-program.mjs), headless Chromium 1243 on SwiftShader, a 4-core VM, 2026-12-22; six of its lines`. The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure.
+From `node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-program.mjs), headless Chromium 1243 on SwiftShader, a 4-core VM, 2026-12-22; six of its lines`. The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure. A bundle (BOTTLIFY_BUNDLES names where they lie) is a game in its level once --settle is long enough: the frames shown say it ran. --fake-gpu keeps a software card out of the way. --snapshots DIR writes each thread's heap for heap-code.mjs and heap-held.mjs. --js-flags is for a ceiling: with --stress-flush-code V8 lets every idle function's code go at the collection.
 
 ### What do a Direct3D 9 program's frames cost the program's thread and the graphics worker's in Node, through this checkout's transport or another's?
 
@@ -322,6 +322,49 @@ process 3600: the engine's own nudges in the window for code let go 0 (on its pr
 
 From `live.mjs phases, profile and memory gc attached read-only to the shared launcher: Doom 3 (OpenGL) in its demo map on two executors, Chrome on the Parallels VM, 2026-12-03`. Attached commands need the shared browser; profile --file and diff read files. phases: frames are the presents the screen showed (by the device that owns the surface or by the presenter); e0 is the process's own executor, e1.. the others over their own clocks. Here main runs on e2, which spends a third of its slices waiting for answers, while e0 spends half the window waiting for e2: the thread crosses back about 7000 times a second, nearly all glDrawElements. profile: a line a worker, shares of its sampled time that overlap (a host call that waits is both); executors are executor-eN with their threads where the build names its workers, executor#n in attach order where it does not. memory gc: each thread by its worker; the engine's low memory notification collections are the ones the command asked for. In a view, self time is the function itself, inclusive with what it called; a stretch is time outside translated code.
 
+### Whose is a thread's heap, by module of the source: compiled code, and the data its functions and variables hold?
+
+[`read/heap-by-module.mjs`](read/heap-by-module.mjs): `node tools/read/heap-by-module.mjs <DIR/thread.heapsnapshot> --dist DIST [--top 25] [--diff <earlier.heapsnapshot>] [--within MODULE]`
+
+```
+  code KB   data KB  module
+   9931.6    9666.0  all 1136
+   2342.8    2733.4  (none)
+    183.1     239.6  src/layers/audio/asi/mp3.js
+     62.8     343.9  src/layers/bridge/internal/dispatch.js
+    316.2      57.3  src/app.js
+     54.1     299.2  src/system/layout.js
+    294.8      32.7  src/layers/cpu/internal/cork-host.js
+    179.5     146.0  src/layers/win32/module.js
+      7.5     279.1  src/layers/graphics/opengl/glsl-library.js
+```
+
+From `the engine's thread of a program that only sleeps: thread-heaps.mjs none.exe --dist DIST --runs 1 --shown-there --concurrency 1 --snapshots DIR on a build made with --readable, headless Chrome 159 on SwiftShader, a 4-core VM, 2026-12-24`. Code is what V8 compiled and what it needs to compile again; data is everything else in the heap. What two modules hold alike is given to the nearer, so a small module can stand for a shared table: read a surprise with `--within`. `(none)` is V8's own and hidden classes. A readable build's heap is a tenth to an eighth larger than the shipped one's: take shares from here and totals from thread-heaps on the shipped build.
+
+### What of a thread's heap is its code: machine code, bytecode, feedback and the rest, by kind, by module and by function?
+
+[`read/heap-code.mjs`](read/heap-code.mjs): `node tools/read/heap-code.mjs <file.heapsnapshot> [--dist DIR] [--top 25] (run/thread-heaps.mjs --snapshots writes it; the build with its names: npm run build -- --readable)`
+
+```
+program.engine.heapsnapshot: 28.58 MiB of code data, 34351 functions, 453 scripts
+   6.93  machine code, baseline (0.09 of no function)
+   4.27  machine code, optimised
+   3.76  TrustedByteArray (0.00 of no function)
+   2.88  BytecodeArray
+by module: all, optimised, baseline, bytecode, functions with bytecode of all
+   1.65    0.00    0.01    0.54  155/155  (before any module)
+   0.86    0.29    0.19    0.04  167/291  home/user/cellar/src/keeper.js
+   0.72    0.16    0.24    0.05  215/348  src/layers/cpu/internal/cork-host.js
+   0.57    0.02    0.28    0.07  220/276  cork/src/emit/region.js
+by function: all, optimised, baseline, bytecode, letters of source
+   0.47    0.00    0.00    0.14  2181940  (no name)  (before any module)
+   0.38    0.00    0.00    0.16  6528651  (no name)  (before any module)
+   0.20    0.00    0.12    0.03  31266  emitForm  cork/src/emit/x87.js
+   0.17    0.00    0.00    0.00  1046  parseFrameHeader  src/layers/audio/asi/mp3.js
+```
+
+From `thread-heaps.mjs doom3 --concurrency 1 --fake-gpu --memory 512 --settle 150000 --snapshots DIR on a readable build of 68160993f with Doom 3's demo in game/demo_mc_underground, 667 frames shown, one run, headless Chrome 159 on a 4-core cloud VM, 2026-12-24`. MiB. A function's machine code, bytecode and what they need are counted to it, an inlined one's code to the function it was compiled into. "(before any module)" is the chunks' own top level, which runs once. The line ends are the instrument's: V8 counts them for a debugger, and the heap figure of thread-heaps.mjs is taken before.
+
 ### What does a worker's heap hold at a moment, what owns it (what would be freed with each owner), what grew between two moments, and what keeps a kind alive - not what was allocated?
 
 [`read/heap-held.mjs`](read/heap-held.mjs): `node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] [--tree MB] [--diff <earlier.heapsnapshot>] [--path PATTERN] (game.mjs --heap-snapshot S[,S...] writes the engine worker's; --cpu-profile N --control PORT then /snapshot every worker's)`
@@ -477,40 +520,17 @@ machine's data. Run `node tools/read/trace-summary.mjs <Trace-*.json.gz> (a trac
 
 From `headless Chromium 1243 (/opt/pw-browsers) on the project's 4-core VM, 2026-11-22`. Each line is one arm: memories of GIB GiB, HOLDERS of them held by one worker. The global limit follows what the thread holds, its memories counted by their length, up to about 8 GiB; once it is there, full collections are made for "external memory pressure" every few megabytes allocated (139 of 163 here). A run whose threads' guest memories sum past that collects half the time (C19 on the board).
 
-### What do a title's real frames cost the graphics worker, played again in Node, and how much of the constants and samplers bound at a draw did the draw change?
+### What do a title's real frames cost the graphics worker, played again in Node?
 
-[`read/graphics-replay.mjs`](read/graphics-replay.mjs): `node tools/read/graphics-replay.mjs <capture> [--constants] (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)`
-
-```
-rep 0: 10 frames, 5.62 ms a frame (median 5.68, p90 7.41), 600 draws, 9.36 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame
-rep 0: 10 frames, 15.21 ms a frame (median 14.56, p90 21.65), 600 draws, 25.35 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame
-  (the device kept its log: the times above are not a measurement)
-constants over 10 frames: 600 draws a frame, 479 of them through shaders
-  vertex: a draw binds 5.0 float registers, reads 5.0, 1.0 of them changed since its shader last drew
-    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %
-    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %
-    the block of the draw before again 0.0 %, one the frame had 81.0 %
-    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw
-  pixel: a draw binds 1.0 float registers, reads 1.0, 1.0 of them changed since its shader last drew
-    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %
-    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %
-    the block of the draw before again 0.0 %, one the frame had 0.0 %
-    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw
-  samplers: 1.0 bound at a draw, 0.9 of them changed; all as the draw before's 7.3 %
-```
-
-From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), played without and with --constants, node 24.24.0 on a 4-core Linux VM, 2026-12-23`. The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture made without --capture-memory has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.
-
-### Was the graphics worker lent a lock without its first bytes, so that a batch of indices behind another drew a wrong first one?
-
-[`read/lock-lends.mjs`](read/lock-lends.mjs): `node tools/read/lock-lends.mjs <capture> [--json] (from game.mjs --graphics-capture FILE; the program's memory is not needed)`
+[`read/graphics-replay.mjs`](read/graphics-replay.mjs): `node tools/read/graphics-replay.mjs <capture> (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)`
 
 ```
-2875 locks of a part of a buffer in 0 presents; 436 begin inside a word, 110 of them right behind the buffer's last
-lent without their first bytes: 6 (12 bytes), in 3 buffers
+a capture of 66a97adcb
+rep 0: 10 frames, 7.63 ms a frame (median 7.60, p90 8.38), 600 draws, 12.71 us a draw, 1523 bind groups, 2 buffer writes of 454 KB, 16 KB of texels a frame
+every read had its bytes in the capture
 ```
 
-From `the calls of the seam's frames gate for Direct3D 9 (frames-contract-9-worker.itest.js) on a884f189b, which had the defect, counted as they were played, node 24 on a 4-core Linux VM, 2026-12-24`. The second line is the finding: any number but 0 is a lock whose first bytes the worker never had, and the draws that read them read older ones. On the engine with d4317e5b2 it is 0. The first line says how much there was to go wrong: only a lock that begins inside a word right behind the buffer's last can lose any. Locks of a whole buffer, or several held at once, are not counted. A capture with no lock of a part of a buffer is said to be not measured.
+From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), node 24 on a 4-core Linux VM, 2026-12-24`. The first line names the engine captured. A line a rep: the played side's time a frame, calls and replay, and what the device was given. The last says whether every read had its bytes in the capture: a checkout that reads more than the one captured reads zeros there, the tool fails, and its times are not of the program's frames.
 
 ### Does our HLSL compiler agree with Microsoft's on a title's own shaders?
 
@@ -724,6 +744,34 @@ start: 2 level
 ```
 
 From `translator-bench.mjs --rows '^vm-x87|^math-sse' of one tree against itself (cork 244), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23`. A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch: a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `code` is the guest's own translated code, in both of V8's tiers, and nothing else: judge what a change does to the emitted code by it. `start` is all the process does in the first 300 million instructions, V8's compiles too, most of it our JavaScript and V8 at work on both; `whole` the same over all of the program. Each is base and new, then new over base. Two verdicts, by `code` and by `start`; under 0.0005 a row is level. The line under a row tells the whole by kind of code: `optimised` and `baseline` make up `code`; `helpers` is cork's other wasm (its interpreter, a module's own functions); `js` our JavaScript as V8 compiled it; `builtins`, `compile`, `gc` V8's own; `other` the rest of node, its parser first, and its libraries. A program that keeps coming to new code (entities, spread) does the start's work all along, so its `whole` says nothing of the code: until 2026-12-23 one column held the guest's code and our JavaScript together, and a verdict on the first was read off it. Wasm code V8 names nowhere stops the run with an error. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded.
+
+### When two executors of one process translate the same guest code, how much of what they made is the same, and what makes the rest differ?
+
+[`translator/two-writers.mjs`](translator/two-writers.mjs): `node tools/translator/two-writers.mjs PROGRAM.exe [ARGUMENT...] [--cork JSON] [--save FILE] | REPORT.json [--pair FIRST,LATER] (REPORT.json is game-<stamp>-regions.json of game.mjs --cork-config '{"regionRows":true}')`
+
+```
+executor 0: 639 regions,    244 KB of guest code,   4606 KB of wasm; executor 1, beside it:
+                                      regions  guest  common   wasm KB, of its wasm
+  the same, one module                    451    157    157   2795   65.2 %
+  the same, cut out of a module            75     26     26    525   12.2 %
+  the same, made by each                   32     24     24    481   11.2 %
+  the same entry, written otherwise         9      4      4     80    1.9 %
+    calls                                   8      4      4     76    1.8 %
+    form                                    1      0      0      4    0.1 %
+  starts inside one of the first's         47     25     25    408    9.5 %
+  all                                     614    236    236   4290  100.0 %
+  for guest code executor 0 holds:   4289 KB, 100.0 %
+cut out of stored modules into modules of their own:
+  executor 0: 21 KB of its 4606 KB, 3 regions
+    of modules another executor runs whole: 21 KB, 3 regions; the modules: 3, 163 KB there
+    of modules it runs whole itself: 5 KB, 1 regions
+  executor 1: 507 KB of its 4290 KB, 73 regions
+    of modules another executor runs whole: 507 KB, 73 regions; the modules: 24, 1552 KB there
+    of modules it runs whole itself: 323 KB, 50 regions
+held alike by 2 executors: the same bytes 197 modules again, 3.5 MB of 10.1; the same regions, whatever module they lie in: 559 regions again, 3.6 MB of 8.7
+```
+
+From `two-writers.mjs threads64.exe sqlite 20 turned: SQLite 3.50.4 in two threads, each held to its processor, the same four tasks begun half way round (tools/translator/programs/two-threads.c, made by translator-bench-setup.mjs), node 24.24.0, 4 cores with other work on them, 2026-12-24`. Every live region of the later executor is on one line, by the region of the first nearest it; `common` is how much of its guest code the first holds, and the last line is the wasm for it. `one module` is the same bytes, compiled once where the browser shares them: the later pays its instance and its table, not the code. `cut out of a module` is the same function copied out of the stored batch because the executor runs no instance of the whole batch: the same bytes held twice. `made by each`: both translated it before either stored it. `written otherwise` says by which causes: the x87 top, the form, calls formed in, a stop at code its executor held in another region or that had not run there, a jump table's base. `starts inside` is a region begun where the code got hot on the later while the first's begins elsewhere, as a rule at the same function's start. A region's wasm is its share of its module's by guest bytes, an estimate; functions of a module no region runs any more are in no line. The last lines are by executor what it cut out of stored modules into modules of its own, how much of that came from modules another executor runs whole, which it could have shared, and how much from modules it runs whole itself. All of it is as the rows were read: a game's other executors are asked some seconds before its end, the first at it, and a relink between the two shows as modules nobody runs. The sample ended before a relink; after one, an executor may hold most of the other's gathered module as cuts. The very last line is a game report's own: whole modules by their bytes, dead functions with them, where the lines above count live regions alone. Who translates first is a matter of time: over three runs `one module` moved by up to 21 points in a hundred.
 
 ### Is a recorded stretch of a game's run whole, what does the game's own code take a frame with no engine and no graphics around it, and how do its calls, returns and jumps go?
 
@@ -1224,7 +1272,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 ### `run/`
 
-- [`run/test-stages.mjs`](run/test-stages.mjs) - Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [--limit 180]  (state: tools/run/reports/test-progress.txt)`)
+- [`run/test-stages.mjs`](run/test-stages.mjs) - Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [<folder or test file> ...] [--limit 180]  (state: tools/run/reports/test-progress.txt)`)
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
 ### `translator/`
@@ -1341,13 +1389,13 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/capture-borrower.mjs`](lib/capture-borrower.mjs) - The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it
 - [`lib/piece-file.mjs`](lib/piece-file.mjs) - A gzip file written a piece at a time as a run makes it, whole up to its last piece however the run ended
 - [`lib/commit.mjs`](lib/commit.mjs) - The commit a tree is at, for what is written down from it
-- [`lib/draw-changes.mjs`](lib/draw-changes.mjs) - What each draw of a played frame changes of the constants and samplers bound to it, counted from the fake GPU's log
 - [`lib/test-run.mjs`](lib/test-run.mjs) - A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run
 - [`lib/test-preload.mjs`](lib/test-preload.mjs) - Loaded into every test file by test-run.mjs: a turn of the event loop after each test, so that a file whose tests await nothing is heard of, and each t.after hook dropped once it has run, so that a file does not hold every engine it made
 - [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long; a test past its limit (30 s) has its file's process ended and is said as failed - written to a status file every few seconds
 - [`lib/view-lengths.mjs`](lib/view-lengths.mjs) - In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
+- [`lib/region-pairs.mjs`](lib/region-pairs.mjs) - Two runtimes' live regions laid side by side, for two-writers.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/audio-thread.mjs`](lib/audio-thread.mjs) - The page's audio thread in node: a worker running the real worklet over a run's sound output, on its own clock
 - [`lib/endless-programs.mjs`](lib/endless-programs.mjs) - Programs that run one path of the engine and never end, for a measure of a settled run
@@ -1366,6 +1414,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/relay-option.mjs`](lib/relay-option.mjs) - --network and --roots for the runners
 - [`lib/disk-directory.mjs`](lib/disk-directory.mjs) - A folder of this disk shaped as OPFS, for the translation store in Node
 - [`lib/chromium-v8.mjs`](lib/chromium-v8.mjs) - Node's V8 set as Chromium's, for a tool that measures cork
+- [`lib/fake-gpu.mjs`](lib/fake-gpu.mjs) - A GPU for the shipped build that takes every call and draws nothing: a module its workers import first (`import { fakeGpuModule } from '../lib/fake-gpu.mjs'`)
 - [`lib/canvas-texture.mjs`](lib/canvas-texture.mjs) - A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place (`import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'`)
 - [`lib/cdp.mjs`](lib/cdp.mjs) - A Chrome DevTools Protocol client
 - [`lib/browser.mjs`](lib/browser.mjs) - Find and launch a Chromium with a GPU and a CDP endpoint

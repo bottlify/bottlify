@@ -73,6 +73,7 @@ import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
 import { runOver } from './system/run-scratch.js';
+import { teardown } from './teardown.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -1455,6 +1456,12 @@ function handedDown(options){
  * requests have spanned as of the last wait on them.
  */
 export const APP_COUNTERS = ['bundle.distinct', 'bundle.rangeBytes'];
+
+/** Once every one is settled, what the first that failed threw. @param {Promise<unknown>[]} all */
+const everyOf = async all=>{
+    await Promise.allSettled(all);
+    await Promise.all(all);
+};
 
 /**
  * One machine, running one image.
@@ -4962,25 +4969,25 @@ async function startApp(options, onFailure){
         return held;
     };
 
-    const stopProcesses = async()=>{
+    /** The run's processes ended, a step each whatever the one before did. */
+    const stopProcesses = ()=>[
         // Includes children still building and workers outside standing.
-        for (const child of reachable.values())
-        {
-            child.terminate(0);
-        }
+        ()=>reachable.forEach(child=>child.terminate(0)),
         // Every machine of the run on this thread, not only the servers: a child
         // beside its parent turns on a loop of its own, which ends when its
         // machine is disposed and not when the program's does.
-        await Promise.all([...new Set([...[...serving].map(line=>line.current), ...standing])]
-            .filter(one=>one !== current).map(one=>one.dispose()));
-        await current.dispose();
+        ()=>everyOf([...new Set([...[...serving].map(line=>line.current), ...standing])]
+            .filter(one=>one !== current).map(one=>one.dispose())),
+        ()=>current.dispose(),
         // The child exit callbacks still read and update their directory
         // rows. A machine stopping does not finish those callbacks.
-        while (besides.size)
-        {
-            await Promise.allSettled([...besides]);
-        }
-    };
+        async()=>{
+            while (besides.size)
+            {
+                await Promise.allSettled([...besides]);
+            }
+        },
+    ];
 
     const processesBesideParts = processesBeside({
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
@@ -5193,32 +5200,38 @@ async function startApp(options, onFailure){
          * earlier, because the process that takes this one's place still needs
          * them.
          */
-        dispose: ()=>stopProcesses()
-            // The last save reads its files of the bundle and the page file.
-            .then(()=>/** @type {any} */ (system).session?.saved)
-            .then(()=>{
+        async dispose(){
+            /** @type {unknown[]} */
+            const causes = [];
+            await teardown([
+                ...stopProcesses(),
+                // The last save reads its files of the bundle and the page file.
+                ()=>/** @type {any} */ (system).session?.saved,
                 // The run is over: what its last processes held goes with them.
-                [...serving.values()].map(line=>line.current).concat(current)
-                    .forEach(processGone);
-                system.bundle?.stop();
-                if (!options.system)
-                {
-                    system.processDirectory?.clear();
-                    system.volume.pageFile?.close();
-                }
+                ()=>[...serving.values()].map(line=>line.current).concat(current)
+                    .forEach(processGone),
+                ()=>system.bundle?.stop(),
+                ()=>options.system || system.processDirectory?.clear(),
+                ()=>options.system || system.volume.pageFile?.close(),
                 // The run's store outlives each machine it was handed to, and
                 // goes with the last of them, its records bodies of the run's
                 // cache: closed first, the cache then saving them with the rest.
-                joinedRooms?.close();
-                const storeClosed = runStoreSpec === 'local'
-                    ? Promise.resolve(translationStore?.close?.()) : Promise.resolve();
-                return storeClosed.finally(()=>runCache?.close());
-            })
-            .finally(async()=>{
-                await shownHere?.dispose();
-                presenter?.dispose?.();
-                return translationPool?.dispose();
-            }).finally(runOver),
+                ()=>joinedRooms?.close(),
+                ()=>(runStoreSpec === 'local' ? translationStore?.close?.() : undefined),
+                ()=>runCache?.close(),
+                ()=>shownHere?.dispose(),
+                ()=>presenter?.dispose?.(),
+                ()=>translationPool?.dispose(),
+                runOver,
+            ], e=>{
+                causes.push(e);
+                events.emit('error', { reason: 'teardown', error: e });
+            });
+            if (causes.length > 0)
+            {
+                throw causes[0];
+            }
+        },
 
         /**
          * The presenter this run draws through: the canvas, the format it was

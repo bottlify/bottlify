@@ -1254,6 +1254,12 @@ export function createDeviceCommands(context){
                         device.journal.push({ kind: 'present', target: image.surface.label });
                         flushFrame(device);
                         context.backend().markPresent();
+                        /** @type {import('./physical.js').Surface | null} */
+                        const into = objectOf(swapchain.surface, 'surface', 'vkQueuePresentKHR');
+                        if (into)
+                        {
+                            context.shownIn?.(into.hwnd, false);
+                        }
                     }
                 }
                 if (pResults !== 0)

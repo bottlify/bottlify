@@ -31,7 +31,7 @@ import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    framesBytes, mapFrame,
+    framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
@@ -268,18 +268,27 @@ const UNMAPPED = -(2 ** 30);
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
 
 /**
- * Hosts on this thread share one Cellar reader slot per space. A nested
- * slice can still hold a translation. Only the outer trap may relinquish
- * its slot during a transfer. Waits run outside to allow eviction.
- *
+ * Hosts on this thread share one Cellar reader slot per space; only the outer trap may
+ * relinquish it during a transfer, as a nested slice can still hold a translation. A wait
+ * runs outside every section of the thread, so that frames can go: another process's too,
+ * in whose host call this slice runs, or two threads so crossed hold the pages from each
+ * other.
+ */
+
+/**
  * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
- *     single: () => boolean, leave: () => void,
+ *     single: () => boolean, leave: () => void, aside: () => void, back: () => void,
  *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
  *     endTurn: () => void, turnHeld: () => boolean }} Section
  */
 
 /** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
 const sections = new WeakMap();
+
+/** @param {Section} one */
+const asideOf = one=>one.aside();
+/** @param {Section} one */
+const backOf = one=>one.back();
 
 /**
  * This thread's section of the quiet at `at` of `memory`, opened at its first use.
@@ -309,6 +318,8 @@ function sectionOf(memory, at, open){
             section.leave();
         }
     };
+    /** How deep the thread was in it at each `outside` under way. @type {number[]} */
+    const asides = [];
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
@@ -338,24 +349,31 @@ function sectionOf(memory, at, open){
                 quiet.leave(slot);
             }
         },
-        outside: work=>{
-            const held = depth;
-            if (held > 0)
+        aside: ()=>{
+            asides.push(depth);
+            if (depth > 0)
             {
                 depth = 0;
                 quiet.leave(slot);
             }
+        },
+        back: ()=>{
+            const held = asides.pop() ?? 0;
+            if (held > 0)
+            {
+                quiet.enter(slot);
+                depth = held;
+            }
+        },
+        outside: work=>{
+            byAt.forEach(asideOf);
             try
             {
                 return work();
             }
             finally
             {
-                if (held > 0)
-                {
-                    quiet.enter(slot);
-                    depth = held;
-                }
+                byAt.forEach(backOf);
             }
         },
         close: ()=>{
@@ -1262,11 +1280,17 @@ export function createCorkHost(config){
     /**
      * Whether a frame of the space is backed, by one look at its entry: put out by another
      * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     * A mapped entry with CHECK says why beside it, except an 8-byte one while its place
+     * changes: where the low half is the null frame's, asked again under the frames' lock.
      *
      * @param {number} frame
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
-        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK)
+        || entryWords === 2 && frames !== null && !unmappedNow(frame);
+    /** @param {number} frame */
+    const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
+        ()=>isUnmapped(frameTable(), frame, nullAt));
     /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
      * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
      * @param {number} frame */
