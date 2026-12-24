@@ -23,7 +23,8 @@
  * decoded on the processor (`uavclear.js` `smallFloatOf`) and given as
  * R32G32B32A32_FLOAT, which WebGPU fetches. So is a normalised format: WebGPU
  * names no accuracy for its fetch, and cards differ in the last bit of half the
- * bytes, where Direct3D's value is the nearest float.
+ * bytes, where Direct3D's value is the nearest float. A stream the stage does not
+ * pull is the card's own fetch, up to that one unit off.
  *
  * Beside the seeded cases, one of every normalised format over its values:
  * all 256 of an 8-bit channel, the ends and a seeded spread of a wider one.
