@@ -258,8 +258,8 @@ export function createRuntime(host){
         handler: ([message, at, format, mustAlloc])=>{
             const thread = host.callerThread();
             return raising(thread, async()=>{
-                await run({ message: wholeAddress(message), thread }, wholeAddress(at),
-                    wholeAddress(format), (mustAlloc & 0xff) !== 0);
+                await run({ message, thread }, wholeAddress(at),
+                    format, (mustAlloc & 0xff) !== 0);
                 return 0;
             });
         },

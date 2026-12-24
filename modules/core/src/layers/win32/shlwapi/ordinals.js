@@ -377,7 +377,7 @@ export function createOrdinalFunctions(host){
     const shFormatDateTime = wide=>({
         /** @param {number[]} args */
         handler: async([fileTime, flags, buffer, room])=>{
-            if (buffer === 0 || (room | 0) <= 0 || fileTime === 0)
+            if (buffer === 0 || room <= 0 || fileTime === 0)
             {
                 return 0;
             }
@@ -386,7 +386,7 @@ export function createOrdinalFunctions(host){
             {
                 return 0;
             }
-            const cut = text.slice(0, (room | 0) - 1);
+            const cut = text.slice(0, room - 1);
             guest.setBytes(buffer, wide ? utf16z(cut) : encodeAnsi(`${cut}\0`));
             return cut.length + 1;
         },

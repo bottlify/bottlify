@@ -1169,7 +1169,7 @@ export function createShellFunctions(host){
             {
                 return 0;
             }
-            const wanted = index | 0;
+            const wanted = index;
             /** @param {import('./icons.js').FileIcons} found */
             const answer = found=>{
                 if (found.unread !== null)

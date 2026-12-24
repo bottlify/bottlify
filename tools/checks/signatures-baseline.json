@@ -21,9 +21,8 @@
         "MSVCP90.dll": 2
     },
     "patches": {
-        ">>> 0": 28,
+        ">>> 0": 13,
         "lowDword": 2,
-        "wholeAddress": 18,
-        "| 0": 11
+        "| 0": 4
     }
 }

@@ -360,7 +360,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [string, size, character, count])=>{
-            const most = counted ? count >>> 0 : TRUNCATE;
+            const most = counted ? count : TRUNCATE;
             if (string === 0 && size === 0 && counted && most === 0)
             {
                 return 0;

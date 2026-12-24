@@ -91,7 +91,7 @@ export function createErrorFunctions(host){
         convention: /** @type {'cdecl'} */ ('cdecl'),
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [value])=>{
-            write(value | 0);
+            write(value);
             return 0;
         },
     });

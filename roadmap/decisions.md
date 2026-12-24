@@ -2892,6 +2892,9 @@ kinds are read at 32 bits too, and say all there is: an address, a DWORD and a h
 handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
 function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
 divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
+What a caller passes for `...` is one more argument, the address of the first, so a variadic
+function is its `va_list` form's handler; on x86-64 the bridge puts the registers in the home
+space the callee owns, as compiled code does.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's

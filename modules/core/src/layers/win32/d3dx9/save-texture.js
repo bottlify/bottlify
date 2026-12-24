@@ -8,7 +8,6 @@ import { LOCKED_RECT_BYTES, SURFACE, TEXTURE, createDeviceCalls } from './device
 import { IFF } from './images.js';
 import { readRows, textureWork } from './texture-work.js';
 import { FMT, isCompressed, isSupported, layoutOf, levelDecoder } from './pixels.js';
-import { wholeAddress } from '../common/pointers.js';
 import { visitRecords } from '../../../system/byte-source.js';
 import { guestFields, writeRange } from '../../../system/port.js';
 import { partsOf } from '../../../system/signature.js';
@@ -506,8 +505,8 @@ export function createTextureSaver(host, buffers){
                     `no file can be written here: ${path} answered E_NOTIMPL`);
                 return E_NOTIMPL;
             }
-            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat >>> 0,
-                palette, source, surface, wholeAddress(rect), 0,
+            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat,
+                palette, source, surface, rect, 0,
                 async bytes=>await writeFile(path, bytes) ? D3D_OK : E_FAIL));
         },
     });
@@ -531,8 +530,8 @@ export function createTextureSaver(host, buffers){
             {
                 return D3DERR_INVALIDCALL;
             }
-            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat >>> 0,
-                palette, source, surface, wholeAddress(rect),
+            return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat,
+                palette, source, surface, rect,
                 out));
         },
     });
