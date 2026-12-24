@@ -524,10 +524,6 @@
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1
   },
-  "src/layers/graphics/webgpu/internal/fake-device.js": {
-   "block copied (.slice)": 2,
-   "block copied (new TypedArray)": 2
-  },
   "src/layers/graphics/webgpu/internal/presenter.js": {
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 2,
@@ -542,9 +538,6 @@
   },
   "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2
-  },
-  "src/layers/graphics/webgpu/internal/uploadable.js": {
-   "block into block (.set)": 1
   },
   "src/layers/input/dinput/devices.js": {
    "block into block (.set)": 2
@@ -2077,7 +2070,6 @@
   "src/layers/win32/winmm/mmio.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
-   "guest -> host, string": 7,
    "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/winmm/player.js": {

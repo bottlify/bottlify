@@ -26,7 +26,7 @@ import { blockLayouts } from '../kernel32/teb.js';
 import { STATUS } from './status.js';
 import { verifyVersion, windowsVersion } from '../kernel32/versions.js';
 import { RTL_THREAD_ERROR_MODES } from '../kernel32/error-mode.js';
-import { allows } from '../kernel32/access.js';
+import { allows, everyRight } from '../kernel32/access.js';
 import { PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION }
     from '../kernel32/process-target.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -261,9 +261,6 @@ function writeObjectType(port, entry, name, at){
     }
 }
 
-/** STANDARD_RIGHTS_ALL | SPECIFIC_RIGHTS_ALL: every right any object has. */
-const ALL_ACCESS = 0x001fffff;
-
 /** NtCurrentProcess() and NtCurrentThread(), which name without a table entry. */
 const CURRENT_PROCESS = 0xffffffff;
 /** The first argument was refused. */
@@ -456,7 +453,7 @@ function systemHandleInformation(visit, owner, addressOf, extended, guest, buffe
             guest.set16(at + ENTRY.HANDLE, handle);
             guest.set8(at + ENTRY.TYPE, type);
         }
-        guest.set32(at + ENTRY.ACCESS, access ?? ALL_ACCESS);
+        guest.set32(at + ENTRY.ACCESS, access ?? everyRight(kind));
         at += SIZE;
     });
     return STATUS.SUCCESS;
@@ -1313,10 +1310,10 @@ export function createQueryFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
+                const kind = named === CURRENT_PROCESS ? 'process'
+                    : named === CURRENT_THREAD ? 'thread' : host.handleType?.(named) ?? '';
                 if ((infoClass >>> 0) === OBJECT_TYPE_INFORMATION)
                 {
-                    const kind = named === CURRENT_PROCESS ? 'process'
-                        : named === CURRENT_THREAD ? 'thread' : host.handleType?.(named) ?? '';
                     const name = KERNEL_TYPE_OF[kind];
                     if (!name)
                     {
@@ -1354,7 +1351,7 @@ export function createQueryFunctions(host){
                 const view = new DataView(struct.buffer);
                 const granted = named === CURRENT_PROCESS || named === CURRENT_THREAD ? null
                     : host.handleAccess?.(named) ?? null;
-                view.setUint32(OBJECT_BASIC.GRANTED_ACCESS, granted ?? ALL_ACCESS, true);
+                view.setUint32(OBJECT_BASIC.GRANTED_ACCESS, granted ?? everyRight(kind), true);
                 view.setUint32(OBJECT_BASIC.HANDLE_COUNT, 1, true);
                 view.setUint32(OBJECT_BASIC.POINTER_COUNT, 1, true);
                 guest.setBytes(wholeAddress(buffer), struct);

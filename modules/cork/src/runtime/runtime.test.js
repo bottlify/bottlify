@@ -488,6 +488,9 @@ test('a translated loop counts past a word without boxing the total on each run'
         assert.equal(m.runtime.run(entry, step).retired, step);
     }
     assert.equal(m.runtime.counters().retired, 5 * step);
+    // Asked for the first time here, as another executor is at the end of a run.
+    const { translatedShare, allRetired } = m.runtime.diagnostics();
+    assert.deepEqual([translatedShare, allRetired], [1, 5 * step]);
     const bytes = await bytesPerCall(()=>{
         m.runtime.run(entry, 8);
     });

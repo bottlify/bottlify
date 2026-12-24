@@ -12,6 +12,8 @@
  * it wrote, the registry value it set, a wait for any of a set.
  */
 
+import { createLogReader } from './layers/log/reader.js';
+import { journalPlaces } from './host/journal-places.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
@@ -27,7 +29,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { directSoundTone } from '../../../tools/fixtures/tone-program.mjs';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value */
@@ -400,22 +402,19 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         t.after(()=>app.dispose());
         let most = 0;
         let header = '';
-        // The run's own readers of frames ask the process that presents: here the
-        // one in its worker, never the system's none.
-        let presented = 0;
+        // Its figures lie in the run's memory, where its worker said they do.
+        /** @type {ReturnType<typeof createLogReader> | null} */
+        let reader = null;
+        app.on('process-tables', (/** @type {any} */ { places })=>{
+            const { memory } = app.log.memory().journal.dictionary;
+            reader = places && createLogReader({ memory: journalPlaces(places, memory) });
+        });
         let profiled = 0;
         const looking = setInterval(async()=>{
-            const read = await Promise.resolve(app.debug.presentingLog('frames', 50))
-                .catch(()=>null);
-            presented = Math.max(presented, Array.isArray(read) ? read.length : 0);
-            const profile = await Promise.resolve(app.debug.presentingLog('profile', 3))
-                .catch(()=>null);
-            profiled = Math.max(profiled, profile?.frames ?? 0);
+            most = Math.max(most, reader?.frames(50).length ?? 0);
+            profiled = Math.max(profiled, reader?.profile(3).frames ?? 0);
             for (const one of await app.debug.processes())
             {
-                const frames = await Promise.resolve(app.debug.framesOf(one.id, 50))
-                    .catch(()=>null);
-                most = Math.max(most, Array.isArray(frames) ? frames.length : 0);
                 const bytes = await Promise.resolve(app.debug.readOf(one.id, 0x400000, 2))
                     .catch(()=>null);
                 // A read at the moment the process ends finds nothing: what
@@ -430,8 +429,8 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
         clearInterval(looking);
         assert.ok(most > 0, 'its frames were read while it ran');
-        assert.ok(presented > 0 && profiled > 0,
-            `the presenting process's frames (${presented}) and profile (${profiled}) were read`);
+        assert.ok(profiled > 0, 'and its profile');
+        assert.equal(reader, null, 'and they were taken back as it went');
         assert.equal(header, 'MZ', 'its image was read while it ran');
     });
 

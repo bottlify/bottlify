@@ -26,7 +26,7 @@ import { decodeS3tc } from './texture.js';
 import { glPrograms } from './programs.fixture.js';
 import { deviceCopy } from './device-copy.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { createScratches } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';

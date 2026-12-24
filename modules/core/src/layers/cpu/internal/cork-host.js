@@ -1823,16 +1823,18 @@ export function createCorkHost(config){
      *
      * @param {MappedFile} image
      */
-    const fileSource = image=>{
-        const named = image.place.space;
+    const fileSource = image=>laidSource(placedFile(image.place), image.layout);
+    /** @param {MappedFile['place']} place @returns {ReturnType<typeof bodiesFile>} */
+    const placedFile = place=>{
+        const named = place.space;
         const reader = spaces.get(named)
             ?? spaces.set(named, /** @type {NonNullable<typeof bodies>} */ (bodies)(named))
                 .get(named);
-        return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
-            image.place, config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
+        return bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader), place,
+            config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
             config.waitForBodies === true,
-            config.bringBody && (key=>config.bringBody?.(named, key) ?? null)),
-        image.layout);
+            config.bringBody && (key=>config.bringBody?.(named, key) ?? null),
+            place.under ? placedFile(place.under) : null);
     };
     const bodies = config.cacheSpace ?? null;
     /** The spaces of the run's cache images are read from, by name. @type {Map<string, any>} */
@@ -4921,6 +4923,8 @@ export function createCorkHost(config){
         noteStack: (base, size)=>{
             runtime.noteStack(base, size);
         },
+        /** Every store through esp tested from now on. @param {string} said  why */
+        testStacks: said=>runtime.checkStackStores?.('stackLeft', said),
         /**
          * @param {number} address @param {number} length
          * @param {number[]} written  filled from its start
@@ -5861,6 +5865,8 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
+        // The image's follow it (`onStackChecks`).
+        checkStackStores: low.checkStackStores,
         /** @param {(address: number) => boolean} seen
          * @param {{ at: number, mask: number } | null} [place] */
         seenWith: (seen, place)=>{

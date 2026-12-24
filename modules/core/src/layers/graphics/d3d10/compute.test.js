@@ -29,7 +29,7 @@ import {
 } from './shader-fixtures.js';
 import { BINDING } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 
 const UAV_BUFFER = 1;
 const UAV_TEXTURE2D = 4;

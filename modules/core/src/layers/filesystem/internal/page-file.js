@@ -33,6 +33,7 @@ import { putAt } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
 import { PIECE_SIZE, SMALLEST_PIECE, readFromInto, zeroes } from './memory-store.js';
 import { URGENT } from './urgent.js';
+import { UNDER } from '../../../system/laid-image.js';
 
 /**
  * Where the pieces are kept: one space of the run's cache, its bodies only
@@ -126,8 +127,10 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /** The pieces being written, held, least recently written first. @type {Set<Piece>} */
     const working = new Set();
     let workingTotal = 0;
+    /** The most held at once: held memory cannot go to the disk, whatever the cache lacks. */
+    let workingPeak = 0;
     /** The number the next piece's body is named by. */
-    let next = 0;
+    let next = 1;
     /** The number the next hold is named by: a piece grown holds two at once. */
     let nextHold = 0;
     /** The pieces the cache holds a body of, and their bytes. @type {Set<Piece>} */
@@ -152,7 +155,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /** Contents handed out and not yet released, which keep the page file past `close`. */
     let outstanding = 0;
     const counts = { put: 0, putBytes: 0, readBytes: 0, loaded: 0, copied: 0, holds: 0,
-        diskFull: 0, unread: 0 };
+        diskFull: 0, unreadPieces: 0 };
 
     /** The cache's body of `piece` let go of, where it has one. @param {Piece} piece */
     const forget = piece=>{
@@ -359,7 +362,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             if (space.look(piece.key) !== 'cold' || !putOldest())
             {
                 // Its memory all held or only copies a full disk will not take.
-                counts.unread++;
+                counts.unreadPieces++;
                 const error = new Error(`page file: the run's cache has no room to bring back a`
                     + ` piece of ${piece.length} bytes the program wrote`);
                 if (!unread)
@@ -469,6 +472,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 kept: false, refs: 1, from: null };
             working.add(piece);
             workingTotal += length;
+            workingPeak = Math.max(workingPeak, workingTotal);
             return piece;
         },
 
@@ -574,6 +578,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             piece.length = length;
             working.add(piece);
             workingTotal += length;
+            workingPeak = Math.max(workingPeak, workingTotal);
             return piece.bytes;
         },
 
@@ -627,6 +632,50 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             {
                 putOne(piece);
             }
+        },
+
+        /**
+         * Where a snapshot's pieces lie, for frames filled from them on any thread: a list
+         * of their bodies' names, a body beside them (`BodiesPlace`'s `list`), `drop` its end.
+         * Null where a piece being written cannot be put, or one still a source's does not
+         * lie in the run's cache to be read at once.
+         *
+         * @param {(Piece | undefined)[]} pieces @param {number} size
+         * @returns {{ place: import('./memory-store.js').FilePlace, drop: () => void } | null}
+         */
+        placed(pieces, size){
+            const first = pieces.find(piece=>piece?.from)?.from;
+            const under = first ? first.source.placeOf?.(first.path, false) ?? null : null;
+            if (first && (!under?.atOnce || PIECE_SIZE % under.blockSize !== 0
+                || pieces.some((piece, index)=>piece?.from
+                    && (piece.from.source !== first.source || piece.from.path !== first.path
+                        || piece.from.at !== index * PIECE_SIZE
+                        // Cut short: zeroes follow, where the source goes on.
+                        || piece.length < Math.min(PIECE_SIZE, under.size - piece.from.at)))))
+            {
+                return null;
+            }
+            const words = new Uint32Array(Math.ceil(size / PIECE_SIZE));
+            for (const [index, piece] of pieces.entries())
+            {
+                if (piece?.bytes && !putOne(piece))
+                {
+                    return null;
+                }
+                if (piece && index < words.length)
+                {
+                    words[index] = piece.from ? UNDER : Number(piece.key);
+                }
+            }
+            const list = `l${next++}`;
+            if (!space.put(list, new Uint8Array(words.buffer)))
+            {
+                return null;
+            }
+            return { place: { space: 'pages', prefix: '', firstBlock: 0, blockSize: PIECE_SIZE,
+                size, list, under, atOnce: true, missing: [] }, drop: ()=>{
+                space.drop(list);
+            } };
         },
 
         /** @param {object} token @param {(Piece | undefined)[]} pieces */
@@ -699,6 +748,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 ...full ? { full: full.message } : {},
                 ...unread ? { unread: unread.message } : {},
                 workingBytes: workingTotal,
+                workingPeak,
                 workingPieces: working.size,
                 workingLimit: workingBytes,
                 keptPieces: kept.size,
@@ -868,6 +918,8 @@ export function createPageFileStore(pageFile){
         // Detached readers keep the token alive. The registered pieces
         // never refer back to the token or to the contents.
         const token = { released: false };
+        /** @type {(() => void) | undefined} */
+        let drop;
         /** @param {number} offset @param {number} length */
         const read = (offset, length)=>{
             if (token.released)
@@ -899,12 +951,19 @@ export function createPageFileStore(pageFile){
                 return read(at, Math.min(PIECE_SIZE, size - at));
             },
             read,
+            /** Where it lies for a view's frames, until it is released (`placed`). */
+            place(){
+                const found = token.released ? null : pageFile.placed(pieces, size);
+                drop = found?.drop;
+                return found?.place ?? null;
+            },
             release(){
                 if (token.released)
                 {
                     return;
                 }
                 token.released = true;
+                drop?.();
                 pageFile.unlend(token, pieces);
             },
         };

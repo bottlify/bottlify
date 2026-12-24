@@ -73,6 +73,7 @@ export const CHECKS = [
     'tools/checks/check-run-links.mjs',
     'tools/checks/check-scan-windows.mjs',
     'tools/checks/check-source-characters.mjs',
+    'tools/checks/check-stack-pointer.mjs',
     'tools/checks/check-store-protocol.mjs',
     'tools/checks/check-struct-tables.mjs',
     'tools/checks/check-text-codecs.mjs',

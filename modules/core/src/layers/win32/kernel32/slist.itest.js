@@ -19,6 +19,36 @@ const CROSSED = /SList/;
 /** @param {number[]} answers */
 const folded = answers=>answers.reduce((sum, one)=>(Math.imul(sum, 31) + one) >>> 0, 0);
 
+test('a 64-bit program pushes a chain by either of ntdll\'s names, whose arguments are the same',
+    { timeout: 60_000 }, async()=>{
+        const executable = widthProgram(64, {
+            imports: { 'KERNEL32.dll': ['InitializeSListHead', 'InterlockedPopEntrySList',
+                'QueryDepthSList', 'ExitProcess'],
+            'ntdll.dll': ['RtlInterlockedPushListSList', 'RtlInterlockedPushListSListEx'] },
+            data: { head: 32, one: 16, two: 16, first: 8, wanted: 8 },
+        }, w=>{
+            w.call('InitializeSListHead', [at('head')]);
+            w.call('RtlInterlockedPushListSList', [at('head'), at('one'), at('one'), 1]);
+            w.fold();
+            w.call('RtlInterlockedPushListSListEx', [at('head'), at('two'), at('two'), 1]);
+            w.keep('first');
+            w.address('one');
+            w.keep('wanted');
+            w.foldSame('first', 'wanted');
+            w.call('QueryDepthSList', [at('head')]);
+            w.fold();
+            w.call('InterlockedPopEntrySList', [at('head')]);
+            w.keep('first');
+            w.address('two');
+            w.keep('wanted');
+            w.foldSame('first', 'wanted');
+            w.exit();
+        });
+        const { code, calls } = await run(executable, CROSSED);
+        assert.equal(code, folded([0, 1, 2, 1]));
+        assert.equal(calls, 1, 'InitializeSListHead alone');
+    });
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`an entry's Next is a whole pointer whatever the entry held, at ${bits} bits`,

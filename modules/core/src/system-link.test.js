@@ -18,11 +18,12 @@ import { REGISTRY, askSystem, remoteSystem, systemHandlers } from './system-link
 import { createRegistryService } from './layers/win32/advapi32/registry-service.js';
 import { HKEY_LOCAL_MACHINE, createHive } from './layers/win32/advapi32/registry.js';
 import { createWindowDirectory } from './layers/win32/user32/directory.js';
-import { createWindowManager, windowCells } from './layers/win32/user32/manager.js';
+import { createWindowManager } from './layers/win32/user32/manager.js';
+import { testDirectory } from './layers/win32/user32/directory.fixture.js';
 
 test('a process across a link writes the run\'s registry, takes the run\'s ids, and finds the'
     + ' windows of a process here', { timeout: 30000 }, async()=>{
-    const windows = createWindowDirectory();
+    const windows = testDirectory();
     const game = windows.open(0x2000);
     /** @type {number[][]} */
     const posted = [];
@@ -49,7 +50,7 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
     };
     const { a, b } = createLinkMemory();
     const exited = { kind: 'event', signalled: true, manualReset: true, waiters: [] };
-    const { objects } = objectHandlers({ table: new Map(), wake: async()=>{},
+    const { objects } = objectHandlers({ table: new RunNames(), run: /** @type {any} */ ({}), wake(){},
         processes: new Map([[0xffffffff, { exited, completed: true, exitCode: 42 }]]) });
     const link = openLink(a, { ...systemHandlers(system), objects });
     const serving = link.serve();
@@ -134,7 +135,7 @@ test('what a process across a link lays as the machine\'s is furnished and annou
             ids: { thread: 1, process: 0x2008 },
             volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
                 watchers: new Set() },
-            windows: createWindowDirectory(),
+            windows: testDirectory(),
             fileSecurity: new Map(),
         };
         let announced = 0;
@@ -170,7 +171,7 @@ test('the descriptors a process across a link sets on a file are the run\'s, rea
             ids: { thread: 1, process: 0x2008 },
             volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
                 watchers: new Set() },
-            windows: createWindowDirectory(),
+            windows: testDirectory(),
             fileSecurity: new Map(),
         };
         const engine = /** @type {Record<string, any>} */ (systemHandlers(system));
@@ -189,7 +190,7 @@ test('the descriptors a process across a link sets on a file are the run\'s, rea
 
 test('two processes on one link (a child beside its parent in a worker) each answer for their'
     + ' own windows', ()=>{
-    const windows = createWindowDirectory();
+    const windows = testDirectory();
     const system = {
         registry: createRegistryService(createHive()),
         ids: { thread: 1, process: 0x2008 },
@@ -232,7 +233,7 @@ test('two processes on one link (a child beside its parent in a worker) each ans
 
 test('the run keeps which processes answer for their windows across a link, to detach those a'
     + ' gone link never did', ()=>{
-    const windows = createWindowDirectory();
+    const windows = testDirectory();
     const system = {
         registry: createRegistryService(createHive()),
         ids: { thread: 1, process: 0x2008 },
@@ -295,7 +296,7 @@ test('a process across a link waits for a block of the run\'s bundle where it st
         ids: { thread: 1, process: 0x2008 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
             watchers: new Set() },
-        windows: createWindowDirectory(),
+        windows: testDirectory(),
         fileSecurity: new Map(),
         bundle: {
             fetch: (/** @type {any[]} */ needed)=>later(`fetch ${needed[0].index}`, 0),
@@ -357,12 +358,12 @@ test('a process across a link waits for a block of the run\'s bundle where it st
 test('a running worker discovers later creations and replacement by slot without a link call',
     { timeout: 30000 }, async t=>{
         const run = await createMemory({ memory: { hot: 8 << 20 } });
-        const table = new RunNames();
-        const first = objectHandlers({ table, wake: async()=>{} });
-        const second = objectHandlers({ table, wake: async()=>{} });
-        const memory = first.shareNames(run);
+        const table = new RunNames(run);
+        const first = objectHandlers({ table, run, wake(){} });
+        const second = objectHandlers({ table, run, wake(){} });
+        const memory = first.join();
         assert.ok(memory);
-        assert.equal(second.shareNames(run), memory);
+        assert.equal(second.join(), memory);
         const worker = new Worker(`
             const { workerData, parentPort } = require('node:worker_threads');
             (async()=>{
@@ -399,48 +400,39 @@ test('a running worker discovers later creations and replacement by slot without
         const b = /** @type {any} */ (first.objects.create('semaphore', 'ready', { maximum: 3 }));
         worker.postMessage('semaphore');
         assert.deepEqual(await once(worker, 'message'), [[b.id, true]]);
-        assert.throws(()=>second.objects.reference(a.id), /nothing is numbered/);
+        assert.equal(second.objects.reference(a.id), false, 'gone since it was found');
         second.objects.reference(b.id);
         second.objects.release(b.id, 1);
         assert.equal(first.objects.poll(b.id, 1), 0);
     });
 
-test('window changes stay live through the run words or a directory without a run', async t=>{
+test('window changes stay live through the run words, with nothing asked', async t=>{
     const run = await createMemory({ memory: { hot: 8 << 20 } });
     t.after(()=>run.close());
-    for (const cells of [windowCells(), windowCells(run)])
-    {
-        const windows = createWindowDirectory({ cells });
-        const clone = structuredClone(windows.cells);
-        let asked = 0;
-        const remote = /** @type {any} */ (remoteSystem((target, method)=>{
-            if (target === 'windows')
-            {
-                asked++;
-                return method === 'foreground' ? windows.foreground() : windows.focus();
-            }
-            return [];
-        }, {}, undefined, null, clone));
-        const other = clone ? createWindowManager({ cells: clone }) : windows.manager;
-        const hwnd = 0xff123456;
-        const rect = { left: 0, top: 0, right: 1, bottom: 1 };
-        windows.publish({ hwnd, processId: 1, threadId: 2, parent: 0, owner: 0,
-            className: 'Test', title: 'Focus', style: 0, exStyle: 0, rect, client: rect,
-            visible: true, enabled: true, minimized: false, maximized: false,
-            topmost: false, region: null });
-        assert.equal(remote.windows.focus(), 0);
-        windows.manager.setFocus(hwnd);
-        windows.manager.setCapture(hwnd);
-        assert.equal(remote.windows.foreground(), hwnd);
-        assert.equal(remote.windows.focus(), hwnd);
-        assert.equal(other.capture(), hwnd);
-        other.releaseCapture();
-        assert.equal(windows.manager.capture(), 0);
-        windows.manager.remove(hwnd);
-        assert.equal(remote.windows.foreground(), 0);
-        assert.equal(remote.windows.focus(), 0);
-        assert.equal(asked, cells ? 0 : 5);
-    }
+    const windows = createWindowDirectory({ run });
+    const clone = structuredClone(windows.cells);
+    const remote = /** @type {any} */ (remoteSystem(target=>{
+        assert.notEqual(target, 'windows');
+        return [];
+    }, {}, undefined, null, clone));
+    const other = createWindowManager({ cells: clone });
+    const hwnd = 0xff123456;
+    const rect = { left: 0, top: 0, right: 1, bottom: 1 };
+    windows.publish({ hwnd, processId: 1, threadId: 2, parent: 0, owner: 0,
+        className: 'Test', title: 'Focus', style: 0, exStyle: 0, rect, client: rect,
+        visible: true, enabled: true, minimized: false, maximized: false,
+        topmost: false, region: null });
+    assert.equal(remote.windows.focus(), 0);
+    windows.manager.setFocus(hwnd);
+    windows.manager.setCapture(hwnd);
+    assert.equal(remote.windows.foreground(), hwnd);
+    assert.equal(remote.windows.focus(), hwnd);
+    assert.equal(other.capture(), hwnd);
+    other.releaseCapture();
+    assert.equal(windows.manager.capture(), 0);
+    windows.manager.remove(hwnd);
+    assert.equal(remote.windows.foreground(), 0);
+    assert.equal(remote.windows.focus(), 0);
 });
 
 test('window calls lend a stable range through a relay until delivery or failure', async()=>{

@@ -484,7 +484,7 @@ test('a process joined to the run\'s cache is handed real scratches: '
         const { joinedScratches } = await import('./run-cache.js');
         const { createPresenter } = await import('../layers/graphics/webgpu/internal/presenter.js');
         const { createFakeDevice } = await import(
-            '../layers/graphics/webgpu/internal/fake-device.js');
+            '../layers/graphics/webgpu/internal/fake-device.fixture.js');
         const { createGlContext } = await import('../layers/graphics/opengl/context.js');
         const joined = joinedScratches({ reader: run.reader, own: run.own });
         const gpu = createFakeDevice();

@@ -1410,6 +1410,26 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         },
 
         /**
+         * placeOf for a view of a file the program wrote: its pieces as they are now, which
+         * no write after changes, kept until `release`. Null for any other, for a volume
+         * another thread keeps, and where they are not to be had at once.
+         *
+         * @param {any} node
+         * @returns {{ place: import('../../filesystem/internal/memory-store.js').FilePlace,
+         *     release: () => void } | null}
+         */
+        placeNow(node){
+            const paged = attempt(()=>node.tree?.contentsOf?.(node.components), null)?.paged;
+            const place = paged?.place?.() ?? null;
+            if (place === null)
+            {
+                paged?.release();
+                return null;
+            }
+            return { place, release: ()=>paged.release() };
+        },
+
+        /**
          * write for a caller that can park: a write into a file the bundle
          * holds copies the file up first, and the copy needs the blocks under
          * it, so absent ones are fetched and the answer is a promise -- as read

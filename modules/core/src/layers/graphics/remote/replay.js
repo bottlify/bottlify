@@ -33,7 +33,7 @@ import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { createPort } from '../../../system/port.js';
-import { buffersListed, watchingBuffers } from '../../../system/buffers.js';
+import { buffersHere, watchingBuffers } from '../../../system/buffers.js';
 
 /**
  * The calls whose answer the played device holds back while it has too many
@@ -3326,7 +3326,7 @@ export function createPlayer({ root, lend }){
  * @param {{ m?: string }} call @param {any} answer
  */
 const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watchingBuffers()
-    ? { ...answer, buffers: buffersListed() } : answer);
+    ? { ...answer, buffers: buffersHere() } : answer);
 
 /**
  * The guest memory a played device is given: the program's, where it lies in the

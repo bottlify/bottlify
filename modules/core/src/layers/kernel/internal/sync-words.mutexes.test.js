@@ -98,7 +98,7 @@ test('a count the word cannot carry, or a mutex another process holds, stays the
     const shared = make({ remote: 7 });
     assert.equal(shared.word, undefined, 'no word at all');
     assert.deepEqual(mutexes.diagnostics().mutex, { words: 1, slots: 4, hostKeeps: 1,
-        detached: false, givenBack: 1, taken: 1 });
+        detached: false, givenBack: 1, taken: 1, pastRoom: 0 });
 });
 
 test('past the room, a mutex has no word and the host keeps it as before', ()=>{

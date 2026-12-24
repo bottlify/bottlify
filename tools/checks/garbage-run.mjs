@@ -20,7 +20,7 @@ import { enginePacing } from '../../modules/core/src/host/engine-pacing.js';
 import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixture.js';
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
 import { createFakeDevice }
-    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
+    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';

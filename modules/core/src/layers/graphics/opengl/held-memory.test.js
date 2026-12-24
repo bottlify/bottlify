@@ -22,7 +22,7 @@ import { Level } from './objects.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { channelSpace, ownedSpace } from '../../cache/module.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
