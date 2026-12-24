@@ -17,6 +17,7 @@ import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf } from './translated-once.js';
+import { createByFunction } from './by-function.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 
 const ENTRY = 0x401000;
@@ -45,10 +46,11 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0 }, entries: { holderAt: absent }, facts,
+            unrunStops: 0, askedBefore: 0, byFunction: { stops: 0, stopped: 0 } },
+        entries: { holderAt: absent }, facts,
         seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
         loose: false };
-    const store = createStore(state);
+    const store = createStore(Object.assign(state, createByFunction(state)));
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
         const batch = Array.from({ length: 32 }, (_, i)=>{
