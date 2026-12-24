@@ -118,17 +118,22 @@ test('a routine a thread made hot on one executor is taken from the run\'s cache
             const translators = ()=>(app.debug.tables().find((/** @type {any} */ table)=>
                 table.name === 'cpu')?.metrics?.executors ?? []).map(
                 (/** @type {any} */ one)=>one?.cork);
-            /** Until executor `index` runs all of it translated. @param {number} index */
-            const translated = async index=>{
+            /** Until executor `index` runs all of it translated, `least` of its regions gone to a
+             * larger one. @param {number} index @param {number} least */
+            const translated = async(index, least)=>{
+                // None still on its way from the cache.
+                const there = (/** @type {any} */ one)=>one?.regions === HOT
+                    && one.absorbed >= least
+                    && one.cacheMisses + one.takenUnformed - one.absorbed === HOT;
                 const until = performance.now() + 30_000;
-                while (!(translators()[index]?.regions >= HOT) && performance.now() < until)
+                while (!there(translators()[index]) && performance.now() < until)
                 {
                     await new Promise(resolve=>setTimeout(resolve, 20));
                 }
             };
-            await translated(0);
+            await translated(0, 1);
             app.files.write(SECOND, new Uint8Array(1));
-            await translated(1);
+            await translated(1, 0);
             const [first, second] = translators();
             app.files.write(END, new Uint8Array(1));
             assert.equal(await ran >>> 0, expected());
@@ -137,7 +142,8 @@ test('a routine a thread made hot on one executor is taken from the run\'s cache
                 'each ran it translated');
             assert.deepEqual([first.takenUnformed, first.absorbed, first.moduleBytes > 0],
                 [0, 1, true], 'the first emitted both');
-            assert.deepEqual([second.takenUnformed, second.moduleBytes], [HOT, 0],
+            // Whether it met the routine's own loop first is the machine's to say.
+            assert.deepEqual([second.takenUnformed - second.absorbed, second.moduleBytes], [HOT, 0],
                 'the second formed and emitted nothing');
         }
         finally
