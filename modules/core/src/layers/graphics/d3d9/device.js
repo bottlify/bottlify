@@ -64,7 +64,7 @@ import {
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
     surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
-import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFILL, D3DLOCK, D3DPT, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
@@ -91,7 +91,7 @@ import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
 import {
-    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
+    createIndexRanges, mayBeWritten, namesRestart, reportDynamicReads, reportProcessorReads,
 } from '../d3d8/drawn.js';
 import { createRingValues, valuesOf } from '../d3d8/ring-values.js';
 import { storageCalls } from '../d3d8/storages.js';
@@ -1737,7 +1737,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
                 bufferKind(options.pool, options.usage)), 0), renderer,
-            left: services.leftStorage }));
+            left: (address, length, moved)=>{
+                askedAt = -1;
+                services.leftStorage?.(address, length, moved);
+            } }));
         return buffer;
     };
 
@@ -2042,6 +2045,50 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * something missing says what is missing. The renderer counts the draw
      * as declined on its own.
      */
+    /** Whether a run is being made that leaves out what the device that draws alone needs. */
+    let leaving = false;
+    /** The state `leaveDraw` last asked for, and the buffers asked in the run, where they lay. */
+    let askedAt = -1;
+    const askedOf = /** @type {any[]} */ ([]);
+    const askedBases = /** @type {number[]} */ ([]);
+    /** @param {any} buffer */
+    const askWhole = buffer=>{
+        if (!buffer || !mayBeWritten(buffer))
+        {
+            return;
+        }
+        for (let k = 0; k < askedOf.length; k++)
+        {
+            if (askedOf[k] === buffer && askedBases[k] === buffer.base)
+            {
+                return;
+            }
+        }
+        askedOf.push(buffer);
+        askedBases.push(buffer.base);
+        services.drawsFrom?.(buffer, 0, buffer.length);
+    };
+    /**
+     * A draw of a run, made by the device that draws alone: all it needs of this side is that
+     * its targets are no longer what memory holds, and what was written of the buffers the
+     * program may write. All of that was written before the run began, so each is asked once a
+     * run, whole: which vertices the draw names is not read here.
+     */
+    const leaveDraw = ()=>{
+        if (askedAt === drawStateVersion)
+        {
+            return D3D_OK;
+        }
+        askedAt = drawStateVersion;
+        drewTargets();
+        const read = drawnStreams();
+        for (let k = 0; k < read.length; k++)
+        {
+            askWhole(read[k]?.buffer);
+        }
+        askWhole(indices);
+        return D3D_OK;
+    };
     const noteUndrawable = ()=>{
         if (drawnVertexShader() || pixelShader)
         {
@@ -2965,13 +3012,19 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         commands(records, objects = [], from, to){
             textures.begin();
+            // A run made inside another is a part of it.
+            const outer = leaving;
+            leaving = ringValues?.run() === true;
+            askedAt = -1;
             try
             {
                 return runCommands(/** @type {any} */ (device), records, objects,
-                    refusedCommand, from, to, ringValues?.run() ? leftOut : null);
+                    refusedCommand, from, to, leaving ? leftOut : null);
             }
             finally
             {
+                leaving = outer;
+                askedOf.length = askedBases.length = 0;
                 textures.settle();
             }
         },
@@ -4000,6 +4053,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} primitiveCount
          */
         DrawPrimitive(type, startVertex, primitiveCount){
+            if (leaving)
+            {
+                return leaveDraw();
+            }
             const bias = streamBias();
             if (drawPreconditions(type, primitiveCount) !== D3D_OK || bias === null)
             {
@@ -4034,6 +4091,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} primitiveCount
          */
         DrawIndexedPrimitive(type, base, minIndex, numVertices, startIndex, primitiveCount){
+            // What the processor reads to make a draw goes with it (`reportProcessorReads`):
+            // nothing, for a list of lines or of filled triangles.
+            if (leaving && (type === D3DPT.LINELIST || (type === D3DPT.TRIANGLELIST
+                && renderStates.get(D3DRS.FILLMODE) === D3DFILL.SOLID)))
+            {
+                return leaveDraw();
+            }
             const bias = streamBias();
             if (drawPreconditions(type, primitiveCount) !== D3D_OK || bias === null)
             {
