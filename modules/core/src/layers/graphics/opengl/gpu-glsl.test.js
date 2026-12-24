@@ -25,8 +25,8 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
-function rig(){
-    const gpu = createFakeDevice();
+function rig(fake = {}){
+    const gpu = createFakeDevice(fake);
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{} });
     /** @type {string[]} */
@@ -58,13 +58,17 @@ function rig(){
 }
 
 /**
- * @param {any} gl @param {string} vs @param {string} fs
+ * @param {any} gl @param {string | null} vs @param {string | null} fs
  * @returns {number} the program, linked and in use
  */
 function use(gl, vs, fs){
     const program = gl.glCreateProgram();
     for (const [type, text] of [[GL.VERTEX_SHADER, vs], [GL.FRAGMENT_SHADER, fs]])
     {
+        if (text === null)
+        {
+            continue;
+        }
         const shader = gl.glCreateShader(type);
         gl.glShaderSource(shader, [text]);
         gl.glCompileShader(shader);
@@ -342,6 +346,91 @@ void main() { c = vec4(tint); }`);
     assert.deepEqual(r.divergences, []);
     const blocks = r.gpu.of('setBindGroup').flatMap((/** @type {any} */ call)=>call.resolved)
         .filter((/** @type {any} */ b)=>b.size === 16 && /uniforms/.test(b.buffer.descriptor.label));
-    assert.equal(blocks.length, expected.length + 1);
+    assert.equal(blocks.length, expected.length);
     expected.forEach((bytes, index)=>assert.deepEqual(blocks[index].range, bytes));
+});
+
+/** The shader the last draw of `gl` ran, once it is on the queue. @param {ReturnType<typeof rig>} r */
+async function shaderOf(r){
+    const before = r.gpu.calls.length;
+    r.gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+    assert.equal(r.gl.glGetError(), GL.NO_ERROR);
+    await r.swap();
+    assert.deepEqual(r.renderer.diagnostics().failures, []);
+    return /** @type {string} */ (r.gpu.calls.slice(before).find((/** @type {any} */ call)=>
+        call.op === 'setPipeline').pipeline.descriptor.vertex.module.descriptor.code);
+}
+const VS = (/** @type {string} */ body)=>`#version 120
+void main() { gl_Position = gl_Vertex; gl_FrontColor = gl_Color; ${body} }`;
+const FS = '#version 120\nvoid main() { gl_FragColor = gl_Color; }';
+
+for (const device of [true, false])
+{
+    test(`user clip planes cut the draws of a shader, ${device ? 'by the device' : 'by discarding'}`
+        + ' (2.1 section 2.12)', async()=>{
+        const r = rig(device ? { features: ['clip-distances'] } : {});
+        const { gl } = r;
+        gl.glEnableClientState(GL.VERTEX_ARRAY);
+        r.floats(0x1000, TRIANGLE);
+        gl.glVertexPointer(3, GL.FLOAT, 12, 0x1000);
+        gl.glEnable(GL.CLIP_PLANE0 + 1);
+        gl.glEnable(GL.CLIP_PLANE0 + 3);
+        /** Two distances, each as `from` says. @param {string} code @param {RegExp[]} from */
+        const cutBy = (code, from)=>{
+            const line = device ? [/out\.clipDistances\[0\] = (.*);/, /out\.clipDistances\[1\] = (.*);/]
+                .map(each=>each.exec(code)?.[1])
+                : /out\.clipLow = vec4f\((.*), 1\.0, 1\.0\);/.exec(code)?.[1].split(/, (?=\w+\(|v)/);
+            assert.equal(line?.length, 2);
+            line?.forEach((text, k)=>assert.match(/** @type {string} */ (text), from[k]));
+            assert.equal(/enable clip_distances;/.test(code), device);
+            assert.equal(/any\(input\.clipLow < vec4f\(0\.0\)\)/.test(code), !device);
+        };
+        for (const fragment of [FS, null])
+        {
+            use(gl, VS('gl_ClipVertex = gl_ModelViewMatrix * gl_Vertex;'), fragment);
+            cutBy(await shaderOf(r), [0, 1].map(plane=>new RegExp(
+                `^dot\\(\\w*gl_ClipVertex, uniforms\\.clipPlanes\\[${plane}\\]\\)$`)));
+            use(gl, VS(''), fragment);
+            assert.doesNotMatch(await shaderOf(r), /clipDistances|clipLow/,
+                'undefined where the shader writes no clip vertex');
+        }
+        use(gl, null, FS);
+        cutBy(await shaderOf(r), [0, 1].map(plane=>new RegExp(
+            `^dot\\(eyePosition, uniforms\\.clipPlanes\\[${plane}\\]\\)$`)));
+        use(gl, `#version 130
+in vec4 position;
+out float gl_ClipDistance[4];
+void main() {
+    gl_Position = position;
+    for (int i = 0; i < 4; i++) { gl_ClipDistance[i] = position[i]; }
+}`,
+        '#version 130\nout vec4 c;\nvoid main() { c = vec4(1.0); }');
+        // The enabled ones, by their own numbers.
+        cutBy(await shaderOf(r), [/gl_ClipDistance\[1\]$/, /gl_ClipDistance\[3\]$/]);
+        gl.glDisable(GL.CLIP_PLANE0 + 1);
+        assert.match(await shaderOf(r), device ? /clipDistances\[0\] = \w*gl_ClipDistance\[3\];/
+            : /clipLow = vec4f\(\w*gl_ClipDistance\[3\], 1\.0/, 'another pipeline of the program');
+        assert.deepEqual(r.divergences, []);
+    });
+}
+
+test('a shader\'s built-in colours are clamped, and a polygon\'s back takes the back ones'
+    + ' (2.1 sections 2.14.1 and 2.14.6)', async()=>{
+    const r = rig();
+    const { gl } = r;
+    gl.glEnableClientState(GL.VERTEX_ARRAY);
+    r.floats(0x1000, TRIANGLE);
+    gl.glVertexPointer(3, GL.FLOAT, 12, 0x1000);
+    for (const fragment of [FS, null])
+    {
+        use(gl, VS('gl_BackColor = vec4(2.0);'), fragment);
+        gl.glDisable(GL.VERTEX_PROGRAM_TWO_SIDE_ARB);
+        const front = await shaderOf(r);
+        assert.match(front, fragment ? /clamp\(\w*gl_FrontColor, vec4f\(0\.0f\), vec4f\(1\.0f\)\)/
+            : /out\.color = clamp\(out\.color/);
+        assert.doesNotMatch(front, /backColor|= clamp\(\w*gl_BackColor/);
+        gl.glEnable(GL.VERTEX_PROGRAM_TWO_SIDE_ARB);
+        assert.match(await shaderOf(r), fragment ? /clamp\(\w*gl_BackColor, /
+            : /if \(!facing\)\n {4}\{\n {8}input\.color = given\.backColor;/);
+    }
 });

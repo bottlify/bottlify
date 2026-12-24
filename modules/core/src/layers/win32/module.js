@@ -100,9 +100,9 @@ import { userLayouts, writeWindowClass } from './user32/structs.js';
 import { createCryptoFunctions } from './advapi32/crypto.js';
 import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, shellFolderDirectories,
-    shellFolders,
+    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
+import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -1006,10 +1006,12 @@ export function createWin32Module(){
              *     modalLoop: import('./user32/windows.js').WindowService['modalLoop'],
              *     drawn: (dc: any) => void, refreshContext?: (hdc: number) => void,
              *     surfaceOf?: (hwnd: number) => { hwnd: number, rect: any } | null,
+             *     windowExists: (hwnd: number) => boolean,
              *     modalPump?: (thread: unknown) => number | Promise<number>,
              *     surfaces?: () => { hwnd: number, rect: any, shown: boolean,
              *         shape: any[] }[], shownWindow?: (hwnd: number) => boolean }} */
             let windowService = {
+                windowExists: ()=>false,
                 list: ()=>[], clientRect: ()=>null, place: ()=>false, cover: ()=>{}, active: ()=>0,
                 deactivated: ()=>false, deactivations: ()=>0, rawInput: ()=>{},
                 modalLoop: ()=>0, drawn: dc=>config?.graphics?.presentDesktop?.(dc),
@@ -4107,10 +4109,7 @@ export function createWin32Module(){
                         },
                         version: reported,
                         setRegisters,
-                        // Actually waiting is the scheduler's, and there is no timed
-                        // wait yet. Crediting the clock is what we can honour, and
-                        // it is what keeps a guest from believing no time passed.
-                        // A real wait: the thread stops and the scheduler moves the
+                        // The thread stops and the scheduler moves the
                         // guest's clock when nothing else can run.
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
@@ -4874,6 +4873,16 @@ export function createWin32Module(){
                     // NotifyAddrChange's handle, which a program may wait on.
                     openEvent: (/** @type {string} */ name)=>kernel.handles.open('event',
                         kernel.createEvent({ handleOwned: true, manualReset: true, name })),
+                }),
+                // The DNS client asks the resolver the sockets' lookups ask.
+                'DNSAPI.dll': ({ HOSTNAME, createDnsapiFunctions })=>createDnsapiFunctions({
+                    guest, hostName: HOSTNAME, resolve: name=>sockets.resolve(name),
+                    now: ()=>kernel.clock.virtualTime(),
+                    allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
+                        .handler([0x40, bytes])),
+                    free: address=>void libraries['KERNEL32.dll'].LocalFree
+                        .handler([address]),
+                    divergence: config?.divergence,
                 }),
                 // TransmitFile is wsock32's and mswsock's, never ws2_32's.
                 'WS2_32.dll': code=>Object.fromEntries(Object.entries(winsockOf(code).sockets)
@@ -7719,6 +7728,8 @@ export function createWin32Module(){
                  * @param {number} hwnd
                  */
                 windowShown: hwnd=>windowService.shownWindow?.(hwnd) ?? false,
+                /** @param {number} hwnd */
+                windowExists: hwnd=>windowService.windowExists(hwnd),
                 /** The window the program is active through, as GetForegroundWindow answers. */
                 activeWindow: ()=>windowService.active(),
 

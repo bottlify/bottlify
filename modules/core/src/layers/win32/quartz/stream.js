@@ -323,9 +323,10 @@ export function createStreaming(host){
         // connected here hears it.
         while (source.shown < want && decoded < FRAMES_PER_TICK)
         {
-            if (clip.decode() !== 'frame')
+            const what = clip.decode();
+            if (what !== 'frame')
             {
-                source.ended = true;
+                source.ended = what === 'end';
                 break;
             }
             source.shown++;

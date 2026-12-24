@@ -5093,14 +5093,17 @@ function describeBitmap(attributes, asSection, long = false){
     header(BITMAPINFOHEADER.biHeight, height);
     view.setUint16(DIBSECTION_.dsBmih + BITMAPINFOHEADER.biPlanes, 1, true);
     view.setUint16(DIBSECTION_.dsBmih + BITMAPINFOHEADER.biBitCount, bitCount, true);
-    header(BITMAPINFOHEADER.biCompression, attributes.compression ?? BI_RGB);
+    // Sixteen bits say their masks, though the caller named none (Wine's dib.c "555").
+    const implied = bitCount === 16 && (attributes.compression ?? BI_RGB) === BI_RGB;
+    header(BITMAPINFOHEADER.biCompression, implied ? BI_BITFIELDS
+        : attributes.compression ?? BI_RGB);
     // A section the caller described says the size it was given (a DXGI
     // surface's DC says 0, test_getdc).
     header(BITMAPINFOHEADER.biSizeImage, attributes.sizeImage ?? stride * height);
     header(BITMAPINFOHEADER.biXPelsPerMeter, attributes.pelsPerMeter?.[0] ?? 0);
     header(BITMAPINFOHEADER.biYPelsPerMeter, attributes.pelsPerMeter?.[1] ?? 0);
     header(BITMAPINFOHEADER.biClrUsed, attributes.palette?.length ?? 0);
-    const masks = attributes.bitfields ?? [0, 0, 0];
+    const masks = implied ? masksFor(attributes, 16) : attributes.bitfields ?? [0, 0, 0];
     for (let index = 0; index < 3; index++)
     {
         view.setUint32(DIBSECTION_.dsBitfields + index * 4, masks[index] >>> 0, true);

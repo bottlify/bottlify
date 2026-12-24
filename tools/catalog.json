@@ -33,9 +33,11 @@
    "category": "run",
    "kind": "gate",
    "browser": false,
-   "question": "How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed.",
-   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)",
-   "tests": []
+   "question": "Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed.",
+   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [--limit 180]  (state: tools/run/reports/test-progress.txt)",
+   "tests": [
+    "tools/run/test-stages.test.js"
+   ]
   },
   {
    "path": "tools/run/frames.mjs",
@@ -319,12 +321,29 @@
   {
    "path": "tools/read/graphics-replay.mjs",
    "category": "read",
-   "browser": true,
-   "question": "What do a title's real frames cost the graphics worker, played again in Node?",
-   "command": "node tools/read/graphics-replay.mjs <capture> (from game.mjs --graphics-capture FILE)",
+   "browser": false,
+   "question": "What do a title's real frames cost the graphics worker, played again in Node, and how much of the constants and samplers bound at a draw did the draw change?",
+   "command": "node tools/read/graphics-replay.mjs <capture> [--constants] (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)",
    "tests": [
     "tools/read/graphics-replay.test.js"
    ],
+   "sample": "rep 0: 10 frames, 5.62 ms a frame (median 5.68, p90 7.41), 600 draws, 9.36 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame\nrep 0: 10 frames, 15.21 ms a frame (median 14.56, p90 21.65), 600 draws, 25.35 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame\n  (the device kept its log: the times above are not a measurement)\nconstants over 10 frames: 600 draws a frame, 479 of them through shaders\n  vertex: a draw binds 5.0 float registers, reads 5.0, 1.0 of them changed since its shader last drew\n    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %\n    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %\n    the block of the draw before again 0.0 %, one the frame had 81.0 %\n    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw\n  pixel: a draw binds 1.0 float registers, reads 1.0, 1.0 of them changed since its shader last drew\n    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %\n    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %\n    the block of the draw before again 0.0 %, one the frame had 0.0 %\n    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw\n  samplers: 1.0 bound at a draw, 0.9 of them changed; all as the draw before's 7.3 %",
+   "source": "a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), played without and with --constants, node 24.24.0 on a 4-core Linux VM, 2026-12-23",
+   "read": "The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture made without --capture-memory has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/read/lock-lends.mjs",
+   "category": "read",
+   "browser": false,
+   "question": "Was the graphics worker lent a lock without its first bytes, so that a batch of indices behind another drew a wrong first one?",
+   "command": "node tools/read/lock-lends.mjs <capture> [--json] (from game.mjs --graphics-capture FILE; the program's memory is not needed)",
+   "tests": [
+    "tools/read/lock-lends.test.js"
+   ],
+   "sample": "2875 locks of a part of a buffer in 0 presents; 436 begin inside a word, 110 of them right behind the buffer's last\nlent without their first bytes: 6 (12 bytes), in 3 buffers",
+   "source": "the calls of the seam's frames gate for Direct3D 9 (frames-contract-9-worker.itest.js) on a884f189b, which had the defect, counted as they were played, node 24 on a 4-core Linux VM, 2026-12-24",
+   "read": "The second line is the finding: any number but 0 is a lock whose first bytes the worker never had, and the draws that read them read older ones. On the engine with d4317e5b2 it is 0. The first line says how much there was to go wrong: only a lock that begins inside a word right behind the buffer's last can lose any. Locks of a whole buffer, or several held at once, are not counted. A capture with no lock of a part of a buffer is said to be not measured.",
    "kind": "instrument"
   },
   {
@@ -359,6 +378,19 @@
    "sample": "$ frame-calls.mjs main.log --skip 40 --seconds 30\n376 frames, #377-#752 over 29.960 s; a frame 79.7 ms on average, median 70.2, longest 405.8\n\nframe  at  ms  calls  functions (count)\n#378  40.297 s  188.5  390  KERNEL32.dll!WaitForSingleObject 237, IDirectSoundBuffer8::GetCurrentPosition 66, IDirectSoundBuffer8::Lock 21, IDirectSoundBuffer8::Unlock 21, KERNEL32.dll!SetEvent 17, USER32.dll!PeekMessageA 4, USER32.dll!ShowCursor 4, USER32.dll!DispatchMessageA 3, USER32.dll!GetCursorPos 3, USER32.dll!GetForegroundWindow 3, KERNEL32.dll!ReleaseMutex 2, USER32.dll!GetWindowRect 2, USER32.dll!ScreenToClient 2, IDirect3DDevice9::UpdateTexture 1, IDirect3DSwapChain9::Present 1, IDirect3DTexture9::LockRect 1, USER32.dll!GetMessageA 1, USER32.dll!TranslateMessage 1\n...\nevery function that crossed: frames it crossed in (of 376), a frame where it did (min/median/max), in all\n  IDirect3DSwapChain9::Present  376  1/1/1  376\n  KERNEL32.dll!WaitForSingleObject  374  3/109/472  42640\n  IDirectSoundBuffer8::Unlock  374  2/9/45  3650\n...\n$ frame-calls.mjs diff main.log dev.log --skip 40 --seconds 30\nmain.log: 376 frames; dev.log: 44 frames\n\ncrossing on dev.log in frames and never on main.log: 11\n  IDirect3DDevice9::StretchRect: 8 of 44 frames, a frame 1 (max 1), 8 in all; #51 x1, #60 x1, #62 x1, #71 x1, #74 x1, #88-#89 x1, #91 x1\n  IDirect3DDevice9::SetRenderTarget: 8 of 44 frames, a frame 1 (max 1), 8 in all; #56 x1, #66 x1, #68-#69 x1, #72 x1, #81 x1, #83-#84 x1\n  IDirect3DDevice9::SetScissorRect: 1 of 44 frames, a frame 1 (max 1), 1 in all; #55 x1\n...\ncrossing on main.log in frames and never on dev.log: 6\n  IDirect3DTexture9::UnlockRect: 1 of 376 frames, a frame 1 (max 1), 1 in all; #656 x1\ncrossing on both, calls a frame (over all frames) differing by a tenth and at least 0.5: 15\n  KERNEL32.dll!WaitForSingleObject: main.log 113.4, dev.log 396.7",
    "source": "two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11",
    "read": "A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.",
+   "kind": "instrument"
+  },
+  {
+   "path": "tools/read/first-calls.mjs",
+   "category": "read",
+   "question": "Which long slices are V8 compiling a wasm function as it is first called, on which thread, and how large are those functions?",
+   "command": "node tools/read/first-calls.mjs <trace.json> [<reports/game-STAMP>] [--window 300] [--top 5] (a run of game.mjs with a --chrome-flag for each flag the file's head names, and --journal kernel.slice=debug)",
+   "tests": [
+    "tools/read/first-calls.test.js"
+   ],
+   "sample": "$ first-calls.mjs trace.json tools/run/reports/game-<stamp> --top 3\nthread 21231:21260: 5688 first calls, 6784 ms; the longest #28 145 KB 87 ms (cpu 42), #23 120 KB 83 ms (cpu 39), #27 149 KB 78 ms (cpu 39), ...\n     96.26 s: 296 of 300 ms in 9: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), #23 145 KB 52 ms (cpu 41), #26 144 KB 43 ms (cpu 40), #24 145 KB 38 ms (cpu 34)\n     83.11 s: 244 of 300 ms in 62: #23 115 KB 46 ms (cpu 26), #63 93 KB 41 ms (cpu 17), ...\n...\nslices of 60 ms and more: 590 of their 747 ms in first calls of thread 21231:21260, the clocks laid where that is most\n     96.60 s main 297 ms, 106535 instructions: 296 ms in 9 first calls: #28 145 KB 87 ms (cpu 42), #25 149 KB 75 ms (cpu 37), ...\n     63.44 s main 90 ms, 811536 instructions: 0 ms in 0 first calls\n    100.71 s main 86 ms, 100094 instructions: 84 ms in 3 first calls: #23 120 KB 83 ms (cpu 39), ...\n...",
+   "source": "Doom 3's demo in game/demo_mc_underground, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 2 --run-seconds 150 --journal kernel.slice=debug on 9ef811f0c with throwaway clocks in the run loop, headless Chromium 1243, a 4-core cloud VM, 2026-12-24",
+   "read": "V8 compiles most wasm functions when they are first called, on the thread that calls, and a slice of guest code then lasts long with few instructions. 'cpu' is the processor time of the compile: far under its ms, the machine was busy with something else. The number after # is the function's index in its module; the trace does not name the module. The two files have no clock in common: the journal is laid on the trace where the long slices hold the most first calls, so a small share of them held means no fit and nothing learnt. A thread is a number; the engine's is the one the slices fit. A slice with no first call in it was long for another reason: long-frames.mjs.",
    "kind": "instrument"
   },
   {
@@ -683,11 +715,11 @@
    "category": "bench",
    "browser": false,
    "question": "What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?",
-   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>]",
+   "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>] [--capture <file>]",
    "tests": [],
    "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)\nrun 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)\nrun 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)\nallocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes\n  engine   11 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  engine    3 KB  call replay.js:1835\n  engine    2 KB  unwrap replay.js:882\n  worker   68 KB  constantBlocks programmable.js:197\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker   12 KB  noteRead buffers.js:306\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154\n  worker    3 KB  sleptAsync bell.js:876",
    "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22",
-   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.fixture.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.",
+   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer). The replay is the rest of the worker's frame, from its last take until the device is idle: the draws recorded, played onto the fake GPU. Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.fixture.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.\n\nObjects from the first frame keep their ids. Later ids count from that boundary across\nall frames, so a copy encoder needed only for a partial first upload cannot shift every\nlater id.",
    "kind": "instrument"
   },
   {
@@ -973,6 +1005,18 @@
    "tests": []
   },
   {
+   "path": "tools/gates/gl-stages-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Do the fixed stages act beside an OpenGL program as the specification has them?",
+   "command": "npm run cdp:stages",
+   "tests": [],
+   "parts": [
+    "tools/gates/gl-stages-draw.mjs"
+   ]
+  },
+  {
    "path": "tools/gates/spirv-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -1093,6 +1137,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-stale-views.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core make a view of a shared memory by memory.buffer, which a thread sees short for a while after another grew it, instead of bufferReaching or viewReaching?",
+   "command": "node tools/checks/check-stale-views.mjs [src]",
+   "tests": [
+    "tools/checks/check-stale-views.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-machine-buffer.mjs",
    "category": "checks",
    "kind": "check",
@@ -1148,11 +1203,66 @@
    "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
   },
   {
+   "path": "tools/lib/capture-borrower.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The program's memory a graphics capture kept, as a played device made again in Node reads it: what each call read, laid where it read it",
+   "command": "",
+   "tests": [
+    "tools/lib/capture-borrower.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/piece-file.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A gzip file written a piece at a time as a run makes it, whole up to its last piece however the run ended",
+   "command": "",
+   "tests": [
+    "tools/lib/server.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The commit a tree is at, for what is written down from it",
+   "command": "",
+   "tests": [
+    "tools/lib/commit.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/draw-changes.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What each draw of a played frame changes of the constants and samplers bound to it, counted from the fake GPU's log",
+   "command": "",
+   "tests": [
+    "tools/lib/draw-changes.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/test-run.mjs",
    "category": "lib",
    "kind": "library",
    "browser": false,
    "question": "A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run",
+   "command": "",
+   "tests": [
+    "tools/lib/test-run.test.js"
+   ]
+  },
+  {
+   "path": "tools/lib/test-preload.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Loaded into every test file by test-run.mjs: a turn of the event loop after each test, so that a file whose tests await nothing is heard of, and each t.after hook dropped once it has run, so that a file does not hold every engine it made",
    "command": "",
    "tests": [
     "tools/lib/test-run.test.js"
@@ -1638,6 +1748,18 @@
    ]
   },
   {
+   "path": "tools/checks/check-cellar-commit.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another?",
+   "command": "node tools/checks/check-cellar-commit.mjs",
+   "tests": [],
+   "parts": [
+    "tools/checks/cellar-commit.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-cork-settings.mjs",
    "category": "checks",
    "kind": "check",
@@ -1689,6 +1811,16 @@
    ]
   },
   {
+   "path": "tools/checks/check-live-heap.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "How many bytes of live heap does one held texture (with its levels) and one held shader, drawn with or not, cost the engine's thread and the graphics worker, and is it within the limit?",
+   "command": "node tools/checks/check-live-heap.mjs",
+   "tests": [],
+   "parts": []
+  },
+  {
    "path": "tools/generators/x86-corpus.mjs",
    "category": "generators",
    "kind": "generator",
@@ -1719,6 +1851,16 @@
    "browser": false,
    "question": "Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history)",
    "command": "node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js",
+   "tests": [],
+   "parts": []
+  },
+  {
+   "path": "tools/generators/films.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg)",
+   "command": "node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>",
    "tests": [],
    "parts": []
   },
@@ -1963,6 +2105,17 @@
    ],
    "parts": [
     "tools/lib/qemu-count.c"
+   ]
+  },
+  {
+   "path": "tools/lib/cellar-commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-commit.test.js"
    ]
   },
   {
@@ -2344,6 +2497,7 @@
    "question": "Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it",
    "command": "",
    "parts": [
+    "tools/fixtures/file-views.mjs",
     "tools/fixtures/random-views.mjs"
    ],
    "tests": []

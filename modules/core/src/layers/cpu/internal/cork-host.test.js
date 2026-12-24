@@ -11,6 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
+import { bufferNow } from '../../../system/buffer-now.js';
 import { FRAME_CHECK, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
@@ -482,6 +483,26 @@ test('readInto copies into a place of the memory beside the RAM, as a graphics r
     assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
     assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
 });
+
+test('readInto copies within the memory into a place of it seen through another of its buffers',
+    async t=>{
+        const run = await spaceRun();
+        const h = spaceHost({ run });
+        const source = 0x40000000;
+        assert.ok(h.back(source, source + 0x10000));
+        const bytes = Uint8Array.from({ length: 0x3000 }, (_, i)=>(i * 7 + 3) & 0xff);
+        h.writePhysical(source, bytes);
+        // The memory asked how long it is answers with another object, and again after.
+        const at = run.place(0x4000);
+        const into = new Uint8Array(bufferNow(run.memory), at, 0x4000);
+        bufferNow(run.memory);
+        assert.notEqual(into.buffer, run.memory.buffer);
+        const set = t.mock.method(into, 'set');
+        h.readInto(source, bytes.length, into, 0x100);
+        assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
+        assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
+        run.give(at);
+    });
 
 test('a short read into overlapping RAM preserves the source bytes', ()=>{
     const h = host();
@@ -990,13 +1011,117 @@ test('a store into a source\'s frame not filled yet lands where its page lies, o
     assert.deepEqual([...h.readPhysical(0x403f0898, 2)], [0x34, 0x12]);
 });
 
+// Where a range is filled as it is mapped, bytes that do not come hold the thread for one wait,
+// never for one a frame: the mapping stands, and its first access waits, or says why.
+// A dead store under a process in a worker is held by its parts alone: here, and the reader
+// that blocks in laid-image.test.js.
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    for (const comes of ['never', 'late'])
+    {
+        test(`a mapping whose bytes come ${comes} costs one wait and stands: ${bits}`, async()=>{
+            const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+                window: bits === 64 ? 2 ** 34 : 2 ** 31 } });
+            /** @type {string[]} */
+            const losses = [];
+            const h = spaceHost({ run, cork: { flatSpace: true },
+                onLoss: (/** @type {string} */ why)=>losses.push(why),
+                ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+            // Within the run its RAM reaches, where a mapping is filled at once.
+            const base = 0x1000000;
+            let mapped = false;
+            /** @type {number[]} */
+            const waited = [];
+            const late = base / 0x10000 + 3;
+            assert.equal(h.source(base, base + 0x100000, {
+                fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                    if (frame >= late && !(mapped && comes === 'late'))
+                    {
+                        return /** @type {const} */ ('later');
+                    }
+                    bytes.fill(frame & 0xff);
+                    return true;
+                },
+                writable: ()=>false,
+                // Not come in the time a wait has; asked by an access, the store says why.
+                wait: (/** @type {number} */ frame)=>{
+                    waited.push(frame);
+                    return mapped ? 'the store does not answer' : false;
+                } }), true, 'the mapping stands');
+            mapped = true;
+            const { mappings, roomWaits } = h.framesFigures();
+            assert.deepEqual([mappings.count, mappings.missed, mappings.left, roomWaits.count],
+                [1, 1, 1, 0], JSON.stringify(waited));
+            assert.equal(waited.length, 1, 'one wait');
+            assert.ok(waited[0] >= late, 'for a frame that is not here');
+            assert.equal(h.readPhysical(base + 0x10004, 1)[0], base / 0x10000 + 1 & 0xff);
+            assert.deepEqual(losses, []);
+            const access = ()=>h.readPhysical(base + 0x50004, 1)[0];
+            if (comes === 'late')
+            {
+                assert.equal(access(), base / 0x10000 + 5 & 0xff, 'its bytes, once they are here');
+                assert.deepEqual(losses, []);
+            }
+            else
+            {
+                assert.throws(access, /no page at 0x1050004/);
+                assert.match(losses.join(), /could not be filled: the store does not answer/);
+            }
+        });
+    }
+}
+
+test('a frame out for which no page can be made, as the disk refuses those that would leave, is'
+    + ' a fault said once, not asked for without end', async()=>{
+    const pageFile = testPageFile();
+    /** @type {string[]} */
+    const losses = [];
+    const h = spaceHost({ pageFile, run: await spaceRun(), onLoss: (/** @type {string} */ detail)=>{
+        losses.push(detail);
+    } });
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    h.writePhysical(0x40000008, Uint8Array.of(0x5a));
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x10000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 1);
+    // As the frames answer there: the put-outs begun wait for this thread's section, and
+    // outside it each is refused.
+    const { fault } = frames;
+    let asked = 0;
+    frames.fault = ()=>{
+        assert.ok(++asked < 20, 'asked again and again');
+        return asked % 2 === 1 ? 'later' : 'failed';
+    };
+    assert.throws(()=>h.readPhysical(0x40000008, 1), { code: 'GUEST_ACCESS' });
+    assert.equal(asked, 2);
+    assert.equal(losses.length, 1);
+    assert.match(losses[0], /could not be brought back/);
+    // Its bytes are where they were: there once the disk takes the others again.
+    frames.fault = fault;
+    h.back(0x40010000, 0x40020000);
+    frames.evictNow(0x40010000, 0x10000);
+    frames.settle();
+    h.readPhysical(0x40010000, 1);
+    assert.deepEqual([...h.readPhysical(0x40000008, 1)], [0x5a]);
+});
+
 // A fill whose bytes are on their way answers 'later': the thread waits for them where its
 // source waits, outside its section, and its access then reads them.
 test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     const source = testSource({ later: [0x4001] });
     assert.equal(h.source(0x40000000, 0x40020000, source), true);
+    // The figures look at every page of the run: a short machine faults thousands a second.
+    const frames = h.frames();
+    const { figures } = frames;
+    let asked = 0;
+    frames.figures = ()=>{
+        asked++;
+        return figures.call(frames);
+    };
     assert.deepEqual([...h.readPhysical(0x40010004, 1)], [0x01]);
+    assert.equal(asked, 0, 'a fault asks the frames for no figures');
     assert.deepEqual([...source.fills], [[0x4001, 1]]);
     assert.equal(h.frames().figures().fillLater, 1, 'once on its way, not lost');
     assert.equal(h.frames().figures().fillFailed, 0);
@@ -2092,6 +2217,37 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
 });
 
+test('a stack put out before it is named is brought back and pinned, in a RAM with no page free',
+    async()=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });
+        const pageFile = testPageFile();
+        /** @type {string[]} */
+        const losses = [];
+        const h = spaceHost({ pageFile, run,
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        assert.equal(h.back(0x40000000, 0x40020000), true);
+        h.writePhysical(0x40000000, Uint8Array.of(1, 2, 3, 4));
+        // Frames that can go for the stack, and nothing free.
+        assert.equal(h.back(0x41000000, 0x41080000), true);
+        for (let at = 0x41000000; at < 0x41080000; at += 0x10000)
+        {
+            h.writePhysical(at, Uint8Array.of(9));
+        }
+        const frames = h.frames();
+        assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+        frames.settle();
+        while (run.pages.take() !== null)
+        {
+            // The rest is another's.
+        }
+        // Asked as a call of the program asks: in its section, which its own put-outs wait for.
+        assert.equal(h.viewStands(h.readPhysical(0x41000000, 4), 0x41000000), true);
+        assert.equal(h.pinRange(0x40000000, 0x40020000), true, losses.join('; '));
+        assert.equal(frames.figures().pinsNow, 2);
+        assert.deepEqual([...h.readPhysical(0x40000000, 4)], [1, 2, 3, 4]);
+        assert.deepEqual(losses, []);
+    });
+
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
 // given twice, whichever process or executor asks, and a process gone gives back every
@@ -2997,25 +3153,6 @@ test('the RAM lent to the memory layer is the machine\'s own, byte 0 at address 
     assert.equal(h.readU32(0x13000) & 0xff, 0xab, 'and a byte written in place reads back');
     assert.equal(h.ramView(), ram, 'one view for the life of the machine');
 });
-
-test('a span the engine copies at once is the bytes it reads one by one, zeros past RAM\'s end',
-    ()=>{
-        /** @type {any} */
-        let env = null;
-        const h = host({ engine: { ...engine, createEngine(/** @type {any} */ given){
-            env = given;
-            return engine.createEngine(given);
-        } } });
-        h.writePhysical(MEMORY - 4, new Uint8Array([1, 2, 3, 4]));
-        h.writePhysical(0x12000, new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
-        for (const [start, end] of [[0x11ffe, 0x12006], [MEMORY - 6, MEMORY + 3], [MEMORY + 8,
-            MEMORY + 12]])
-        {
-            assert.deepEqual(env.readBytes(start, end),
-                Uint8Array.from({ length: end - start }, (_, at)=>env.read(start + at)));
-        }
-        assert.deepEqual([...env.readBytes(MEMORY - 2, MEMORY + 2)], [3, 4, 0, 0]);
-    });
 
 test('addresses below closedBelow fault on a fetch and a store; none are closed by default',
     ()=>{

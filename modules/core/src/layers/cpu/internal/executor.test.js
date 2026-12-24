@@ -309,6 +309,44 @@ function watchedWorkers(){
     return { open, posted, heard };
 }
 
+test('a slice waited for with the event loop held ends loudly where its worker died of a refused'
+    + ' promise', { timeout: 60000 }, async()=>{
+    // The word that the worker is gone comes by the loop this holds: it waited for good.
+    const REFUSING = `data:text/javascript,${encodeURIComponent(`
+        import { createEngine as createCork } from '${ENGINE_URL}';
+        export * from '${ENGINE_URL}';
+        export function createEngine(env){
+            const runtime = createCork(env);
+            const own = runtime.run.bind(runtime);
+            runtime.run = (...given)=>{
+                Promise.reject(new Error('refused'));
+                return own(...given);
+            };
+            return runtime;
+        }`)}`;
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: REFUSING,
+        config: { ...CONFIG, executors: 2 } });
+    try
+    {
+        // A loop that never ends: mov ecx, -1; L: add eax, ecx; dec ecx; jnz L; hlt
+        begin(process, [0xb9, ...u32(0xffffffff), 0x01, 0xc8, 0x49, 0x0f, 0x85, ...u32(-9),
+            0xf4], random(7));
+        remote.block().set(process.block());
+        assert.throws(()=>{
+            for (;;)
+            {
+                remote.runSlice(1000, 2000);
+            }
+        }, /executor 1: no word of its slice for 2000 ms/);
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
 test('a memory-only pump answers a fault but leaves the trap and slice for step',
     { timeout: 10000 }, async()=>{
         const process = createCorkHost({ ...CONFIG, engine, executors: 2 });

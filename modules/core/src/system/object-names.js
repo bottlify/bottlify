@@ -49,13 +49,13 @@ function bucketOf(name){
 }
 
 export class ObjectNames {
-    /** @param {NameMemory} memory */
-    constructor(memory){
-        this.memory = memory;
-        this.slots = openTable(memory);
-        const start = (memory.at ?? 0) + TABLE;
-        this.buckets = new Int32Array(memory.buffer, start, BUCKETS);
-        this.keys = new Uint16Array(memory.buffer, start + BUCKETS * 4, SHAPE.rows * UNITS);
+    /** @param {NameMemory} place */
+    constructor(place){
+        this.memory = place;
+        this.slots = openTable(place);
+        const start = (place.at ?? 0) + TABLE;
+        this.buckets = new Int32Array(place.buffer, start, BUCKETS);
+        this.keys = new Uint16Array(place.buffer, start + BUCKETS * 4, SHAPE.rows * UNITS);
     }
 
     /** @param {number} row @param {string} name */

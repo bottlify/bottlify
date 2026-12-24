@@ -128,10 +128,18 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
     let ramWords = new Int32Array(ram.buffer, ram.byteOffset, ram.length >>> 2);
     const raw = portOver(ram, { readInto, placedWords }, pointerSize, base);
     const stamps = createWriteStamps(run);
+    /** The number of each page's last store. @type {Map<number, number>} */
+    const storedAt = new Map();
+    let stores = 0;
     /** A store: after the holds over it, and seen by the watch. @param {number} address @param {number} length */
     const writing = (address, length)=>{
         holds.writing(address, length);
         stamps.mark(address, length);
+        stores++;
+        for (let page = Math.floor(address / 4096); page * 4096 < address + length; page++)
+        {
+            storedAt.set(page, stores);
+        }
     };
     return {
         ...over,
@@ -141,6 +149,15 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         guest: createPort(observed(raw, { writing }), pointerSize),
         /** The engine's write watch (`watchWrites`): the pages stored to, by either way. */
         watchWrites: stamps.watch,
+        /** And its number of a range's last store (`lastWrite`). @param {number} address @param {number} length */
+        lastWrite(address, length){
+            let last = 0;
+            for (let page = Math.floor(address / 4096); page * 4096 < address + length; page++)
+            {
+                last = Math.max(last, storedAt.get(page) ?? 0);
+            }
+            return last;
+        },
         /** The memory layer's hold (`holdPages`). @type {import('./fence.js').PageHold['hold']} */
         holdPages: (address, length, reader, anyway)=>holds.hold(address, length, reader, anyway),
         /** The sender's lending (`createSender({ lending })`). */

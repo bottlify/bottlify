@@ -9,6 +9,7 @@
       "/src/*": ["../modules/core/src/*"],
       "/sandbox/src/*": ["../modules/core/src/*"],
       "/sandbox/drawing-device.mjs": ["./gates/drawing-device.mjs"],
+      "/sandbox/gl-stages-draw.mjs": ["./gates/gl-stages-draw.mjs"],
       "/cork/*": ["../modules/cork/*"]
     }
   },

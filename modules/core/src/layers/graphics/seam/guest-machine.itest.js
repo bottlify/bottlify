@@ -17,6 +17,7 @@ import '../../../../scripts/guest-code/loaded.mjs';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
+import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { createGraphicsLibraries } from './exports.js';
 import { callMachine } from './call-machine.itest.js';
@@ -354,10 +355,13 @@ export function machine(version, guestCode, options = {}){
                 // twin plays what it recorded and draws.
                 const lent = space && spaceLending(space, host.framesAt(), writeBytes);
                 const root = lent
-                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages },
-                        playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
-                            ...options.caps, ...drawing, writeBack: writeBytes,
-                            borrower: lent.borrower }), lent))
+                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages,
+                        // The engine's watch, which every process's recording lends by.
+                        watchWrites: createWriteClock({ take: host.takeWrites,
+                            epochs: ()=>[] }, space).watch },
+                    playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
+                        ...options.caps, ...drawing, writeBack: writeBytes,
+                        borrower: lent.borrower }), lent))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{

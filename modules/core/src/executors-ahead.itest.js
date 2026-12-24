@@ -62,6 +62,6 @@ test('an executor closed in mid-run says how long that took and what of it held 
         assert.ok(row?.closed && row.ended.ms > 0, JSON.stringify(row?.ended));
         assert.ok(row.ended.heldMs > 0 && row.ended.heldMs <= row.ended.ms);
         assert.match(row.ended.heldBy,
-            /^its (link closed|worker told to end|room given back)$/);
+            /^its (link closed|worker told to leave|room given back)$/);
         assert.ok(row.opened.ms > 0, 'the row of one gone keeps how it opened');
     });

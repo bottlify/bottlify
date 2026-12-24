@@ -54,14 +54,14 @@ import { UNDER } from '../../../system/laid-image.js';
  */
 
 /**
- * A piece of a file: its bytes while it is being written (`bytes`, memory the
- * cache holds, let go of by `release`), else the cache's body of it (`kept`),
- * else a read-only source's still (`from`), read there until it is changed.
- * Shared by reference between a file and what a `contents` handed out
- * (`refs`), and copied before it is changed while more than one holds it.
+ * A piece of a file: its bytes while it is being written (`bytes`, held by the cache until
+ * `release`), else the cache's body of it (`kept`), else a read-only source's still
+ * (`from`). `refs` count the file and what a `contents` handed out: held by more than one,
+ * it is copied before it is changed. `pin` is the last write that held a view of it.
  *
  * @typedef {{ key: string, length: number, bytes: Uint8Array | null,
- *     release: (() => void) | null, kept: boolean, refs: number, from: Sourced | null }} Piece
+ *     release: (() => void) | null, kept: boolean, refs: number, from: Sourced | null,
+ *     pin: number }} Piece
  */
 
 /**
@@ -148,8 +148,10 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let unread = null;
     /** Trims since the cache refused with nothing of this file let go of: none try to put. */
     let stalled = -1;
-    /** Pieces a write in progress holds views of, which no trim puts. @type {Set<Piece>} */
-    const pinned = new Set();
+    /** The number of the write in progress: no trim puts a piece it pinned (`pin`). */
+    let writing = 1;
+    /** The piece written last, the last of `working`: most writes go on in it. @type {Piece | null} */
+    let newest = null;
     let closing = false;
     let closed = false;
     /** Contents handed out and not yet released, which keep the page file past `close`. */
@@ -216,7 +218,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     const putOldest = ()=>{
         for (const piece of working)
         {
-            if (!pinned.has(piece))
+            if (piece.pin !== writing)
             {
                 return putOne(piece);
             }
@@ -469,8 +471,9 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             const held = source ? copyHeld(source, length) : holdBytes(length);
             /** @type {Piece} */
             const piece = { key: String(next++), length, bytes: held.bytes, release: held.release,
-                kept: false, refs: 1, from: null };
+                kept: false, refs: 1, from: null, pin: 0 };
             working.add(piece);
+            newest = piece;
             workingTotal += length;
             workingPeak = Math.max(workingPeak, workingTotal);
             return piece;
@@ -484,7 +487,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
          * @param {Sourced} from @param {number} length @returns {Piece}
          */
         over: (from, length)=>({ key: String(next++), length, bytes: null, release: null,
-            kept: false, refs: 1, from }),
+            kept: false, refs: 1, from, pin: 0 }),
 
         /**
          * A piece one write fills whole, put in the cache from where its
@@ -501,7 +504,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
             /** @type {Piece} */
             const piece = { key: String(next++), length: bytes.length, bytes: null, release: null,
-                kept: true, refs: 1, from: null };
+                kept: true, refs: 1, from: null, pin: 0 };
             if (!space.put(piece.key, bytes))
             {
                 refuse();
@@ -529,8 +532,12 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 counts.loaded++;
                 return bytes;
             }
-            working.delete(piece);
-            working.add(piece);
+            if (piece !== newest)
+            {
+                working.delete(piece);
+                working.add(piece);
+                newest = piece;
+            }
             return piece.bytes;
         },
 
@@ -577,6 +584,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             piece.from = null;
             piece.length = length;
             working.add(piece);
+            newest = piece;
             workingTotal += length;
             workingPeak = Math.max(workingPeak, workingTotal);
             return piece.bytes;
@@ -590,11 +598,11 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
          * @param {Piece} piece
          */
         pin(piece){
-            pinned.add(piece);
+            piece.pin = writing;
         },
 
         unpin(){
-            pinned.clear();
+            writing++;
         },
 
         /** @param {Piece} piece */
@@ -996,50 +1004,50 @@ export function createPageFileStore(pageFile){
             throw fsError(ErrorCode.INVALID_PARAMETER, `Negative offset writing "${path}"`);
         }
         const entry = file(path);
+        const { length } = bytes;
+        /** Those the write fills whole, by index: put as they lie. @type {Map<number, Piece> | null} */
+        let wholes = null;
         // Every piece the write needs is taken first, its bytes unchanged (a
         // copy, a longer piece, zeroes where none was): a full disk refuses
         // the write before any of it lands.
-        /** @type {{ index: number, within: number, done: number, span: number,
-         *     whole: Piece | null, target: Uint8Array | null }[]} */
-        const spans = [];
         try
         {
-            for (let done = 0; done < bytes.length;)
+            for (let done = 0; done < length;)
             {
-                const at = offset + done;
-                const index = Math.floor(at / PIECE_SIZE);
-                const within = at % PIECE_SIZE;
-                const span = Math.min(bytes.length - done, PIECE_SIZE - within);
+                const index = Math.floor((offset + done) / PIECE_SIZE);
+                const within = (offset + done) % PIECE_SIZE;
+                const span = Math.min(length - done, PIECE_SIZE - within);
                 const whole = span === PIECE_SIZE
                     ? pageFile.whole(bytes.subarray(done, done + span)) : null;
-                const target = whole ? null : pieceFor(entry, index, within + span);
-                if (!whole)
+                if (whole)
                 {
+                    (wholes ??= new Map()).set(index, whole);
+                }
+                else
+                {
+                    pieceFor(entry, index, within + span);
                     pageFile.pin(/** @type {Piece} */ (entry.pieces[index]));
                 }
-                spans.push({ index, within, done, span, whole, target });
                 done += span;
             }
         }
         catch (e){
-            for (const { whole } of spans)
-            {
-                if (whole)
-                {
-                    pageFile.release(whole);
-                }
-            }
+            wholes?.forEach(whole=>pageFile.release(whole));
             throw e;
         }
         finally
         {
             pageFile.unpin();
         }
-        for (const { index, within, done, span, whole, target } of spans)
+        for (let done = 0; done < length;)
         {
+            const index = Math.floor((offset + done) / PIECE_SIZE);
+            const within = (offset + done) % PIECE_SIZE;
+            const span = Math.min(length - done, PIECE_SIZE - within);
+            const whole = wholes?.get(index);
+            const old = entry.pieces[index];
             if (whole)
             {
-                const old = entry.pieces[index];
                 if (old)
                 {
                     pageFile.release(old);
@@ -1048,8 +1056,10 @@ export function createPageFileStore(pageFile){
             }
             else
             {
-                /** @type {Uint8Array} */ (target).set(bytes.subarray(done, done + span), within);
+                /** @type {Uint8Array} */ (/** @type {Piece} */ (old).bytes).set(span === length
+                    ? bytes : bytes.subarray(done, done + span), within);
             }
+            done += span;
         }
         pageFile.trim();
         entry.size = Math.max(entry.size, offset + bytes.length);

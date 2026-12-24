@@ -337,8 +337,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
                 const { run } = await opened();
                 const at = run.place(SHOWN_BYTES);
                 displays.set(source, { at, run,
-                    taken: openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-                        bufferReaching(run.memory, at + SHOWN_BYTES))), at, true) });
+                    taken: openShown(run.memory, at, true) });
                 ended.delete(source);
                 return at;
             },

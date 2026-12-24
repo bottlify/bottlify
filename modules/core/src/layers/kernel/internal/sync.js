@@ -312,7 +312,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
     /**
      * A mutex nobody owns any more. One another process made is in its
      * owner's chain (`thread.held`, on through `heldBefore`): no table of the
-     * owner's process has it, and the owner's end has to find it.
+     * owner's process has it, and the owner's end has to find it. One in no chain has no
+     * `heldBefore`; one in a chain has null at least, and its word is the host's.
      *
      * @param {any} object
      */
@@ -332,7 +333,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null,
                 {
                     owner.held = object.heldBefore;
                 }
-                object.heldBefore = null;
+                object.heldBefore = undefined;
                 return;
             }
         }

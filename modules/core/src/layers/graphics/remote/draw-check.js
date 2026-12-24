@@ -39,6 +39,8 @@ const SAMPLES = 24;
  * @property {number} draws  ranges compared
  * @property {number} stale  of those, ranges with a byte the played side has otherwise
  * @property {number} staleBytes
+ * @property {number} sentBytes @property {number} sentAgain  bytes sent, and those of them there
+ *     as they are already
  * @property {number} unknownBytes  bytes read that were never sent, not compared
  * @property {Record<string, unknown>[]} samples  the first stale ones
  */
@@ -51,6 +53,7 @@ export function createDrawCheck(guest){
     /** What the played side has of each page, and which of its bytes it has. @type {Map<number, { bytes: Uint8Array, known: Uint8Array }>} */
     const pages = new Map();
     const figures = { draws: 0, stale: 0, staleBytes: 0, unknownBytes: 0,
+        sentBytes: 0, sentAgain: 0,
         samples: /** @type {Record<string, unknown>[]} */ ([]) };
     /** @param {number} page */
     const pageOf = page=>{
@@ -97,18 +100,34 @@ export function createDrawCheck(guest){
         }
         return address;
     };
+    /**
+     * Bytes sent taken over what was there, and those already the same counted: one pass, a
+     * byte at a time.
+     *
+     * @param {number} address @param {number} done @param {Uint8Array} now
+     */
+    const take = (address, done, now)=>{
+        for (let at = 0; at < now.length;)
+        {
+            const where = address + done + at;
+            const { bytes, known } = pageOf(Math.floor(where / PAGE));
+            const offset = where % PAGE;
+            const count = Math.min(PAGE - offset, now.length - at);
+            for (let k = 0; k < count; k++)
+            {
+                const same = bytes[offset + k] === now[at + k];
+                figures.sentAgain += same ? known[offset + k] : 0;
+                bytes[offset + k] = now[at + k];
+                known[offset + k] = 1;
+            }
+            at += count;
+        }
+        return address;
+    };
     return {
         sent(address, length){
-            for (let at = 0; at < length;)
-            {
-                const where = address + at;
-                const entry = pageOf(Math.floor(where / PAGE));
-                const offset = where % PAGE;
-                const count = Math.min(PAGE - offset, length - at);
-                guest.snapshot(where, count, entry.bytes.subarray(offset, offset + count));
-                entry.known.fill(1, offset, offset + count);
-                at += count;
-            }
+            figures.sentBytes += length;
+            guest.foldBytes(address, length, take, address);
         },
         drew(address, length, what){
             if (length <= 0)

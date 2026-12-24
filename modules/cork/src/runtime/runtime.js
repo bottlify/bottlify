@@ -30,7 +30,7 @@ import { MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
-import { placeWorkspaceIn } from '../emit/workspace.js';
+import { leaveWorkspace, placeWorkspaceIn } from '../emit/workspace.js';
 import { keyOf } from './entries.js';
 import { runReach } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -96,9 +96,10 @@ export function createCorkRuntime(env){
             pages.markRange(address, length, PageFlag.WATCH | PageFlag.WRITTEN);
         }
     }
-    if (settings.run !== undefined)
+    let workspaceOf = settings.run;
+    if (workspaceOf !== undefined)
     {
-        placeWorkspaceIn(settings.run);
+        placeWorkspaceIn(workspaceOf);
     }
     // A field can hold a double in place once the total outgrows a small integer.
     const translated = { retired: 0, all: 0, last: counterWord() };
@@ -596,11 +597,17 @@ export function createCorkRuntime(env){
             entries.release();
             rt.facts.release();
             rt.releaseClaims();
+            if (workspaceOf !== undefined)
+            {
+                leaveWorkspace(workspaceOf);
+                workspaceOf = undefined;
+            }
         },
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
             try
             {
+                rt.keepWaiting();
                 await flushStore();
             }
             finally

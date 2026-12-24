@@ -214,6 +214,8 @@ export function createBell(run){
     };
 }
 
+/** How long a slice waited for with the event loop held may say nothing (`runSlice`). */
+const SILENT_MS = 60_000;
 /** The most of the process's regions a new executor takes before its first thread, the last. */
 const TAKEN_MOST = 8192;
 /** How long this thread lists them at a stretch. */
@@ -261,6 +263,7 @@ function heldClock(){
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
  *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
+ *         thread?: (id: number) => void,
  *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
@@ -273,7 +276,8 @@ function heldClock(){
  *     space), where a record of the store the executor asks for is put once and read in place;
  *     account: what the executor's takes of the run's account ask across its link, as the
  *     process's own host does here (`memoryRoom`, `onMemoryRefused`, `pageFile`, `onLoss`):
- *     functions cross no worker, the link's calls do; storeFailed: a record of the store it
+ *     functions cross no worker, the link's calls do; `thread` is told its thread's id in the
+ *     run's memory; storeFailed: a record of the store it
  *     asked for that was not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
@@ -549,6 +553,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
     let link;
+    /** Its thread's, in the run's memory. @type {number} */
+    let id;
     // Its values whose length no protocol bounds - a report, a record of the store - cross
     // in places of the run's memory (`linkSide`).
     const side = linkSide({ lost: detail=>account.lost(`executor ${index}: ${detail}`),
@@ -622,7 +628,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         {
             const attached = attach(warm);
             opening.part('its setup sent');
-            ({ link } = await attached);
+            ({ link, id } = await attached);
             opening.again();
         }
         catch (e){
@@ -633,8 +639,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             {
                 throw e;
             }
-            ({ link } = await attach(null));
+            ({ link, id } = await attach(null));
         }
+        account.thread?.(id);
         link = side.open(link);
         ready = true;
         opening.part('its link');
@@ -846,12 +853,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             return slice;
         },
         /**
-         * Runs a slice to its end, answering what it raises.
+         * Runs a slice to its end, answering what it raises. It holds the event loop, by which
+         * the word comes that a worker is gone: past `silentMs` with nothing rung it is over.
          *
-         * @param {number} budget
+         * @param {number} budget @param {number} [silentMs]
          * @returns {RemoteSlice}
          */
-        runSlice(budget){
+        runSlice(budget, silentMs = SILENT_MS){
             executor.start(budget);
             for (;;)
             {
@@ -861,7 +869,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 {
                     return ended;
                 }
-                bell.wait(seen);
+                bell.wait(seen, silentMs);
+                if (bell.rung() === seen)
+                {
+                    throw new Error(`executor ${index}: no word of its slice for ${silentMs} ms,`
+                        + ' its worker gone or stuck');
+                }
             }
         },
         /**
@@ -973,7 +986,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                     }
                     const gone = workerEnded === null && !detachedDuringClose ? leave()
                         : endWorker(detachedDuringClose);
-                    clock.part('its worker told to end');
+                    clock.part('its worker told to leave');
                     await gone;
                     clock.again();
                     run.give(statePlaced.at);

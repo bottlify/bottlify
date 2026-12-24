@@ -62,7 +62,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
-import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
+import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
@@ -71,6 +71,7 @@ import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
 import { RunNames } from './system/object-names.js';
 import { ProcessDirectory } from './system/process-directory.js';
+import { runOver } from './system/run-scratch.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -103,7 +104,7 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController, runStopped } from './process/controller.js';
+import { processController, runLate, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
@@ -131,6 +132,9 @@ const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
  * implements. Neither should. Assembling a process is what knows both.
  */
 
+
+/** The longest a timer waits: one asked for more goes off at once. */
+const LONGEST_TIMER = 2 ** 31 - 1;
 
 /** @typedef {import('./app-options.js').BundleLayer} BundleLayer */
 
@@ -3654,7 +3658,9 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
     const revisionsAt = run.place(26 * 4);
-    return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
+    const revisions = new Int32Array(bufferReaching(run.memory, revisionsAt + 26 * 4),
+        revisionsAt, 26).fill(0);
+    return { revisions,
         sharing: openSharedSharing(sharingMemory, run.identity), sharingMemory };
 }
 
@@ -4157,6 +4163,9 @@ async function startApp(options, onFailure){
     if (runCache)
     {
         onFailure(()=>runCache.close());
+        // Where its processes run in workers this thread has no frames, and places memory all
+        // the same: a link to the next one, while those that hold the RAM may sleep.
+        await run.givesRoom(runCache.pageFile);
     }
 
     // The pieces of the run's writable layers are the run's, as its volume is:
@@ -4396,6 +4405,8 @@ async function startApp(options, onFailure){
      * system alone and runs no program (`buildSystemHost`).
      */
     const rootAcross = processesAtOnce && !options.system;
+    /** The number of the program the run began with. */
+    const programId = options.processId ?? FIRST_PROCESS_ID;
     /** @type {import('./layers/win32/ole32/remote.js').ClassTableHooks} */
     const serveHere = {
         launch: (request, process)=>{
@@ -4550,7 +4561,7 @@ async function startApp(options, onFailure){
             device: options.device.device,
             ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
                 presenter.show(frame) },
-            run })
+            uploadLayer: presenter.uploadLayer, run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's
@@ -4869,6 +4880,59 @@ async function startApp(options, onFailure){
     /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
     let stopAsked = null;
 
+    /**
+     * Every process of the run stopped, wherever it runs.
+     *
+     * @param {boolean} [program]  the program that began the run too, not alone what it started
+     */
+    const stopAll = (program = true)=>{
+        for (const [id, child] of reachable)
+        {
+            if (program || id !== programId)
+            {
+                child.terminate(STOPPED_CODE);
+            }
+        }
+        for (const one of new Set([current, ...standing,
+            ...[...serving].map(line=>line.current)]))
+        {
+            if (program || one !== mainLine.current)
+            {
+                one.stop();
+            }
+        }
+    };
+
+    /**
+     * A run's time, held over what its program started and left: at its end they are stopped,
+     * and `failure` says why. The program's own loop ends by itself, and says where it stood.
+     *
+     * @param {number | null | undefined} timeoutMs
+     */
+    const holdTime = timeoutMs=>{
+        const held = { failure: /** @type {Error | null} */ (null), done: ()=>{} };
+        if (timeoutMs === null || timeoutMs === undefined)
+        {
+            return held;
+        }
+        const timer = setTimeout(()=>{
+            const apart = reachable.has(programId);
+            if (besides.size > (apart ? 1 : 0))
+            {
+                held.failure = runLate(timeoutMs);
+                if (!apart && !standing.has(mainLine.current))
+                {
+                    // As `fail` has it: a handler may answer with an error of its own.
+                    held.failure = events.emit('error', { reason: 'runaway',
+                        error: held.failure }) ?? held.failure;
+                }
+            }
+            stopAll(false);
+        }, Math.min(timeoutMs, LONGEST_TIMER));
+        held.done = ()=>clearTimeout(timer);
+        return held;
+    };
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5042,15 +5106,21 @@ async function startApp(options, onFailure){
          *
          * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
-         * @param {number | null} [runOptions.timeoutMs]
+         * @param {number | null} [runOptions.timeoutMs]  of the run, and what the program
+         *     left running with it
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
             const asked = stopAsked = { value: false };
+            const time = holdTime(runOptions?.timeoutMs);
             try
             {
                 const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (time.failure !== null)
+                {
+                    throw time.failure;
+                }
                 if (!asked.value)
                 {
                     return code;
@@ -5064,6 +5134,7 @@ async function startApp(options, onFailure){
             }
             finally
             {
+                time.done();
                 stopAsked = null;
             }
             while (besides.size > 0)
@@ -5084,15 +5155,7 @@ async function startApp(options, onFailure){
                 return;
             }
             stopAsked.value = true;
-            for (const child of reachable.values())
-            {
-                child.terminate(STOPPED_CODE);
-            }
-            for (const one of new Set([current, ...standing,
-                ...[...serving].map(line=>line.current)]))
-            {
-                one.stop();
-            }
+            stopAll();
         },
 
         /**
@@ -5126,7 +5189,7 @@ async function startApp(options, onFailure){
                 await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
-            }),
+            }).finally(runOver),
 
         /**
          * The presenter this run draws through: the canvas, the format it was

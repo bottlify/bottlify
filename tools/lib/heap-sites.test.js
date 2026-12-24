@@ -5,8 +5,12 @@
  */
 
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { heapSites, sampledAs, siteLines } from './heap-sites.mjs';
 
 let ids = 0;
@@ -50,13 +54,20 @@ test('a built-in\'s bytes, and those a built-in it called made, are its JS calle
     assert.deepEqual(sites[0].via, [['filter', 40], ['now', 16], ['slice', 5]]);
 });
 
-test('a linked package is named by its folder, wherever it was linked from', ()=>{
-    const sites = (/** @type {string} */ folder)=>heapSites(profileOf(node('(root)', '', 0, 0, [
-        node('wait', new URL(folder, import.meta.url).href, 9, 8)]))).sites.map(one=>one.site);
-    const named = ['wait cellar/src/bell.js:9'];
-    assert.deepEqual(sites('../../../elsewhere/cellar/src/bell.js'), named);
-    assert.deepEqual(sites('../../node_modules/@bottlify/cellar/src/bell.js'), named);
-});
+test('a linked package is named by its package.json, whatever its folder; a wasm module by no hash',
+    t=>{
+        const folder = mkdtempSync(join(tmpdir(), 'heap-sites-'));
+        t.after(()=>rmSync(folder, { recursive: true }));
+        mkdirSync(join(folder, 'cellar-2/src'), { recursive: true });
+        writeFileSync(join(folder, 'cellar-2/package.json'), '{ "name": "@bottlify/cellar" }');
+        const sites = (/** @type {string} */ url)=>heapSites(profileOf(node('(root)', '', 0, 0, [
+            node('wait', url, 9, 8)]))).sites.map(one=>one.site);
+        assert.deepEqual(sites(pathToFileURL(join(folder, 'cellar-2/src/bell.js')).href),
+            ['wait cellar/src/bell.js:9']);
+        assert.match(sites(pathToFileURL(join(folder, 'loose/src/bell.js')).href)[0],
+            /^wait \.\.\/.*loose\/src\/bell\.js:9$/, 'one of no package lies where it lies');
+        assert.deepEqual(sites('wasm://wasm/37fc74da'), ['wait wasm:9']);
+    });
 
 test('one function reached from two callers is one site, its callers apart', ()=>{
     const { sites } = heapSites(profileOf(node('(root)', '', 0, 0, [

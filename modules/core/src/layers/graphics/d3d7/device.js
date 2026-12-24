@@ -46,6 +46,7 @@ import {
 } from './constants.js';
 import { DEVICE_DESCRIPTIONS } from './caps.js';
 import { D3D7_COMMANDS } from './commands.js';
+import { commandRefusals } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
@@ -66,8 +67,8 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
-    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDSCAPS_3DDEVICE,
-    DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
+    DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDERR_OUTOFMEMORY,
+    DDSCAPS_3DDEVICE, DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
 } from '../ddraw/constants.js';
 
 /**
@@ -414,6 +415,20 @@ export function createDirect3D7(ddraw, services = {}){
 
     /** Each texture surface's adapter. @type {WeakMap<object, any>} */
     const textureAdapters = new WeakMap();
+    // A texture gone leaves the renderer, whichever devices there are: untold, its texture
+    // on the GPU and its record stayed for the rest of the run.
+    if (renderer)
+    {
+        ddraw.watchPixels?.({
+            readBack: ()=>null,
+            written: ()=>{},
+            freed: (/** @type {number} */ _buffer, /** @type {object} */ surface)=>{
+                const adapter = textureAdapters.get(surface);
+                textureAdapters.delete(surface);
+                adapter?.release();
+            },
+        });
+    }
 
     /**
      * @param {any} surface
@@ -460,6 +475,8 @@ export function createDirect3D7(ddraw, services = {}){
         const adapter = {
             levels,
             seen: levels.map(()=>-1),
+            /** Its surface is gone. The renderer puts its own over it, and lets the GPU's go. */
+            release: ()=>0,
             /** @param {number} level @param {{ surface?: any }} out */
             GetSurfaceLevel(level, out){
                 if (!views[level])
@@ -470,9 +487,15 @@ export function createDirect3D7(ddraw, services = {}){
                 out.surface = views[level];
                 return D3D_OK;
             },
-            /** Replaced by the renderer with the one that marks the copy stale. */
-            UnlockRect(){
-                return D3D_OK;
+            /** @param {number} _face @param {number} level */
+            levelBase: (_face, level)=>levels[level].buffer,
+            /** DirectDraw's rows, or the program's: longer than the format's. @param {number} level */
+            levelPitch: level=>levels[level].pitch,
+            /** @type {import('../d3d9/resources.js').UnlockNotice} */
+            written(){},
+            /** @param {import('../d3d9/resources.js').UnlockNotice} told */
+            watchUnlocks(told){
+                this.written = told;
             },
             /**
              * The source colour key COLORKEYENABLE draws against, as the
@@ -508,7 +531,7 @@ export function createDirect3D7(ddraw, services = {}){
             if (now !== adapter.seen[index])
             {
                 adapter.seen[index] = now;
-                adapter.UnlockRect(index);
+                adapter.written(index, 0, null);
             }
         });
         return adapter;
@@ -593,7 +616,8 @@ export function createDirect3D7(ddraw, services = {}){
             {
                 return { hr: DDERR_INVALIDPARAMS, buffer: null };
             }
-            return { hr: D3D_OK, buffer: createVertexBuffer(desc, layout) };
+            const buffer = createVertexBuffer(desc, layout);
+            return { hr: buffer ? D3D_OK : DDERR_OUTOFMEMORY, buffer };
         },
     };
 
@@ -604,6 +628,10 @@ export function createDirect3D7(ddraw, services = {}){
     function createVertexBuffer(desc, layout){
         const length = layout.stride * desc.numVertices;
         const base = allocate(length);
+        if (base === 0)
+        {
+            return null;
+        }
         let locked = false;
         // Whether the lock held is one the renderer was not told of.
         let inPlace = false;
@@ -642,21 +670,22 @@ export function createDirect3D7(ddraw, services = {}){
              * The whole buffer, always: D3D7 has no offset or size to lock.
              *
              * @param {number} flags DDLOCK
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             Lock(flags, out){
                 // A buffer locked is locked again, its memory handed out once
                 // more, and one Unlock ends both (Wine's ddraw7
                 // test_process_vertices).
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
-                out.data = base;
-                out.size = length;
                 if (renderer)
                 {
                     renderer.lockBuffer(buffer, 0, length, bufferLockFlags(flags >>> 0));
@@ -712,19 +741,20 @@ export function createDirect3D7(ddraw, services = {}){
              * before the first draw that does (`seam/d3d7.js`). A buffer that
              * only ever feeds ProcessVertices is then never read here at all.
              *
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             LockInPlace(out){
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
                 inPlace = true;
-                out.data = base;
-                out.size = length;
                 return D3D_OK;
             },
 
@@ -850,6 +880,10 @@ export function createDirect3D7(ddraw, services = {}){
         const stateBlocks = new Map();
         /** @param {(token: number, draws: boolean) => void} visit */
         const visitStateBlocks = visit=>{
+            if (!stateBlocks.size)
+            {
+                return;
+            }
             // These blocks hold no state the draw checks read.
             for (const token of stateBlocks.keys())
             {
@@ -996,6 +1030,8 @@ export function createDirect3D7(ddraw, services = {}){
                 return surface && !(hardware && notTexture(surface))
                     ? refreshedTexture(surface) : null;
             },
+            /** Those bound now, for what the renderer lets go of: no texture still bound. */
+            values: ()=>[...textures.values()].map(surface=>textureAdapters.get(surface)),
         };
 
         /**
@@ -1321,6 +1357,8 @@ export function createDirect3D7(ddraw, services = {}){
         };
         const stopWatchingColor = ddraw.watchColorFills?.(colorFilled) ?? (()=>{});
 
+        const refusedCommand = commandRefusals((key, detail)=>
+            services.divergence?.('IDirect3DDevice7::commands', detail));
         const device = {
             description,
             get refCount(){
@@ -1390,35 +1428,25 @@ export function createDirect3D7(ddraw, services = {}){
              * mistake: its routine answered D3D_OK.
              *
              * @param {import('../internal/guest-span.js').ByteSource} records @param {readonly any[]} [objects]
+             * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
              */
-            commands(records, objects = []){
-                return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
-                    services.divergence?.('IDirect3DDevice7::commands', name === 'commands'
-                        ? 'a command ring held a record its routines could not have written'
-                        : `${name} made in the guest was answered D3D_OK; the device answers ${
-                            hr.toString(16)}`));
+            commands(records, objects = [], from, to){
+                return D3D7_COMMANDS.runCommands(device, records, objects,
+                    refusedCommand, from, to);
             },
 
             /**
              * What the command routines check a call against (`seam/shadow.js`):
-             * a scene, a depth surface -- of which this version's Clear asks
-             * no more, stencil or not -- the target's size and the planes.
-             *
-             * @returns {import('../seam/shadow.js').ShadowRingState}
+             * a scene, a depth surface (Clear asks no more, stencil or not),
+             * the target's size and the planes.
+             * @param {import('../seam/shadow.js').RingWriter} write
              */
-            ringState(){
+            ringState(write){
                 const depth = attachedDepth(renderTarget) !== null;
-                return {
-                    drawable: (inScene ? DRAW.SCENE : 0)
-                        | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
-                    targetWidth: renderTarget.width,
-                    targetHeight: renderTarget.height,
-                    clipPlanes: 32,
-                    taken: [],
-                    cooperative: 0,
-                    strides,
-                    visitStateBlocks,
-                };
+                write.draw((inScene ? DRAW.SCENE : 0) | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
+                    renderTarget.width, renderTarget.height, 32, 0, 0);
+                write.strides(strides);
+                write.blocks(visitStateBlocks);
             },
 
             BeginScene(){

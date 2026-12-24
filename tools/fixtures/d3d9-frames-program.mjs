@@ -14,7 +14,9 @@
  * D3DPRESENT_INTERVAL_IMMEDIATE: no vertical blank holds the frames, which then
  * come as fast as the engine, the transport and the worker make them. `loading` is a game's
  * loading screen: a second thread computes that many rounds of 4096 turns and the frames go
- * on, a Sleep(1) between two, until it is done.
+ * on, a Sleep(1) between two, until it is done. `textures` and `shaders` are a level's: made
+ * before the first frame and held, each texture of `LEVELS` levels, each level asked for, locked,
+ * unlocked and released as a surface, each pixel shader of `SHADER_INSTRUCTIONS`.
  *
  *     node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]
  *
@@ -23,8 +25,8 @@
  */
 
 import { writeFileSync } from 'node:fs';
-import { IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS } from
-    '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
+import { IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
+    IDIRECT3DTEXTURE9_SLOTS } from '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
 import { isMain } from '../lib/common.mjs';
 import { buildExe } from './make-pe.mjs';
 
@@ -43,14 +45,25 @@ const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
 const OCCLUSION = 9;
 /** D3DPRESENT_INTERVAL_IMMEDIATE. */
 const INTERVAL_IMMEDIATE = 0x80000000;
+/** The levels of a level's texture, 16 by 16, and the arithmetic of its shaders. */
+export const LEVELS = 5;
+export const SHADER_INSTRUCTIONS = 58;
+/** ps_2_0: dcl t0, then mul r0, t0, c0 and on over r0, mov oC0, r0. */
+const SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
+    0x03000005, 0x800f0000, 0xb0e40000, 0xa0e40000,
+    ...Array.from({ length: SHADER_INSTRUCTIONS - 2 },
+        ()=>[0x03000005, 0x800f0000, 0x80e40000, 0xa0e40000]).flat(),
+    0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff];
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
- *     loading?: number, reserve?: number }} [shape]  `reserve`, `buildExe`'s
+ *     loading?: number, textures?: number, locked?: number, shaders?: number, drawn?: number,
+ *     reserve?: number, high?: boolean }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
 export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
-    loading = 0, reserve = 0 } = {})
+    loading = 0, textures = 0, locked = 0, shaders = 0, drawn = 0, reserve = 0,
+    high = false } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -60,12 +73,13 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
     }
     return buildExe({
         reserve,
+        high,
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
             'D3D9.dll': ['Direct3DCreate9'],
             'KERNEL32.dll': ['ExitProcess', ...loading > 0 ? ['CreateThread', 'Sleep'] : []],
         },
-        codeSize: 0x800,
+        codeSize: 0x1000,
         data: {
             className: [...Buffer.from('BottlifyFrames'), 0],
             wndclass: new Array(40).fill(0),
@@ -78,6 +92,9 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
             result: u32(0),
             frames: u32(frames),
             loaded: u32(0),
+            surface: u32(0),
+            rect: new Array(8).fill(0),
+            shader: SHADER.flatMap(u32),
             vertices,
         },
         code: (/** @type {{ iat: (name: string) => number, at: (name: string) => number,
@@ -107,6 +124,37 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
                 ...device('DrawPrimitiveUP', [push(4), push(2), push(at('vertices')), push(20)]),
                 ...query('Issue', [push(1)]),
                 ...poll, 0x0f, 0x85, ...u32(-(poll.length + 6))];
+            const texture = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
+                0x8b, 0x35, ...u32(at('texture')),
+                ...call(slotIn(IDIRECT3DTEXTURE9_SLOTS, name), args)];
+            const surface = (/** @type {string} */ name, /** @type {number[][]} */ args = [])=>[
+                0x8b, 0x35, ...u32(at('surface')),
+                ...call(name === 'Release' ? 2 : slotIn(IDIRECT3DSURFACE9_SLOTS, name), args)];
+            /** `body` so many times, ebx counting down. @param {number} times @param {number[]} body */
+            const repeat = (times, body)=>(times === 0 ? [] : [0xbb, ...u32(times), ...body,
+                0x4b, 0x0f, 0x85, ...u32(-(body.length + 7))]);
+            const created = device('CreateTexture', [push(16), push(16), push(LEVELS), push(0),
+                push(21), push(1), push(at('texture')), push(0)]);
+            const level = [
+                // Filled as many a program does: through the texture, no surface asked for.
+                ...repeat(locked, [...created, ...Array.from({ length: LEVELS }, (_, k)=>[
+                    ...texture('LockRect', [push(k), push(at('rect')), push(0), push(0)]),
+                    ...texture('UnlockRect', [push(k)])]).flat()]),
+                ...repeat(textures, [
+                    ...created,
+                    ...Array.from({ length: LEVELS }, (_, k)=>[
+                        ...texture('GetSurfaceLevel', [push(k), push(at('surface'))]),
+                        ...surface('LockRect', [push(at('rect')), push(0), push(0)]),
+                        ...surface('UnlockRect'), ...surface('Release')]).flat()]),
+                ...repeat(shaders, device('CreatePixelShader',
+                    [push(at('shader')), push(at('surface'))])),
+                ...drawn === 0 ? [] : [...device('BeginScene'), ...repeat(drawn, [
+                    ...device('CreatePixelShader', [push(at('shader')), push(at('surface'))]),
+                    ...device('SetPixelShader', [[0xff, 0x35, ...u32(at('surface'))]]),
+                    ...device('DrawPrimitiveUP', [push(4), push(2), push(at('vertices')),
+                        push(20)])]),
+                ...device('SetPixelShader', [push(0)]), ...device('EndScene')],
+            ];
             const frame = [
                 ...device('Clear', [push(0), push(0), push(1), push(0xff102030),
                     [0x68, ...f32(1)], push(0)]),
@@ -146,10 +194,11 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
                 0x89, 0xc6, //                                           mov esi, eax
                 ...call(slotIn(IDIRECT3D9_SLOTS, 'CreateDevice'), [push(0), push(1), [0x57],
                     push(0x20), push(at('present')), push(at('device'))]),
+                ...device('SetFVF', [push(0x44)]),
+                ...level,
                 ...device('CreateTexture', [push(64), push(64), push(1), push(0),
                     push(21), push(1), push(at('texture')), push(0)]),
                 ...device('CreateQuery', [push(OCCLUSION), push(at('query'))]),
-                ...device('SetFVF', [push(0x44)]),
                 ...frame,
                 ...again,
                 ...push(0), 0xff, 0x15, ...u32(iat('ExitProcess')),

@@ -12,7 +12,8 @@ import { closure, moduleAt } from '../checks/loaded-source.mjs';
 import { REPO_ROOT } from '../lib/common.mjs';
 
 /** What the gates' and the stand's pages load, a dynamic import of theirs among them. */
-const LOADED = ['tools/gates/drawing-device.mjs', 'tools/bench/arm.js', 'tools/bench/stand.js',
+const LOADED = ['tools/gates/drawing-device.mjs', 'tools/gates/gl-stages-draw.mjs',
+    'tools/bench/arm.js', 'tools/bench/stand.js',
     'tools/bench/stand.worker.js', 'modules/core/test/page/boot.js',
     'modules/core/test/page/boot.worker.js'];
 
@@ -28,7 +29,7 @@ for (const entry of LOADED)
 }
 
 /** Loaded by a page alone: what they import lies where the page is served it. */
-const PAGES = ['drawing-device.mjs', 'arb-frames-page.mjs'];
+const PAGES = ['drawing-device.mjs', 'gl-stages-draw.mjs', 'arb-frames-page.mjs'];
 
 test('every gate loads, whatever it imports there under the name it asks for', async()=>{
     const gates = readdirSync(new URL('.', import.meta.url))
