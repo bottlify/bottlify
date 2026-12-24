@@ -2403,6 +2403,36 @@ test('a swap submits ready pipelines in order without a pending replay', async()
     assert.equal(renderer.diagnostics().unflushed, 0);
 });
 
+test('what waits behind a pipeline being compiled is counted, in recordings and in bytes',
+    async()=>{
+        const r = rig();
+        const { context, renderer } = r;
+        const waiting = ()=>renderer.diagnostics().waiting;
+        assert.deepEqual(waiting(), { recordings: 0, bytes: 0, most: 0, mostBytes: 0 });
+        programRig(r);
+        const frame = (/** @type {number} */ draws)=>{
+            for (let i = 0; i < draws; i++)
+            {
+                context.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1, [i, 0, 0, 1]);
+                context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+            }
+            renderer.present(context);
+        };
+        frame(1);
+        const one = waiting();
+        assert.equal(one.recordings, 1);
+        assert.ok(one.bytes > 0);
+        frame(100);
+        const two = waiting();
+        assert.equal(two.recordings, 2);
+        assert.ok(two.bytes > 10 * one.bytes, `${two.bytes} after ${one.bytes}`);
+        await renderer.settled();
+        assert.deepEqual(waiting(), { recordings: 0, bytes: 0, most: 2, mostBytes: two.bytes });
+        // The pipeline is there: a frame is replayed as it is presented.
+        frame(100);
+        assert.deepEqual(waiting(), { recordings: 0, bytes: 0, most: 2, mostBytes: two.bytes });
+    });
+
 test('seeded draws preserve every bound byte across queued swaps', async()=>{
     const r = rig();
     programRig(r);
