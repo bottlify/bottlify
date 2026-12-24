@@ -7742,6 +7742,9 @@ export function createWin32Module(){
                  * calls it still learns of a deactivation that came and went.
                  */
                 applicationDeactivations: ()=>windowService.deactivations(),
+                /** Whether each page there may be written, by its protection: what a system
+                 * probes an out-pointer for. */
+                writable,
 
                 /**
                  * One event of the mouse or the keyboard as the device reported
