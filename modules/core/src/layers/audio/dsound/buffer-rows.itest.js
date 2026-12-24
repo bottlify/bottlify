@@ -42,7 +42,7 @@ async function run(executable, { audio = {}, ...options } = {}){
     }
 }
 
-test('a program streaming to a buffer crosses for a few calls and for a late pump', { timeout: 120_000 },
+test('a program streaming to a buffer crosses for a few calls and a late pump', { timeout: 60_000 },
     async()=>{
         const inHost = await run(directSoundTone(), { audio: { soundRows: false } });
         const inGuest = await run(directSoundTone());
