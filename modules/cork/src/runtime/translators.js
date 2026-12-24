@@ -416,7 +416,16 @@ export function createTranslators(state){
             return;
         }
         const id = ++rt.workerRequest;
-        translator.asked.set(id, ()=>resolve(module));
+        // One that goes silent keeps no code from running: its first call compiles it.
+        const silent = setTimeout(()=>{
+            counts.leftToCall += ahead.length;
+            translator.asked.delete(id);
+            resolve(module);
+        }, settings.inFlightMs);
+        translator.asked.set(id, ()=>{
+            clearTimeout(silent);
+            resolve(module);
+        });
         translator.adapter.post({ compile: id, module, ahead }, []);
     });
     /** A translator that reads `store` itself, or none. @param {any} store */

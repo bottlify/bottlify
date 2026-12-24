@@ -560,6 +560,40 @@ test('a region with a function its first call would be felt of waits for it, and
         }
     });
 
+test('nothing takes over running regions while one waits for its large function', async()=>{
+    const { m, fake, published } = await withOneLarge({ relinkAfter: 1, relinkQuiet: 0 });
+    try
+    {
+        for (let turn = 0; turn < 20; turn++)
+        {
+            await m.runtime.translatePending();
+            await later(1);
+        }
+        assert.equal(fake.batches.length, 2, 'the batch and the compile asked for, no relink');
+        fake.say({ compile: fake.batches[1].compile, compiledAhead: 1 });
+        await translateUntil(m, ()=>published() && fake.batches.length > 2);
+        assert.equal(fake.batches[2]?.relink.jobs.length, 3, 'then all three are relinked');
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
+test('a translator silent over a large function does not keep its region from running', async()=>{
+    const { m, published } = await withOneLarge({ inFlightMs: 60 });
+    try
+    {
+        assert.equal(published(), false);
+        await translateUntil(m, published);
+        assert.ok(published());
+    }
+    finally
+    {
+        await m.runtime.flush();
+    }
+});
+
 test('a region that waits for its large function is not published once its code is written',
     async()=>{
         const { m, fake, held, published } = await withOneLarge();
