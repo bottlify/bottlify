@@ -3249,3 +3249,11 @@ does with too many viewports; a getter writes as many places as there are slots 
 for a slot that is not there, so that a program releasing what it was handed finds nothing of its
 own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
 held to 10.1's thirty-two. *2026-12-24.*
+
+**A323. The DNS client answers IPv4 addresses, and keeps an answer a minute.** The network's
+resolver is handed a name and hands back addresses: no other record, no time to live, no reason.
+`DnsQuery` for any other type is DNS_ERROR_RCODE_NOT_IMPLEMENTED and is said once, never "no such
+name", which would be a claim about a name nobody asked; without a network it is
+DNS_ERROR_NO_DNS_SERVERS. An answer's time to live is 60 seconds, for which it is kept and
+listed: Windows keeps what the server says. The cache is a process's own, where Windows' is the
+machine's. *2026-12-24.*
