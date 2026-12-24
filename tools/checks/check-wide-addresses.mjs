@@ -251,6 +251,14 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
         base,
         window,
         libraries: api.libraries(),
+        /** What another layer of the engine, made over this one, publishes. */
+        above: async(/** @type {string} */ path, /** @type {string} */ name)=>{
+            const { [name]: module } = await load(path);
+            const made = await module.create({ pointerSize: bits / 8, bits }, { ...host,
+                /** @param {string} wanted */
+                requireApi: wanted=>(wanted === 'win32' ? api : host.requireApi(wanted)) });
+            return made.libraries();
+        },
         dispose: async()=>{
             await win32Module.dispose();
             await filesystemModule.dispose();

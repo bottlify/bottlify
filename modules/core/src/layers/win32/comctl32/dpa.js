@@ -374,10 +374,11 @@ export function createDataStructureFunctions(host){
     const release = (/** @type {number} */ block)=>kernel('HeapFree', [processHeap(), 0, block]);
 
     return {
-        DPA_Create: { sig: 'HDPA DPA_Create(int cpGrow)', returns: 'pointer', handler: (/** @type {number[]} */ [grow])=>createDpa(grow, 0) },
+        DPA_Create: { sig: 'HDPA DPA_Create(int cpGrow)',
+            handler: (/** @type {number[]} */ [grow])=>createDpa(grow, 0) },
 
         DPA_CreateEx: { sig: 'HDPA DPA_CreateEx(int cpGrow, HANDLE hheap)',
-            returns: 'pointer', handler: (/** @type {number[]} */ [grow, heap])=>
+            handler: (/** @type {number[]} */ [grow, heap])=>
                 createDpa(grow, heap) },
 
         DPA_Destroy: { sig: 'BOOL DPA_Destroy(HDPA hdpa)',
@@ -394,7 +395,6 @@ export function createDataStructureFunctions(host){
         /** Into hdpaNew, or a new one. */
         DPA_Clone: {
             sig: 'HDPA DPA_Clone(const HDPA hdpaSource, HDPA hdpaNew)',
-            returns: 'pointer',
             handler: (/** @type {number[]} */ [source, into])=>{
                 if (wholeAddress(source) === 0)
                 {
@@ -797,7 +797,6 @@ export function createDataStructureFunctions(host){
 
         DSA_Create: {
             sig: 'HDSA DSA_Create(int cbItem, int cItemGrow)',
-            returns: 'pointer',
             handler: (/** @type {number[]} */ [size, grow])=>{
                 if ((size | 0) <= 0)
                 {

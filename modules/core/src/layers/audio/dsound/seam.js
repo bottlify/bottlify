@@ -2456,7 +2456,11 @@ export function createDirectSound({
                         + 'LPDIRECTSOUNDCAPTURE*, IUnknown*)',
                     handler: noCaptureDevice,
                 },
-                DirectSoundCaptureCreate8: { argBytes: 12, handler: noCaptureDevice },
+                DirectSoundCaptureCreate8: {
+                    sig: 'HRESULT DirectSoundCaptureCreate8(LPCGUID pcGuidDevice, '
+                        + 'LPDIRECTSOUNDCAPTURE8 *ppDSC8, LPUNKNOWN pUnkOuter)',
+                    handler: noCaptureDevice,
+                },
                 /** Full duplex needs the capture device there is not. */
                 DirectSoundFullDuplexCreate: {
                     sig: 'HRESULT DirectSoundFullDuplexCreate(LPCGUID capture, LPCGUID render, '
