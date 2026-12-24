@@ -113,7 +113,7 @@ export const PROOFS = {
     glTexGenfv: by([0, 1], 32, { only: { arg: 1, values: [GL.OBJECT_PLANE, GL.EYE_PLANE] } }),
     glTexParameterf: by([0, 1, 2], 64),
     glTexParameteri: by([0, 1, 2], 64),
-    glBegin: by([0]),
+    glBegin: by([0, ...DRAWN], 32),
     glEnd: by(['DRAW_FRAMEBUFFER', 'BUFFERS'], 16, { primitive: 'inside' }),
     glBlendFuncSeparate: by([0, 1, 2, 3], 32),
     glBlendEquation: by([0]),

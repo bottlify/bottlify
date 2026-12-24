@@ -254,10 +254,13 @@ flowchart TB
   written into it later keep the texture BC.
   An OpenGL buffer object's store is memory held in the run's cache (`opengl/context-arrays.js`
   `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
-  the store is made again, the buffer deleted or its share group collected; where the cache has
+  the store is made again, the buffer deleted or the last context of its share group; where the cache has
   no room the call is `GL_OUT_OF_MEMORY`, said as a loss, and the buffer keeps the store it had.
-  A recorded context keeps one too, to answer the program's reads, as the played one draws from
-  its own. A linked program's uniform values are memory held there as well
+  With a graphics worker the store is the worker's alone: the engine keeps none until a call there
+  reads a buffer's bytes (`storesAsked`: a read, a map that shows them, the bounds of indices over
+  client arrays, an unpack buffer), which waits for the worker's answer once and keeps them from
+  then on; `openglStoresAsked` counts those by call. There `GL_OUT_OF_MEMORY` is not raised
+  (decision A327). A linked program's uniform values are memory held there as well
   (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
   let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
   keeps what linked last. An OpenGL context's matrix stacks, one a mode and one a texture unit, of

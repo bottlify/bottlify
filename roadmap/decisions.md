@@ -3329,3 +3329,9 @@ TF, so a program that never sets it pays a load and a test a `popf`. A function 
 port write, where Windows has a body a program could step through: the step comes after the
 function's return, and a program that counts the instructions inside a system function counts
 fewer. *2026-12-24.*
+
+**A327. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*

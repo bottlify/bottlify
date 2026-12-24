@@ -24,7 +24,9 @@ import { createPort, observed } from '../../../system/port.js';
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
     // A level's image: this side keeps no texels, the side that draws reads the device.
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
-    'glGetCompressedTexImageARB']);
+    'glGetCompressedTexImageARB',
+    // And a buffer object's bytes, which this side keeps only once asked for them.
+    'bufferStore']);
 
 /**
  * What a call reads the program's memory for, as the channel counts it
