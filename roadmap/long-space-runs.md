@@ -80,8 +80,9 @@ Step 1 is out because one run needs it no more and a program can see it (B14). W
   test at each access runs to the loop's end. Any loop near the end of mapped memory pays so, on a
   stack or not. Open: a shorter proof where the long one fails.
 - `copy` of `pieces.c`, 5.74 for 7.74 (7.91 before either step): its regions read the table, where the
-  stack's last frame has SEAM. Open: SEAM looked at for less, as only an access across the frame's
-  end needs it.
+  stack's last frame has SEAM. Since looked at for less: a frame with no bit but SEAM is asked only
+  whether the bytes cross its end, 7.35 for 7.78 (two counts each, the same to the last figure).
+  The rest is that question, and the branch to it, at each access.
 
 ## November against now (measured)
 

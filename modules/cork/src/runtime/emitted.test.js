@@ -299,6 +299,8 @@ const EMITTED = {
     253: '48c171526a267de9',
     // A POPF looks whether the word it pops sets TF, and leaves to the interpreter if so.
     259: 'c8a117020b7027e0',
+    // At the frame table, a frame whose one bit is SEAM is asked only whether the bytes cross it.
+    261: '7c0b93d7eff5d06f',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
