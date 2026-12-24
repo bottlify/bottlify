@@ -11,7 +11,7 @@
  * `still` one stores the counter alone, its registers the same at every turn, and one that
  * `copies` has them the same too and a `rep movsd` of the counter and what lies after it.
  * One that `adds` counts in an SSE register, `drawsAdds` does both, and `fills` writes what it
- * counts into the next of a ring's words.
+ * counts into the next of a ring's words and leaves it under esp.
  *
  *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills]
  *
@@ -61,7 +61,7 @@ export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
                     0xf3, 0xa5, 0x5f, //               rep movsd; pop edi
                 ],
                 ...turn !== 'fills' ? [] : [
-                    0x40, 0x89, 0xc2, //               inc eax; mov edx, eax
+                    0x40, 0x50, 0x5a, //               inc eax; push eax; pop edx
                     0x81, 0xe2, ...u32(0xff), //       and edx, 0xff
                     0x89, 0x04, 0x95, ...u32(at('table')), // mov [table+edx*4], eax
                 ],

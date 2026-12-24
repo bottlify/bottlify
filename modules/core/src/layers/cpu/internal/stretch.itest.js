@@ -148,6 +148,13 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         const ranges = cutAt.reduce((/** @type {number} */ all, /** @type {any} */ cut)=>
             all + cut.stores.length / 2, 0);
         turn === 'fills' && assert.ok(ranges > 200, `${ranges} ranges`);
+        // What lies under esp is no part of the loop's memory: a known routine leaves it other.
+        for (const { state: held, stores } of cutAt)
+        {
+            const esp = new DataView(Uint8Array.from(held).buffer).getUint32(4 * 4, true);
+            assert.ok(!stores.some((/** @type {number} */ at, /** @type {number} */ k)=>
+                k % 2 === 0 && at < esp && at + stores[k + 1] > esp - 16), 'a store under esp');
+        }
         turn !== 'still' && turn !== 'copies'
             && assert.ok(reads <= 4 * ranges + 100, `${reads} reads for ${ranges} ranges`);
         // The value of an x87 register that is empty may be a stale one, and is told.

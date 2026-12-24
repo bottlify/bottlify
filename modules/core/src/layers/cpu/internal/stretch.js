@@ -109,6 +109,7 @@ const fieldAt = name=>{
     }
     throw new Error(`stretch: no field ${name}`);
 };
+const ESP_AT = fieldAt('regs') + 4 * 4;
 const X87_AT = fieldAt('x87');
 const EMPTY_AT = fieldAt('x87Empty');
 const EXACT_AT = fieldAt('x87Exact');
@@ -284,12 +285,19 @@ function sumAt(host, ranges){
     return sum;
 }
 
-/** Bytes of the memory as ranges for `sumAt`. @param {Set<number>} bytes */
-function rangesOf(bytes){
+/**
+ * Bytes of the memory as ranges for `sumAt`, but for what lies under the thread's esp: a
+ * routine the translator knows leaves other bytes there (`Stacks`).
+ *
+ * @param {Set<number>} bytes @param {Uint8Array} state  of the thread
+ */
+function rangesOf(bytes, state){
+    const view = new DataView(state.buffer, state.byteOffset, state.byteLength);
+    const [low, esp] = [STACK_LOW_AT, ESP_AT].map(at=>view.getUint32(at, true));
     /** @type {number[]} */
     const ranges = [];
     let end = -1;
-    for (const byte of [...bytes].sort((a, b)=>a - b))
+    for (const byte of [...bytes].filter(at=>at < low || at >= esp).sort((a, b)=>a - b))
     {
         if (byte === end)
         {
@@ -492,7 +500,7 @@ export function stretchRecorder(host, engine, config){
         if (how === Stop.CUT)
         {
             header.cuts++;
-            const stores = rangesOf(stored);
+            const stores = rangesOf(stored, before);
             // Of a place not met again no byte is known to tell nothing. What may be stale tells
             // only where some other turn is the same without it.
             header.cutAt.push({ state: [...before], watched, stores, sum: sumAt(own, stores),
