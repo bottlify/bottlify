@@ -55,6 +55,7 @@ const IMPORTS = {
     'KERNEL32.dll': {
         undecorated: [
             'ExitProcess@4', 'GetStdHandle@4', 'WriteFile@20', 'RaiseException@16',
+            'SuspendThread@4', 'ResumeThread@4', 'GetThreadContext@8', 'SetThreadContext@8',
             'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4', 'QueueUserAPC@12',
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
@@ -201,7 +202,8 @@ const IMPORTS = {
     // that does not ask for this runtime is not to be given it.
     'MSVCR120.dll': {
         decorated: ['_CxxThrowException', '__CxxFrameHandler3', '_snprintf_s', 'swprintf_s',
-            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext'],
+            '_calloc_crt', 'free', 'rint', '__crtCapturePreviousContext', '_dpcomp',
+            '_fdpcomp', '_ldpcomp', '_ldclass', '_ldsign', '_ldtest'],
     },
     'MSVCP120.dll': {
         decorated: ['?_Xbad_alloc@std@@YAXXZ', '?_Xlength_error@std@@YAXPBD@Z',
@@ -251,6 +253,8 @@ const PROGRAMS = [
     { name: 'hello64', source: 'hello64.c', cxx: false, x64: true },
     { name: 'crt64', source: 'crt64.c', cxx: false, x64: true },
     { name: 'win64', source: 'win64.c', cxx: false, x64: true },
+    { name: 'resent', source: 'resent.c', cxx: false },
+    { name: 'resent64', source: 'resent.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },

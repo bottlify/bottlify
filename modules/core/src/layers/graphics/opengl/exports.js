@@ -1600,6 +1600,7 @@ export function createOpengl(services){
             services.setLastError?.(ERROR_INVALID_HANDLE);
             return 0;
         }
+        context?.prepare();
         if (!wgl.wglMakeCurrent(draw, context ?? null, read))
         {
             return 0;
