@@ -27,7 +27,7 @@ import { trackedRun } from '../../system/byte-range.fixture.js';
 import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { addressKey } from './wsock32/sockaddr.js';
 import { createBrought } from './brought.fixture.js';
-import { CLSID_FILTER_GRAPH } from './quartz/interfaces.js';
+import { CLSID_FILTER_GRAPH, CLSID_SYSTEM_CLOCK, IID_IREFERENCE_CLOCK } from './quartz/interfaces.js';
 import { win32Module } from './module.js';
 import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
@@ -107,6 +107,7 @@ function stubHost(){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
+            placeLongCall: ()=>{},
             publishInterface: ()=>0,
             onGuestFault: ()=>{},
             callbackCaller: ()=>null,
@@ -137,6 +138,34 @@ test('a process without a filter graph never samples the film clock', async t=>{
     assert.equal(api.videoTick?.(now()), null, 'the graph has no frame to show');
     assert.equal(samples, 1);
 });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`Quartz catches up to timeGetTime inside a turn at ${bits} bits`, async t=>{
+        const { host, view } = hostWithMemory();
+        let now = 238.75;
+        const kernel = { ...host.requireApi('kernel'), timeNow: ()=>now,
+            clock: { virtualTime: ()=>238.75 } };
+        const api = await win32Module.create({ run: testRun, bits }, { ...host,
+            requireApi: (/** @type {string} */ name)=>(name === 'kernel'
+                ? kernel : host.requireApi(name)) });
+        t.after(()=>win32Module.dispose());
+        await api.com().bring(CLSID_SYSTEM_CLOCK);
+        const clock = api.com().create(CLSID_SYSTEM_CLOCK);
+        assert.ok(clock);
+        const get = clock.interfaceFor(IID_IREFERENCE_CLOCK)?.methods.find(
+            (/** @type {any} */ method)=>method.name === 'GetTime');
+        assert.ok(get);
+        assert.equal(get.invoke(clock, [0x100]), 0);
+        assert.equal(view.getBigInt64(0x100, true), 2380000n);
+        now += 0.5;
+        const hr = get.invoke(clock, [0x100]);
+        assert.equal(view.getBigInt64(0x100, true), 2390000n);
+        assert.equal(hr, 0);
+        assert.equal(get.invoke(clock, [0x100]), 1);
+        clock.release();
+    });
+}
 
 test('the system libraries allocate from the same heap the guest can inspect and free', async()=>{
     const api = await createBrought({ arena: { base: 0x100000, size: 0x1000000 } }, stubHost());

@@ -1908,10 +1908,9 @@ export function createWin32Module(){
                             ],
                         })),
                     },
-                    // CLSID_SystemClock: the machine's millisecond clock, and an
-                    // advise as a kernel timer the scheduler honours.
+                    // timeGetTime can cross a millisecond inside the same turn.
                     clock: {
-                        now: ()=>kernel.clock.virtualTime(),
+                        now: ()=>kernel.timeNow(),
                         at: (due, period, fired)=>{
                             const timer = kernel.createTimer({ manualReset: true,
                                 name: 'quartz clock' });

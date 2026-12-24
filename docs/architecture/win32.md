@@ -260,6 +260,8 @@ sequenceDiagram
   reaches every filter in list order, including during rollback and release.
   Both passes of Run stay on the calling thread. Before pausing its filters
   the graph selects a connected filter's reference clock or the system clock.
+  The system clock refreshes guest time on each read because timeGetTime
+  can cross a millisecond before the next scheduler turn.
   An explicit SetSyncSource(NULL) disables that choice until SetDefaultSyncSource.
   The graph and each filter hold their own references. Run gives every filter
   the same 64-bit start time, 50 ms ahead of the selected clock on first run.
