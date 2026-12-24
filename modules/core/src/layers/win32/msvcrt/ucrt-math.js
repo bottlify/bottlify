@@ -9,7 +9,7 @@
  * `round`, `expm1`, `log1p`, `exp2`, `log2`, the inverse hyperbolics, `cbrt`,
  * `fmax`, `fmin`, `copysign`, `fma`, `ilogb`) and their float forms, the
  * classifiers `<math.h>`'s macros call (`_dclass`,
- * `_dtest`, `_dsign` and the float ones), `_except1`, which a 32-bit
+ * `_dtest`, `_dsign`, the comparer `_dpcomp`, and each type's own), `_except1`, which a 32-bit
  * compiler's inline maths calls when an x87 operation raised, and the SSE2
  * entries (`__libm_sse2_sin` and the rest) a 32-bit program built for SSE2
  * calls with its argument and its answer in XMM0.
@@ -322,10 +322,16 @@ export function createUcrtMathFunctions(host){
     // The class and the sign from the bits, in the guest (`inguest-float.js`).
     for (const sig of ['short _dclass(double x)', 'short _fdclass(float x)',
         'short _dtest(double *px)', 'short _fdtest(float *px)', 'int _dsign(double x)',
-        'int _fdsign(float x)'])
+        'int _fdsign(float x)', 'int _dpcomp(double x, double y)',
+        'int _fdpcomp(float x, float y)'])
     {
         const name = /** @type {'_dclass'} */ (partsOf(sig).name);
         table[name] = signed(sig, guestEntry(inGuestFloat[name], FLOAT_CODE[name], memory));
+    }
+    // A long double is a double in Visual C++.
+    for (const name of ['class', 'test', 'sign', 'pcomp'])
+    {
+        table[`_ld${name}`] = table[`_d${name}`];
     }
 
     /**
