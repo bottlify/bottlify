@@ -1028,8 +1028,8 @@ export function createWin32Module(){
                         signalled: false, name: `process ${processId}` }) };
                 processDirectory.set(processId, self);
                 endTasks.push(()=>{
-                    self.completed = true;
                     self.exitCode = (exitCode ?? 0) >>> 0;
+                    self.completed = true;
                     kernel.setEvent(self.exited);
                 });
             }
