@@ -237,6 +237,11 @@ export function createBridgeModule(){
                 state.callbacks.suspended(thread, frame);
                 answer.then(
                     value=>{
+                        // The process ended meanwhile, its threads' records given back.
+                        if (state.disposed)
+                        {
+                            return;
+                        }
                         record?.({ t: 'finish', name, thread: thread?.name });
                         if (isContinuation(value))
                         {

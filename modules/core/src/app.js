@@ -4022,6 +4022,12 @@ async function startApp(options, onFailure){
     {
         events.emit('divergence', { api: 'machineMemory', detail: machineSaid });
     }
+    const drawingLink = options.device?.link;
+    if (drawingLink)
+    {
+        drawingLink.said = (/** @type {string} */ detail)=>
+            events.emit('loss', { api: 'graphics', detail });
+    }
     // The Windows `auto` chose, and why: what the program was made for.
     if (chosenWindows)
     {
@@ -5174,7 +5180,7 @@ async function startApp(options, onFailure){
          * earlier, because the process that takes this one's place still needs
          * them.
          */
-        dispose: ()=>stopProcesses()
+        dispose: ()=>(drawingLink && (drawingLink.over = true), stopProcesses())
             // The last save reads its files of the bundle and the page file.
             .then(()=>/** @type {any} */ (system).session?.saved)
             .then(()=>{
