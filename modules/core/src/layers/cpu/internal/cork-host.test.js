@@ -992,6 +992,8 @@ test('a store into a source\'s frame not filled yet lands where its page lies, o
 
 // Where a range is filled as it is mapped, bytes that do not come hold the thread for one wait,
 // never for one a frame: the mapping stands, and its first access waits, or says why.
+// A dead store under a process in a worker is held by its parts alone: here, and the reader
+// that blocks in laid-image.test.js.
 for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
 {
     for (const comes of ['never', 'late'])
