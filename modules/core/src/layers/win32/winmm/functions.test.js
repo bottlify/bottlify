@@ -548,7 +548,7 @@ test('a turn with no device open, or one with nothing queued, makes nothing', as
             {
                 m.pulse();
             }
-        });
+        }, { windows: 4 });
         assert.ok(made / TURNS < 2, `${made / TURNS} bytes a turn, ${devices} open`);
     }
 });
@@ -568,7 +568,7 @@ test('a turn of a device that plays and owes nothing makes nothing', async()=>{
         {
             m.pulse();
         }
-    });
+    }, { windows: 4 });
     assert.equal(m.report()[0].queued, 1, 'still playing');
     assert.ok(made / TURNS < 24, `${made / TURNS} bytes a turn`);
 });

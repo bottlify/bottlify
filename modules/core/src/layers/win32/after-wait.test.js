@@ -70,7 +70,7 @@ test('a step with no wait makes nothing', async()=>{
         {
             andThen(0, step);
         }
-    }, { idle: ['user32/after-wait.js'] }) / 10_000;
+    }, { idle: ['user32/after-wait.js'], windows: 4 }) / 10_000;
     assert.ok(steps >= 10_000, 'the steps ran');
     assert.ok(made < 8, `${made} bytes a step`);
 });

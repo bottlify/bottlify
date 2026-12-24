@@ -4001,7 +4001,7 @@ test('a message dispatched or looked for makes nothing for a wait or a conversio
             {
                 call();
             }
-        }, { idle: [file] }) / CALLS;
+        }, { idle: [file], windows: 4 }) / CALLS;
         const dispatch = ()=>void fns.DispatchMessageA.handler([MSG_BUFFER]);
         const calls = await made('user32/windows.js', dispatch);
         assert.ok(calls < 150, `${calls} bytes a message in windows.js`);
