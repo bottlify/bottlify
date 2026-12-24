@@ -406,7 +406,8 @@ export async function buildSystemHost(deps){
     const tellAll = method=>{
         for (const process of across())
         {
-            if (process.link !== null)
+            // None before its worker joined, and none after it never did.
+            if (process.link)
             {
                 tellOpen(process.link, 'control', method, []);
             }
