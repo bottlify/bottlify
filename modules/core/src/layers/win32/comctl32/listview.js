@@ -419,9 +419,9 @@ export function createListViewProcedure(host, tk, setBkMode){
         block=>{
             put(block, ACTIVATED, 'iItem', index);
             putPoint(block + ACTIVATED.ptAction, pointOf(lParam));
-            put(block, ACTIVATED, 'uKeyFlags', (host.keyDown(VK_MENU) ? LVKF_ALT : 0)
-                | (host.keyDown(VK_CONTROL) ? LVKF_CONTROL : 0)
-                | (host.keyDown(VK_SHIFT) ? LVKF_SHIFT : 0));
+            put(block, ACTIVATED, 'uKeyFlags', (host.keyDown(VK_MENU, thread) ? LVKF_ALT : 0)
+                | (host.keyDown(VK_CONTROL, thread) ? LVKF_CONTROL : 0)
+                | (host.keyDown(VK_SHIFT, thread) ? LVKF_SHIFT : 0));
         }, thread);
 
     /** @param {any} record @param {number} code @param {unknown} thread */
@@ -1826,8 +1826,8 @@ export function createListViewProcedure(host, tk, setBkMode){
         {
             return 0;
         }
-        const extend = host.keyDown(VK_SHIFT) && !(record.style & LVS_SINGLESEL);
-        if (host.keyDown(VK_CONTROL) && !extend)
+        const extend = host.keyDown(VK_SHIFT, thread) && !(record.style & LVS_SINGLESEL);
+        if (host.keyDown(VK_CONTROL, thread) && !extend)
         {
             return after(setState(record, to, LVIS_FOCUSED, LVIS_FOCUSED, thread), ()=>{
                 bringIn(record, to);
@@ -1951,7 +1951,7 @@ export function createListViewProcedure(host, tk, setBkMode){
                 const point = pointOf(lParam);
                 const { index } = hitTest(record, point.x, point.y);
                 held.pressed = message.message;
-                const [shift, control] = [VK_SHIFT, VK_CONTROL].map(key=>host.keyDown(key)
+                const [shift, control] = [VK_SHIFT, VK_CONTROL].map(key=>host.keyDown(key, thread)
                     && !(record.style & LVS_SINGLESEL));
                 return (async()=>{
                     await host.setFocus(record.hwnd, thread);

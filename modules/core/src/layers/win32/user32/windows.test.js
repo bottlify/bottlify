@@ -7373,6 +7373,41 @@ test('an MDI child brought to the top is told WM_CHILDACTIVATE and becomes the a
     assert.deepEqual(told, [], 'SWP_NOACTIVATE: nothing said');
 });
 
+test('Ctrl+F6 moves to the next MDI child though Ctrl is up by the time it is taken', async()=>{
+    const [CLIENT_CLASS, CLIENT_CREATE] = [0x10400, 0x10500];
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { fns, memory, queue } = setup({ heap: true, pointerSize,
+            reply: ({ message })=>(message === WM_NCCREATE ? 1 : 0) });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 4 ? [0x0003, WNDPROC, 0, 0, HINSTANCE, 0, 0,
+            0, 0, CLASS_NAME] : [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            CLASS_NAME, 0]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const frame = await createWindow(fns, memory);
+        memory.putString(CLIENT_CLASS, 'mdiclient');
+        memory.putU32s(CLIENT_CREATE, [0, pointerSize === 4 ? 0x100 : 0, 0x100, 0]);
+        const client = await fns.CreateWindowExA.handler([0, CLIENT_CLASS, 0,
+            WS_CHILD | WS_VISIBLE, 0, 0, 200, 160, frame, 1, HINSTANCE, CLIENT_CREATE]);
+        assert.notEqual(await fns.CreateMDIWindowA.handler([CLASS_NAME, TITLE, WS_VISIBLE, 0, 0,
+            50, 40, client, HINSTANCE, 0]), 0);
+        /** The chord's messages, and what each was to the client. @param {number[][]} keys */
+        const told = async keys=>{
+            keys.forEach(([message, wParam])=>queue.post({ hwnd: 0, message, wParam, lParam: 0 }));
+            const answers = [];
+            while (fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]) !== 0)
+            {
+                answers.push(await fns.TranslateMDISysAccel.handler([client, MSG_BUFFER]));
+            }
+            return answers.slice(0, keys.length);
+        };
+        const [down, up, control, F6] = [WM_KEYDOWN, 0x0101, 0x11, 0x75];
+        assert.deepEqual(await told([[down, control], [down, F6], [up, F6], [up, control]]),
+            [0, 1, 0, 0], `${pointerSize}`);
+        assert.deepEqual(await told([[down, F6], [up, F6]]), [0, 0], 'and F6 alone is none');
+    }
+});
+
 test('a window draws around a sibling over a child that clips its siblings, and its children'
     + ' under WS_CLIPCHILDREN, and under a top-level window over it', ()=>{
     // Inside one top-level window a visible region leaves out what is over

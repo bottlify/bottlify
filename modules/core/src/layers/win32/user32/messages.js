@@ -59,6 +59,20 @@ export const threadIdOf = thread=>{
 };
 
 /**
+ * A key as GetKeyState answers it, for all that handles a message: as of the last input message
+ * its thread took, and as it is now until the thread took one. A person's key may be up again
+ * long before a slow program comes to the click it was held for. What wants the keys as they
+ * are at this moment asks GetAsyncKeyState's source (`host.asyncKeyState`).
+ *
+ * @param {{ queue?: any, keyState?: (vk: number) => number, callerThread?: () => unknown }} host
+ * @param {number} vk @param {unknown} [thread]  the one handling it, named past an await
+ * @returns {number} 0x8000 while down, 1 for its toggle
+ */
+export const keyStateOf = (host, vk, thread = host.callerThread?.())=>
+    host.queue?.syncedKeyState?.(vk, thread === undefined ? undefined : threadIdOf(thread))
+        ?? host.keyState?.(vk) ?? 0;
+
+/**
  * @typedef {Object} PostedMessage
  * @property {number} hwnd        Zero for a message that belongs to the thread.
  * @property {number} message
@@ -118,8 +132,6 @@ const WM_HOTKEY = 0x0312;
 /** The two presses a hot key can be registered on; a release never fires one. */
 const WM_KEYDOWN = 0x0100;
 const WM_SYSKEYDOWN = 0x0104;
-const WM_KEYUP = 0x0101;
-const WM_SYSKEYUP = 0x0105;
 
 /** RegisterHotKey's modifier bits. */
 const MOD_ALT = 0x0001;
@@ -277,12 +289,6 @@ export function createMessageQueue(options = {}){
     let retrieved = 0;
     /** @type {((thread: number | null, classes: number) => void)[]} */
     const newsListeners = [];
-    // The keys held as of the last key message taken, which is what
-    // TranslateMessage reads the modifiers from: the input layer may have let
-    // go of Control (a paste's chord is pressed and released at once) before
-    // the program gets to the V it was held for.
-    const keysAsTaken = new Uint8Array(256);
-    let heldKnown = false;
     /**
      * Each thread's synchronous key state, GetKeyState's and
      * GetKeyboardState's: the down bit (0x80) and the toggle bit (0x01) of
@@ -1536,13 +1542,6 @@ export function createMessageQueue(options = {}){
                     retrieved++;
                     last = entry;
                     takeInput(running(), entry);
-                    if (entry.message === WM_KEYDOWN || entry.message === WM_SYSKEYDOWN
-                        || entry.message === WM_KEYUP || entry.message === WM_SYSKEYUP)
-                    {
-                        keysAsTaken[entry.wParam & 0xff] = entry.message === WM_KEYDOWN
-                            || entry.message === WM_SYSKEYDOWN ? 1 : 0;
-                        heldKnown = true;
-                    }
                     pumped.set(entry.message, (pumped.get(entry.message) ?? 0) + 1);
                 }
                 return entry;
@@ -1576,13 +1575,13 @@ export function createMessageQueue(options = {}){
         last: ()=>last,
 
         /**
-         * GetKeyState's answer for the asking thread, or null before it took
+         * GetKeyState's answer for a thread, or null before it took
          * any input message (then the keys as they are answer).
          *
-         * @param {number} vk
+         * @param {number} vk @param {number | null} [thread]
          */
-        syncedKeyState: vk=>{
-            const table = synced.get(running());
+        syncedKeyState: (vk, thread)=>{
+            const table = synced.get(whose(thread));
             return table ? ((table[vk & 0xff] & 0x80) !== 0 ? 0x8000 : 0)
                 | (table[vk & 0xff] & 0x01) : null;
         },
@@ -1614,15 +1613,6 @@ export function createMessageQueue(options = {}){
                 table[vk] = bytes[vk] & 0x81;
             }
         },
-
-        /**
-         * Whether a key was down as of the last key message taken, or null
-         * before the first: the synchronous state, which moves as the thread
-         * takes its key messages rather than as the keys move.
-         *
-         * @param {number} vk
-         */
-        heldAsOfMessage: vk=>(heldKnown ? keysAsTaken[vk & 0xff] === 1 : null),
 
         /**
          * Drops everything queued for a window. A destroyed window's pending

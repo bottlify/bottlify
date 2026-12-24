@@ -44,7 +44,7 @@ test('a key is held as of the key message taken, not as the keys are now', ()=>{
     // by the time the program takes the V, Control is already up on the
     // keyboard, and TranslateMessage must still read it as held.
     const queue = createMessageQueue();
-    assert.equal(queue.heldAsOfMessage(0x11), null, 'nothing taken yet');
+    assert.equal(queue.syncedKeyState(0x11), null, 'nothing taken yet');
     for (const [message, wParam] of [[WM_KEYDOWN, 0x11], [WM_KEYDOWN, 0x56],
         [0x0101, 0x56], [0x0101, 0x11]])
     {
@@ -52,11 +52,11 @@ test('a key is held as of the key message taken, not as the keys are now', ()=>{
     }
     queue.peek(ALL);
     queue.peek(ALL);
-    assert.equal(queue.heldAsOfMessage(0x11), true, 'Control, as of the V');
-    assert.equal(queue.heldAsOfMessage(0x56), true);
+    assert.equal(queue.syncedKeyState(0x11), 0x8001, 'Control, as of the V');
+    assert.equal(queue.syncedKeyState(0x56), 0x8001);
     queue.peek(ALL);
     queue.peek(ALL);
-    assert.equal(queue.heldAsOfMessage(0x11), false);
+    assert.equal(queue.syncedKeyState(0x11), 0x0001);
 });
 
 test('GetKeyState\'s state moves as the thread takes its input, buttons and keys alike', ()=>{

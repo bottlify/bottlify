@@ -748,7 +748,7 @@ export const imagePlace = (record, rect, shape)=>{
  * @property {() => number} capture
  * @property {(thread?: unknown) => unknown} releaseCapture
  * @property {(index: number) => number} sysColor
- * @property {(key: number) => boolean} keyDown
+ * @property {(key: number, thread?: unknown) => boolean} keyDown  for the message handled
  * @property {(bytes: number) => number} [allocate]
  *           Guest memory for a structure a notification hands the parent,
  *           which lives only as long as the message carrying it. Absent in a
@@ -2218,8 +2218,8 @@ export function createControlProcedures(host){
         }
         if (key === VK_TAB)
         {
-            return after(host.send(parent, WM_NEXTDLGCTL, host.keyDown(VK_SHIFT) ? 1 : 0, 0,
-                thread), ()=>0);
+            return after(host.send(parent, WM_NEXTDLGCTL, host.keyDown(VK_SHIFT, thread) ? 1 : 0,
+                0, thread), ()=>0);
         }
         if (key !== VK_RETURN || (record.style & ES_WANTRETURN) !== 0)
         {

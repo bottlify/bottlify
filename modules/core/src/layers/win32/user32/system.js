@@ -56,7 +56,7 @@ import {
 import { textAs } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
 import { LOGFONT, logFontBytes, logFontWith, readLogFont } from '../gdi32/structs.js';
-import { ANY_WINDOW, threadIdOf } from './messages.js';
+import { ANY_WINDOW, keyStateOf, threadIdOf } from './messages.js';
 import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
 import { afterWait } from './after-wait.js';
@@ -5747,8 +5747,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         GetKeyState: {
             sig: 'SHORT GetKeyState(int nVirtKey)',
             /** @param {number[]} args */
-            handler: ([key])=>host.queue?.syncedKeyState?.(key >>> 0)
-                ?? host.keyState?.(key >>> 0) ?? 0,
+            handler: ([key])=>keyStateOf(host, key >>> 0),
         },
 
         /**
@@ -6157,7 +6156,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 const SM_CXDRAG = 68;
                 const SM_CYDRAG = 69;
                 const record = live(hwnd);
-                if (!record || ((host.keyState?.(VK_LBUTTON) ?? 0) & 0x8000) === 0)
+                if (!record || (keyStateOf(host, VK_LBUTTON) & 0x8000) === 0)
                 {
                     return 0;
                 }

@@ -17,8 +17,9 @@
  */
 
 import { GuestSpan, checkedSpan } from '../../../system/byte-source.js';
-import { ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, WM_PAINT, WM_QUIT, WM_TIMER, threadIdOf }
-    from './messages.js';
+import {
+    ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, WM_PAINT, WM_QUIT, WM_TIMER, keyStateOf, threadIdOf,
+} from './messages.js';
 import { characterOf } from './keys.js';
 import {
     createPaintFunctions, intersectAreas, layoutText, offsetArea, subtractAreas,
@@ -5960,12 +5961,19 @@ export function createWindowFunctions(host){
         return next(0);
     };
 
+    /**
+     * Whether a key is down for the message being handled.
+     *
+     * @param {number} vk @param {unknown} [thread]
+     */
+    const keyDown = (vk, thread)=>(keyStateOf(host, vk, thread) & 0x8000) !== 0;
+
     /** The buttons and keys held, as a client mouse message's wParam reports them. */
-    const mouseKeys = ()=>{
+    const mouseKeys = (/** @type {unknown} */ thread = undefined)=>{
         let keys = 0;
         for (const [vk, bit] of MOUSE_KEYS)
         {
-            keys |= ((host.keyState?.(vk) ?? 0) & 0x8000) !== 0 ? bit : 0;
+            keys |= keyDown(vk, thread) ? bit : 0;
         }
         return keys;
     };
@@ -6311,7 +6319,7 @@ export function createWindowFunctions(host){
             {
                 const origin = geometry.clientOrigin(found.record);
                 entry.message = clientKind;
-                entry.wParam = (high | (client ? entry.wParam & 0xffff : mouseKeys())) >>> 0;
+                entry.wParam = (high | (client ? entry.wParam & 0xffff : mouseKeys(thread))) >>> 0;
                 entry.lParam = (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0;
             }
             else
@@ -7031,12 +7039,6 @@ export function createWindowFunctions(host){
         caret,
     });
 
-    // A modifier as of the message being translated, as Windows reads the
-    // thread's synchronous state; the live state before any key was taken.
-    /** @param {number} vk */
-    const heldAsOfMessage = vk=>host.queue.heldAsOfMessage?.(vk)
-        ?? ((host.keyState?.(vk) ?? 0) & 0x8000) !== 0;
-
     /**
      * What TranslateMessage does: a key press becomes the character the
      * host's own keyboard layout made of it, posted after the press. That is
@@ -7058,10 +7060,10 @@ export function createWindowFunctions(host){
         const isDown = message.message === WM_KEYDOWN || message.message === WM_SYSKEYDOWN;
         const character = isDown
             ? host.queue.takeComposed?.(message.lParam) ?? characterOf(message.wParam & 0xff, {
-                shift: heldAsOfMessage(0x10),
-                capsLock: ((host.keyState?.(0x14) ?? 0) & 0x0001) !== 0,
-                control: heldAsOfMessage(0x11),
-                alt: heldAsOfMessage(0x12),
+                shift: keyDown(0x10),
+                capsLock: (keyStateOf(host, 0x14) & 0x0001) !== 0,
+                control: keyDown(0x11),
+                alt: keyDown(0x12),
             })
             : null;
         if (character !== null)
@@ -7184,7 +7186,7 @@ export function createWindowFunctions(host){
         capture: ()=>captured,
         releaseCapture,
         sysColor,
-        keyDown: key=>((host.keyState?.(key) ?? 0) & 0x8000) !== 0,
+        keyDown,
         allocate: host.allocate,
         release: host.release,
         block: host.block,
@@ -7322,6 +7324,7 @@ export function createWindowFunctions(host){
 
     const mdi = createMdi({
         host,
+        keyDown,
         call: (name, args)=>/** @type {any} */ (table)[name].handler(args),
         position: (args, thread)=>placeWindow(args, thread),
         send,
@@ -8714,8 +8717,7 @@ export function createWindowFunctions(host){
                 focus: focusWindow, setFocus, send, sendAcross, callProcedure, geometry,
                 children: childrenOf,
                 defDlgProc: controls.helpers.dialogProc, markDefault: controls.helpers.markDefault,
-                keyDown: (/** @type {number} */ key)=>
-                    ((host.keyState?.(key) ?? 0) & 0x8000) !== 0,
+                keyDown,
                 show: (/** @type {number} */ hwnd, /** @type {unknown} */ thread)=>{
                     const record = live(hwnd);
                     return record ? showWindow(record, SW_SHOW, thread) : 0;
