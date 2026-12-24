@@ -323,11 +323,9 @@ export function createUnwinder(host){
     };
 
     /**
-     * Whether the instructions at `pc` are the rest of an epilogue, as the
-     * specification allows one to be written -- `add rsp, n` or
-     * `lea rsp, [frame register + n]` at most once, pops of non-volatile
-     * registers, then a return or a jump out of the function -- and if so
-     * the context as it is once they have run.
+     * The context once the rest of an epilogue has run, null where `pc` is in none: `add rsp, n`
+     * or `lea rsp, [frame register + n]` at most once, pops of non-volatile registers, then a
+     * return or a jump out of the function, all the specification allows.
      *
      * @param {FunctionEntry} fn @param {number} pc @param {UnwindContext} context
      * @param {number} frameRegister
