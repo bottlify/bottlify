@@ -58,6 +58,7 @@ import {
 import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot } from '../webgpu/internal/bindings.js';
+import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
 import { SIZED_FORMATS, TEX, gpuStorageOf, sizedFormatOf } from './formats.js';
 import { blankStorage, depthSlice, deviceBytes } from './texture-levels.js';
 import { decodeS3tc } from './texture.js';
@@ -1144,6 +1145,7 @@ export function createGpuRenderer(services){
         // exactly as.
         merged: 0,
     };
+    const pipelineWaits = createPipelineWaits();
 
     /**
      * @typedef {Object} BindPlan
@@ -1419,7 +1421,7 @@ export function createGpuRenderer(services){
             return {
                 layout: layout.groups[0],
                 groups: layout.groups,
-                gpu: backend.createRenderPipeline({
+                gpu: await backend.createRenderPipelineAsync({
                     label: source.label,
                     layout: layout.pipeline,
                     vertex: { module, entryPoint: 'vertexMain', buffers: descriptor.vertexBuffers },
@@ -7606,6 +7608,7 @@ export function createGpuRenderer(services){
      * @param {CommandList} listed @param {number} first
      */
     const waitForPipelines = async(listed, first)=>{
+        const from = performance.now();
         for (let k = first; k < listed.length; k++)
         {
             const pipeline = listed.items[k];
@@ -7620,6 +7623,7 @@ export function createGpuRenderer(services){
                 }
             }
         }
+        pipelineWaits.add(performance.now() - from);
     };
 
     /**
@@ -8940,6 +8944,7 @@ export function createGpuRenderer(services){
 
         diagnostics: ()=>({
             ...stats,
+            pipelineWaits: pipelineWaits.report(),
             // Texels and blocks moved into the run's cache while undrawn, and taken back.
             spills: texelStore.cached ? { ...levelSpill.figures(), store: texelStore.figures() }
                 : 'no cache',

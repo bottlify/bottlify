@@ -465,7 +465,7 @@ export function processesBeside(deps){
             // And the pictures of its own surfaces -- a DirectDraw primary, the
             // desktop its windows are drawn on -- which come in as the graphics
             // worker's frames do and are shown by the run's presenter.
-            if (presenter && options.device?.device)
+            if (presenter && (options.device?.shows || options.device?.device))
             {
                 held.shown = options.device.shows
                     ? await surfacesThere(options.run, options.device.link, request.id)

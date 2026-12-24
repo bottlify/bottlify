@@ -840,6 +840,10 @@ export function createGlContext(options = {}){
     };
 
     const context = {
+        /** The error glGetError would answer, left as it is. */
+        get errorFlag(){
+            return error;
+        },
         get shareGroup(){
             return shareGroup;
         },
@@ -2762,13 +2766,13 @@ export function createGlContext(options = {}){
 
     /** What glEnd draws where the vertices were packed as they came. @param {number} mode */
     function drawImmediate(mode){
-        if (immediateCount === 0)
-        {
-            return;
-        }
         if (!kernel.side.drawComplete())
         {
             setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
+        if (immediateCount === 0)
+        {
             return;
         }
         if (attached)
@@ -2792,13 +2796,13 @@ export function createGlContext(options = {}){
      * @param {string} [assembled]  why they were assembled here (`drawVertices`)
      */
     function draw(mode, vertices, assembled = 'immediate'){
-        if (vertices.length === 0)
-        {
-            return;
-        }
         if (!kernel.side.drawComplete())
         {
             setError(GL.INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        }
+        if (vertices.length === 0)
+        {
             return;
         }
         if (gpu)

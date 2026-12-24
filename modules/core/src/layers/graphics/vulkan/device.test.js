@@ -42,14 +42,12 @@ import {
 } from '../webgpu/internal/reference.js';
 
 /**
- * Everything up to a swapchain with its images, as a program does it.
+ * A program up to its vkCreateDevice: the call's arguments, `out` where the device goes.
  *
- * @param {{ width?: number, height?: number, images?: number, format?: number }} [options]
+ * @param {Parameters<typeof createFixture>[0]} options
  */
-function bootstrap(options = {}){
-    const width = options.width ?? 4;
-    const height = options.height ?? 4;
-    const f = createFixture({ screen: { width, height } });
+function beforeDevice(options){
+    const f = createFixture(options);
     const out = f.out();
 
     const instanceInfo = f.put(VkInstanceCreateInfo, {
@@ -72,8 +70,22 @@ function bootstrap(options = {}){
         enabledExtensionCount: 1,
         ppEnabledExtensionNames: f.strs(['VK_KHR_swapchain']),
     });
+    return { f, out, instance, physicalDevice, deviceInfo };
+}
+
+/**
+ * Everything up to a swapchain with its images, as a program does it.
+ *
+ * @param {{ width?: number, height?: number, images?: number, format?: number }} [options]
+ */
+function bootstrap(options = {}){
+    const width = options.width ?? 4;
+    const height = options.height ?? 4;
+    const { f, out, instance, physicalDevice, deviceInfo } = beforeDevice({
+        screen: { width, height } });
     assert.equal(f.call('vkCreateDevice', physicalDevice, deviceInfo, 0, out), VkResult.SUCCESS);
     const device = f.u32(out);
+    const count = f.out();
     f.call('vkGetDeviceQueue', device, 0, 0, out);
     const queue = f.u32(out);
 
@@ -313,6 +325,34 @@ function rasterise(b){
 }
 
 // --- byte-exact ---
+
+test('the GPU device is asked for by vkCreateDevice, not before, and waited for', async()=>{
+    let asked = 0;
+    let made = ()=>{};
+    const { f, out, physicalDevice, deviceInfo } = beforeDevice({ openDevice: ()=>{
+        asked++;
+        return new Promise(resolve=>{
+            made = ()=>resolve();
+        });
+    } });
+    assert.equal(asked, 0, 'an instance, its devices and what they can do need none');
+    const answer = f.call('vkCreateDevice', physicalDevice, deviceInfo, 0, out);
+    assert.equal(asked, 1);
+    const before = f.u32(out);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(f.u32(out), before, 'nothing is answered before it is there');
+    made();
+    assert.equal(await answer, VkResult.SUCCESS);
+    assert.notEqual(f.u32(out), before);
+});
+
+test('vkCreateDevice fails, and says why, where there is no GPU device to be had', async()=>{
+    const { f, out, physicalDevice, deviceInfo } = beforeDevice({
+        openDevice: ()=>Promise.reject(new Error('no adapter answered')) });
+    assert.equal(await f.call('vkCreateDevice', physicalDevice, deviceInfo, 0, out),
+        VkResult.ERROR_INITIALIZATION_FAILED);
+    assert.match(f.divergences.join(), /vkCreateDevice: no adapter answered/);
+});
 
 test('byte-exact: a cleared swapchain image is the clear colour in every pixel, blue first', ()=>{
     const b = bootstrap();

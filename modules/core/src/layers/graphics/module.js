@@ -572,11 +572,39 @@ export function createGraphicsModule(){
              * destroyed is the run ending, not the GPU failing under the program.
              */
             const { lose, watch: onDeviceLost } = deviceLoss();
-            if (device?.device)
-            {
+            const watchDevice = ()=>{
                 state.ledger = trackDevice(device.device);
                 state.leaveLoss = lossOf(device.device).watch(lose);
+            };
+            if (device?.device)
+            {
+                watchDevice();
             }
+            /**
+             * Has this thread's own GPU device made: a run whose graphics worker draws and
+             * shows has none until a program asks for what is drawn here. Null, it is there.
+             *
+             * @returns {Promise<void> | null}
+             */
+            const openDevice = ()=>{
+                if (device?.device)
+                {
+                    return null;
+                }
+                return Promise.resolve(device?.openDevice?.()).then(made=>{
+                    if (!made)
+                    {
+                        throw new Error('no GPU device is to be had on this thread');
+                    }
+                    // Two asked at once are given the one.
+                    if (!device.device)
+                    {
+                        device.device = made;
+                        device.queue = made.queue;
+                        watchDevice();
+                    }
+                });
+            };
 
             /**
              * A presenting call queued a frame: what it waits on before it
@@ -1097,9 +1125,11 @@ export function createGraphicsModule(){
                 vulkan: (/** @type {any} */ options)=>createVulkan({
                     guest: services.guest,
                     backend: ()=>api.backend(),
+                    openDevice,
                     screen: ()=>services.screen,
-                    // Drawn on this thread's device only.
-                    compressedTextures: blockTexturesOn(askedBlocks, ownFeatures).on,
+                    // Told before there is a device to draw it.
+                    compressedTextures: blockTexturesOn(askedBlocks, gpu
+                        && { has: feature=>gpuHas(feature) === true }).on,
                     adapter: ()=>api.adapter(),
                     divergence: config?.divergence,
                     ...options,
@@ -1132,7 +1162,7 @@ export function createGraphicsModule(){
                 backend(){
                     if (!state.backend)
                     {
-                        if (!device)
+                        if (!device?.device)
                         {
                             throw new Error(
                                 'graphics: no GPU device was supplied to this build');
@@ -1998,6 +2028,9 @@ export function createGraphicsModule(){
                     workerAnswers: worker ? worker.answers : null,
                     // Direct3D 10's and 11's rings, flat for the same reason.
                     d3d10Rings: ringLine(seam?.direct3d10),
+                    // The bytes its resources hold in the bottle where they are drawn; the
+                    // recording side's are the cache's `heldByName`.
+                    d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker
