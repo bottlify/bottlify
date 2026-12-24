@@ -140,7 +140,7 @@ function besideComputing(how){
     const computes = [...doing].filter(([, its])=>its.work === Infinity).slice(0, gone);
     for (const [thread] of away > 0 ? computes : [])
     {
-        thread.suspendCount = 1;
+        sched.suspend(thread);
     }
     while (goesOn())
     {
@@ -148,7 +148,7 @@ function besideComputing(how){
         for (const [thread, its] of wall >= away ? computes : [])
         {
             its.ready = thread.suspendCount > 0 ? wall : its.ready;
-            thread.suspendCount = 0;
+            sched.resume(thread);
         }
     }
     for (const [thread, its] of doing)
