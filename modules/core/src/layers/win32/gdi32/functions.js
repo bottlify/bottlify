@@ -543,7 +543,8 @@ const RASTER_FONTTYPE = 0x0001;
  * @property {import('../common/guest.js').Guest} guest
  * @property {{ open: (type: string, object: any) => number,
  *              close: (handle: number) => any }} handles
- * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} surfaces
+ * @property {{ allocate: (bytes: number, options?: { whole?: boolean }) => number,
+ *     free: (address: number) => void }} surfaces
  *           Where the bits of a DIB section come from. This layer decides how
  *           many bytes a format needs; it never decides where they live.
  * @property {(name: string, length: number) => { bytes: Uint8Array, release: () => void }} hold
@@ -552,7 +553,7 @@ const RASTER_FONTTYPE = 0x0001;
  *           program has no address for. `NoRoom` where the cache has none.
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  *           What GetDeviceCaps reports for a display DC.
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  *           Where a call that does less than the real one says so.
  * @property {import('./drawing.js').DrawingServices} [graphics]
  *           Where pixels go. Absent in a build that cannot draw, and every
@@ -2329,7 +2330,7 @@ export function createGdiFunctions(host){
      */
     const dibSection = (header, palette, rest = {})=>{
         const bytes = dibSize(header.width, header.height, header.bitCount);
-        const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+        const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes, { whole: true });
         if (address === 0)
         {
             return 0;
@@ -3533,7 +3534,8 @@ export function createGdiFunctions(host){
                     // DIB section, in the selected one's format -- its depth,
                     // masks and colours, copied -- with bottom-up rows of its own.
                     const bytes = dibSize(cx | 0, cy | 0, shape.bitCount);
-                    const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+                    const address = bytes > 0xffffffff ? 0
+                        : host.surfaces.allocate(bytes, { whole: true });
                     if (address === 0)
                     {
                         return 0;

@@ -189,7 +189,7 @@
  "modules/core/src/layers/graphics/gdi/fonts.js": 6,
  "modules/core/src/layers/graphics/gdi/gradient.js": 2,
  "modules/core/src/layers/graphics/gdi/rop.js": 1,
- "modules/core/src/layers/graphics/gdi/screen.js": 2,
+ "modules/core/src/layers/graphics/gdi/screen.js": 1,
  "modules/core/src/layers/graphics/gdi/shapes.js": 5,
  "modules/core/src/layers/graphics/gdi/surface.js": 6,
  "modules/core/src/layers/graphics/gdi/text.js": 3,

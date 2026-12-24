@@ -52,7 +52,7 @@ import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from '../d3d9/shader.js';
-import { commandSlot } from '../d3d9/commands.js';
+import { COMMANDS, commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
@@ -2025,6 +2025,94 @@ test('Direct3D 9 and 8: runs of the command ring that bind objects and draw play
     });
 });
 
+test('Direct3D 9: the filters StretchRect takes in the guest are those the device takes', async()=>{
+    const { d3d, close } = await rig(9, 'held');
+    try
+    {
+        /** @type {{ device?: any }} */
+        const made = {};
+        assert.equal(d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+        const targets = [{}, {}].map((/** @type {{ surface?: any }} */ out)=>{
+            assert.equal(made.device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, false, out),
+                D3D_OK);
+            return out.surface;
+        });
+        const [{ ranges }] = COMMANDS.StretchRect.within ?? [];
+        // D3DTEXF_NONE to D3DTEXF_CONVOLUTIONMONO, and what is none.
+        for (const filter of [0, 1, 2, 3, 6, 7, 8, 0xbadf])
+        {
+            assert.equal(ranges.some(([from, to])=>filter >= from && filter <= to),
+                made.device.StretchRect(targets[0], null, targets[1], null, filter) === D3D_OK,
+                `filter ${filter}`);
+        }
+    }
+    finally
+    {
+        close();
+    }
+});
+
+test('Direct3D 9: a picture put into a target texture by UpdateSurface is what is stretched out of'
+    + ' it, each time anew', async()=>{
+    await same(9, async run=>{
+        const { device } = await device9(run);
+        /** @type {{ surface?: any }} */
+        const system = {};
+        await run.call('CreateOffscreenPlainSurface', ()=>device.CreateOffscreenPlainSurface(16, 16,
+            D3DFMT.A8R8G8B8, D3DPOOL.SYSTEMMEM, system), [system]);
+        const level = async(/** @type {number} */ usage)=>{
+            /** @type {{ texture?: any }} */
+            const texture = {};
+            await run.call('CreateTexture', ()=>device.CreateTexture(16, 16, 1, usage,
+                D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, texture), [texture]);
+            /** @type {{ surface?: any }} */
+            const out = {};
+            await run.call('GetSurfaceLevel', ()=>texture.texture.GetSurfaceLevel(0, out), [out]);
+            return out.surface;
+        };
+        const sampled = await level(0);
+        const from = await level(D3DUSAGE.RENDERTARGET);
+        const into = await level(D3DUSAGE.RENDERTARGET);
+        /** @type {{ surface?: any }} */
+        const apart = {};
+        await run.call('CreateOffscreenPlainSurface', ()=>device.CreateOffscreenPlainSurface(16, 16,
+            D3DFMT.A8R8G8B8, D3DPOOL.DEFAULT, apart), [apart]);
+        for (const [step, [source, rect]] of [[sampled, null], [from, null], [from, null],
+            [apart.surface, null], [from, null], [from, null],
+            [sampled, { left: 0, top: 0, right: 8, bottom: 8 }], [from, { left: 0, top: 0, right: 8,
+                bottom: 8 }]].entries())
+        {
+            /** @type {{ pBits?: number, Pitch?: number }} */
+            const written = {};
+            await run.call('LockRect', ()=>system.surface.LockRect(written, null, 0), [written]);
+            fillRows(run, /** @type {number} */ (written.pBits), /** @type {number} */ (
+                written.Pitch), 16, 64, 50 + step);
+            await run.call('UnlockRect', ()=>system.surface.UnlockRect());
+            await run.call('UpdateSurface', ()=>device.UpdateSurface(system.surface, null, source,
+                null));
+            // By the call, and as the guest records it.
+            await run.call('StretchRect', ()=>(step % 2 === 0 || rect || source !== from
+                ? device.StretchRect(source, rect, into, null, 0)
+                : device.commands(new Uint8Array(new Uint32Array(record(
+                    commandSlot('StretchRect'), [0x1000, 0, 0x2000, 0, 0],
+                    [0, 0, 0, 0, 0, 0, 0, 0])).buffer), [source, into])));
+            await run.call('GetRenderTargetData', ()=>device.GetRenderTargetData(into,
+                system.surface));
+            /** @type {{ pBits?: number }} */
+            const read = {};
+            await run.call('LockRect', ()=>system.surface.LockRect(read, null, D3DLOCK.READONLY),
+                [read]);
+            run.bytes(`step ${step}`, /** @type {number} */ (read.pBits), 16 * 16 * 4);
+            await run.call('UnlockRect', ()=>system.surface.UnlockRect());
+            // A part of it, looked at by nobody.
+            await run.call('StretchRect part', ()=>device.StretchRect(source,
+                { left: 0, top: 0, right: 8, bottom: 8 }, into,
+                { left: 8, top: 8, right: 16, bottom: 16 }, 0));
+        }
+        await run.look('end');
+    });
+});
+
 test('Direct3D 8: a texture written, then bound by a state block applied by its token in a run of'
     + ' the command ring and drawn, is drawn as written', async()=>{
     // The run names neither the block nor the texture it binds: what waits to
@@ -3630,10 +3718,12 @@ test('Direct3D 8: a render target copied into an image surface answers the progr
         assert.deepEqual(held.moves, [], 'the copies are made when the pixels come, not now');
         /** @type {{ pBits?: number }} */
         const pixels = {};
+        assert.ok(image.surface.filling instanceof Promise, 'told to who locks it in the guest');
         const locked = image.surface.LockRect(pixels, null, D3DLOCK.READONLY);
         assert.ok(locked instanceof Promise, 'the lock waits for the copy back');
         release();
         assert.equal(await locked, D3D_OK);
+        assert.equal(image.surface.filling, null);
         assert.ok(typeof pixels.pBits === 'number');
         image.surface.UnlockRect();
     }

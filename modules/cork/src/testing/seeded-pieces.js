@@ -191,3 +191,17 @@ export async function observe(seed, config, attach = undefined, options = {}){
     }
 }
 
+/**
+ * At `at`: mov ecx, n; L: mov eax, ecx; and eax, 1; call [TABLE + eax*4]; dec ecx; jnz L; hlt;
+ * F: add edx, 1; ret; G: add edx, 3; ret -- an indirect call going to F and G in turn.
+ * @param {number} at
+ */
+export const callingLoop = at=>{
+    const table = at + 0x100;
+    const [f, g] = [at + 21, at + 25];
+    const code = [0xb9, 0x40, 0x06, 0, 0, 0x89, 0xc8, 0x83, 0xe0, 0x01,
+        0xff, 0x14, 0x85, table & 0xff, table >>> 8 & 0xff, table >>> 16 & 0xff, 0,
+        0x49, 0x75, 0xf1, 0xf4, 0x83, 0xc2, 0x01, 0xc3, 0x83, 0xc2, 0x03, 0xc3];
+    const slots = [f, g].flatMap(slot=>[slot & 0xff, slot >>> 8 & 0xff, slot >>> 16 & 0xff, 0]);
+    return { code, table, slots, f, g };
+};
