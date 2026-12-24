@@ -3034,6 +3034,7 @@ export function createCorkHost(config){
             // The tables are zero as the runtime starts: a memory just made, or
             // frames given zeroed.
             tablesZeroed: true,
+            onLoss: lose,
             // A translation's working tables lie in the run's memory, where there is one.
             ...(runMemory === undefined ? {} : { run: runMemory }),
             // Code it lets go brings this thread's full collection forward.

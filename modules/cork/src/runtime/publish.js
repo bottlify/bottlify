@@ -516,7 +516,11 @@ export function createPublish(state, onPublished){
             {
                 // Nobody wrote its code, and its own copy forms another region: a record that
                 // does not say all the region was formed with.
-                counts.formedOther += Number(unwritten);
+                if (unwritten && counts.formedOther++ === 0)
+                {
+                    settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
+                        + ' to the interpreter: its own record forms another region');
+                }
                 refused[`emit at ${metas[i].region.entry.toString(16)}: ${result.message}`] = 1;
                 // Done with, as a region the emitter took is: left in flight,
                 // a candidate the emitter failed on was sent again once overdue
