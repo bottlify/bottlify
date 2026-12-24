@@ -2777,9 +2777,10 @@ export function createWin32Module(){
                     routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
                     instructionAt: cpuRegisters.instructionAt,
                     // A JIT's lookup callback, called on the thread whose
-                    // exception is being dispatched.
-                    /** @param {number} entry @param {number[]} args */
-                    callGuest: (entry, args)=>raxOf(bridge.callGuest({ entry, args })),
+                    // stack is being walked.
+                    /** @param {number} entry @param {number[]} args @param {any} thread */
+                    callGuest: (entry, args, thread)=>
+                        raxOf(bridge.callGuest({ entry, args, thread })),
                 })
                 : null;
             /** @type {ReturnType<typeof createSeh64> | null} */
