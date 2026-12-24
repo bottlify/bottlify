@@ -67,10 +67,11 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  * @param {32 | 64} bits
  * @param {{ imports: Record<string, string[]>, data?: Record<string, number | number[]>,
  *     text?: Record<string, string>,
- *     routines?: Record<string, { args: number, body: (w: Writer) => void }> }} what
+ *     routines?: Record<string, { args: number, answers?: number,
+ *     body: (w: Writer) => void }> }} what
  *     `data`: bytes by name, or how many zeros; `routines`: a procedure the program makes
- *     threads of or hands on, its address taken as `at(name)`, which returns 0 and pops its
- *     arguments.
+ *     threads of or hands on, its address taken as `at(name)`, which returns `answers`, or 0,
+ *     and pops its arguments.
  * @param {(w: Writer) => void} main
  */
 export function widthProgram(bits, { imports, data = {}, text = {}, routines = {} }, main){
@@ -174,10 +175,10 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
             });
             names.forEach((name, index)=>{
                 const from = ROUTINES_AT + index * ROUTINE;
-                // add rsp, 104; xor eax, eax; ret, a stdcall one's arguments popped
-                const { args, body } = routines[name];
+                // add rsp, 104; mov eax, the answer; ret, a stdcall one's arguments popped
+                const { args, answers = 0, body } = routines[name];
                 const bytes = [...written(body, ROUTINE - 8),
-                    ...long ? [0x48, 0x83, 0xc4, 0x68] : [], 0x31, 0xc0,
+                    ...long ? [0x48, 0x83, 0xc4, 0x68] : [], 0xb8, ...u32(answers),
                     ...long ? [0xc3] : [0xc2, args * 4, 0x00]];
                 bytes.forEach((byte, i)=>{
                     image[from + i] = byte;

@@ -24,6 +24,7 @@ const WIDTHS = /** @type {const} */ ([32, 64]);
 const PAGE = 4096;
 const [NOACCESS, READWRITE, GUARD] = [1, 4, 0x104];
 const ERROR_INVALID_PARAMETER = 87;
+const EXCEPTION_CONTINUE_EXECUTION = -1;
 const COMMIT = 0x3000;
 /** An address no program here has, below 2 GiB and past it. */
 const NOWHERE = [0x100, 0x30000000, 0xdeadbeef];
@@ -66,13 +67,13 @@ async function run(executable, cores = 1){
 const folded = answers=>answers.reduce((sum, one)=>(Math.imul(sum, 31) + one) >>> 0, 0);
 
 /**
- * The area, full of 'A', its last page as `protection` has it.
+ * The area, full of 'A' but for its last byte, its last page as `protection` has it.
  *
  * @param {Writer} w @param {number} protection
  */
 const area = (w, protection)=>{
     w.call('VirtualAlloc', [AREA, 3 * PAGE, COMMIT, READWRITE]);
-    w.call('memset', [AREA, 0x41, 3 * PAGE]);
+    w.call('memset', [AREA, 0x41, 3 * PAGE - 1]);
     w.call('VirtualProtect', [CLOSED, PAGE, protection, at('old')]);
 };
 
@@ -139,6 +140,25 @@ for (const bits of WIDTHS)
         });
         assert.equal(await run(program), folded(expected));
     });
+
+    test(`a vectored handler that opens the page has lstrlen go on and count it, at ${bits} bits`,
+        { timeout: 60_000 }, async()=>{
+            const program = widthProgram(bits, { ...what, routines: {
+                opener: { args: 1, answers: EXCEPTION_CONTINUE_EXECUTION, body: w=>{
+                    w.add('heard', 1);
+                    w.call('VirtualProtect', [CLOSED, PAGE, READWRITE, at('old')]);
+                } },
+            } }, w=>{
+                area(w, NOACCESS);
+                w.call('AddVectoredExceptionHandler', [1, at('opener')]);
+                w.call('lstrlenA', [CLOSED - 3]);
+                w.fold();
+                w.foldWord('heard', 0);
+                w.exit();
+            });
+            // Three bytes and the page's, whose last is the zero that ends the string.
+            assert.equal(await run(program), folded([3 + PAGE - 1, 1]));
+        });
 
     // A page made read-only is not refused a write (decision A248), so a closed one stands here.
     test(`lstrcpy answers 0 for memory it cannot write, wherever its copy meets it, at ${bits}`

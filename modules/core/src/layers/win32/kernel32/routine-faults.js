@@ -17,9 +17,9 @@
 /** @typedef {{ from: number, to: number, faults?: FaultStretch[] }} Routine  start and end */
 
 /**
- * How often in a row a thread's `unheard` fault at one address is put right. A pop's is
- * another thread's doing and seldom happens twice; a list whose head points at nothing faults
- * for ever, and is the program's.
+ * How often in a row a thread's `unheard` fault at one address is put right, a bound chosen
+ * here. A pop's is another thread's doing and seldom happens twice; a list whose head points at
+ * nothing faults for ever, and is the program's.
  */
 const MOST_IN_A_ROW = 1024;
 
