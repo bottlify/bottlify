@@ -29,6 +29,7 @@ import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
 import { putBlock } from './cache.fixture.js';
 import { bodiesFile } from '../../../../system/laid-image.js';
+import { bytesMadeIn } from '../../../graphics/opengl/allocation-by-file.fixture.js';
 
 
 const BLOCK_SIZE = 1024;
@@ -458,6 +459,59 @@ test('a range covers only the blocks it touches', async()=>{
     assert.deepEqual(bundle.rangesFor(file, 3000, 10), []);
     assert.deepEqual(bundle.rangesFor(file, 10, 0), []);
     assert.equal(bundle.blockSize, BLOCK_SIZE);
+});
+
+test('a read made inside another\'s handing over leaves each its own bytes and misses', async()=>{
+    const bundle = await open();
+    const whole = await cacheOf(bundle);
+    const ramp = bundle.find('game\\ramp.dat');
+    const gone = (ramp?.firstBlock ?? 0) + 1;
+    const source = createBundleSource({ bundle, blocks: { ...whole,
+        with: (index, read)=>(index === gone ? undefined : whole.with(index, read)) } });
+    /** @param {string} path @param {(bytes: Uint8Array, at: number) => void} [each] */
+    const readAll = (path, each = ()=>{})=>{
+        const out = Buffer.alloc(CONTENT[/** @type {keyof typeof CONTENT} */ (path)].length);
+        let failed = null;
+        try
+        {
+            source.readInto(path, 0, out.length, (bytes, at)=>{
+                out.set(bytes, at);
+                each(bytes, at);
+            });
+        }
+        catch (e){
+            failed = /** @type {any} */ (e);
+        }
+        return { out, missed: failed?.blocks?.map((/** @type {any} */ one)=>one.index) ?? null };
+    };
+    // One that misses, inside one that does not, and the other way about.
+    /** @type {any[]} */
+    const inner = [];
+    const random = readAll('Game\\Random.bin', ()=>inner.push(readAll('Game\\Ramp.dat').missed));
+    assert.deepEqual([random.missed, inner], [null, [[gone], [gone]]]);
+    same(random.out, CONTENT['Game\\Random.bin'], 'the outer read');
+    /** @type {Buffer[]} */
+    const inners = [];
+    const missing = readAll('Game\\Ramp.dat', ()=>inners.push(readAll('Game\\Random.bin').out));
+    assert.deepEqual(missing.missed, [gone]);
+    inners.forEach(out=>same(out, CONTENT['Game\\Random.bin'], 'the inner read'));
+    same(missing.out.subarray(2048), CONTENT['Game\\Ramp.dat'].subarray(2048), 'past the miss');
+});
+
+test('a read of blocks that are here makes a view a block, and nothing else', async()=>{
+    const { source } = await mount();
+    const reads = 4000;
+    const put = ()=>{};
+    const read = ()=>{
+        for (let n = 0; n < reads; n++)
+        {
+            source.readInto('Game\\Ramp.dat', n % 3 * 1024, 512, put);
+        }
+    };
+    read();
+    const bytes = await bytesMadeIn(['bundle/source.js', 'bundle/format.js'], read,
+        { windows: 6, interval: 256 });
+    assert.ok(bytes / reads < 160, `${(bytes / reads).toFixed(0)} bytes a read`);
 });
 
 test('a relocated directory appears where it is mapped, outside the prefix', async()=>{

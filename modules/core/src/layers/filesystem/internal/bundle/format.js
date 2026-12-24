@@ -158,7 +158,14 @@ export const Codec = {
  * @property {(path: string) => BundleFile | null} find   Case-insensitive.
  * @property {(index: number) => BundleBlock} block
  * @property {(file: BundleFile, offset: number, length: number) => BlockRange[]} rangesFor
+ * @property {<T>(file: BundleFile, offset: number, length: number, visit: (given: T,
+ *     block: BlockRange['block'], from: number, to: number, into: number) => void,
+ *     given: T) => number} eachRange  The same, one by one; answers the bytes there are.
  */
+
+/** @param {BlockRange[]} ranges @param {BlockRange['block']} block @param {number} from
+ * @param {number} to */
+const listRange = (ranges, block, from, to)=>void ranges.push({ block, from, to });
 
 /**
  * Reads a container's header and index, and nothing else.
@@ -247,6 +254,27 @@ export async function openBundle(fetchRange, decode, options = {}){
 
     const byPath = new Map(files.map(file=>[file.path.toLowerCase(), file]));
 
+    /**
+     * Hands `visit` each block a read touches, which part of it and where in the read that
+     * goes, in order: a program asks for a few KB at a time, mostly of one block, and no
+     * list is made of them.
+     *
+     * @type {Bundle['eachRange']}
+     */
+    const eachRange = (file, offset, length, visit, given)=>{
+        const start = Math.min(Math.max(offset, 0), file.size);
+        const end = Math.min(file.size, start + Math.max(length, 0));
+        for (let at = start; at < end;)
+        {
+            const from = at % blockSize;
+            const block = blocks[file.firstBlock + Math.floor(at / blockSize)];
+            const to = Math.min(block.length, from + end - at);
+            visit(given, block, from, to, at - start);
+            at += to - from;
+        }
+        return end - start;
+    };
+
     return {
         blockSize,
         blockCount: blocks.length,
@@ -266,6 +294,8 @@ export async function openBundle(fetchRange, decode, options = {}){
         /** @param {number} at */
         block: at=>blocks[at],
 
+        eachRange,
+
         /**
          * The blocks covering a range of a file, each with the part of it that
          * is wanted. A range beyond the end of the file covers nothing: end of
@@ -277,26 +307,9 @@ export async function openBundle(fetchRange, decode, options = {}){
          * @returns {BlockRange[]}
          */
         rangesFor(file, offset, length){
-            const start = Math.min(Math.max(offset, 0), file.size);
-            const end = Math.min(file.size, start + Math.max(length, 0));
-            if (end <= start)
-            {
-                return [];
-            }
-
-            const first = Math.floor(start / blockSize);
-            const last = Math.floor((end - 1) / blockSize);
             /** @type {BlockRange[]} */
             const ranges = [];
-            for (let at = first; at <= last; at++)
-            {
-                const block = blocks[file.firstBlock + at];
-                ranges.push({
-                    block,
-                    from: at === first ? start - first * blockSize : 0,
-                    to: at === last ? end - at * blockSize : block.length,
-                });
-            }
+            eachRange(file, offset, length, listRange, ranges);
             return ranges;
         },
     };
