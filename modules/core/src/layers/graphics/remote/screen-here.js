@@ -1,0 +1,398 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The run's screen on the graphics thread, which has the canvas: the end `screen-there.js` talks
+ * to from the engine's.
+ */
+
+import { bufferReaching } from '@bottlify/cellar';
+import { windowsReader } from '../../../system/placed-windows.js';
+import { createRunScreen } from '../webgpu/internal/run-screen.js';
+import { sharedNow } from './channel.js';
+import { framePresenter } from './pictures.js';
+import { SHOWN_BYTES, openShown } from './shown.js';
+
+/** @typedef {import('./connect.js').RunMemory} RunMemory */
+/** @typedef {import('../webgpu/internal/compose.js').Rect} Rect */
+/** @typedef {import('./screen-there.js').Range} Range */
+/** @typedef {import('../webgpu/internal/run-screen.js').GammaRamp} GammaRamp */
+/**
+ * @typedef {(buffer: ArrayBufferLike, at: number, length: number) =>
+ *     { tick: (at: number) => void }} ClockAt
+ */
+
+/** The screen's devices lost within this time before no other is asked for. Chosen. */
+const DEVICES_LOST = 3;
+const DEVICES_LOST_MS = 60000;
+
+/**
+ * @param {{ scope: any, opened: () => Promise<{ run: RunMemory, device: any }>,
+ *     tell: (method: string, args: any[]) => void, clockAt?: ClockAt,
+ *     tryCanvas: (width: number, height: number) => any, keptCanvas?: any }} options
+ *     `scope` the worker's, whose message brings the canvas, but where the run before left it
+ *     (`keptCanvas`); `tell`, to the engine's `screen`
+ */
+export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas = null }){
+    /** @type {(canvas: any) => void} */
+    let give = ()=>{};
+    /** @type {Promise<any>} */
+    const canvas = new Promise(resolve=>{
+        give = resolve;
+    });
+    /** The canvas once it is here. @type {any} */
+    let kept = null;
+    const heard = (/** @type {any} */ { data })=>{
+        if (data?.type === 'canvas')
+        {
+            give(data.canvas);
+        }
+        else if (data?.type === 'picture')
+        {
+            takePicture(data);
+        }
+    };
+    scope.addEventListener?.('message', heard);
+    if (keptCanvas)
+    {
+        give(keptCanvas);
+    }
+    /** @type {ReturnType<typeof createRunScreen> | null} */
+    let screen = null;
+    /** @type {ReturnType<typeof windowsReader> | null} */
+    let windows = null;
+    /**
+     * Each process's newest frame presented and not shown yet.
+     *
+     * @type {Map<number | undefined, any>}
+     */
+    const newest = new Map();
+    /** When the newest frame of each process was presented, on its own thread's clock. */
+    const newestAt = /** @type {Map<number | undefined, number>} */ (new Map());
+    /** The processes that ended: a frame of one played late is not to bring it back. */
+    const ended = new Set();
+    /** Frames a newer one took the place of before they were seen. */
+    let unseen = 0;
+    /** Those nobody can show: drawn on a lost device, or come while the screen has none. */
+    let lostFrames = 0;
+    const lose = (count = 1)=>{
+        lostFrames += count;
+        tell('lost', [lostFrames]);
+    };
+    const show = ()=>{
+        const frames = [...newest.values()];
+        newest.clear();
+        frames.forEach(frame=>screen?.show(frame));
+    };
+    /**
+     * Whether a picture is not to be shown: its process ended, or one presented later came before
+     * it. A process's played frames and its own surfaces come by two ways.
+     *
+     * @param {number | undefined} source @param {number} at  when the program presented it
+     */
+    const late = (source, at)=>{
+        const is = ended.has(source) || at < (newestAt.get(source) ?? 0);
+        unseen += Number(is);
+        return is;
+    };
+    /**
+     * A frame presented on this thread: on the canvas as the task ends, where of several drawn in
+     * one task only the last would be seen.
+     *
+     * @param {{ surface: any, frameIndex: number, source?: number }} frame
+     * @param {number} at  when the program presented it
+     * @param {any} [on]  the device it is on: a lost one's is no picture
+     */
+    const put = (frame, at, on = device)=>{
+        const { source } = frame;
+        if (late(source, at))
+        {
+            return;
+        }
+        if (!screen || on !== device)
+        {
+            lose();
+            return;
+        }
+        newestAt.set(source, at);
+        if (newest.size === 0)
+        {
+            queueMicrotask(show);
+        }
+        unseen += Number(newest.has(source));
+        newest.set(source, frame);
+    };
+    /**
+     * Where each process with a link of its own hands its pictures over, and says it is done.
+     *
+     * @type {Map<number, { taken: ReturnType<typeof openShown>, at: number, run: RunMemory }>}
+     */
+    const displays = new Map();
+    /** The device the screen is made on. @type {any} */
+    let device = null;
+    /** The one made after a loss, this screen's to end. @type {any} */
+    let ownDevice = null;
+    /** Makes the screen on a device, once the canvas is here. @type {((on: any) => void) | null} */
+    let make = null;
+    /** The ramp in effect, for a screen made anew. @type {GammaRamp | null} */
+    let ramp = null;
+    /** While the screen has no device: its pictures wait where they lie. @type {Promise<void> | null} */
+    let making = null;
+    /** What uploads each process's own pictures, each into one texture.
+     * @type {Map<number, ReturnType<typeof framePresenter>>} */
+    const uploads = new Map();
+    /** When the picture being uploaded was presented. */
+    let uploading = 0;
+    /** @param {number} source @param {any} picture @param {number} at */
+    const upload = (source, picture, at)=>{
+        // Asked before the upload: it writes over the picture that may be waiting.
+        if (late(source, at))
+        {
+            picture.bitmap?.close();
+            return;
+        }
+        if (!screen)
+        {
+            picture.bitmap?.close();
+            lose();
+            return;
+        }
+        let own = uploads.get(source);
+        if (!own)
+        {
+            own = framePresenter(device, frame=>put({ ...frame }, uploading), ()=>{});
+            uploads.set(source, own);
+        }
+        uploading = at;
+        own.present({ ...picture, source });
+    };
+    /** A bitmap that came by message, said to be taken once it is. @param {any} picture */
+    const takePicture = picture=>{
+        if (making)
+        {
+            making.then(()=>takePicture(picture));
+            return;
+        }
+        try
+        {
+            upload(picture.source, picture, picture.at);
+        }
+        finally
+        {
+            tell('taken', []);
+        }
+    };
+    /**
+     * A picture where it lies in the run's memory, read before `use` returns and then given back.
+     *
+     * @param {number} from  the process that handed it over
+     * @param {number} at @param {number} length @param {number} serial
+     * @param {(bytes: Uint8Array) => void} use
+     */
+    const taking = (from, at, length, serial, use)=>{
+        const display = displays.get(from);
+        if (!display)
+        {
+            return;
+        }
+        if (making)
+        {
+            making.then(()=>taking(from, at, length, serial, use));
+            return;
+        }
+        try
+        {
+            use(new Uint8Array(bufferReaching(display.run.memory, at + length), at, length));
+        }
+        finally
+        {
+            display.taken.show(serial, sharedNow());
+        }
+    };
+    /** When the screen's devices were lost, the last ones. @type {number[]} */
+    const losses = [];
+    /**
+     * The device is gone, and with it every picture kept. What a program drew with it stays
+     * lost; what its windows show from now on is drawn by another, on the same canvas. That one
+     * may go too, as the GPU's process restarts; with too many in a short time it is given up.
+     * The canvas goes black: nothing is left to copy the last picture from.
+     *
+     * @param {() => Promise<any>} another
+     */
+    const lost = async another=>{
+        if (!make || making)
+        {
+            return;
+        }
+        /** @type {() => void} */
+        let made = ()=>{};
+        making = new Promise(resolve=>{
+            made = resolve;
+        });
+        if (newest.size > 0)
+        {
+            lose(newest.size);
+            newest.clear();
+        }
+        uploads.clear();
+        device = null;
+        screen = null;
+        try
+        {
+            losses.push(sharedNow());
+            if (losses.length > DEVICES_LOST && losses[losses.length - 1]
+                - /** @type {number} */ (losses.shift()) < DEVICES_LOST_MS)
+            {
+                throw new Error(`${DEVICES_LOST + 1} lost within ${DEVICES_LOST_MS / 1000} s`);
+            }
+            const next = await another();
+            ownDevice = next;
+            make(next);
+            /** @type {any} */ (screen).blank();
+            next.lost?.then((/** @type {{ reason?: string }} */ info)=>{
+                if (info?.reason !== 'destroyed')
+                {
+                    lost(another);
+                }
+            });
+        }
+        catch (e){
+            tell('failed', [`no other GPU device for the canvas: ${
+                e instanceof Error ? e.message : e}`]);
+            tell('gone', []);
+        }
+        making = null;
+        made();
+    };
+    return {
+        put,
+        lost,
+        /**
+         * The run is over here: what waits is shown, everything of the run let go of, and the
+         * canvas answered for the next, null where this worker has none.
+         */
+        async leave(){
+            scope.removeEventListener?.('message', heard);
+            await making;
+            show();
+            // A picture is seen as the task that drew it ends, its device still there.
+            await new Promise(resolve=>setTimeout(resolve));
+            for (const { at, run } of displays.values())
+            {
+                run.give(at);
+            }
+            displays.clear();
+            uploads.forEach(each=>each.dispose());
+            uploads.clear();
+            screen?.dispose();
+            // The canvas keeps it, and it whoever waits for its loss, until it is ended.
+            ownDevice?.destroy?.();
+            screen = windows = make = device = ownDevice = null;
+            return kept;
+        },
+        showing: ()=>make !== null,
+        figures: ()=>(make && { unseen, lost: lostFrames, ...screen?.figures() }),
+        answers: {
+            /**
+             * Whether this browser gives a worker's canvas a WebGPU context, asked of another
+             * canvas: the page's cannot be taken back.
+             */
+            takesCanvas: ()=>Boolean(tryCanvas(1, 1)?.getContext('webgpu')),
+            /** @param {Range | null} clock */
+            async canvas(clock){
+                const [given, { run, ...here }] = await Promise.all([canvas, opened()]);
+                kept = given;
+                const frameClock = clock && clockAt ? clockAt(bufferReaching(run.memory,
+                    clock.at + clock.length), clock.at, clock.length) : null;
+                make = on=>{
+                    const context = given.getContext('webgpu');
+                    if (!context)
+                    {
+                        throw new Error('the canvas gave the graphics worker no WebGPU context');
+                    }
+                    device = on;
+                    screen = createRunScreen({ device, queue: device.queue, screen: context,
+                        canvas: given, frameClock,
+                        windows: ()=>windows?.windows() ?? [],
+                        foreground: ()=>windows?.foreground() ?? null,
+                        onFrame: ({ width, height, presented })=>
+                            tell('shown', [width, height, presented]),
+                        onPresentFailed: ({ message })=>tell('failed', [message]) });
+                    screen.ramp(ramp);
+                };
+                make(here.device);
+            },
+            /** @param {number} at  the run's windows in its memory, -1 for none */
+            async windows(at){
+                const { run } = await opened();
+                windows = at < 0 ? null : windowsReader({ at, buffer:
+                /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+                    bufferReaching(run.memory, at + 1))) });
+            },
+            /** @param {number} source @returns {Promise<number>} */
+            async surfaces(source){
+                const { run } = await opened();
+                const at = run.place(SHOWN_BYTES);
+                displays.set(source, { at, run,
+                    taken: openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+                        bufferReaching(run.memory, at + SHOWN_BYTES))), at, true) });
+                ended.delete(source);
+                return at;
+            },
+            /**
+             * @param {number} from @param {number} source  whose it is
+             * @param {number} at @param {number} length
+             * @param {number} width @param {number} height @param {number} bytesPerRow
+             * @param {string} format @param {number} serial @param {number} presentedAt
+             */
+            surface: (from, source, at, length, width, height, bytesPerRow, format, serial,
+                presentedAt)=>taking(from, at, length, serial, pixels=>upload(source, { pixels,
+                width, height, bytesPerRow, format, frameIndex: serial }, presentedAt)),
+            /** @param {number} from */
+            surfacesGone(from){
+                const display = displays.get(from);
+                display?.run.give(display.at);
+                displays.delete(from);
+            },
+            /**
+             * @param {number} from @param {number} source @param {number} at
+             * @param {number} length @param {number} width @param {number} height
+             * @param {number[]} edges @param {number} serial
+             */
+            veil: (from, source, at, length, width, height, edges, serial)=>
+                taking(from, at, length, serial, bytes=>{
+                    /** @type {Rect[]} */
+                    const rects = [];
+                    for (let i = 0; i < edges.length; i += 4)
+                    {
+                        rects.push({ left: edges[i], top: edges[i + 1], right: edges[i + 2],
+                            bottom: edges[i + 3] });
+                    }
+                    if (!ended.has(source))
+                    {
+                        screen?.veil(source, { width, height }, rects, bytes);
+                    }
+                }),
+            /** @param {number} source */
+            unveil: source=>void screen?.unveil(source),
+            /** @param {number} source */
+            forgetPicture(source){
+                ended.add(source);
+                newest.delete(source);
+                newestAt.delete(source);
+                uploads.get(source)?.dispose();
+                uploads.delete(source);
+                screen?.forget(source);
+            },
+            /** @param {number[][] | null} set */
+            ramp(set){
+                ramp = set && { red: Uint16Array.from(set[0]), green: Uint16Array.from(set[1]),
+                    blue: Uint16Array.from(set[2]) };
+                screen?.ramp(ramp);
+            },
+        },
+    };
+}

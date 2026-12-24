@@ -26,7 +26,8 @@ import { storeHandlers } from '../layers/cpu/internal/store-link.js';
 import { eventFrom } from '../system/events-across.js';
 import { crossingFiles, handedFiles, inheritedOpen } from '../system/inherited-files.js';
 import { placeGraphicsClient } from '../layers/graphics/remote/client-link.js';
-import { processDisplay } from '../layers/graphics/remote/connect.js';
+import { processDisplay } from '../layers/graphics/remote/pictures.js';
+import { surfacesThere } from '../layers/graphics/remote/screen-there.js';
 import { openProcessWorker } from '../host/process-worker.js';
 import { receiveResult } from './result.js';
 import { teardown } from '../teardown.js';
@@ -457,8 +458,10 @@ export function processesBeside(deps){
             // worker's frames do and are shown by the run's presenter.
             if (presenter && options.device?.device)
             {
-                held.shown = processDisplay(options.run, options.device.device,
-                    frame=>presenter.show({ ...frame, source: request.id }));
+                held.shown = options.device.shows
+                    ? await surfacesThere(options.run, options.device.link, request.id)
+                    : processDisplay(options.run, options.device.device,
+                        frame=>presenter.show({ ...frame, source: request.id }));
                 side.handlers.surfaces = held.shown.handlers;
             }
             // Its sound goes onto the run's table and its arena, where the table
