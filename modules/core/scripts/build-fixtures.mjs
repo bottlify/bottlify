@@ -55,6 +55,7 @@ const IMPORTS = {
     'KERNEL32.dll': {
         undecorated: [
             'ExitProcess@4', 'GetStdHandle@4', 'WriteFile@20', 'RaiseException@16',
+            'SuspendThread@4', 'ResumeThread@4', 'GetThreadContext@8', 'SetThreadContext@8',
             'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4', 'QueueUserAPC@12',
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
@@ -252,6 +253,8 @@ const PROGRAMS = [
     { name: 'hello64', source: 'hello64.c', cxx: false, x64: true },
     { name: 'crt64', source: 'crt64.c', cxx: false, x64: true },
     { name: 'win64', source: 'win64.c', cxx: false, x64: true },
+    { name: 'resent', source: 'resent.c', cxx: false },
+    { name: 'resent64', source: 'resent.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },

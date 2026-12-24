@@ -1667,6 +1667,7 @@ export function createTokenFunctions(host){
      */
     const setEntriesInAcl = wide=>({
         sig: 'DWORD SetEntriesInAcl(ULONG, PEXPLICIT_ACCESS_A, PACL OldAcl, PACL *NewAcl)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [count, entries, old, out])=>{
             if ((out >>> 0) === 0)
@@ -2776,6 +2777,7 @@ export function createTokenFunctions(host){
             sig: 'DWORD GetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, '
                 + 'SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup, '
                 + 'PACL *ppDacl, PACL *ppSacl, PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, type, wanted, owner, group, dacl, sacl,
                 descriptor])=>{
@@ -2819,6 +2821,7 @@ export function createTokenFunctions(host){
             sig: 'DWORD SetSecurityInfo(HANDLE handle, SE_OBJECT_TYPE ObjectType, '
                 + 'SECURITY_INFORMATION SecurityInfo, PSID psidOwner, PSID psidGroup, '
                 + 'PACL pDacl, PACL pSacl)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [handle, type, wanted, owner, group, dacl, sacl])=>{
                 if ((type >>> 0) === SE_SERVICE)

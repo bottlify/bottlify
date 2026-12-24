@@ -1405,6 +1405,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-no-room.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does every exported function tell what it answers when there is no memory for the call, by its result's type or `noRoom`?",
+   "command": "node tools/checks/check-no-room.mjs [--write] [--list [LIBRARY]]",
+   "tests": [
+    "tools/checks/check-no-room.test.js"
+   ],
+   "parts": [
+    "tools/checks/no-room-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-pointer-outs.mjs",
    "category": "checks",
    "kind": "check",

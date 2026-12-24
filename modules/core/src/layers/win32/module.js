@@ -1202,6 +1202,8 @@ export function createWin32Module(){
 
             /** Everything a table needs from the kernel's handle table. */
             const handles = {
+                /** Room for one more handle, or the refusal. */
+                room: ()=>void kernel.handles.room(),
                 /**
                  * @param {string} type @param {any} object @param {number | null} [access]
                  * @param {number} [flags]  HANDLE_FLAG_*
@@ -6804,7 +6806,7 @@ export function createWin32Module(){
                     'DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, '
                         + 'const HANDLE *pHandles, DWORD dwMilliseconds, DWORD dwWakeMask, '
                         + 'DWORD dwFlags)',
-                    apcs.user32.MsgWaitForMultipleObjectsEx);
+                    apcs.user32.MsgWaitForMultipleObjectsEx, -1);
             });
 
             // ole32 answers the error-information calls oleaut32 does, the
