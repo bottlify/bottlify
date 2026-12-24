@@ -47,7 +47,6 @@ import { createComObject } from '../ole32/objects.js';
 import { DEVICE, UNKNOWN_RELEASE, createDeviceCalls } from './device.js';
 import { parseConstantTable, registerValues } from './constants.js';
 import { TABLE } from './preshader.js';
-import { compileShader } from './hlsl-compile.js';
 import { PARAMETER, PC, PT, buildEffect, isSampler, isShader, isTexture } from './effect-model.js';
 import { FX_2_0, readCompiledEffect } from './effect-binary.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
@@ -337,6 +336,7 @@ const COLOR_SCALE = 255;
  * @property {(include: number) => (name: string, system: boolean) => Promise<string | null>}
  *     includer
  * @property {(at: number) => [string, string][]} macrosAt
+ * @property {import('./compile-cache.js').Compile} compile
  * @property {(block: Uint8Array, version: number, out: number) => number} publishConstantTable
  */
 
@@ -3880,7 +3880,7 @@ export function createEffects(host, helpers, options = {}){
                     return D3DERR_INVALIDCALL;
                 }
                 const origin = effect.origin;
-                return compileShader(origin.source, { entry: found.name,
+                return helpers.compile(origin.source, { entry: found.name,
                     profile: cString(target), flags: flags >>> 0, defines: origin.defines,
                     include: replay(origin.files) }).then(result=>{
                     if (errorsOut !== 0 && result.messages !== '')
@@ -4362,6 +4362,7 @@ export function createEffects(host, helpers, options = {}){
             }
         }
         const result = await buildEffect(source, { defines, include, flags, compile,
+            compiler: helpers.compile,
             pointerSize: guest.pointerSize,
             compiled: record=>host.shaderCompiled?.({ api: 'ID3DXEffect', profile: record.profile,
                 entry: record.entry, defines, flags, source, included: {},

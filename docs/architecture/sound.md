@@ -118,8 +118,9 @@ flowchart TB
   thread up to that long (a busy frame, 40 ms at worst under a virtual machine) does not reach the
   speaker, whatever queue the program keeps. `played()`, which films are timed by, stays what was
   heard.
-- **waveOut** is one track per device. `waveOutWrite` copies the block at once, and `WOM_DONE`
-  arrives when the adapter has taken it.
+- **waveOut** is one track per device. A track holds 64 KB: `waveOutWrite` copies what it has room
+  for at once and the rest as it drains, read where the program's block lies (`winmm/player.js`,
+  which PlaySound's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the

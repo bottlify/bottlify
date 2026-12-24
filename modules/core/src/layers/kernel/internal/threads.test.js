@@ -816,6 +816,33 @@ test('the slices that held the machine longest are named, with where they ran', 
     assert.equal(report.overruns, 0, 'none of them ran past its instruction bound');
 });
 
+test('a slice that held the thread past five milliseconds is told of as it ends, each one', ()=>{
+    let tick = 0;
+    let cost = 4.9;
+    let eip = 0x4000;
+    const cpu = { ...fakeCpu(), runSlice: ()=>{
+        tick += cost;
+        eip += 0x10;
+        return 500;
+    }, eip: ()=>eip };
+    /** @type {any[]} */
+    const told = [];
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+        wall: ()=>tick, heldLong: (/** @type {any} */ thread, /** @type {number} */ ms,
+            /** @type {number} */ instructions, /** @type {number} */ from)=>
+            told.push([thread.name, Math.round(ms), instructions, from, tick]) });
+    sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
+    sched.runOnce();
+    assert.equal(told.length, 0, 'a slice under it is not told of');
+    cost = 6;
+    sched.runOnce();
+    cost = 20;
+    sched.runOnce();
+    assert.deepEqual(told.map(one=>one.slice(0, 4)), [['main', 6, 500, 0x4010],
+        ['main', 20, 500, 0x4020]], 'whose, how long, what it retired, where it began');
+    assert.ok(told[1][4] === tick, 'told at the slice\'s end');
+});
+
 test('the report says which thread the machine was spent on', ()=>{
     const cpu = { ...fakeCpu(), runSlice: ()=>100 };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
@@ -2622,7 +2649,7 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
     const slots = openTable({ buffer, at: place.mock.calls[0].result,
         slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
-            'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
+            'stackBase', 'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
             'awaitingHost', 'answeredElsewhere'] });
     const row = slots.slot(slots.owned(first.id)[0]);
     assert.equal(first.stackLimit, undefined);
@@ -2634,15 +2661,16 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     assert.equal(slots.get(row, 3), 0x100000300);
     assert.equal(slots.get(row, 4), 0x2000);
     assert.equal(slots.get(row, 5), first.stackTop);
-    slots.set(row, 7, -2);
+    assert.equal(slots.get(row, 6), first.stackTop, 'its stack ends where it starts, unless told');
+    slots.set(row, 8, -2);
     assert.equal(first.priority, -2);
     sched.suspend(first);
-    assert.equal(slots.get(row, 8), 1);
+    assert.equal(slots.get(row, 9), 1);
     sched.resume(first);
-    assert.equal(slots.get(row, 8), 0);
+    assert.equal(slots.get(row, 9), 0);
     sched.terminate(first, 0xffffffff);
-    assert.equal(slots.get(row, 10), 0xffffffff);
-    assert.equal(slots.get(row, 11), -1);
+    assert.equal(slots.get(row, 11), 0xffffffff);
+    assert.equal(slots.get(row, 12), -1);
     assert.equal(THREAD_STATES[slots.get(row, 2)], ThreadState.TERMINATED);
     for (let i = 0; i < 32; i++)
     {

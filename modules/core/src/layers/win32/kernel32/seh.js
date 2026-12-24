@@ -1070,10 +1070,12 @@ export function createSeh(host){
      * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
      */
     const lastChance = async(what, at)=>{
+        // No record: the thread had no stack left for one, nor for the filter.
+        const laid = at.record !== 0;
         // A debuggee's unhandled exception is its debugger's second chance,
         // and the program's own filter is not asked, as Windows'
         // UnhandledExceptionFilter declines when a debugger is attached.
-        if (debugging())
+        if (laid && debugging())
         {
             if (await toDebugger(what, at.asked, at.context, false) === DBG_CONTINUE)
             {
@@ -1081,7 +1083,7 @@ export function createSeh(host){
                     registers: continuation(at.context, at.flags, at.asked, at.images) };
             }
         }
-        else if (topLevelFilter !== 0)
+        else if (laid && topLevelFilter !== 0)
         {
             const pointers = (at.top - 8) >>> 0;
             guest.set32(pointers, at.record);

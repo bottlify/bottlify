@@ -420,13 +420,14 @@ const HELD_ELSEWHERE = Object.freeze({
         + 'd3dx9/effect-commit.test.js',
 });
 
-test('each function\'s x86-64 answers as its JavaScript, on inputs of every shape', async()=>{
-    for (const { path, sources, i386, long, shaped } of await modules())
+// A test a module: all of them in one took a minute and a half.
+for (const { path, sources, i386, long, shaped } of await modules())
+{
+    if (Object.hasOwn(HELD_ELSEWHERE, path))
     {
-        if (Object.hasOwn(HELD_ELSEWHERE, path))
-        {
-            continue;
-        }
+        continue;
+    }
+    test(`${path}: the x86-64 answers as its JavaScript, on inputs of every shape`, ()=>{
         const { sameAt64 } = equivalence(i386, sources, undefined, long);
         Object.keys(long).forEach((name, index)=>{
             const fn = long[name];
@@ -499,8 +500,8 @@ test('each function\'s x86-64 answers as its JavaScript, on inputs of every shap
                     + `${ran} calls to the host: both ways taken`);
             }
         });
-    }
-});
+    });
+}
 
 test('qsort and bsearch at 64 bits: the comparator called as the convention calls', async()=>{
     const runtime = (await modules()).find(({ path })=>path === 'layers/win32/msvcrt/inguest.js');

@@ -72,6 +72,24 @@ const TRUSTEE_ACE_TYPES = new Set([0, 1, 2, 3, 0x11]);
  */
 
 /**
+ * What authz.dll asks of advapi32: every right a descriptor grants whoever
+ * `member` says a SID means - all ones with no DACL, null for no descriptor.
+ *
+ * @typedef {{ sidAt: (sid: number) => Uint8Array | null, isToken: (handle: number) => boolean,
+ *     granted: (descriptor: number, member: (sid: any) => boolean) => number | null
+ *     }} DescriptorRights
+ */
+
+/**
+ * A registry key's security by its handle, null or false where that is no
+ * key's; `record` keeps what a key, by its number, was created with.
+ *
+ * @typedef {{ describe: (handle: number, wanted: number) => Uint8Array | null,
+ *     keep: (handle: number, given: number, parts: DescriptorParts) => boolean,
+ *     record: (key: number, descriptor: number) => void }} KeySecurity
+ */
+
+/**
  * @param {import('../common/guest.js').Guest} guest
  */
 export function createDescriptorCodec(guest){

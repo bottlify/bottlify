@@ -199,6 +199,10 @@ const sameDouble = (a, b)=>Object.is(a, b) || Number.isNaN(a) && Number.isNaN(b)
  * @param {Uint8Array} a @param {Uint8Array} b
  */
 const firstDifference = (a, b)=>{
+    if (Buffer.compare(a, b) === 0)
+    {
+        return -1;
+    }
     const view = (/** @type {Uint8Array} */ bytes)=>new DataView(bytes.buffer, bytes.byteOffset,
         bytes.byteLength);
     const left = view(a);
@@ -229,6 +233,13 @@ const firstDifference = (a, b)=>{
     }
     return a.length === b.length ? -1 : a.length;
 };
+
+/**
+ * The guest's memory as a source and as a hand-over's stand-in see it, cleared for each
+ * input: one made for each was a fifth of a gate's time. Neither outlives its call.
+ */
+const SOURCE = new Uint8Array(1 << 20);
+const HANDED_OVER = new Uint8Array(1 << 20);
 
 /**
  * The data area a function is held to: all of it for one that takes a
@@ -324,7 +335,7 @@ export function equivalence(compiled, sources, model, long){
         m.write(DATA, new Uint8Array(span));
         for (const [address, bytes] of bytesOf(input))
         {
-            m.write(address, Array.from(bytes));
+            m.write(address, bytes);
         }
         const words = input.stack ?? [];
         // The words as the 32-bit stack has them: a double's two, low first.
@@ -387,7 +398,7 @@ export function equivalence(compiled, sources, model, long){
             {
                 throw new Error(`${name} hands a call to the host, and the case gives no stand-in`);
             }
-            const memory = new Uint8Array(1 << 20);
+            const memory = HANDED_OVER.fill(0);
             memory.set(data, DATA);
             // What the trap reads, as the bridge lays it out for the handler:
             // an integer's low half, a double's two dwords and a float's one
@@ -515,7 +526,7 @@ export function equivalence(compiled, sources, model, long){
         new Uint8Array(m.memory.buffer, m.layout.ramBase + DATA, span).fill(0);
         for (const [address, bytes] of bytesOf(input))
         {
-            m.write(address, Array.from(bytes));
+            m.write(address, bytes);
         }
         // A thiscall case's first word is `this`, which the call passes in ECX.
         const thiscall = fn.convention === 'thiscall';
@@ -629,7 +640,7 @@ export function equivalence(compiled, sources, model, long){
         {
             throw new Error(`${name} hands a call to the host, and the case gives no stand-in`);
         }
-        const memory = new Uint8Array(1 << 20);
+        const memory = HANDED_OVER.fill(0);
         memory.set(data, DATA);
         const answer = double.host(memory, args, pushed);
         // The trap returns as the export does: a stdcall one pops the arguments.
@@ -661,10 +672,10 @@ export function equivalence(compiled, sources, model, long){
         let status = (input.status ?? 0) & 0xc7ff;
         let mxcsr = input.mxcsr ?? 0x1f80;
         const span = spanOf(compiledOf(name));
-        const memory = new Uint8Array(span > 0 ? 1 << 20 : DATA);
+        const memory = span > 0 ? SOURCE.fill(0) : new Uint8Array(DATA);
         for (const [address, bytes] of bytesOf(input))
         {
-            memory.set(Array.from(bytes), address);
+            memory.set(bytes, address);
         }
         /** @type {number[]} ST0 first */
         const st = [...input.x87 ?? []].reverse();

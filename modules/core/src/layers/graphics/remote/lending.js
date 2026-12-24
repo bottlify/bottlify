@@ -193,6 +193,7 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     whether anything was lent since the last `sent`: the sooner the played
  *     side has it, the likelier it is read before a claim
  * @property {() => void} sent  what was lent went to the played side
+ * @property {() => void} played  the played side ended a frame, and the reads of its lends
  * @property {(address: number, length: number) => boolean} claim
  *     before anything on this side lets the range be written: every lend it
  *     overlaps made safe to write over; false where a read under way did not end
@@ -371,6 +372,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         claim: (address, length)=>closed || claim(address, length),
         readsInPlace: lend=>!closed && lender.readsInPlace(lend),
         closed: ()=>closed,
+        look: null,
     };
     return {
         lend(address, length, kind = 'other', ahead = false, stashed = false){
@@ -446,6 +448,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         unsent: ()=>unsent.length > 0,
         sent(){
             unsent.clear();
+            reader.look?.();
+        },
+        played(){
+            reader.look?.();
         },
         claim,
         reader,

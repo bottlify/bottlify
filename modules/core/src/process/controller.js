@@ -21,6 +21,10 @@ import {
     IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
 
+/** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
+export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
+    { reason: 'stopped' });
+
 /**
  * A promise settled once, awaited for a microtask's turn: awaiting a value
  * that is not a promise makes one to await, at every turn.
@@ -59,8 +63,8 @@ export function processController(deps){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -78,6 +82,8 @@ export function processController(deps){
      * @template T @param {() => T} fn @returns {T}
      */
     const outside = fn=>(filesystem.unredirected ? filesystem.unredirected(fn) : fn());
+    /** Whether `stop` was asked of the run under way. */
+    const stopAsked = { value: false };
     return {
         /** Where the program was mapped and where it starts. */
         image,
@@ -104,6 +110,7 @@ export function processController(deps){
          * @returns {Promise<number>} the guest's exit code
          */
         async run({ maxTurns = 200000, timeoutMs = null } = {}){
+            stopAsked.value = false;
             let worked = 0;
             const startedAt = performance.now();
             // Read at the top of a turn, where a bounded wait has just
@@ -166,7 +173,7 @@ export function processController(deps){
                 }
                 return names[others ? 1 : 0];
             };
-            while (worked < maxTurns && !expired() && !wasDisposed())
+            while (worked < maxTurns && !expired() && !wasDisposed() && !stopAsked.value)
             {
                 if (paused())
                 {
@@ -640,6 +647,10 @@ export function processController(deps){
             {
                 throw gone();
             }
+            if (stopAsked.value)
+            {
+                throw runStopped();
+            }
             throw fail('runaway', new Error(worked < maxTurns
                 ? `program did not finish within ${timeoutMs} ms`
                 : `program did not finish within ${maxTurns} turns`));
@@ -664,7 +675,7 @@ export function processController(deps){
                 threads: kernel.threads()
                     .filter((/** @type {any} */ one)=>named.has(one.name))
                     .map((/** @type {any} */ one)=>({
-                        name: one.name, stackTop: one.stackTop, stackLimit: one.stackLimit,
+                        name: one.name, stackBase: one.stackBase, stackLimit: one.stackLimit,
                     })),
                 events: recorded,
             };
@@ -676,7 +687,12 @@ export function processController(deps){
          */
         pause: pauseRun,
         resume: resumeRun,
-        stop: ()=>cpu.stop(),
+        /** Ends the run at its next turn, a paused one too: `run` rejects as `stopped`. */
+        stop(){
+            stopAsked.value = true;
+            resumeRun();
+            cpu.stop();
+        },
 
         /**
          * Answers a message box the page was shown. A program's own boxes are
@@ -1511,14 +1527,14 @@ export function processController(deps){
             disposed.value = true;
             // What the program wrote last is saved now rather than after it
             // settles: the machine it was written on is about to go.
-            saver?.flush();
-            stopSavingRegistry();
+            const saved = stopSaving();
             // Before the graph goes: the background filler would otherwise go
             // on asking for blocks nobody can put anywhere. A run's bundle is
-            // the run's to stop, after its last process.
+            // the run's to stop, after its last process. After the last save, which
+            // may read what a file of the bundle's still has there.
             if (!options.system)
             {
-                blocks()?.stop();
+                saved.finally(()=>blocks()?.stop());
             }
             jsSampler?.stop();
             filmAudio?.close();

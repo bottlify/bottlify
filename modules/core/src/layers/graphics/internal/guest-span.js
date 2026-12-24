@@ -4,13 +4,28 @@
  * See LICENSE for details
  */
 
-import { putBytes } from '../../../system/byte-source.js';
+import { GuestSpan, putBytes } from '../../../system/byte-source.js';
 
 export { BytePieces, ByteWindow, GuestSpan, sourceAt, sourceFields, putBytes, viewOf }
     from '../../../system/byte-source.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
 /** @typedef {import('../../../system/byte-source.js').ByteData} ByteData */
+
+const unlooked = (/** @type {number} */ state)=>state;
+/**
+ * Says a context reads `bytes` of the program's without looking at one: a recording lends the
+ * played side what its own contexts read (`observed`, seam/port), and one that makes nothing of
+ * an upload has no other reason to.
+ *
+ * @param {ByteSource} bytes
+ */
+export function noteRead(bytes){
+    if (bytes instanceof GuestSpan)
+    {
+        bytes.guest.foldBytes(bytes.address, bytes.length, unlooked, 0);
+    }
+}
 
 /**
  * Transfer packed rows in one pass. A zero source pitch repeats the same

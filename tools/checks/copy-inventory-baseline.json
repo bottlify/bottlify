@@ -102,7 +102,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/cpu/internal/stretch.js": {
-   "block into a JS array ([...])": 4,
+   "block into a JS array ([...])": 5,
    "block into block (.set)": 1
   },
   "src/layers/cpu/internal/translation-store.js": {
@@ -298,7 +298,7 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/screen.js": {
-   "block into block (.set)": 2
+   "block into block (.set)": 1
   },
   "src/layers/graphics/gdi/surface.js": {
    "block into block (.set)": 1
@@ -343,7 +343,7 @@
    "block into a JS array ([...])": 2
   },
   "src/layers/graphics/opengl/context-textures.js": {
-   "block copied (.slice)": 5,
+   "block copied (.slice)": 4,
    "block into block (.set)": 7,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
@@ -379,6 +379,9 @@
   },
   "src/layers/graphics/opengl/pixelformat.js": {
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/graphics/opengl/texel-digests.js": {
+   "block copied (.slice)": 1
   },
   "src/layers/graphics/opengl/texture-copy.js": {
    "block into block (.set)": 3
@@ -821,6 +824,9 @@
   "src/layers/win32/common/owned-bytes.js": {
    "guest -> unverified destination": 1
   },
+  "src/layers/win32/common/random.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/common/scan-windows.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 1
@@ -1017,7 +1023,8 @@
    "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 1,
-   "guest read use": 2,
+   "guest -> unverified destination": 1,
+   "guest read use": 1,
    "host -> guest (writeMemory)": 6
   },
   "src/layers/win32/gdi32/emf.js": {
@@ -1233,7 +1240,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/seh64.js": {
-   "block copied (.slice)": 2,
+   "block copied (.slice)": 1,
    "block into block (.set)": 2,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 1,
@@ -2073,13 +2080,16 @@
   },
   "src/layers/win32/winmm/functions.js": {
    "guest -> host, string": 6,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/winmm/mmio.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
-   "guest -> host, string": 8,
-   "host -> guest (writeMemory)": 7
+   "guest -> host, string": 7,
+   "host -> guest (writeMemory)": 8
+  },
+  "src/layers/win32/winmm/player.js": {
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/winmm/thread.js": {
    "host -> guest (writeMemory)": 1
