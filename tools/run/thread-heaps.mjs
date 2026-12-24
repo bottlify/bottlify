@@ -144,7 +144,7 @@ async function measure(dist, program, { concurrency, settle, realCanvas, shownTh
                 /** @type {string[]} */
                 const chunks = [];
                 const off = cdp.on('HeapProfiler.addHeapSnapshotChunk',
-                    (/** @type {any} */ { chunk }, /** @type {string} */ from)=>{
+                    (/** @type {any} */ { chunk }, /** @type {string | undefined} */ from)=>{
                         if (from === own)
                         {
                             chunks.push(chunk);
