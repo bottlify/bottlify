@@ -49,7 +49,7 @@ const TIMER_BASIC_SIZE = 12;
  * @property {any} kernel
  * @property {{ mutex: Function, event: Function, semaphore: Function, timer: Function,
  *     keyedEvent: Function }} creates
- *     kernel32's creates over a name already read (`threading.js`)
+ *     kernel32's creates over a name already read (`threading.js`), or null where refused
  * @property {(name: string | null, kind: string, probe?: boolean) => any} existing
  * @property {(given: import('./object-attributes.js').ObjectAttributes, kind: string)
  *     => string | number} keyOf  where a native name is kept, or the status refusing it
@@ -111,7 +111,8 @@ export function createSyncNatives(host){
      * handle.
      *
      * @param {string} kind @param {number} out @param {number} attributes
-     * @param {(name: string | null, sd: number, inherit: boolean) => number} make
+     * @param {(given: { name: string | null, sd: number, inherit: boolean, alone: boolean })
+     *     => { handle: number, reused: boolean } | typeof TAKEN | null} make
      */
     const create = (kind, out, attributes, make)=>{
         out = wholeAddress(out);
@@ -138,34 +139,27 @@ export function createSyncNatives(host){
             }
             name = key;
         }
-        const openIf = ((given?.attributes ?? 0) & OBJ_OPENIF) !== 0;
-        const found = host.existing(name, kind, !openIf);
-        if (found === TAKEN)
+        const flags = given?.attributes ?? 0;
+        const alone = (flags & OBJ_OPENIF) === 0;
+        // Looked at first, so that a collision takes no reference; `make`
+        // answers for a name another process makes after the look.
+        const found = alone ? host.existing(name, kind, true) : null;
+        const made = found === TAKEN ? TAKEN : found ? { handle: 0, reused: true }
+            : make({ name, sd: given?.security ?? 0, inherit: (flags & OBJ_INHERIT) !== 0, alone });
+        if (made === TAKEN)
         {
             return STATUS.OBJECT_TYPE_MISMATCH;
         }
-        if (found && openIf)
-        {
-            // Not `make`: a create's own arguments do not apply to an object
-            // that already was, and the status says it was.
-            if (host.reference(found))
-            {
-                guest.setPtr(out, kernel.handles.open(kind, found));
-                return STATUS.OBJECT_NAME_EXISTS;
-            }
-        }
-        else if (found)
-        {
-            return STATUS.OBJECT_NAME_COLLISION;
-        }
-        const flags = given?.attributes ?? 0;
-        const handle = make(name, given?.security ?? 0, (flags & OBJ_INHERIT) !== 0);
-        if (handle === 0)
+        if (made === null)
         {
             return STATUS.INVALID_PARAMETER;
         }
-        guest.setPtr(out, handle);
-        return STATUS.SUCCESS;
+        if (made.reused && alone)
+        {
+            return STATUS.OBJECT_NAME_COLLISION;
+        }
+        guest.setPtr(out, made.handle);
+        return made.reused ? STATUS.OBJECT_NAME_EXISTS : STATUS.SUCCESS;
     };
 
     /**
@@ -501,8 +495,8 @@ export function createSyncNatives(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                return create('event', out, attributes, (name, sd, inherit)=>host.creates.event(
-                    name, type === NOTIFICATION_EVENT, (initial & 0xff) !== 0, sd, inherit));
+                return create('event', out, attributes, named=>host.creates.event(
+                    named, type === NOTIFICATION_EVENT, (initial & 0xff) !== 0));
             },
         },
         NtOpenEvent: {
@@ -574,7 +568,7 @@ export function createSyncNatives(host){
                 + 'BOOLEAN InitialOwner)',
             /** @param {number[]} args */
             handler: ([out, , attributes, owner])=>create('mutex', out, attributes,
-                (name, sd, inherit)=>host.creates.mutex(name, (owner & 0xff) !== 0, sd, inherit)),
+                named=>host.creates.mutex(named, (owner & 0xff) !== 0)),
         },
         NtOpenMutant: {
             sig: 'NTSTATUS NtOpenMutant(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES)',
@@ -635,8 +629,8 @@ export function createSyncNatives(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                return create('semaphore', out, attributes, (name, sd, inherit)=>
-                    host.creates.semaphore(name, initial | 0, maximum | 0, sd, inherit));
+                return create('semaphore', out, attributes, named=>
+                    host.creates.semaphore(named, initial | 0, maximum | 0));
             },
         },
         NtOpenSemaphore: {
@@ -705,8 +699,8 @@ export function createSyncNatives(host){
                 {
                     return STATUS.ACCESS_DENIED;
                 }
-                return create('keyedevent', out, attributes, (name, sd, inherit)=>
-                    host.creates.keyedEvent(name, sd, inherit, granted.granted));
+                return create('keyedevent', out, attributes, named=>
+                    host.creates.keyedEvent(named, granted.granted));
             },
         },
         NtOpenKeyedEvent: {
@@ -743,8 +737,8 @@ export function createSyncNatives(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                return create('timer', out, attributes, (name, sd, inherit)=>
-                    host.creates.timer(name, type === NOTIFICATION_TIMER, sd, inherit));
+                return create('timer', out, attributes, named=>
+                    host.creates.timer(named, type === NOTIFICATION_TIMER));
             },
         },
         NtOpenTimer: {

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createSyncNatives } from './sync-natives.js';
-import { createNamedObjects } from './named-objects.js';
+import { TAKEN, createNamedObjects } from './named-objects.js';
 import { STATUS } from '../ntdll/status.js';
 
 const OBJ_OPENIF = 0x80;
@@ -90,38 +90,32 @@ function setup(named = createNamedObjects()){
     };
     /**
      * @param {string} kind @param {object} fields
-     * @returns {(name: string | null) => number}
+     * @param {number | null} [granted]
      */
-    const make = (kind, fields)=>name=>{
-        const object = { kind, ...fields };
-        named.remember(name, kind, object, false, ()=>{});
-        return kernel.handles.open(kind, object);
+    const make = (kind, fields, granted)=>(/** @type {any} */ { name, alone })=>{
+        const made = named.create(name, kind, ()=>({ kind, ...fields }));
+        return made === null || made === TAKEN ? made : { reused: made.reused,
+            handle: made.reused && alone ? 0 : kernel.handles.open(kind, made.object, granted) };
     };
     const natives = createSyncNatives({
         guest: guestOver(memory),
         kernel,
         creates: {
-            /** @param {string | null} name @param {boolean} owned */
-            mutex: (name, owned)=>make('mutex', { owner: owned ? current : null,
-                recursion: owned ? 1 : 0 })(name),
-            /** @param {string | null} name @param {boolean} manual @param {boolean} initial */
-            event: (name, manual, initial)=>make('event', { manualReset: manual,
-                signalled: initial })(name),
-            /** @param {string | null} name @param {number} initial @param {number} maximum */
-            semaphore: (name, initial, maximum)=>make('semaphore', { count: initial,
-                maximum })(name),
-            /** @param {string | null} name @param {boolean} manual */
-            timer: (name, manual)=>make('timer', { manualReset: manual, signalled: false,
-                due: null })(name),
-            /**
-             * @param {string | null} name @param {number} sd @param {boolean} inherit
-             * @param {number | null} granted
-             */
-            keyedEvent: (name, sd, inherit, granted)=>{
-                const object = { kind: 'keyedevent', keyed: { waiting: [], releasing: [] } };
-                named.remember(name, 'keyedevent', object, false, ()=>{});
-                return kernel.handles.open('keyedevent', object, granted);
-            },
+            /** @param {any} given @param {boolean} owned */
+            mutex: (given, owned)=>make('mutex', { owner: owned ? current : null,
+                recursion: owned ? 1 : 0 })(given),
+            /** @param {any} given @param {boolean} manual @param {boolean} initial */
+            event: (given, manual, initial)=>make('event', { manualReset: manual,
+                signalled: initial })(given),
+            /** @param {any} given @param {number} initial @param {number} maximum */
+            semaphore: (given, initial, maximum)=>make('semaphore', { count: initial,
+                maximum })(given),
+            /** @param {any} given @param {boolean} manual */
+            timer: (given, manual)=>make('timer', { manualReset: manual, signalled: false,
+                due: null })(given),
+            /** @param {any} given @param {number | null} granted */
+            keyedEvent: (given, granted)=>make('keyedevent',
+                { keyed: { waiting: [], releasing: [] } }, granted)(given),
         },
         existing: named.existing,
         keyOf: named.keyOf,

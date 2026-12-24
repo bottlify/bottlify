@@ -11,6 +11,7 @@ import { createThreadingFunctions, listProcesses } from './threading.js';
 import { COMPILED as SEMAPHORE_I386 } from './semaphore-guest.x86.js';
 import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
 import { createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
+import { RunNames } from '../../../system/object-names.js';
 import { createSyncObjects } from '../../kernel/internal/sync.js';
 import { CLOSE_HANDLE, createFileFunctions } from './files.js';
 import { createHandleTable, FIRST_HANDLE } from '../../kernel/internal/handles.js';
@@ -1986,6 +1987,40 @@ test('remote names take no process words and leave no stand-in after the last cl
     assert.deepEqual(closed, [1, 2, 3, 8, 8, 8]);
     assert.equal(names.nameOf(second), null);
     assert.equal(sync.summary().objects, 0);
+});
+
+test('a native create without OBJ_OPENIF collides with a name made since it looked', ()=>{
+    const table = new RunNames();
+    const other = createNamedObjects({ table });
+    const names = createNamedObjects({ table });
+    // The run as a create finds it: another process makes the name behind the look.
+    const raced = { ...names, existing(/** @type {any} */ ...args){
+        const found = names.existing(args[0], args[1], args[2]);
+        if (!found)
+        {
+            other.remember(args[0], args[1], { kind: args[1], waiters: [] }, false, ()=>{});
+        }
+        return found;
+    } };
+    const memory = new Uint8Array(0x3000);
+    const view = new DataView(memory.buffer);
+    const { fns } = setup({}, { namedObjects: raced, guest: guestOver(memory) });
+    const { NtCreateEvent, NtCreateMutant } = fns.CreateEventW.natives;
+    const OBJ_OPENIF = 0x80;
+    const name = '\\BaseNamedObjects\\only';
+    [24, 0, 0x1100, 0, 0, 0].forEach((value, i)=>view.setUint32(0x1000 + i * 4, value, true));
+    view.setUint32(0x1100, name.length * 2, true);
+    view.setUint32(0x1104, 0x1200, true);
+    [...name].forEach((c, i)=>view.setUint16(0x1200 + i * 2, c.charCodeAt(0), true));
+
+    assert.equal(NtCreateEvent.handler([0x2000, 0, 0x1000, 0, 0]) >>> 0, 0xc0000035);
+    assert.equal(view.getUint32(0x2000, true), 0, 'and no handle');
+    const [kept] = [...table.values()].filter(({ kind })=>kind === 'event');
+    assert.equal(kept.refs, 1, 'the other process\'s alone');
+    view.setUint32(0x100c, OBJ_OPENIF, true);
+    assert.equal(NtCreateEvent.handler([0x2000, 0, 0x1000, 0, 0]) >>> 0, 0x40000000);
+    assert.equal(kept.refs, 2);
+    assert.equal(NtCreateMutant.handler([0x2000, 0, 0x1000, 0]) >>> 0, 0xc0000024);
 });
 
 test('a refused open checks the name without making a stand-in', ()=>{

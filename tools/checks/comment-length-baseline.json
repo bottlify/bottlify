@@ -671,7 +671,7 @@
  "modules/core/src/layers/win32/kernel32/teb.js": 4,
  "modules/core/src/layers/win32/kernel32/thread-calls.js": 4,
  "modules/core/src/layers/win32/kernel32/thread-info.js": 1,
- "modules/core/src/layers/win32/kernel32/threading.js": 8,
+ "modules/core/src/layers/win32/kernel32/threading.js": 7,
  "modules/core/src/layers/win32/kernel32/threadpool-api.js": 5,
  "modules/core/src/layers/win32/kernel32/timezones.js": 1,
  "modules/core/src/layers/win32/kernel32/unwind.js": 4,
