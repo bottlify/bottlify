@@ -404,7 +404,9 @@ Reading it:
   was written of the `surfaceBytes` that went up (too low where `boxless` is not 0).
 - Whose the run cache's rooms are: `workerHeld` on the graphics line is the graphics worker's, by
   who asked for them (its roots' and its backend's), and `heldByName` on the cache line the
-  program's thread's; each with the most it came to. `texelsHeld` is the texels a device keeps past
+  program's thread's; each with the most it came to. `reserve` at its end is the room
+  the worker gives up where a frame's is refused, and how many times it had to: more than a few,
+  and the bottle is too full. `texelsHeld` is the texels a device keeps past
   the call that gave them: an oldest one thousands of puts ago is one no frame will let go of.
 - What Direct3D 10 and 11 resources hold in the bottle, by kind: `d3d10Held` on the graphics line
   for the side that draws, and `heldByName` on the cache line (`d3d10/resource/<kind>`) for the

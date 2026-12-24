@@ -203,15 +203,19 @@ flowchart TB
   lends guest memory too (the program's thread waits on the worker only for a lend being read,
   which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the
   call fails, and where the graphics worker plays it, it alone - or the one record of a ring - is
-  not made and is a loss (`internal/lost-rooms.js`), as the program has gone on. Direct3D 10's
+  not made and is a loss (`internal/lost-rooms.js`), as the program has gone on. Before that the
+  worker gives up a reserve of 1 MiB it holds for it (`cache/scratch.js` `createReserve`), and
+  holds it again at the next frame shown: no room a frame of Direct3D 8 or 9 asks for is larger -
+  a level goes up in bands, a buffer that is not dynamic straight from guest memory, and a dynamic
+  one the cache has no room for as that one does. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
   DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it
   converted to the destination's format, a DXTn source's texels and the row it builds - each a
   scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
   that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
-  uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
-  the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
+  uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), in
+  pages of 1 MiB, as many as a frame needs and a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
   first lock (`webgpu/internal/buffers.js`, `room`) - but a Direct3D 8 or 9
   buffer that is not dynamic, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
