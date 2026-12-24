@@ -23,6 +23,7 @@ import { connectGraphicsWorker } from './remote/connect.js';
 import { createGraphicsLibraries } from './seam/exports.js';
 import { commandPlacement } from './seam/shadow.js';
 import { createOpengl } from './opengl/exports.js';
+import { createPresentedWindow } from './seam/present-window.js';
 import { createVulkan } from './vulkan/runtime.js';
 import { createPresenter, expandRow } from './webgpu/internal/presenter.js';
 import { createGdiDrawing } from './gdi/context.js';
@@ -1228,9 +1229,11 @@ export function createGraphicsModule(){
                  * @param {number} [window]  The window the picture belongs to; zero
                  *     for the program's topmost.
                  * @param {boolean} [exclusive]  Whether it covers the screen.
+                 * @param {import('./seam/present-window.js').Maker} [maker]  What drew it, with
+                 *     which it goes.
                  */
-                present: (surface, window = 0, exclusive = false)=>
-                    presentPrimary(surface, window, exclusive),
+                present: (surface, window = 0, exclusive = false, maker = undefined)=>
+                    presentPrimary(surface, window, exclusive, maker),
 
                 /**
                  * The display the program asked for. Anything drawn outside the
@@ -1312,7 +1315,8 @@ export function createGraphicsModule(){
             /** @typedef {import('./webgpu/internal/presenter.js').Picture} Picture */
             /** @type {Picture | null} The exclusive picture, kept across desktop paints. */
             let fullScreen = null;
-            let fullScreenWindow = 0;
+            /** Its window, for as long as what made it is there. */
+            const screenHolder = createPresentedWindow();
 
             /**
              * Copies the rectangles of a primary surface into a surface of the
@@ -1419,14 +1423,39 @@ export function createGraphicsModule(){
              * @param {Picture} surface
              * @param {number} [window]  The cooperative window, or zero.
              * @param {boolean} [exclusive]
+             * @param {import('./seam/present-window.js').Maker} [maker]  an OpenGL context's
              */
-            const presentPrimary = (surface, window = 0, exclusive = false)=>{
+            const presentPrimary = (surface, window = 0, exclusive = false, maker)=>{
+                const onDevice = typeof surface === 'number'
+                    || state.shown.isClaimed(surface.buffer);
                 fullScreen = exclusive ? surface : null;
-                fullScreenWindow = window;
-                if (!exclusive)
+                if (exclusive)
                 {
-                    unveil();
+                    screenHolder.shownIn(window, true, maker);
                 }
+                else
+                {
+                    screenHolder.clear();
+                    unveil();
+                    // Guest pixels go into the window's own surface, which the desktop shows.
+                    if (onDevice && window !== 0)
+                    {
+                        state.seam?.shownIn(window, false, maker);
+                    }
+                    else
+                    {
+                        state.seam?.windowRepainted();
+                    }
+                }
+                showPrimary(surface, window, exclusive);
+            };
+
+            /**
+             * Shows it, as it is presented or again.
+             *
+             * @param {Picture} surface @param {number} window @param {boolean} exclusive
+             */
+            const showPrimary = (surface, window, exclusive)=>{
                 const screen = services.screen;
                 if (typeof surface === 'number' || state.shown.isClaimed(surface.buffer)
                     || surface.width !== screen.width || surface.height !== screen.height)
@@ -1809,8 +1838,8 @@ export function createGraphicsModule(){
                     // dialog and loads in a window of its own leaves the last
                     // flip on the screen, and showing the desktop instead kept
                     // the dialog's controls drawn over the picture.
-                    const held = fullScreen;
-                    const window = fullScreenWindow;
+                    const window = screenHolder.read()?.window ?? 0;
+                    const held = screenHolder.read() ? fullScreen : null;
                     const owner = held && `0x${(window >>> 0).toString(16)}`;
                     if (held && !win32.applicationDeactivated()
                         && win32.windows().some(
@@ -1820,7 +1849,7 @@ export function createGraphicsModule(){
                         {
                             veilOver(window);
                         }
-                        presentPrimary(held, window, true);
+                        showPrimary(held, window, true);
                         return;
                     }
                     // A full-screen Direct3D device's picture is the screen too,

@@ -242,6 +242,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 flush();
             }
         },
+        clock: shared,
         recordOpen: ()=>open > 0 });
     /**
      * The calls the program's thread waited on the played side for, by name:
@@ -728,9 +729,17 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      */
     const answerTo = (number, name, arrived)=>{
         const since = now();
+        // Not once the lender ended: its place is the run's again.
+        const watch = lender && !lender.reader.closed() ? lender.watch : null;
+        const wait = watch?.began() ?? 0;
+        const began = watch ? shared() : 0;
         return new Promise((resolve, reject)=>waiting.set(number, {
             settle: (reply, parts)=>{
                 waited(name, since, parts);
+                if (watch && !lender?.reader.closed())
+                {
+                    watch.ended(wait, began, `the answer to ${name}`, 0, {});
+                }
                 arrived?.(reply);
                 resolve(reply);
             },
@@ -1194,11 +1203,17 @@ export { shared as sharedNow };
  *     test driving both sides in one thread reads it there
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where a
  *     batch that came in parts is gathered
+ * @param {(name: string, kind?: string) => void} [options.did]  told of each call ended and of
+ *     each batch come (`worker-watch.js`)
+ * @param {{ name: string }} [options.doing]  where the call being played is named
  */
 export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
-    latency, gpuMemory, times, whileFull = null, run = null })
+    latency, gpuMemory, times, whileFull = null, run = null, did = ()=>{},
+    doing = { name: '' } })
 {
     let presented = 0;
+    /** Whether the reading stopped for what the call played last still reads. */
+    let stopped = false;
     /** What this side says goes back through the root's ring, built in place. */
     const say = openRingOut(rings.replies, { identity: run?.identity, strings: SAID_STRINGS,
         replies: run, whileFull });
@@ -1365,7 +1380,9 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             ownViews(call.a);
         }
         const began = call.wait === WAIT.ANSWER ? shared() : 0;
+        doing.name = call.m ?? 'a member';
         const answer = played.play(call);
+        did(doing.name);
         if (call.m === 'diagnostics')
         {
             post({ type: 'diagnostics', diagnostics: crossable(answer),
@@ -1404,6 +1421,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         {
             return true;
         }
+        did(stopped ? doing.name : '', stopped ? 'no reading, bytes still read by '
+            : 'nothing to read');
         const arrived = shared();
         batch.sentAt = sentAt ?? arrived;
         batch.queued = arrived - batch.sentAt;
@@ -1438,6 +1457,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
         played.spent(buffer, batchSpent);
         batch.taking = false;
+        stopped = !batch.given;
         return batch.given;
     };
 

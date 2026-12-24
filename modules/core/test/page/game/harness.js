@@ -1596,6 +1596,7 @@ function filesUnder(app, directory){
  *     Drops what the call log holds, so a window measured after it is the
  *     window's own calls rather than whatever filled the cap getting there.
  * @property {() => string} frameReport
+ * @property {() => import('../../../../../tools/lib/tab-account.mjs').TabHeld | null} tabHeld
  * @property {() => Promise<{ width: number, height: number, format: string,
  *     pixels: string, frameIndex: number, presents: number } | null>} frameShot
  *     Where a frame's time goes, asked while the run is still going. A report
@@ -1724,6 +1725,11 @@ export function createHarness(canvas, how = {}){
     const opened = openGpu(errors);
     /** @type {(() => string) | null} */
     let frameReport = null;
+    /** What the run holds, for the tab's account (`tools/lib/tab-account.mjs`).
+     * @type {(() => import('../../../../../tools/lib/tab-account.mjs').TabHeld | null) | null} */
+    let tabHeld = null;
+    /** The memory of the run going on. @type {any} */
+    let theRun = null;
     /** @type {any} */
     let running = null;
     /** Ends the run being made now, as though its time were up. @type {(() => void) | null} */
@@ -1861,6 +1867,31 @@ export function createHarness(canvas, how = {}){
         const collected = { failures: [], missing: [], output: [], events: [], shaders: [],
             divergences: [] };
 
+        tabHeld = ()=>{
+            if (!running || !theRun)
+            {
+                return null;
+            }
+            const layers = Object.fromEntries(running.diagnostics()
+                .map((/** @type {any} */ layer)=>[layer.name, layer.metrics ?? {}]));
+            const { pages, places } = theRun.figures();
+            const cache = running.runCache();
+            // The first program's names: a child's in a worker of its own are not among them.
+            const named = [['program\'s side', layers.cache?.scratch?.byName],
+                ['drawing side', layers.graphics?.worker?.gpuMemory?.scratch?.byName]]
+                .flatMap(([side, byName])=>Object.entries(byName ?? {}).map(([name, one])=>
+                    [`${side}, ${name}`, one]));
+            const { cork } = layers.cpu ?? {};
+            return { length: theRun.memory.buffer.byteLength, touchedPages: pages.touched,
+                freePages: pages.touchedFree, programPages: pages.held,
+                places: places.runBytes + places.small.bytes,
+                cache: { placed: cache.placedBytes, segments: cache.segmentBytes,
+                    index: cache.indexBytes },
+                byName: Object.fromEntries(named.map(([name, one])=>[name, one.bytes])),
+                wasm: cork ? { held: cork.heldBytes, adopted: cork.adoptedBytes ?? 0 } : null,
+                gpu: layers.graphics?.worker?.gpuMemory ?? null,
+                d3d10: layers.graphics?.d3d10Held ?? null };
+        };
         frameReport = ()=>{
             if (!running)
             {
@@ -2003,6 +2034,7 @@ export function createHarness(canvas, how = {}){
         let player = null;
         /** @type {NonNullable<import('../../../src/app-options.js').AppOptions['onRunMemory']>} */
         const onRunMemory = (memory, turn)=>{
+            theRun = memory;
             player = asPlayed({ run: memory, turn,
                 concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
             return player.options;
@@ -2638,6 +2670,7 @@ export function createHarness(canvas, how = {}){
             callLog.length = 0;
             return true;
         },
+        tabHeld: ()=>tabHeld?.() ?? null,
         frameReport: ()=>frameReport ? frameReport() : JSON.stringify({ ready: false }),
         // What a driver sends while the run goes on (`game.mjs --control`):
         // a pointer move, a button or a key, as the page's own input sends it.
