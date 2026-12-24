@@ -1276,7 +1276,7 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/slist.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/spawn.js": {
    "guest -> host, string": 10,

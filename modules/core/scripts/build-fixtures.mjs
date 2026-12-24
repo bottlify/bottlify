@@ -295,6 +295,8 @@ const PROGRAMS = [
     { name: 'lastchance', source: 'lastchance.c', cxx: false },
     { name: 'lastchance64', source: 'lastchance.c', cxx: false, x64: true },
     { name: 'slist', source: 'slist.c', cxx: false },
+    { name: 'packed', source: 'packed.c', cxx: false },
+    { name: 'packed64', source: 'packed.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'pool64', source: 'pool64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
