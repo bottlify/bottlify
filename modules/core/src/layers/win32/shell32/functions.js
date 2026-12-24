@@ -1610,11 +1610,8 @@ export function createShellFunctions(host){
                 }
                 const wanted = (accept | 0) !== 0 ? style | WS_EX_ACCEPTFILES
                     : style & ~WS_EX_ACCEPTFILES;
-                if (wanted !== style)
-                {
-                    user32?.SetWindowLongA?.handler([window, GWL_EXSTYLE, wanted]);
-                }
-                return 0;
+                return wanted === style ? 0
+                    : after(user32?.SetWindowLongA?.handler([window, GWL_EXSTYLE, wanted]), ()=>0);
             },
         },
 
