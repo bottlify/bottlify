@@ -840,6 +840,7 @@ export function createGraphicsModule(){
                     // A surface's pixels are an address the program writes through
                     // and the presenter reads back, so they come out of the guest's
                     // heap -- not the byte arrays the services hand the others.
+                    divergence: config?.divergence,
                     allocate: config?.allocate,
                     free: config?.free,
                     screenWidth: services.screen.width,

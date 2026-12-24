@@ -2328,7 +2328,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (address === 0)
             {
                 resource.Unmap(subresource);
-                return { hr: E_INVALIDARG, address: 0, rowPitch: 0, depthPitch: 0 };
+                return { hr: E_OUTOFMEMORY, address: 0, rowPitch: 0, depthPitch: 0 };
             }
             block = { address, data: held.data };
             held2.set(subresource, block);
