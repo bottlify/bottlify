@@ -20,7 +20,7 @@
  * Integer instructions in this step; x87 and SIMD follow with their own.
  */
 
-import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
 import { SYSTEM_TABLES, cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
@@ -78,6 +78,9 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
+ * @property {boolean} [stepping]  TF is set: a repeated string instruction does one round
+ * @property {boolean} [shadow]    the last segment register loaded was SS, after which no
+ *     debug exception comes until one instruction more
  * @property {() => number} [rdtsc]  the host's time-stamp counter, a whole count below 2^53;
  *     absent, it reads zero
  * @property {{ trapPort: number, read: (port: number, size: number) => number,
@@ -309,7 +312,7 @@ function read(state, op, operand){
         case 'seg':
             // Flat segments: the selector values the ROM loaded, so a
             // program that reads and compares them sees consistent ones.
-            return [0x10, 0x08, 0x10, 0x10, 0x18, 0x10][/** @type {number} */ (operand.reg)];
+            return SELECTORS[/** @type {number} */ (operand.reg)];
         default:
             throw new Unsupported(`${op} ${operand.kind}`);
     }
@@ -345,6 +348,7 @@ function write(state, op, operand, value){
                 value & MASK[operand.size]);
             return;
         case 'seg':
+            state.shadow = operand.reg === SS;
             return;
         default:
             throw new Unsupported(`${op} ${operand.kind}`);
@@ -720,9 +724,25 @@ export function evaluate(instruction, state){
             // the CPUID probe flips ID, and a program that sees none of them
             // takes itself for a 286 without CPUID and runs its generic code.
             // The word form writes the low sixteen bits alone.
-            const writable = (0xcd5 | DF | (1 << 11) | (1 << 14) | (1 << 18) | (1 << 21))
-                & (size === 2 ? 0xffff : -1);
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
             state.eflags = ((state.eflags & ~writable) | (value & writable) | 2) >>> 0;
+            return;
+        }
+        case 'iret':
+        {
+            // To the same privilege: the flat code selector, and no other.
+            const top = state.reg[4];
+            const to = state.memory.read(top, size);
+            const selector = state.memory.read((top + size) >>> 0, size);
+            const flags = state.memory.read((top + 2 * size) >>> 0, size);
+            if ((selector & 0xffff) !== SELECTORS[CS])
+            {
+                throw new Fault(13, instruction.eip);
+            }
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
+            state.reg[4] = (top + 3 * size) >>> 0;
+            state.eflags = ((state.eflags & ~writable) | (flags & writable) | 2) >>> 0;
+            state.eip = to;
             return;
         }
         case 'lahf':
@@ -1412,7 +1432,7 @@ function stringInstruction(instruction, state){
     // A `rep movs` or `rep stos` offers its elements to the memory's bulk path
     // (`Memory.repeat`) first, a `repe`/`repne` `cmps` or `scas` those that do
     // not stop it (`Memory.pass`); whatever they leave takes the one below.
-    const plain = repeat && !prefixes.address
+    const plain = repeat && !state.stepping && !prefixes.address
         && !operands.some(operand=>operand.kind === 'mem' && operand.segment === 4);
     const bulk = plain && (op === 'movs' || op === 'stos') && state.memory.repeat !== undefined;
     const passing = plain && (op === 'cmps' || op === 'scas') && state.memory.pass !== undefined;
@@ -1491,6 +1511,11 @@ function stringInstruction(instruction, state){
         advance(1, -1);
         if (done)
         {
+            return;
+        }
+        if (state.stepping && (state.reg[1] & countMask) !== 0)
+        {
+            state.eip = instruction.eip;
             return;
         }
     }

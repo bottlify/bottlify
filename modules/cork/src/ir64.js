@@ -30,7 +30,7 @@
  * general register. MMX is not modelled yet.
  */
 
-import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
+import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
 import { Fault, Unsupported, condition } from './ir.js';
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
@@ -39,8 +39,6 @@ import { evaluateX87, isX87Op } from './ir-x87.js';
 const ARITH = CF | PF | AF | ZF | SF | OF;
 /** IF, set for a user-mode program and not its to change. */
 const IF = 1 << 9;
-/** What `popf` can change in user mode: the status flags, DF, NT, AC and ID. */
-const WRITABLE = ARITH | DF | (1 << 14) | (1 << 18) | (1 << 21);
 
 /** The SSE instructions whose 16-byte memory operand need not be aligned. */
 const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu', 'maskmovdqu']);
@@ -77,6 +75,9 @@ const signOf = size=>signs[size];
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
+ * @property {boolean} [stepping]  TF is set: a repeated string instruction does one round
+ * @property {boolean} [shadow]    the last segment register loaded was SS, after which no
+ *     debug exception comes until one instruction more
  * @property {{ trapPort: number, read: (port: number, size: number) => number,
  *     write: (port: number, size: number, value: number) => void }} [ports]
  *     the machine's I/O ports; absent, every `out` is a trap-port write
@@ -265,6 +266,8 @@ function read(state, instruction, operand){
                 : BigInt.asUintN(operand.size * 8, BigInt(/** @type {number} */ (operand.value)));
         case 'mem':
             return state.memory.read(operandAddress64(state, operand), operand.size);
+        case 'seg':
+            return BigInt(SELECTORS[/** @type {number} */ (operand.reg)]);
         default:
             throw new Unsupported(`${instruction.op} ${operand.kind}`, instruction.eip);
     }
@@ -282,6 +285,9 @@ function write(state, instruction, operand, value){
         case 'mem':
             state.memory.write(operandAddress64(state, operand), operand.size,
                 value & maskOf(operand.size));
+            return;
+        case 'seg':
+            state.shadow = operand.reg === SS;
             return;
         default:
             throw new Unsupported(`${instruction.op} ${operand.kind}`, instruction.eip);
@@ -329,6 +335,14 @@ function integer(instruction, state, next){
             state.halted = true;
             break;
         case 'mov': case 'movzx': case 'movnti':
+            if (operands[1].kind === 'seg' && operands[0].kind === 'reg'
+                && !instruction.prefixes.operand)
+            {
+                // A segment register read into a wider register clears its upper part.
+                setRegister(state, /** @type {number} */ (operands[0].reg), 4,
+                    read(state, instruction, operands[1]));
+                break;
+            }
             write(state, instruction, operands[0], read(state, instruction, operands[1]));
             break;
         case 'movsx': case 'movsxd':
@@ -707,9 +721,30 @@ function integer(instruction, state, next){
         {
             const value = Number(state.memory.read(state.r[4], size) & 0xffffffffn);
             state.r[4] = BigInt.asUintN(64, state.r[4] + BigInt(size));
-            const writable = WRITABLE & (size === 2 ? 0xffff : -1);
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
             state.rflags = (state.rflags & ~writable | value & writable | 2) >>> 0;
             break;
+        }
+        case 'iret':
+        {
+            // To the same privilege: the flat code selector, and no other. In long mode the
+            // stack pointer comes off the stack whatever the privilege.
+            const top = state.r[4];
+            const word = BigInt(size);
+            const to = state.memory.read(top, size);
+            const selector = state.memory.read(top + word, size);
+            const flags = state.memory.read(top + 2n * word, size);
+            const stack = state.memory.read(top + 3n * word, size);
+            if (Number(selector & 0xffffn) !== SELECTORS[CS])
+            {
+                throw new Fault(13, instruction.eip);
+            }
+            const writable = USER_FLAGS & (size === 2 ? 0xffff : -1);
+            state.r[4] = stack;
+            state.rflags = (state.rflags & ~writable | Number(flags & 0xffffffffn) & writable | 2)
+                >>> 0;
+            state.rip = to;
+            return;
         }
         case 'lahf':
             setRegister(state, 0, 1, BigInt(state.rflags & 0xd5 | 2), true);
@@ -780,8 +815,11 @@ function integer(instruction, state, next){
             return;
         }
         case 'movs': case 'stos': case 'lods': case 'cmps': case 'scas':
-            strings(instruction, state);
-            break;
+            if (strings(instruction, state))
+            {
+                break;
+            }
+            return; // begun again for its next round
         case 'xlat':
         {
             const width = prefixes.address ? 32 : 64;
@@ -990,6 +1028,7 @@ function shift64(op, value, count, rflags, size){
  *
  * @param {import('./decode/decoder.js').Instruction} instruction
  * @param {State64} state
+ * @returns {boolean}  whether it is done: stepped, one with rounds left is not
  */
 function strings(instruction, state){
     const { op, operands, size, prefixes } = instruction;
@@ -1004,7 +1043,7 @@ function strings(instruction, state){
     {
         if (repeat && (state.r[1] & maskOf(width)) === 0n)
         {
-            return;
+            return true;
         }
         let done = false;
         switch (op)
@@ -1037,12 +1076,17 @@ function strings(instruction, state){
         }
         if (!repeat)
         {
-            return;
+            return true;
         }
         advance(1, -1n);
         if (done)
         {
-            return;
+            return true;
+        }
+        if (state.stepping && (state.r[1] & maskOf(width)) !== 0n)
+        {
+            state.rip = BigInt(instruction.eip);
+            return false;
         }
     }
 }

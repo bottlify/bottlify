@@ -21,6 +21,7 @@
 
 import { MODE_64, decodeScratch } from './decode/decoder.js';
 import { storeVector } from './ir-simd.js';
+import { TF } from './decode/table.js';
 import { eflagsOf } from './emit/flags.js';
 import { blockMemoryOf } from './interp.js';
 
@@ -367,6 +368,8 @@ class BlockState64 {
         this.retired = 0;
         /** @type {number[]} */
         this.trapped = [];
+        this.stepping = false;
+        this.shadow = false;
         this.rdtsc = rdtsc;
         this.ports = ports;
         /** @type {number | undefined} the processor `cpuid` names */
@@ -580,7 +583,8 @@ export function interpret64(state, budget, options = {}){
                 evaluate64(instruction, state);
             }
             jumped = Number(state.rip) !== fallthrough;
-            runStart = jumped;
+            // The host looks at TF before the next one.
+            runStart = jumped || (state.rflags & TF) !== 0;
             if (state.trapped.length > 0)
             {
                 break;

@@ -147,6 +147,10 @@ const FLAT_CS = 0x08;
 const INVALID_OPCODE = 6;
 /** #PF. */
 const PAGE_FAULT = 14;
+/** The debug exception: after an instruction begun with TF set. */
+const DEBUG = 1;
+/** The trap flag in EFLAGS. */
+const TF = 1 << 8;
 /** STATUS_IO_DEVICE_ERROR: what an in-page error says the read of the page failed with. */
 const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
@@ -3456,6 +3460,7 @@ export function createCorkHost(config){
         // and a different register file.
         shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
             || (!long && wasmSwitch)
+            || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
         onStep: (/** @type {number} */ at, /** @type {boolean} */ jumped)=>{
             lastStart = at;
@@ -3654,7 +3659,7 @@ export function createCorkHost(config){
                     break;
                 }
                 retired += tierFallback(at, left, false, false, true);
-                if (halted || stopped || runtime.entryOf(eip(), x87Top()) >= 0)
+                if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
                 }
@@ -3764,6 +3769,34 @@ export function createCorkHost(config){
             thrown = e;
         }
         return settle(state, state.retired - before, thrown);
+    };
+
+    /** Whether TF is set: the thread then runs an instruction at a time (`stepOnce`). */
+    const trapFlag = ()=>(blockView.getUint32(inBlock.eflags, true) & TF) !== 0;
+
+    /**
+     * One instruction with TF set, and the debug exception after it, at the next: a repeated
+     * string instruction is one a round. None comes from an instruction with a fault of its own,
+     * which is raised with TF still set; none from a load of SS, whose exception waits for the
+     * instruction after it; nor from a call into the host, whose return is the next to step.
+     *
+     * @param {number} at
+     * @returns {number}  the instructions run
+     */
+    const stepOnce = at=>{
+        const crossed = trapCrossings;
+        const state = interpreter ??= openInterpreter();
+        state.stepping = true;
+        state.shadow = false;
+        const ran = interpretRange(at, 1, true);
+        state.stepping = false;
+        if (ran > 0 && !halted && !state.shadow && trapCrossings === crossed)
+        {
+            // Away as the exception is taken: a handler that wants another sets it again.
+            setEflags(blockView, inBlock, eflagsWord() & ~TF);
+            takeFault(DEBUG);
+        }
+        return ran;
     };
 
     // Only the instruction handed back belongs to the tier. With no watch the
@@ -4035,6 +4068,18 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
+            if (trapFlag())
+            {
+                const once = stepOnce(at);
+                remaining -= once;
+                ran += once;
+                jumpedIn = false;
+                if (once === 0 && eip() === at)
+                {
+                    break;
+                }
+                continue;
+            }
             const astray = stackPastRun() === 1;
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0 && astray)

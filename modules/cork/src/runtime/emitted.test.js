@@ -297,6 +297,8 @@ const EMITTED = {
     252: 'cebaf8027ae84ae1',
     // A copy that overlaps itself is told by its places in memory where the frame table is read.
     253: '48c171526a267de9',
+    // A POPF looks whether the word it pops sets TF, and leaves to the interpreter if so.
+    259: 'c8a117020b7027e0',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -473,6 +475,12 @@ function digest(){
         looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
         code: [0x8b, 0x05, 0, 0, 2, 0, 0x03, 0x05, 4, 0, 2, 0, 0x03, 0x05, 8, 0, 2, 0, 0xf4],
     }).wasm);
+    // Flags off the stack, a POPF at each width: pushf; popf; ret.
+    for (const width of [{}, { bits: /** @type {const} */ (64), space: 2 ** 33 }])
+    {
+        hash.update('popf:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+            ramSize: 2 << 20, ...width, code: [0x9c, 0x9d, 0xc3] }).wasm);
+    }
     return hash.digest('hex').slice(0, 16);
 }
 
