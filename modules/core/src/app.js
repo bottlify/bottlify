@@ -16,7 +16,7 @@ import { createEvents } from './events.js';
 import { captureTrace, formatTrace } from './trace.js';
 import { NOT_MEASURED } from './memory-zones.js';
 import {
-    DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY,
+    DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY, defaultMemorySize,
     MAX_EXECUTORS, processorsFor,
 } from './layers/cpu/machine.js';
 import { engineContractProblem } from './layers/cpu/engine.js';
@@ -1556,7 +1556,7 @@ async function buildApp(options){
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // The RAM: the bottle, at most what the space holds - a 64-bit process's 16 GiB, a
     // 32-bit one's 2 GiB, a large-address-aware one's 4 GiB (`roadmap/mmu.md` B4).
-    const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
+    const ramLimit = Math.min(options.memorySize ?? defaultMemorySize(),
         long ? SPACE_RAM_MOST : largeSpace ? 2 ** 32 : 2 ** 31);
     /** The space below 4 GiB: 4 GiB for a large-address-aware 32-bit process, else 2 GiB. */
     const memorySize = largeSpace && !long ? 2 ** 32 : 2 ** 31;
@@ -3719,7 +3719,7 @@ const SPACE_RAM_MOST = 2 ** 34;
  * @param {import('./app-options.js').AppOptions} options
  */
 function refuseNoSpace(options){
-    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    const bottle = options.memorySize ?? defaultMemorySize();
     if (bottle > SPACE_RAM_MOST)
     {
         throw new Error(`a bottle of ${bottle / 2 ** 30} GiB: the run's memory, every process's`
@@ -3777,7 +3777,7 @@ const RUN_THREADS = 256;
  * @param {import('./app-options.js').AppOptions} options
  */
 export async function runMemoryOf(options){
-    const hot = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    const hot = options.memorySize ?? defaultMemorySize();
     // A browser can report spare disk on a thread that cannot use it.
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
@@ -4018,7 +4018,7 @@ async function startApp(options, onFailure){
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
         const inGuest = !options.system;
-        const asked = options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE;
+        const asked = options.machineMemory ?? options.memorySize ?? defaultMemorySize();
         if (asked > run.limit)
         {
             machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`
