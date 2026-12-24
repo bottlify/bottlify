@@ -12,10 +12,9 @@
  * dwords in a 32-bit process, a pointer to the caller's copy in a 64-bit one.
  */
 
-import { compiledAt } from '../../../system/guest-code.js';
 import { wholeAddress } from '../common/pointers.js';
-import { cdecl } from './cdecl.js';
-import { guestExport } from './guest-code.js';
+import { answeringQuad, cdecl } from './cdecl.js';
+import { codeWith, guestExport } from './guest-code.js';
 import { COMPILED } from './inguest-threads.calls.js';
 
 /** _Thrd_success, _Thrd_nomem and _Thrd_error. */
@@ -64,6 +63,7 @@ export function createCxxThreadFunctions(crt, host,
     const { guest, kernel32 } = host;
     const pointer = guest.pointerSize;
     const long = pointer === 8;
+    const quad = answeringQuad(host);
     /** The mutex's block, laid out as `inguest-threads.js` reads it. */
     const MUTEX = { OWNER: pointer * 7 + 8, SIZE: pointer * 7 + 16 };
     /** A _Pad: its vtable, condition variable, mutex and whether the thread has taken over. */
@@ -193,20 +193,10 @@ export function createCxxThreadFunctions(crt, host,
             const pad = padStartCode(addresses.AT_EXIT, long);
             const padStart = host.allocateCode(pad.length);
             placed = { ...addresses, threadStart, padStart };
-            guest.setBytes(threadStart, addressed('threadStart', placed));
+            guest.setBytes(threadStart, codeWith(COMPILED.threadStart, pointer, placed));
             guest.setBytes(padStart, pad);
         }
         return placed;
-    };
-    /**
-     * A function's code with its tables filled.
-     *
-     * @param {keyof typeof COMPILED} name @param {Record<string, number>} addresses
-     */
-    const addressed = (name, addresses)=>{
-        const compiled = COMPILED[name].at(long ? 64 : 32);
-        return compiledAt(compiled, 0, 0, Object.fromEntries(
-            Object.keys(compiled?.tables ?? {}).map(table=>[table, addresses[table]])));
     };
     /**
      * An export whose code is the guest's, `noRoom` what it answers where it could not run.
@@ -214,7 +204,8 @@ export function createCxxThreadFunctions(crt, host,
      * @param {keyof typeof COMPILED} name @param {number} [noRoom]
      */
     const inGuest = (name, noRoom = FAILED)=>{
-        const code = (/** @type {any} */ builder)=>addressed(name, place(builder));
+        const code = (/** @type {any} */ builder)=>
+            codeWith(COMPILED[name], pointer, place(builder));
         return { ...guestExport(COMPILED[name]), code, long: code, noRoom };
     };
 
@@ -251,6 +242,19 @@ export function createCxxThreadFunctions(crt, host,
         }),
         _Mtx_destroy: nothing('_Mtx_destroy(_Mtx_t *mutex)', ([mutex])=>{
             free(guest.ptr(wholeAddress(mutex)));
+            return 0;
+        }),
+        /** Around a wait of the Concurrency Runtime's, which lets go of the lock itself. */
+        _Mtx_clear_owner: nothing('_Mtx_clear_owner(_Mtx_t *mutex)', ([mutex])=>{
+            const at = guest.ptr(wholeAddress(mutex)) + MUTEX.OWNER;
+            guest.set32(at, -1);
+            guest.set32(at + 4, guest.u32(at + 4) - 1);
+            return 0;
+        }),
+        _Mtx_reset_owner: nothing('_Mtx_reset_owner(_Mtx_t *mutex)', ([mutex])=>{
+            const at = guest.ptr(wholeAddress(mutex)) + MUTEX.OWNER;
+            guest.set32(at, kernel32().GetCurrentThreadId.handler([]));
+            guest.set32(at + 4, guest.u32(at + 4) + 1);
             return 0;
         }),
         /** The mutex's lock, which the Concurrency Runtime's condition variables take. */
@@ -371,15 +375,7 @@ export function createCxxThreadFunctions(crt, host,
         }),
         /** 100 ns since 1970. */
         ...long || host.setRegisters ? { _Xtime_get_ticks: plain(
-            '__int64 _Xtime_get_ticks(void)', ()=>{
-                const ticks = now() / 100n;
-                if (long)
-                {
-                    return ticks;
-                }
-                host.setRegisters?.({ edx: Number(ticks >> 32n) });
-                return Number(ticks & 0xffffffffn);
-            }) } : {},
+            '__int64 _Xtime_get_ticks(void)', ()=>quad(now() / 100n)) } : {},
         _Xtime_diff_to_millis: plain('int _Xtime_diff_to_millis(const xtime *until)',
             traps.TIME_LEFT.handler),
         _Xtime_diff_to_millis2: plain('int _Xtime_diff_to_millis2(const xtime *until, '

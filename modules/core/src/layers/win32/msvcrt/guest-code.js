@@ -27,6 +27,7 @@
  * bytes -- the export is its handler's trap there.
  */
 
+import { compiledAt } from '../../../system/guest-code.js';
 import { setSingle } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createGuest } from '../common/guest.js';
@@ -438,6 +439,18 @@ export function guestMemory(host){
  * @property {number} [pointerSize]  8 in a 64-bit process, the `pointerBytes`
  *     its handler runs the source with; absent, the view's, or 4.
  */
+
+/**
+ * A function's code at a width, the tables it reads filled from `addresses`.
+ *
+ * @param {import('../../../system/guest-code.js').GuestFunction} fn @param {4 | 8} pointer
+ * @param {Record<string, number>} addresses
+ */
+export const codeWith = (fn, pointer, addresses)=>{
+    const compiled = fn.at(pointer === 8 ? 64 : 32);
+    return compiledAt(compiled, 0, 0, Object.fromEntries(
+        Object.keys(compiled?.tables ?? {}).map(table=>[table, addresses[table]])));
+};
 
 /**
  * An export that is the compiled x86, with no handler: what a

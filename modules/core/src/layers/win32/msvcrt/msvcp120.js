@@ -14,6 +14,8 @@
 
 import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
+import { createCxxFileFunctions } from './cxx-files.js';
+import { createCxxMathFunctions } from './cxx-math.js';
 import { createCxxThreadFunctions } from './cxx-threads.js';
 import { longName } from './classes.js';
 import { throwData, throwInfoOf, typeData } from './throw-data.js';
@@ -35,6 +37,8 @@ const ERRORS = {
 const CPP_ERRORS = [16, 22, 3, 12, 1, 36, 11];
 /** And `_Throw_C_error`, by `_Thrd_result`: timed out or busy; any other is no room for more. */
 const C_ERRORS = new Map([[2, 16], [3, 16]]);
+/** A _Cvtvec: three words and a bit a byte. */
+const CVTVEC_SIZE = 44;
 /** The generic category's object among the library's data. */
 const CATEGORY = '_Generic_error_category@std';
 
@@ -92,8 +96,9 @@ const WINDOWS_ERRORS = [
  * @param {Record<string, any>} crt  MSVCR120's table: malloc, operator new and
  *        delete, `std::exception` and `_CxxThrowException`.
  * @param {import('./cxx-threads.js').CxxThreadHost
- *     & { addressOf: (name: string) => number }} host  `addressOf`: where an export of
- *        this library was placed.
+ *     & { addressOf: (name: string) => number, fpu?: import('./float.js').FloatHost }} host
+ *        `addressOf`: where an export of this library was placed; `fpu`: absent, nothing that
+ *        takes or answers a float or a double is added.
  * @returns {Record<string, any>}  Under the names of the process's width.
  */
 export function createMsvcp120Functions(crt, host){
@@ -101,8 +106,6 @@ export function createMsvcp120Functions(crt, host){
     const pointer = guest.pointerSize;
     /** A name of this library, as the process's compiler decorates it. @param {string} name */
     const named = name=>(pointer === 8 ? longName(name)
-        .replace(/@(std|stdext)@@YA(X?)P([AB])/, '@$1@@YA$2PE$3')
-        .replace('YAXAAPAX@Z', 'YAXAEAPEAX@Z').replace('QEAAXPAU', 'QEAAXPEAU')
         .replace(/^(\?\?0id@.*)@I@Z$/, '$1@_K@Z') : name);
     /** @param {(args: number[]) => unknown} handler */
     const thiscall = handler=>({ convention: 'thiscall', handler, noRoom: 0 });
@@ -297,7 +300,25 @@ export function createMsvcp120Functions(crt, host){
         throwCppError);
     table['?_Throw_C_error@std@@YAXH@Z'] = cdecl('void _Throw_C_error(int code)',
         ([code])=>raiseSystem(C_ERRORS.get(code) ?? 11));
-    return Object.assign(table, createCxxThreadFunctions(crt, host, { vtable: '??_7_Pad@std@@6B@',
-        addressOf: host.addressOf, named,
-        cannotStart: ()=>raiseSystem(11) }));
+    /** The locale's code page, its longest character, that it is "C", and its lead bytes. */
+    table._Getcvt = { ...cdecl('void *_Getcvt(void *out)', ([out])=>{
+        const at = wholeAddress(out);
+        guest.fill(at, 0, CVTVEC_SIZE);
+        guest.set32(at, crt.___lc_codepage_func.handler([]));
+        guest.set32(at + 4, crt.___mb_cur_max_func.handler([]));
+        guest.set32(at + 8, 1);
+        return at;
+    }), noRoom: 0 };
+    /** std::random_device's number: the system's, as rand_s gives it. */
+    table['?_Random_device@std@@YAIXZ'] = { ...cdecl('unsigned int _Random_device(void)', ()=>{
+        const at = wholeAddress(crt.calloc.handler([1, 4]));
+        crt.rand_s.handler([at]);
+        const number = guest.u32(at);
+        crt.free.handler([at]);
+        return number;
+    }), noRoom: 0 };
+    return Object.assign(table, createCxxFileFunctions(crt, host, named),
+        host.fpu ? createCxxMathFunctions(crt, { guest, fpu: host.fpu }) : {},
+        createCxxThreadFunctions(crt, host, { vtable: '??_7_Pad@std@@6B@',
+            addressOf: host.addressOf, named, cannotStart: ()=>raiseSystem(11) }));
 }

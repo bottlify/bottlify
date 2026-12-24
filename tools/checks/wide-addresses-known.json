@@ -8,6 +8,7 @@
   "KERNEL32.dll!GetSystemInfo": "writes differ: argument 1 a pointer: memory differs at window offset 0x10010",
   "MSI.dll!MsiLoadStringA": "faults at one base only: argument 4 a pointer: threw GUEST_ACCESS low, nothing high",
   "MSI.dll!MsiLoadStringW": "faults at one base only: argument 4 a pointer: threw GUEST_ACCESS low, nothing high",
+  "MSVCP120.dll!?_Random_device@std@@YAIXZ": "answers differ: a random number, as msvcrt.dll!rand_s",
   "RPCRT4.dll!UuidCreate": "writes differ: argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c",
   "RPCRT4.dll!UuidCreateSequential": "writes differ: argument 1 a pointer: memory differs at window offset 0x10008, 0x1000c",
   "bcryptprimitives.dll!ProcessPrng": "writes differ: argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c",

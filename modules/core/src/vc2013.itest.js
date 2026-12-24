@@ -9,7 +9,7 @@
  * bottle, at both widths (`test/fixtures/src/vc2013.cpp` says which
  * properties): MSVCR120 and MSVCP120 are the engine's, and what the C++
  * library throws is caught by the program's own tables. Its threads run on one
- * executor and on three (`vcthreads.cpp`).
+ * executor and on three (`vcthreads.cpp`), and its files are `vcfiles.cpp`'s.
  */
 
 import { test } from 'node:test';
@@ -17,18 +17,26 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 
-/** Each program, how many properties it prints, and the executors it runs on. */
-const PROGRAMS = /** @type {[string, number, number[]][]} */ ([
-    ['vc2013', 18, [1]], ['vc2013_64', 19, [1]],
-    ['vcthreads', 19, [1, 3]], ['vcthreads64', 19, [1, 3]]]);
+/**
+ * Each program, how many properties it prints, the executors it runs on, and the Windows:
+ * a program without a privilege makes symbolic links on 7, not on XP.
+ *
+ * @type {[string, number, number[], 'winxp' | 'win7'][]}
+ */
+const PROGRAMS = [
+    ['vc2013', 18, [1], 'winxp'], ['vc2013_64', 19, [1], 'winxp'],
+    ['vcthreads', 19, [1, 3], 'winxp'], ['vcthreads64', 19, [1, 3], 'winxp'],
+    ['vcfiles', 35, [1], 'win7'], ['vcfiles64', 35, [1], 'win7'],
+];
 
-for (const [name, checks, cores] of PROGRAMS.flatMap(([program, count, executors])=>
-    executors.map(each=>/** @type {[string, number, number]} */ ([program, count, each]))))
+for (const [name, checks, cores, windows] of PROGRAMS.flatMap(([program, count, executors, on])=>
+    executors.map(each=>/** @type {const} */ ([program, count, each, on]))))
 {
     test(`${name}: a program of Visual C++ 2013's runs on the engine's runtime, ${cores} at once`,
         { timeout: 120000 }, async t=>{
             const app = await createApp({ executable: new Uint8Array(await readFile(
-                new URL(`../test/fixtures/${name}.exe`, import.meta.url))), cpu: { cores } });
+                new URL(`../test/fixtures/${name}.exe`, import.meta.url))), cpu: { cores },
+            windows });
             t.after(()=>app.dispose());
             /** @type {string[]} */
             const output = [];
