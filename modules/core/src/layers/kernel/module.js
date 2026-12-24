@@ -29,7 +29,14 @@ const TURN_MS = 0.25;
  * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
  * long, a renderer beside a thread that computes misses frames.
  */
-const QUANTUM_MS = 5;
+const QUANTUM_MS = 3;
+
+/**
+ * Host ms a thread may have had more than the one that had the least and still go before its
+ * equals when its wait ends (`leadMs`, A311). As short as the quantum, two to four times as many
+ * waits ended late.
+ */
+const LEAD_MS = 5;
 
 /**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
@@ -390,6 +397,7 @@ export function createKernelModule(){
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
                 quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                leadMs: config?.quantum === undefined ? LEAD_MS : undefined,
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.

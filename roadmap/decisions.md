@@ -3150,16 +3150,16 @@ turns counted in instructions left that thread some 4 % (a frame of 8000 host ca
 the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
 changes: 11.3 and 11.4 ms. *2026-12-22.*
 
-**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+**A311. A thread keeps its place among its equals for 3 ms of the processor, however many turns
 that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
 thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
 A thread whose wait ends goes before its equals, behind those woken earlier, unless it has had 5 ms
 of the processors more than the ready thread, of its priority or above, that has had the least;
 `Sleep(0)` and `SwitchToThread` put it behind them. Time slept, suspended or spent waiting for the
-host is not saved up. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms
-there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
-runs, the lookups of three, Node 24.24.0, 4 cores:
+host is not saved up. A305's raise is above all this. The 3 ms are chosen, not Windows' (some 30 ms
+there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians
+of five runs, the lookups of three, Node 24.24.0, 4 cores:
 
 | | instruction turns | 0.25 ms turns | with the 5 ms |
 | --- | --- | --- | --- |
@@ -3183,11 +3183,22 @@ That was tried and starves: one that waits before each slice ends never complete
 had nothing until A305's raise. A wait that pays for the quantum by its length was tried in four
 forms: two threads that wait by turns pay for one another, and on several executors a wait was paid
 for by what ran elsewhere while a thread stood here for 1.75 s, in 2 mixes of 1600. Comparing what
-threads had needs neither. Over 2400 mixes on one, two and three executors nobody ready stands past
-5 ms for each thread and each pair of one that waits and one that computes; the longest is 55, 26
-and 17 ms, where the rule before had 40, 20 and 10, and a third more to twice as many late waits. The
-price beside that: a thread of 1 ms of work and 1 of wait has half the processor beside one that
-computes, its part, where it had a third. *2026-12-22, revised 2026-12-24.*
+threads had needs neither. The quantum was 5 ms; what it and the lead allowed at a wait's end buy,
+over 2400 mixes, 800 on each of one, two and three executors, 2 s of a virtual clock each:
+
+| quantum, lead | longest stand of a ready thread, ms | waits ended late, % |
+| --- | --- | --- |
+| 5, the rule before | 40, 20, 10 | 12.5, 9.9, 5.7 |
+| 5, 5 | 55, 26, 17 | 8.4, 6.4, 2.7 |
+| 5, 3 | 55, 28, 14 | 14.2, 10.2, 5.3 |
+| 3, 3 | 33, 15, 45 | 10.7, 8.7, 3.6 |
+| 3, 5: taken | 33, 15, 9 | 2.8, 3.6, 1.5 |
+| 2, 5 | 25, 12, 7 | 3.7, 3.6, 1.6 |
+
+The lookups cut in half, the reason for a quantum, are as they were: 16 of 3000 at 3 ms, 17 at 2, 29
+at 5, 25 with the rule before, medians of five runs that spread from 12 to 66. The price: a thread
+of 1 ms of work and 1 of wait has half the processor beside one that computes, its part, where it
+had a third. *2026-12-22, revised 2026-12-24.*
 
 **A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
 one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a

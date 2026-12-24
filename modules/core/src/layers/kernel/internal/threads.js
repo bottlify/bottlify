@@ -395,6 +395,9 @@ function isOpen(remotes, index){
  * @param {number} [options.quantumMs]  Host ms of the processor a thread is owed before its
  *        equals (`giveWay`), however many turns that is: a turn's end is the host's look, and
  *        a program is not to see it as a place lost. Unset, every turn is a whole quantum.
+ * @param {number} [options.leadMs]  Host ms a thread may have had more than the one that had the
+ *        least and still go before its equals when its wait ends (`rejoin`); the quantum unless
+ *        given.
  * @param {number} [options.soloQuantum]  Retired instructions per turn of a thread no other
  *        is ready beside, with no other executor and no deadline near (`SOLO_CLEAR_MS`); ten
  *        quanta unless given.
@@ -932,6 +935,7 @@ export function createScheduler(options){
     };
 
     const quantumMs = options.quantumMs ?? 0;
+    const leadMs = options.leadMs ?? quantumMs;
     /**
      * To the back of the queue, its quantum whole again: what it had is used, or given away.
      * @param {any} thread
@@ -962,8 +966,8 @@ export function createScheduler(options){
     /**
      * The place of a thread whose wait has ended: before those that compute, as Windows'
      * boost for a wait satisfied puts it, and behind those woken before it. One that has had
-     * its quantum more than the ready thread that had the least goes to the back, or a thread
-     * that waits often would starve its equals (A311). Time slept through is not saved up.
+     * `leadMs` more than the ready thread that had the least goes to the back, or a thread that
+     * waits often would starve its equals (A311). Time slept through is not saved up.
      * @param {any} thread
      */
     const rejoin = thread=>{
@@ -981,7 +985,7 @@ export function createScheduler(options){
         const least = leastHad(thread, absolutePriority(thread.priority));
         row[HAD] = Math.max(row[HAD], least);
         row[QUANTUM_USED] = row[HAD] - least;
-        if (row[QUANTUM_USED] >= quantumMs)
+        if (row[QUANTUM_USED] >= leadMs)
         {
             giveWay(thread);
             return;

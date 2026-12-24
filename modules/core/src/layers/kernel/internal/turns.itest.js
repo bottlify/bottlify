@@ -104,7 +104,7 @@ function besideComputing(how){
             onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() } };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
-        quantumMs: 5, boostMs: 62.5, wall: ()=>wall, now: ()=>wall,
+        quantumMs: 3, leadMs: 5, boostMs: 62.5, wall: ()=>wall, now: ()=>wall,
         // Nothing to run anywhere: the clock goes to the next deadline.
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
@@ -155,12 +155,18 @@ function besideComputing(how){
  */
 const bound = (waiting, equals)=>5 * (waiting + equals + waiting * equals);
 
-/** @param {[number, number][]} waiters @param {number} equals @param {number} executors @param {number} ms */
-function standsNoLonger(waiters, equals, executors, ms){
+/** The longest in the drawn mixes under the rule before, by executors: none is longer now. */
+const LONGEST = [40, 20, 10];
+
+/**
+ * @param {[number, number][]} waiters @param {number} equals @param {number} executors
+ * @param {number} ms @param {number} [atMost]  A closer bound than the rule's own.
+ */
+function standsNoLonger(waiters, equals, executors, ms, atMost = Infinity){
     const { longest } = besideComputing({ waiters, equals, executors, ms });
-    assert.ok(longest <= bound(waiters.length, equals), `${longest} ms of ${
-        bound(waiters.length, equals)} on ${executors} executors: ${equals} computing beside ${
-        JSON.stringify(waiters)}`);
+    const most = Math.min(bound(waiters.length, equals), atMost);
+    assert.ok(longest <= most, `${longest} ms of ${most} on ${executors} executors: ${
+        equals} computing beside ${JSON.stringify(waiters)}`);
 }
 
 for (const executors of [1, 2])
@@ -228,7 +234,7 @@ for (const executors of [1, 2, 3])
             const waiters = Array.from({ length: one([1, 2, 3, 4]) }, ()=>
                 /** @type {[number, number]} */ ([one([0.25, 0.5, 1, 2.5, 4.75, 12]),
                     one([0, 0.25, 0.5, 1, 2, 10])]));
-            standsNoLonger(waiters, equals, executors, 400);
+            standsNoLonger(waiters, equals, executors, 400, LONGEST[executors - 1]);
         }
         // Threads that fill the processors between them, each one's wait another's work.
         for (const work of [0.25, 1, 2.5])
