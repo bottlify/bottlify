@@ -20,6 +20,7 @@ import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
 
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
+const VFW_E_SAMPLE_REJECTED_EOS = 0x8004022c | 0;
 const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 const E_POINTER = 0x80004003 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
@@ -109,7 +110,7 @@ export function createRenderers(base, host, passThru){
 
     /**
      * @typedef {import('./controls.js').Playback & {
-     *     sample: boolean, ended: boolean, told: boolean, waiting: (() => void)[],
+     *     primed: boolean, told: boolean, waiting: (() => void)[],
      *     drawn: number, clock: number
      * }} RendererState
      */
@@ -126,12 +127,12 @@ export function createRenderers(base, host, passThru){
     const connected = filter=>filter.pins[0]?.peer !== 0;
 
     /** @param {import('./filter.js').Filter} filter */
-    const ready = filter=>!connected(filter) || stateOf(filter).sample || stateOf(filter).ended;
+    const ready = filter=>!connected(filter) || stateOf(filter).primed;
 
     /** EC_COMPLETE once a run. @param {import('./filter.js').Filter} filter */
     const tellEnd = async filter=>{
         const state = stateOf(filter);
-        if (state.ended && !state.told)
+        if (filter.pins[0].ended && !state.told)
         {
             state.told = true;
             await complete(filter);
@@ -152,8 +153,7 @@ export function createRenderers(base, host, passThru){
             state.generation++;
             state.audio.track?.reset();
             filter.state = to;
-            state.sample = false;
-            state.ended = false;
+            state.primed = false;
             state.told = false;
             releaseHeld(state);
             wake(state);
@@ -164,13 +164,20 @@ export function createRenderers(base, host, passThru){
             releaseHeld(state);
             filter.state = to;
             wake(state);
-            await tellEnd(filter);
+            if (from !== to && !connected(filter))
+            {
+                // There is no input stream to send EndOfStream for this run.
+                await complete(filter);
+            }
+            else
+            {
+                await tellEnd(filter);
+            }
             return S_OK;
         }
         if (from === base.STATE_STOPPED)
         {
-            state.sample = false;
-            state.ended = false;
+            state.primed = false;
             state.told = false;
         }
         return ready(filter) ? S_OK : S_FALSE;
@@ -244,7 +251,7 @@ export function createRenderers(base, host, passThru){
 
     return new Map(RENDERERS.map(spec=>[spec.clsid, base.defineFilter({
         clsid: spec.clsid,
-        state: ()=>/** @type {RendererState} */ ({ sample: false, ended: false, told: false,
+        state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
             generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
@@ -274,8 +281,12 @@ export function createRenderers(base, host, passThru){
             },
             receive: serialReceiver(async sample=>{
                 const state = stateOf(owner);
+                if (owner.pins[0].ended)
+                {
+                    return VFW_E_SAMPLE_REJECTED_EOS;
+                }
                 const generation = state.generation;
-                state.sample = true;
+                state.primed = true;
                 wake(state);
                 try
                 {
@@ -306,7 +317,7 @@ export function createRenderers(base, host, passThru){
             endOfStream: async pin=>{
                 const filter = pin.filter;
                 const state = stateOf(filter);
-                state.ended = true;
+                state.primed = true;
                 wake(state);
                 if (filter.state === base.STATE_RUNNING)
                 {
@@ -318,15 +329,17 @@ export function createRenderers(base, host, passThru){
                 const state = stateOf(pin.filter);
                 if (begin)
                 {
+                    // A held frame goes away. A preroll sample has already returned.
+                    if (state.held.length)
+                    {
+                        state.primed = false;
+                    }
                     state.generation++;
                     state.audio.track?.reset();
                     releaseHeld(state);
                 }
                 else
                 {
-                    // A flushed renderer waits for a sample again.
-                    state.sample = false;
-                    state.ended = false;
                     state.told = false;
                 }
                 return S_OK;
