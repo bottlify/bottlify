@@ -256,6 +256,8 @@ sequenceDiagram
   Failed candidates leave the graph before the next attempt.
   The graph follows connected pins to pause, run and stop downstream filters
   first. A producer can send a segment and samples before Pause returns.
+  Stopping a running graph pauses all its filters before stopping any of
+  them. A failed pause cannot prevent Stop. Repeating Stop does nothing.
   If there is no memory for that ordering, Pause and Run fail. Stop still
   reaches every filter in list order, including during rollback and release.
   Both passes of Run stay on the calling thread. Before pausing its filters

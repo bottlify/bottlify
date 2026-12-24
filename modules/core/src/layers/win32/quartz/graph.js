@@ -665,7 +665,9 @@ function createQuartz(host, base){
         }
         if (result === S_OK)
         {
-            result = await filters.each(thread, graph.filters, slot, graph.runStart);
+            result = state === STATE_STOPPED
+                ? await filters.stop(thread, graph.filters, graph.state)
+                : await filters.each(thread, graph.filters, slot, graph.runStart);
         }
         if ((result | 0) < 0 && state !== STATE_STOPPED)
         {
@@ -2297,6 +2299,13 @@ function createQuartz(host, base){
                         streaming.close(state.source);
                         state.source = null;
                     }
+                    if (state.state === STATE_RUNNING)
+                    {
+                        for (const filter of state.filters)
+                        {
+                            streaming.later(filter, VTABLE.FilterPause);
+                        }
+                    }
                     for (const filter of state.filters)
                     {
                         streaming.leave(filter, state.state !== STATE_STOPPED);
@@ -2329,8 +2338,7 @@ function createQuartz(host, base){
                 state.syncSource = 0;
                 state.source = null;
                 state.filters = [];
-                return streaming.teardown(source, filters, state.state !== STATE_STOPPED,
-                    syncSource, site);
+                return streaming.teardown(source, filters, state.state, syncSource, site);
             },
             interfaces: [
                 describe(IID_IFILTER_GRAPH, IFILTER_GRAPH_SLOTS,

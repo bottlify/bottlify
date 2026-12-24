@@ -1715,3 +1715,41 @@ testAtWidths('a running seek pauses the filters and isolates unrequested time ou
         assert.equal(guest.i64(out + 8), 97n);
         await releaseAll(graph);
     });
+
+for (const action of ['Stop', 'Release'])
+{
+    testAtWidths(action + ' pauses running filters before any filter stops', async width=>{
+        const { m, graph, control, members } = await timedGraph(width);
+        const { stream, guest } = m.host;
+        const call = stream.callGuest;
+        assert.equal(await m.invoke(control, 'Run'), S_OK);
+        /** @type {string[]} */
+        const states = [];
+        const caller = stream.currentThread();
+        stream.currentThread = ()=>states.length ? { name: 'other' } : caller;
+        stream.callGuest = async(entry, args, thread = caller)=>{
+            if (members.includes(args[0]))
+            {
+                if (entry === guest.method(args[0], 5))
+                {
+                    assert.equal(thread, caller);
+                    states.push('pause');
+                    return states.length === 1 ? 0x80004005 : S_FALSE;
+                }
+                if (entry === guest.method(args[0], 4))
+                {
+                    assert.equal(thread, caller);
+                    states.push('stop');
+                }
+            }
+            return call(entry, args);
+        };
+        if (action === 'Stop')
+        {
+            assert.equal(await m.invoke(control, 'Stop'), S_OK);
+            assert.equal(await m.invoke(control, 'Stop'), S_OK);
+        }
+        await releaseAll(graph);
+        assert.deepEqual(states, ['pause', 'pause', 'stop', 'stop']);
+    });
+}

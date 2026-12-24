@@ -77,6 +77,7 @@ const AM_SEEKING_RETURN_TIME = 8;
 const PIN_NAME = 'Output';
 
 const STATE_STOPPED = 0;
+const STATE_RUNNING = 2;
 const MERIT_DO_NOT_USE = 0x200000;
 
 /** A REFERENCE_TIME is a hundred nanoseconds. */
@@ -1491,6 +1492,19 @@ export function createStreaming(host){
         }
     };
 
+    /**
+     * A running renderer needs a chance to hold its last frame. Even if
+     * Pause fails, Stop must still reach the whole graph.
+     * @param {any} thread @param {number[]} filters @param {number} state
+     */
+    const stop = async(thread, filters, state)=>{
+        if (state === STATE_RUNNING)
+        {
+            await each(thread, filters, VTABLE.FilterPause);
+        }
+        return state === STATE_STOPPED ? S_OK : each(thread, filters, VTABLE.FilterStop);
+    };
+
     /** Connected pins hold their filters alive. @param {any} thread @param {number} filter */
     const disconnectPins = async(thread, filter)=>{
         const out = host.allocate(guest.pointerSize);
@@ -1527,10 +1541,10 @@ export function createStreaming(host){
     /**
      * A program can free its filters and site as soon as Release returns.
      * Finish outstanding deliveries and release every reference on its caller.
-     * @param {Source | null} source @param {number[]} filters @param {boolean} running
+     * @param {Source | null} source @param {number[]} filters @param {number} state
      * @param {number} clock @param {number} site
      */
-    const teardown = async(source, filters, running, clock, site)=>{
+    const teardown = async(source, filters, state, clock, site)=>{
         const thread = host.currentThread();
         if (source)
         {
@@ -1548,10 +1562,7 @@ export function createStreaming(host){
             // streaming thread is waited for when its filter stops.
             await source.receiving;
         }
-        if (running)
-        {
-            await each(thread, filters, VTABLE.FilterStop);
-        }
+        await stop(thread, filters, state);
         if (source && source.peer !== 0)
         {
             const { peer, memInput } = source;
@@ -1590,5 +1601,5 @@ export function createStreaming(host){
 
     return { createSource, connect, feed, restart, close, each, states, join, findByName,
         leave, remove, teardown, connectedClock, referenceTime, setClock, call, later,
-        connectGraph, seek, rendererCount };
+        connectGraph, seek, rendererCount, stop };
 }
