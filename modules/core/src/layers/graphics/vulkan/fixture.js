@@ -35,7 +35,8 @@ export const single = value=>({ f32: value });
 
 /**
  * @param {{ screen?: { width: number, height: number },
- *           compressedTextures?: boolean }} [options]
+ *           compressedTextures?: boolean,
+ *           openDevice?: () => Promise<void> | null }} [options]
  */
 export function createFixture(options = {}){
     const ram = new Uint8Array(RAM_SIZE);
@@ -68,6 +69,7 @@ export function createFixture(options = {}){
         resolution: (width, height)=>resolutions.push([width, height]),
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         compressedTextures: options.compressedTextures,
+        openDevice: options.openDevice,
         adapter: ()=>({ vendor: 'test', description: 'the recording device' }),
     });
 
@@ -150,7 +152,7 @@ export function createFixture(options = {}){
      *
      * @param {string} name
      * @param {...(number | { u64: number })} args
-     * @returns {number}
+     * @returns {any}  a number, or its promise where the call waits
      */
     const call = (name, ...args)=>{
         /** @type {number[]} */

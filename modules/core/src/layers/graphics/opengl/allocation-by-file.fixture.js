@@ -63,16 +63,21 @@ export async function bytesMadeIn(files, work, options = {}){
         let bytes = 0;
         let controlled = 0;
         let strayed = 0;
-        /** @param {any} node @param {string} url  of the nearest function that has one */
-        const walk = (node, url)=>{
-            const at = node.callFrame.url || url;
-            bytes += isOf(at, wanted) && (named?.includes(node.callFrame.functionName) ?? true)
-                ? node.selfSize : 0;
+        /**
+         * @param {any} node @param {string} url  of the nearest function that has one: what
+         *     V8's own make for it, as `Float64Array` in code not optimised yet, is its
+         * @param {string} by  that function's name
+         */
+        const walk = (node, url, by)=>{
+            const { url: own, functionName } = node.callFrame;
+            const at = own || url;
+            const name = own ? functionName : by;
+            bytes += isOf(at, wanted) && (named?.includes(name) ?? true) ? node.selfSize : 0;
             controlled += at.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
-            strayed += node.callFrame.functionName === 'control' ? node.selfSize : 0;
-            node.children.forEach((/** @type {any} */ child)=>walk(child, at));
+            strayed += functionName === 'control' ? node.selfSize : 0;
+            node.children.forEach((/** @type {any} */ child)=>walk(child, at, name));
         };
-        walk(head, '');
+        walk(head, '', '');
         if (controlled < CONTROLS * 16 || strayed > controlled / 2)
         {
             throw new Error(`the measure cannot tell files apart: of garbage made on purpose it`
