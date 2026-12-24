@@ -2840,3 +2840,23 @@ test('a wake counts its wait against the first strictly larger time bound', asyn
     });
     assert.ok(made < 8, `${made} bytes a wake`);
 });
+
+test('a turn reads the host\'s clock as its slice begins and as it ends, and no more', ()=>{
+    // Each reading makes a number on the heap, thousands of turns a second.
+    let looks = 0;
+    const at = new Float64Array(1);
+    const cpu = fakeCpu();
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), turnMs: 0.3, quantumMs: 20,
+        host: { at, machine: false, look(){
+            looks++;
+            at[0] += 0.125;
+        } } });
+    sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0xa000, name: 'main' });
+    sched.create({ entry: 0x1000, stackTop: 0x3000, tebAddress: 0xb000, name: 'worker' });
+    looks = 0;
+    for (let turn = 0; turn < 100; turn++)
+    {
+        assert.notEqual(sched.runOnce().ran, null);
+    }
+    assert.equal(looks, 200);
+});

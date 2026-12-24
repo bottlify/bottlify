@@ -256,7 +256,8 @@ export function createCorkRuntime(env){
             // One record, rewritten per run: a call-heavy program leaves
             // and re-enters per call, and an object per leave was the
             // collector's share of the cost.
-            const before = counterWord();
+            // Read in place, as below: from 2^30 up the word a call hands back is a number made.
+            const before = view().getUint32(layout.counter, true);
             const tierBefore = tierEntered === null ? 0 : tierEntered();
             // A region left held before this run, and what was run since stored into
             // no code: the window it left for was one it did not reach (`heldMissed`),
@@ -267,7 +268,7 @@ export function createCorkRuntime(env){
             const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             missedBy = answer >>> MARK_SHIFT;
             const code = answer & (1 << MARK_SHIFT) - 1;
-            const after = counterWord();
+            const after = view().getUint32(layout.counter, true);
             const retired = (after - before) >>> 0;
             countAll(after);
             translated.retired += tierEntered === null ? retired

@@ -556,11 +556,11 @@
  * What a turn boundary knows about whether the host has anything to deliver.
  *
  * @typedef {Object} YieldPending
- * @property {number} suspended   Host calls suspended on the host: not the
- *     callers parked on a queue of the guest's own, which `idlers` counts.
+ * @property {number} suspended   Host calls suspended on the host, without the `idlers`.
  * @property {number} fetching    Range requests outstanding.
  * @property {number} idlers      Callers parked on an empty message queue.
  * @property {number} spun        Turns in a row that retired no instruction.
+ * @property {Readonly<Float64Array>} [clock]  `performance.now` as the loop just read it, at 0.
  */
 
 /**

@@ -82,6 +82,9 @@ function createReference(){
         due: id=>list.find(entry=>entry.id === id)?.due ?? Infinity,
         first: ()=>list[0]?.id ?? -1,
         soonest: ()=>list[0]?.due ?? Infinity,
+        next: /** @type {any} */ ({ get 0(){
+            return list[0]?.due ?? Infinity;
+        } }),
         takeDue(now, visit){
             const due = list.filter(entry=>entry.due <= now);
             list = list.filter(entry=>entry.due > now);

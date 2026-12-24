@@ -13,6 +13,7 @@ import { createSharedCode, sharedCodeBytes }
 import { openTsc, placeTsc } from './layers/cpu/internal/tsc.js';
 import { createApp } from './app.js';
 import { processController } from './process/controller.js';
+import { hostInstant } from './system/host-instant.js';
 import { pointersOf, shapeOf } from './system/signature.js';
 
 const run = await createMemory({ memory: { hot: 32 << 20 } });
@@ -106,7 +107,8 @@ function idleController({ runOnce, suspended = ()=>0 }){
                 }
             } },
         bridge: { waitingOnHost: zero, suspended, failure: none }, idlers: { value: [] },
-        clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
+        clockSource: zero, creditClock: nothing, hostInstant: hostInstant(zero),
+        fetching: zero, soundOutput: none,
         pacing: { yield: none, now: zero }, showVideoFrame: nothing,
     });
     return { loop, drive: (/** @type {number} */ turns)=>{

@@ -219,7 +219,8 @@ export const PENDING_YIELD_MS = 1;
  *
  * @param {Object} deps
  * @param {() => Promise<void>} deps.macrotask
- * @param {() => number} deps.now             Wall milliseconds.
+ * @param {() => number} [deps.now]           Wall milliseconds, of a clock of the host's own:
+ *     the machine's otherwise, as the run loop last read it (`YieldPending.clock`).
  * @param {number} deps.intervalMs
  * @param {() => boolean} [deps.signalled]    Whether a message is known to be waiting.
  * @param {Record<string, number>} [deps.counts]  Counted into: each turn, by why it went to
@@ -229,7 +230,12 @@ export const PENDING_YIELD_MS = 1;
  *     nothing the wait was there for.
  */
 export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, counts }){
-    let rested = now();
+    /** When the loop last came back; in a cell, as a variable's fraction is a number made. */
+    const rested = new Float64Array(1);
+    const resumed = ()=>{
+        rested[0] = now ? now() : performance.now();
+    };
+    resumed();
     let back = false;
     /** @param {YieldPending} pending */
     const trip = pending=>{
@@ -237,7 +243,8 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
         // nothing; while other threads run it waits out PENDING_YIELD_MS, since a
         // trip a turn behind a loader running beside a thread parked on
         // Present was the largest host phase of a run (2.46 M trips in 1500 s).
-        const since = now() - rested;
+        const since = (now ? now() : pending.clock ? pending.clock[0]
+            : performance.now()) - rested[0];
         const spun = pending.spun > 0 && !back;
         const look = spun || since >= PENDING_YIELD_MS && !back;
         back = false;
@@ -256,9 +263,6 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
             return null;
         }
         return macrotask();
-    };
-    const resumed = ()=>{
-        rested = now();
     };
     const waited = ()=>{
         back = true;
@@ -303,7 +307,7 @@ export function napOn(bell){
  * @returns {RunPacing}
  */
 export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs = PAGE_YIELD_MS,
-    now = ()=>performance.now(), signalled, nap = null, inbound })
+    now, signalled, nap = null, inbound })
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
@@ -3487,7 +3491,7 @@ async function buildApp(options){
     const clock = core.api('kernel').clock;
     const { hostClock } = core.api('kernel');
     const clockSource = hostClock.now;
-    const creditClock = clock.creditFrom(clockSource, CLOCK_CREDIT_CAP_MS);
+    const creditClock = clock.creditFrom(hostClock.instant, CLOCK_CREDIT_CAP_MS);
     kernel.refreshClockWith?.(creditClock);
     // A wait whose object another process of the run may set is sat through
     // in real time, not skipped to its deadline (`othersRunningWith`).
@@ -3625,7 +3629,8 @@ async function buildApp(options){
 
     return processController({
         allocateFromHeap, blocksSeen, bridge, bundleReads,
-        clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
+        clock, clockSource, core, cpu, creditClock, hostInstant: hostClock.instant,
+        disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,

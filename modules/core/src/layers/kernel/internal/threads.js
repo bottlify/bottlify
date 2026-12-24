@@ -23,6 +23,7 @@
 import { signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { createDeadlines } from '../../../system/deadlines.js';
+import { UPTIME_MS } from '../../../system/guest-time.js';
 import { noteRing } from '../../../system/note-ring.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
 
@@ -395,14 +396,16 @@ function isOpen(remotes, index){
  *        raised above everything for one turn. Windows uses about four seconds.
  * @param {number} [options.boostMs]  Host ms of the processor such a thread stays raised for,
  *        until it waits; one at a time. Unset, the one turn.
- * @param {() => number} [options.now]  The guest's clock, for timed waits and starvation.
+ * @param {import('../../../system/guest-time.js').ClockReading} options.guest  The guest's
+ *        clock as it stands, for timed waits and starvation.
  * @param {(deadline: number) => number} [options.skipTo]
  *        Moves the guest's clock to a deadline when every thread is waiting on
  *        one, and answers how far it actually moved -- which is nothing once the
  *        clock has caught up with the host's.
  * @param {(thread: any, reason: string | null, value: number) => void} [options.onResume]
  *        Told what a parked thread is resumed with, and from which wait.
- * @param {() => number} [options.wall]  The host's clock, for how long a slice held the machine.
+ * @param {import('../../../system/host-instant.js').HostInstant} options.host  The host's
+ *        clock, for how long a slice held the machine: read as one begins and as it ends.
  * @param {(thread: any, ms: number, instructions: number, from: number) => void} [options.heldLong]
  *        Told, as it ends, of every slice that held this thread `HELD_LONG_MS` or longer: whose
  *        it was, how long, what it retired and where it began.
@@ -434,7 +437,7 @@ function isOpen(remotes, index){
  *        of a region, whose frames come and go within it.
  */
 export function createScheduler(options){
-    const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
+    const { cpu, switcher, quantum = 100_000, skipTo = ()=>0, host, guest } = options;
     const soloQuantum = options.soloQuantum ?? quantum * 10;
     const turnMs = options.turnMs ?? 0;
     const heldLong = options.heldLong ?? null;
@@ -516,10 +519,10 @@ export function createScheduler(options){
      * The last turns: whose, host ms in the slice, when it ended, ms since the one before.
      * A ring of records written over in turn, not pushed and shifted: a turn
      * is a few microseconds when threads take turns on one executor.
-     * @type {{ thread: string, ms: number, end: number, outside: number }[]}
      */
-    const recentTurns = Array.from({ length: RECENT_TURNS },
-        ()=>({ thread: '', ms: 0, end: -Infinity, outside: 0 }));
+    const recentTurns = { threads: /** @type {string[]} */ (new Array(RECENT_TURNS).fill('')),
+        ms: new Float64Array(RECENT_TURNS), outside: new Float64Array(RECENT_TURNS),
+        ends: new Float64Array(RECENT_TURNS).fill(-Infinity) };
     let recentAt = 0;
     /**
      * The host times the scheduler moves at every turn, in one array: a time kept in a
@@ -536,11 +539,10 @@ export function createScheduler(options){
      * is, over a window short enough to be the scene in front of it rather
      * than the loading before. What would be left of that time with each
      * thread on a processor of its own is the most a second executor buys.
-     * @type {Map<string, number[]>}
+     * @type {Map<string, Float64Array>}
      */
     const busyByThread = new Map();
-    /** @type {number[]} */
-    const between = new Array(BUSY_SECONDS).fill(0);
+    const between = new Float64Array(BUSY_SECONDS);
     let busySecond = -1;
     /** @param {number} second  host time in whole seconds */
     const busySlot = second=>{
@@ -562,10 +564,14 @@ export function createScheduler(options){
         }
         return second % BUSY_SECONDS;
     };
-    // Read in every build: two reads a slice, a few thousand slices a second,
-    // and without them a report of a production run says nothing of which
-    // thread the machine was spent on.
-    const wall = options.wall ?? (()=>performance.now());
+    /**
+     * The host's clock now, for what happens in few turns. A slice reads it twice, in every
+     * build: a report of a production run says by it which thread the machine was spent on.
+     */
+    const wall = ()=>{
+        host.look();
+        return host.at[0];
+    };
     /** How the threads are placed: spread, unless the run concentrates them. */
     const concentrated = options.placement === 'concentrate';
     /**
@@ -859,15 +865,14 @@ export function createScheduler(options){
     /** The time `expire` runs at, in a cell its visits read. */
     const expiringAt = new Float64Array(1);
 
-    /** The soonest deadline, a wait's or a timer's, or Infinity. */
-    const soonestDue = ()=>{
-        const wait = waits.soonest();
-        const timer = timers.soonest();
-        return wait < timer ? wait : timer;
-    };
-    /** The same, null for none. */
+    // Looked at in place at every turn, no function handing back a fraction (`times`).
+    const nextWait = waits.next;
+    const nextTimer = timers.next;
+    /** Whether a deadline, a wait's or a timer's, has come. */
+    const deadlineCome = ()=>guest[UPTIME_MS] >= nextWait[0] || guest[UPTIME_MS] >= nextTimer[0];
+    /** The soonest deadline, null for none. */
     const soonest = ()=>{
-        const due = soonestDue();
+        const due = nextWait[0] < nextTimer[0] ? nextWait[0] : nextTimer[0];
         return due === Infinity ? null : due;
     };
 
@@ -928,11 +933,11 @@ export function createScheduler(options){
      * acts on rather than an error it reports (`expireWait`).
      */
     const expire = ()=>{
-        const at = now();
-        if (at < soonestDue())
+        if (!deadlineCome())
         {
             return;
         }
+        const at = guest[UPTIME_MS];
         expiringAt[0] = at;
         // Timers first: one of them may signal an object and wake a waiter,
         // and that wake has to be visible to the selection this turn makes.
@@ -986,16 +991,16 @@ export function createScheduler(options){
     /** The starved thread whose boost lasts still, one at a time. @type {any} */
     let raised = null;
     /**
-     * What a thread ranks at time `at`: starved, raised since, or its priority.
-     * @param {any} thread @param {number} at
+     * What a thread ranks now: starved, raised since, or its priority.
+     * @param {any} thread
      */
-    const rankAt = (thread, at)=>{
+    const rankOf = thread=>{
         if (thread === raised)
         {
             return RAISED;
         }
         return (raised === null || thread.takesTurn)
-            && at - threadFields.numbers(thread)[READY_SINCE] >= starvation
+            && guest[UPTIME_MS] - threadFields.numbers(thread)[READY_SINCE] >= starvation
             ? STARVED : absolutePriority(thread.priority);
     };
     /** Whether a thread's host call answered later still owes it the processor. */
@@ -1029,7 +1034,6 @@ export function createScheduler(options){
         }
         if (candidates.length > 1)
         {
-            const at = now();
             // A thread whose slice ended on a host call that has answered goes
             // on, as a call into the host and back is one call on Windows, not
             // a wait: a host call that runs guest code -- D3DX applying a pass
@@ -1052,9 +1056,9 @@ export function createScheduler(options){
                     const other = candidates[i];
                     if (other !== resumed)
                     {
-                        const rank = rankAt(other, at);
+                        const rank = rankOf(other);
                         starved ||= rank === STARVED;
-                        outranked ||= rank > rankAt(resumed, at);
+                        outranked ||= rank > rankOf(resumed);
                     }
                 }
                 if (starved)
@@ -1075,10 +1079,10 @@ export function createScheduler(options){
             {
                 hostTurns.late++;
             }
-            let best = rankAt(next, at);
+            let best = rankOf(next);
             for (let i = 1; i < candidates.length; i++)
             {
-                const contender = rankAt(candidates[i], at);
+                const contender = rankOf(candidates[i]);
                 if (contender > best)
                 {
                     best = contender;
@@ -1173,12 +1177,13 @@ export function createScheduler(options){
             /** @type {Map<string, number>} */
             const held = new Map();
             let outside = 0;
-            for (const turn of recentTurns)
+            for (let at = 0; at < RECENT_TURNS; at++)
             {
-                if (turn.end > lastRan)
+                if (recentTurns.ends[at] > lastRan)
                 {
-                    held.set(turn.thread, (held.get(turn.thread) ?? 0) + turn.ms);
-                    outside += turn.outside;
+                    const by = recentTurns.threads[at];
+                    held.set(by, (held.get(by) ?? 0) + recentTurns.ms[at]);
+                    outside += recentTurns.outside[at];
                 }
             }
             const by = [...held].map(([name, ms])=>`${name}:${Math.round(ms)}`).join(',');
@@ -1232,20 +1237,20 @@ export function createScheduler(options){
         const could = Math.min(readyAtSlice, 3);
         parallel.ms[could] += held;
         parallel.instructions[could] += instructions;
-        const turn = recentTurns[recentAt];
+        const turn = recentAt;
         recentAt = (recentAt + 1) % RECENT_TURNS;
-        turn.thread = next.name ?? '?';
-        turn.ms = held;
-        turn.end = began + held;
+        recentTurns.threads[turn] = next.name ?? '?';
+        recentTurns.ms[turn] = held;
+        recentTurns.ends[turn] = began + held;
         const lastEnd = times[LAST_END];
-        turn.outside = lastEnd === 0 || began < lastEnd ? 0 : began - lastEnd;
+        recentTurns.outside[turn] = lastEnd === 0 || began < lastEnd ? 0 : began - lastEnd;
         const second = Math.floor(began / 1000);
         const slot = busySlot(second);
         const name = next.name ?? '?';
         let seconds = busyByThread.get(name);
         if (seconds === undefined)
         {
-            seconds = new Array(BUSY_SECONDS).fill(0);
+            seconds = new Float64Array(BUSY_SECONDS);
             busyByThread.set(name, seconds);
         }
         seconds[slot] += held;
@@ -1340,7 +1345,7 @@ export function createScheduler(options){
         if (next.state === ThreadState.RUNNING)
         {
             next.state = ThreadState.READY;
-            row[READY_SINCE] = now();
+            row[READY_SINCE] = guest[UPTIME_MS];
             next.rejoined = false;
             if (row[QUANTUM_USED] >= quantumMs)
             {
@@ -2025,8 +2030,7 @@ export function createScheduler(options){
         {
             return false;
         }
-        const at = now();
-        if (at >= soonestDue())
+        if (deadlineCome())
         {
             return true;
         }
@@ -2037,7 +2041,7 @@ export function createScheduler(options){
         const mine = current === raised ? RAISED : absolutePriority(current.priority);
         for (let i = 0; i < threads.length; i++)
         {
-            if (threads[i] !== current && isReady(threads[i]) && rankAt(threads[i], at) >= mine)
+            if (threads[i] !== current && isReady(threads[i]) && rankOf(threads[i]) >= mine)
             {
                 return true;
             }
@@ -2212,13 +2216,16 @@ export function createScheduler(options){
         }
         answering = true;
         // What is said from here on is owed an answer (`awaitedBy`).
-        answeredAt = cpu.executorBell().rung();
+        // Timed where they said something: most looks find nothing, at every turn.
+        const rung = cpu.executorBell().rung();
+        const heard = rung !== answeredAt;
+        answeredAt = rung;
         const inTurn = inSlice;
         readiedInAnswer = false;
         let heldInAnswer = false;
         let ran = null;
         let instructions = 0;
-        const from = wall();
+        const from = heard ? wall() : 0;
         try
         {
             for (let next = 0; next < placed.length;)
@@ -2281,7 +2288,10 @@ export function createScheduler(options){
         finally
         {
             answering = false;
-            sharedTime.answerMs += wall() - from;
+            if (heard)
+            {
+                sharedTime.answerMs += wall() - from;
+            }
             sharedTime.answers++;
         }
         // Inside this executor's turn (a crossing of its thread, or the others'
@@ -2369,7 +2379,7 @@ export function createScheduler(options){
         if (current && current.state === ThreadState.RUNNING)
         {
             current.state = ThreadState.READY;
-            threadFields.numbers(current)[READY_SINCE] = now();
+            threadFields.numbers(current)[READY_SINCE] = guest[UPTIME_MS];
         }
         current = next;
         startsRunning(next);
@@ -2379,7 +2389,8 @@ export function createScheduler(options){
         // would report every faulting thread as having left its stack.
         watchStack(next);
         const from = cpu.eip();
-        const began = wall();
+        host.look();
+        const began = host.at[0];
         times[BEGAN] = began;
         readyAtSlice = 0;
         for (let at = 0; at < threads.length; at++)
@@ -2413,7 +2424,8 @@ export function createScheduler(options){
         // answered only between turns and at this one's crossings: where they
         // interrupt this one's slice (`interruptible`), at its next back edge,
         // its turns are as long with them running as without.
-        const clear = soonestDue() - now();
+        const clear = (nextWait[0] < nextTimer[0] ? nextWait[0] : nextTimer[0])
+            - guest[UPTIME_MS];
         const others = placed.length === 0 || cpu.interruptible() === true;
         const solo = (!shared || others) && readyAtSlice === 0
             && clear > SOLO_CLEAR_MS;
@@ -2442,7 +2454,7 @@ export function createScheduler(options){
         soloShared = shared && solo;
         longTurn = !solo && asked > quantum;
         publishReady();
-        let instructions = cpu.runSlice(asked);
+        let instructions = cpu.runSlice(asked, true);
         soloShared = false;
         longTurn = false;
         inSlice = false;
@@ -2456,7 +2468,8 @@ export function createScheduler(options){
         {
             instructions += cpu.runSlice(ATOMIC_STEP);
         }
-        times[ENDED] = wall();
+        host.look();
+        times[ENDED] = host.at[0];
         const held = times[ENDED] - began;
         if (held > 0 && (instructions >= asked || turnMs > 0 && held >= turnMs))
         {
@@ -2513,7 +2526,7 @@ export function createScheduler(options){
 
     /** A thread's `coupled` share as it stands now. @param {any} thread */
     const coupledNow = thread=>(thread.coupled === 0 ? 0
-        : thread.coupled * 0.5 ** ((wall() - thread.coupledAt) / COUPLED_HALF_MS));
+        : thread.coupled * 0.5 ** ((host.at[0] - thread.coupledAt) / COUPLED_HALF_MS));
 
     /**
      * Whether `thread` runs on this executor and no other, where it may run
@@ -2933,7 +2946,7 @@ export function createScheduler(options){
                 const deadline = soonest();
                 const waitFrom = wall();
                 bell.wait(seen, Math.max(0, Math.min(EXECUTORS_WAIT_MS,
-                    deadline === null ? Infinity : deadline - now())));
+                    deadline === null ? Infinity : deadline - guest[UPTIME_MS])));
                 sharedTime.waitMs += wall() - waitFrom;
                 if (bell.rung() === seen)
                 {
@@ -3117,7 +3130,7 @@ export function createScheduler(options){
                 cpuMs: 0,
                 lastRanAt: -Infinity,
                 /** When it last became ready without running: what starvation is measured from. */
-                readySince: now(),
+                readySince: guest[UPTIME_MS],
                 blockedAt: 0,
                 /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
                 quantumUsed: 0,
@@ -3209,7 +3222,7 @@ export function createScheduler(options){
                 if (current.state === ThreadState.RUNNING)
                 {
                     current.state = ThreadState.READY;
-                    threadFields.numbers(current)[READY_SINCE] = now();
+                    threadFields.numbers(current)[READY_SINCE] = guest[UPTIME_MS];
                 }
                 current = null;
             }
@@ -3413,7 +3426,8 @@ export function createScheduler(options){
             thread.lastWaitingOn = reason ?? null;
             thread.deadline = timed?.deadline ?? null;
             thread.timeoutResult = timed?.result ?? 0;
-            thread.shortWait = thread.deadline !== null && thread.deadline - now() <= SHORT_WAIT_MS;
+            thread.shortWait = thread.deadline !== null
+                && thread.deadline - guest[UPTIME_MS] <= SHORT_WAIT_MS;
             threadFields.numbers(thread)[BLOCKED_AT] = wall();
             thread.rejoined = false;
             thread.gaveTurn = quantumMs > 0 && timed?.yields === true;
@@ -3445,7 +3459,7 @@ export function createScheduler(options){
             thread.state = ThreadState.READY;
             thread.wokenOnly = true;
             rejoin(thread);
-            threadFields.numbers(thread)[READY_SINCE] = now();
+            threadFields.numbers(thread)[READY_SINCE] = guest[UPTIME_MS];
             thread.waitingOn = null;
             thread.deadline = null;
             waits.remove(thread.waitId);
@@ -3643,7 +3657,7 @@ export function createScheduler(options){
                 thread.suspendCount = Math.max(0, thread.suspendCount - 1);
                 if (thread.suspendCount === 0)
                 {
-                    threadFields.numbers(thread)[READY_SINCE] = now();
+                    threadFields.numbers(thread)[READY_SINCE] = guest[UPTIME_MS];
                     noteReady(thread);
                 }
             }
@@ -3739,7 +3753,7 @@ export function createScheduler(options){
                 // Measured from here: time spent suspended is not time spent
                 // passed over, and counting it would boost the thread over
                 // every other on its first turn back.
-                threadFields.numbers(thread)[READY_SINCE] = now();
+                threadFields.numbers(thread)[READY_SINCE] = guest[UPTIME_MS];
                 thread.resumedSinceRan = true;
                 // Resumed in a slice and suspended again before its end, turn after
                 // turn: a quantum counted in instructions ends at the same place of a
@@ -3752,7 +3766,7 @@ export function createScheduler(options){
                     && absolutePriority(thread.priority) >= absolutePriority(current.priority))
                 {
                     thread.passedSuspended = 0;
-                    threadFields.numbers(thread)[READY_SINCE] = now() - starvation;
+                    threadFields.numbers(thread)[READY_SINCE] = guest[UPTIME_MS] - starvation;
                     thread.takesTurn = true;
                     cpu.stop();
                 }
@@ -3899,10 +3913,17 @@ export function createScheduler(options){
         diagnostics(){
             /** The busy time by thread over the window, and what it says of more executors. */
             const busyReport = ()=>{
-                const totals = [...busyByThread]
-                    .map(([name, seconds])=>({ name, ms: seconds.reduce((a, b)=>a + b, 0) }))
-                    .filter(one=>one.ms > 0)
-                    .sort((a, b)=>b.ms - a.ms);
+                /** @type {{ name: string, ms: number }[]} */
+                const totals = [];
+                for (const [name, seconds] of busyByThread)
+                {
+                    const ms = seconds.reduce((a, b)=>a + b, 0);
+                    if (ms > 0)
+                    {
+                        totals.push({ name, ms });
+                    }
+                }
+                totals.sort((a, b)=>b.ms - a.ms);
                 const inSlices = totals.reduce((sum, one)=>sum + one.ms, 0);
                 const outside = between.reduce((a, b)=>a + b, 0);
                 return {

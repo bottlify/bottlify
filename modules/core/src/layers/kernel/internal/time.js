@@ -18,9 +18,11 @@
  * with a floor and a ceiling (§12.6).
  */
 
+import { hostInstant } from '../../../system/host-instant.js';
 import { UPTIME_MS, SYSTEM_MS, MACHINE_MS } from '../../../system/guest-time.js';
 
 /** @typedef {import('../../../system/guest-time.js').ClockReading} ClockReading */
+/** @typedef {import('../../../system/host-instant.js').HostInstant} HostInstant */
 
 /** When a run on the virtual clock starts, the same for every one: 2026-01-01, UTC. */
 const VIRTUAL_EPOCH = 1767225600000;
@@ -46,11 +48,14 @@ const machineNow = ()=>ORIGIN_MS + performance.now();
 export function createHostClock(virtualNow){
     const virtual = virtualNow() !== null;
     let leapt = VIRTUAL_EPOCH;
+    const now = virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : machineNow;
     return {
         virtual,
+        /** The same clock as the thread last read it; the machine's from when it began. */
+        instant: hostInstant(virtual ? now : null),
         /** The machine's date, which a sleep and its owner move; null on the virtual clock. */
         date: virtual ? null : ()=>Date.now(),
-        now: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : machineNow,
+        now,
         /** Passes a wait on the virtual clock. @param {number} ms */
         leap(ms){
             leapt += ms;
@@ -134,14 +139,19 @@ export function createClock({
          * Time between slices counts too, or the guest falls behind its sound
          * device. Cap a stall but credit an intentional wait in full. Apply
          * fractions here so no boxed interval crosses a call every turn.
-         * @param {() => number} source @param {number} cap  milliseconds
-         * @returns {(limit?: number) => void} Credit the clock up to the given limit.
+         * @param {HostInstant} instant @param {number} cap  milliseconds
+         * @returns {(limit?: number, looked?: boolean) => void} Credit the clock up to the
+         *     given limit, to a new reading of `instant` or, `looked`, to the one it holds.
          */
-        creditFrom(source, cap){
-            const last = new Float64Array([source()]);
-            return (limit = cap)=>{
-                // Read here where it is the machine's: a fraction handed back is a number made.
-                const at = source === machineNow ? ORIGIN_MS + performance.now() : source();
+        creditFrom(instant, cap){
+            instant.look();
+            const last = new Float64Array([instant.at[0]]);
+            return (limit = cap, looked = false)=>{
+                if (!looked)
+                {
+                    instant.look();
+                }
+                const at = instant.at[0];
                 const passed = at - last[0];
                 last[0] = at;
                 if (passed > 0 && limit > 0)
@@ -155,7 +165,7 @@ export function createClock({
                     {
                         ms[UPTIME_MS] += limit;
                     }
-                    ms[MACHINE_MS] = source === machineNow ? at : NaN;
+                    ms[MACHINE_MS] = instant.machine ? ORIGIN_MS + at : NaN;
                     tell();
                 }
             };
@@ -163,6 +173,8 @@ export function createClock({
 
         /** Milliseconds of guest time since boot. */
         virtualTime: ()=>ms[UPTIME_MS],
+        /** The same as it stands, at `UPTIME_MS`: a call that hands it back makes a number. */
+        times: /** @type {ClockReading} */ (ms),
 
         reading,
         /** The guest's date in milliseconds since 1970. */

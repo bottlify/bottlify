@@ -62,7 +62,8 @@ const DIVERGENCES_KEPT = 128;
 export function processController(deps){
     const {
         allocateFromHeap, blocksSeen, bridge, bundleReads,
-        clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
+        clock, clockSource, core, cpu, creditClock, hostInstant,
+        disposed, events, fail, filesystem, film,
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
@@ -236,12 +237,13 @@ export function processController(deps){
              */
             let othersRung = null;
             /** When the sound was last pumped (`SOUND_PUMP_MS`). */
-            let pumpedAt = -Infinity;
+            const pumpedAt = new Float64Array([-Infinity]);
             // What a turn hands the pacing, kept for the run and filled in
             // place: a record, an array and closures a turn were garbage at
             // thousands of turns a second.
             /** @type {import('../app-options.js').YieldPending} */
-            const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
+            const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 0,
+                clock: hostInstant.at };
             /** @type {Promise<unknown>[]} */
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
@@ -341,10 +343,10 @@ export function processController(deps){
                     const sound = soundOutput();
                     if (sound)
                     {
-                        const at = pacing.now?.() ?? performance.now();
-                        if (at - pumpedAt >= SOUND_PUMP_MS)
+                        const at = pacing.now ? pacing.now() : hostInstant.at[0];
+                        if (at - pumpedAt[0] >= SOUND_PUMP_MS)
                         {
-                            pumpedAt = at;
+                            pumpedAt[0] = at;
                             journal.begin('pump', journal.PhaseKind.HOST);
                             sound.pump();
                             journal.end('pump');
@@ -365,6 +367,7 @@ export function processController(deps){
                         {
                             await turnYield;
                             pacing.resumed?.();
+                            hostInstant.look();
                         }
                         finally
                         {
@@ -391,8 +394,9 @@ export function processController(deps){
                     // graph a file and then sits in its message loop until it is
                     // told the film ended.
                     journal.begin('videoTick', journal.PhaseKind.HOST);
-                    showVideoFrame(win32.videoTick?.(clockSource(), filmSoundOwedMs(),
-                        filmAudio?.play));
+                    // The clock is read for a film alone: most programs play none.
+                    showVideoFrame(win32.filmsPlay?.() ? win32.videoTick(clockSource(),
+                        filmSoundOwedMs(), filmAudio?.play) : null);
                     journal.end('videoTick');
 
                     // And what the run's cache was asked from another thread is answered:
@@ -650,8 +654,9 @@ export function processController(deps){
                     // its own work took, and on a machine this slow that really is
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
-                    creditClock();
+                    // To the reading the turn ended on, where it ran something.
                     credited = step.ran !== null;
+                    creditClock(undefined, credited);
 
                     if (step.ran)
                     {

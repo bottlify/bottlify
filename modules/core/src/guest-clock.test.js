@@ -19,6 +19,7 @@ import { createCorkHost } from './layers/cpu/internal/cork-host.js';
 import { CORK_TSC_MHZ } from './layers/cpu/machine.js';
 import { placeTsc } from './layers/cpu/internal/tsc.js';
 import { testAccount } from './layers/cpu/testing.fixture.js';
+import { hostInstant } from './system/host-instant.js';
 import { createClock, createHostClock } from './layers/kernel/internal/time.js';
 import { tickCountCode, tickCountCode64 } from './layers/win32/kernel32/process.js';
 import { CLOCK_CREDIT_CAP_MS, countForward } from './system/guest-time.js';
@@ -44,7 +45,7 @@ async function machine(t){
     const clock = createClock({ now: ()=>hostMs });
     first.useGuestClock(()=>clock.virtualTime());
     clock.whenMoved(times=>first.publishGuestClock(times));
-    const credit = clock.creditFrom(()=>hostMs, CLOCK_CREDIT_CAP_MS);
+    const credit = clock.creditFrom(hostInstant(()=>hostMs), CLOCK_CREDIT_CAP_MS);
     let last = 0;
     /** A slice on an executor that reads the counter: guest ms. @param {any} h */
     const read = h=>{
@@ -71,7 +72,7 @@ const near = (told, is, what)=>assert.ok(Math.abs(told - is) < NEAR_MS,
 test('the counter runs from the moment of the credit even if a mirror takes time', async t=>{
     const { first, second, pass, read } = await machine(t);
     const clock = createClock();
-    const credit = clock.creditFrom(createHostClock(()=>null).now, CLOCK_CREDIT_CAP_MS);
+    const credit = clock.creditFrom(createHostClock(()=>null).instant, CLOCK_CREDIT_CAP_MS);
     first.useGuestClock(clock.virtualTime);
     clock.whenMoved(()=>pass(2));
     clock.whenMoved(times=>first.publishGuestClock(times));

@@ -34,7 +34,7 @@ const IDLE_SLEEP_MS = 50;
  *     the engine's side of the link: its waits pump it first and wait from the bell's count
  *     taken before that pump (`idle`), so nothing written meanwhile is slept through
  * @param {() => Promise<void>} deps.macrotask
- * @param {() => number} deps.now
+ * @param {() => number} [deps.now]  the host's own clock, where it has one (`pacedYield`)
  * @param {number} deps.intervalMs
  * @param {(inbound: Pick<import('@bottlify/cellar').Link, 'idle'>,
  *     timeoutMs: number) => 'handled' | import('@bottlify/cellar').WaitEnd} [deps.sleep]
@@ -53,6 +53,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
     const postedWords = posted ? new Int32Array(posted.buffer) : null;
     const postedCount = ()=>postedWords && posted ? Atomics.load(postedWords, posted.index) : 0;
     let postedSeen = postedCount();
+    const clock = now ?? (()=>performance.now());
     // A wait may notice a post, but only a yield consumes it.
     const waitingPost = posted ? ()=>postedCount() !== postedSeen : undefined;
     /** Whether something was posted to this thread since the last look. */
@@ -132,7 +133,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
                 return inbound.idleAsync(limitMs, waitingPost, wakes);
             }
             const limit = Math.max(0, Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS));
-            const started = now();
+            const started = clock();
             const end = started + limit;
             counts.slept++;
             let woken = false;
@@ -149,11 +150,11 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
                 woken = result !== 'timed-out';
                 if (!woken)
                 {
-                    const late = Math.max(0, now() - started - asked);
+                    const late = Math.max(0, clock() - started - asked);
                     grain = late > grain ? late : grain * 0.95 + late * 0.05;
                 }
             }
-            while (!woken && now() < end)
+            while (!woken && clock() < end)
             {
                 if (inbound.bell.seen() !== seen)
                 {
@@ -165,7 +166,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             {
                 counts.woken++;
             }
-            counts.sleptMs += now() - started;
+            counts.sleptMs += clock() - started;
             return Promise.resolve();
         },
     };
