@@ -312,11 +312,13 @@ export function localStorageSession(key){
         return local;
     };
 
+    const load = async()=>{
+        const text = store().getItem(key);
+        return text ? unpackSession(fromBase64(text)) : normaliseSession(null);
+    };
+
     return {
-        async load(){
-            const text = store().getItem(key);
-            return text ? unpackSession(fromBase64(text)) : normaliseSession(null);
-        },
+        load,
         /** @param {Session} session */
         async save(session){
             const { files, ...rest } = normaliseSession(session);
@@ -336,7 +338,7 @@ export function localStorageSession(key){
                 catch (e){
                     // All of it is one item: such a file goes on as it was saved last.
                     unread.push(...unreadOf(e));
-                    before ??= await this.load();
+                    before ??= await load();
                     whole.push(...before.files.filter(one=>one.path === file.path));
                 }
             }

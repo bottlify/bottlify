@@ -12,6 +12,7 @@ import { FilesUnread } from '../system/files-unread.js';
 import { logHost } from '../layers/log/testing.fixture.js';
 import { testPageFile } from './page-file.fixture.js';
 import { openSession } from './session.js';
+import { localStorageSession } from '../storage.js';
 
 /** A volume, and a session's options over a provider whose `save` is `save`.
  * @param {(session: any, changes: any[]) => any} save */
@@ -299,3 +300,43 @@ for (let seed = 1; seed <= 8; seed++)
             await module.dispose();
         });
 }
+
+test('a run saving to local storage keeps what a file it cannot fetch was saved as last', async()=>{
+    // `openSession` calls a store's `save` bare: one that reached for itself by `this` threw,
+    // and nothing of the session was stored.
+    const was = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const items = new Map();
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: (/** @type {string} */ key)=>items.get(key) ?? null,
+        setItem: (/** @type {string} */ key, /** @type {string} */ text)=>items.set(key, text) } });
+    const { module, deps, filesystem, said, write } = await volumeWith(()=>{});
+    try
+    {
+        const kept = localStorageSession('bottlify:game');
+        await kept.save({ files: [{ path: 'C:\\big.pak', bytes: Uint8Array.of(5) }],
+            registry: null });
+        const unread = { path: 'C:\\big.pak', size: 1, read: async()=>{
+            throw new FilesUnread([{ path: 'C:\\big.pak', error: new Error('offline') }]);
+        } };
+        const { stopSaving } = await openSession({ ...deps,
+            options: /** @type {any} */ ({ storage: 'local', id: 'game' }),
+            filesystem: { ...filesystem, export: ()=>[unread, ...filesystem.export()] } });
+        await write('C:\\save.dat', 7);
+        await stopSaving();
+        assert.deepEqual(said, [], 'no save failed');
+        assert.deepEqual((await kept.load()).files.map(file=>[file.path, [...file.bytes]]),
+            [['C:\\big.pak', [5]], ['C:\\save.dat', [7]]]);
+    }
+    finally
+    {
+        if (was)
+        {
+            Object.defineProperty(globalThis, 'localStorage', was);
+        }
+        else
+        {
+            delete (/** @type {any} */ (globalThis)).localStorage;
+        }
+        await module.dispose();
+    }
+});
