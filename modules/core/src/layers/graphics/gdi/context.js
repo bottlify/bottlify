@@ -206,6 +206,18 @@ export function createGdiDrawing(options = {}){
     const painterOf = context=>createPainter(context.surface, context.clip, context.state.rop2);
 
     /**
+     * Bounds from the shape, within the rectangle that holds the clip and not the clip itself:
+     * a line the clip hides altogether still widens them if it crosses that rectangle (Wine's
+     * dib.c "clipped solid hlines").
+     *
+     * @param {any} context @param {any[]} shapes
+     */
+    const widenByShapes = (context, shapes)=>{
+        const within = context.clip ?? surfaceBounds(context.surface);
+        shapes.forEach(shape=>widenBounds(context, intersectRect(shape, within)));
+    };
+
+    /**
      * Makes a draw under a context's clip: once, or once inside each piece of
      * a clip that is a region, `context.clip` that piece meanwhile. The answer
      * is the largest any piece gave -- a draw that landed in one piece landed.
@@ -228,12 +240,7 @@ export function createGdiDrawing(options = {}){
         }
         if (shapes)
         {
-            // Bounds from the shape, within the rectangle that holds the
-            // clip and not the clip itself: a line the clip hides altogether
-            // still widens them if it crosses that rectangle (Wine's dib.c
-            // "clipped solid hlines").
-            const within = context.clip ?? surfaceBounds(context.surface);
-            shapes.forEach(shape=>widenBounds(context, intersectRect(shape, within)));
+            widenByShapes(context, shapes);
             return clippedPieces(context, draw, moving);
         }
         // SetBoundsRect's DCB_ENABLE: every pixel a draw changes widens the
