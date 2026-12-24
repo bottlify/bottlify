@@ -26,8 +26,7 @@ import { expandG711, WAVE_FORMAT_ALAW } from './wave.js';
  * @property {any} track      the mixer's track, null where nothing listens
  * @property {Piece} piece
  * @property {boolean} loop
- * @property {number} align   bytes a sample frame takes
- * @property {number} perMs   bytes a millisecond plays
+ * @property {number} align @property {number} perMs  bytes a frame takes, a millisecond plays
  * @property {number} since   the guest's clock as it started
  * @property {ReturnType<typeof createCursor>} cursor
  * @property {(completed: boolean) => void} over  told once: it played to its end, or was stopped
@@ -39,8 +38,8 @@ const ABSENT_MS = 500;
 /**
  * How far a sound has played, in bytes: what the device has taken of it, however late, while
  * it takes any; once it has taken nothing for `ABSENT_MS` - a page's sound before the first
- * click, or gone for good - on by the clock, so that nobody waits for a device that is not
- * there. One that takes again is waited for again, and the count never goes back.
+ * click, or gone for good - on by the clock. One that takes again is waited for again, and
+ * the count never goes back.
  *
  * @param {number} began  the guest's clock as the sound started
  */
