@@ -1337,7 +1337,7 @@ export function createObjectFunctions(options){
      * @param {{ items: any[] }} menu
      */
     const layoutInputs = menu=>menu.items.map((/** @type {any} */ item)=>
-        [item.id, item.type ?? null, item.bitmap ?? 0, item.text ?? null]);
+        [item, item.id, item.type ?? null, item.bitmap ?? 0, item.text ?? null]);
 
     /**
      * Whether a menu's items still are what its layout was made from.
@@ -1346,8 +1346,8 @@ export function createObjectFunctions(options){
      */
     const sameInputs = (menu, inputs)=>menu.items.length === inputs.length
         && menu.items.every((/** @type {any} */ item, /** @type {number} */ at)=>{
-            const [id, type, bitmap, text] = inputs[at];
-            return item.id === id && (item.type ?? null) === type
+            const [same, id, type, bitmap, text] = inputs[at];
+            return item === same && item.id === id && (item.type ?? null) === type
                 && (item.bitmap ?? 0) === bitmap && (item.text ?? null) === text;
         });
 

@@ -2098,4 +2098,9 @@ test('the menu bar is laid out for GetMenuItemRect, its layout stale once it cha
     memory.putString(TITLE, 'Edit');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 2, TITLE]), 'text');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 7, TITLE]), 'id');
+    // Wine's menu.c, invalidate_menu_bar: other items of the same text, added in their place.
+    staleAfter(()=>{
+        fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+        fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+    }, 'item');
 });
