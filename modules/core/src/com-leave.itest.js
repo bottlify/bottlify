@@ -36,12 +36,13 @@ for (const [name, room] of /** @type {const} */ ([['comleave', [1, 2, 4]], ['com
                 {
                     const app = await createApp({ executable: program, imagePath: PROGRAM,
                         commandLine: `${PROGRAM} +${way}${by}`, concurrency, exitNotice: false,
-                        storage: { load: async()=>({ files: [{ path: PROGRAM, bytes: program }] }) },
+                        storage: { load: async()=>(
+                            { files: [{ path: PROGRAM, bytes: program }] }) },
                     });
                     try
                     {
-                        assert.equal(await app.run({ timeoutMs: 60_000 }), 0, `a client that ${went}`
-                            + ` leaves the server ${by ? 'it' : 'COM'} started`);
+                        assert.equal(await app.run({ timeoutMs: 60_000 }), 0,
+                            `a client that ${went} leaves the server ${by ? 'it' : 'COM'} started`);
                     }
                     finally
                     {
