@@ -1103,7 +1103,8 @@ for (const bits of [32, 64])
 
     /** Two frames of a source: the wait for one puts the other out, `most` times in all. */
     const seesaw = async(/** @type {number} */ window, /** @type {number} */ most)=>{
-        const run = await createMemory({ memory: { hot: SPACE_RAM,
+        // Its frames go out to a page file, which its commit limit counts.
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
             ...window ? { window } : {} } });
         const h = spaceHost({ pageFile: testPageFile(), run,
             ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
