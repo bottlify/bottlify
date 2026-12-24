@@ -94,7 +94,7 @@ import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
-import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
+import { CLOCK_CREDIT_CAP_MS, UPTIME_MS } from './system/guest-time.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import {
     ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
@@ -326,12 +326,14 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
         resumed: paced.resumed,
         wait({ timer, sleep, deadlineMs, wakes }){
             paced.waited();
-            const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
+            // Compared, as `Math.min` of a fraction makes a number until V8's last compiler has it.
+            let limit = deadlineMs !== null && deadlineMs < lookMs ? deadlineMs : lookMs;
+            limit = limit > 0 ? limit : 0;
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
+                return inbound.idleAsync(limit, undefined, wakes);
             }
             if (!timer)
             {
@@ -3535,7 +3537,8 @@ async function buildApp(options){
         const timer = win32.queue?.()?.nextTimerDue?.() ?? null;
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
-        let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
+        const left = soonest === null ? null : soonest - clock.times[UPTIME_MS];
+        let wall = left === null || left > 0 ? left : 0;
         const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
             || (soundOutput()?.tracks() ?? 0) > 0;
         if (feeding && (wall === null || wall > DEVICE_LOOK_MS))

@@ -54,6 +54,18 @@ export function linkSide({ handlers, lost }){
          * @returns {import('@bottlify/cellar').Link} */
         open(link){
             raw = link;
+            // What the run's loop, one wait at a time, last asked `idleAsync`: a failure asks it
+            // again. Kept here and not in an async function of each wait, a KB of garbage a
+            // sleep of the program.
+            /** @type {{ timeoutMs?: number, ready?: () => boolean,
+             *     wakes?: readonly Promise<unknown>[], last: unknown }} */
+            const asked = { last: null };
+            /** @param {unknown} e @returns {ReturnType<typeof link.idleAsync>} */
+            const askAgain = e=>{
+                asked.last = passed(e, asked.last);
+                return link.idleAsync(asked.timeoutMs, asked.ready, asked.wakes)
+                    .then(undefined, askAgain);
+            };
             return Object.assign(Object.create(link), {
                 /** @param {any} [options] */
                 pump(options){
@@ -94,17 +106,12 @@ export function linkSide({ handlers, lost }){
                     }
                 },
                 /** @type {import('@bottlify/cellar').Link['idleAsync']} */
-                async idleAsync(timeoutMs, ready, wakes){
-                    for (let last = /** @type {unknown} */ (null); ;)
-                    {
-                        try
-                        {
-                            return await link.idleAsync(timeoutMs, ready, wakes);
-                        }
-                        catch (e){
-                            last = passed(e, last);
-                        }
-                    }
+                idleAsync(timeoutMs, ready, wakes){
+                    asked.timeoutMs = timeoutMs;
+                    asked.ready = ready;
+                    asked.wakes = wakes;
+                    asked.last = null;
+                    return link.idleAsync(timeoutMs, ready, wakes).then(undefined, askAgain);
                 },
             });
         },

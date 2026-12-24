@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LinkAnswersNotSent, LinkRecordRefused } from '@bottlify/cellar';
 import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { settledBytes } from '../layers/graphics/opengl/allocation.fixture.js';
 import { linkSide } from './run-link.js';
 
 const run = await createMemory({ memory: { hot: 64 << 20 } });
@@ -178,4 +179,28 @@ test('link values are neither prewalked nor mistaken for private placement messa
     const large = 'q'.repeat(50000);
     assert.equal(await a.call('b', 'echo', [large]), large);
     assert.ok(a.figures().placed > 0);
+});
+
+test('a wait of the run\'s loop on the link makes one promise over the link\'s own', async()=>{
+    // At every sleep of the program, hundreds a second: an async function of it made more.
+    const raw = openLink(smallLink().a);
+    opened.push(raw);
+    const ended = Promise.resolve('timed-out');
+    const link = linkSide({ handlers: {}, lost: assert.fail }).open(
+        Object.assign(Object.create(raw), { idleAsync: ()=>ended }));
+    const WAITS = 4000;
+    const waits = async()=>{
+        for (let k = 0; k < WAITS; k++)
+        {
+            await link.idleAsync(1);
+        }
+    };
+    const own = async()=>{
+        for (let k = 0; k < WAITS; k++)
+        {
+            await ended;
+        }
+    };
+    const made = (await settledBytes(waits, 0) - await settledBytes(own, 0)) / WAITS;
+    assert.ok(made < 200, `${made} bytes a wait`);
 });

@@ -209,9 +209,9 @@ export function createClock({
          */
         skipTo(targetMs){
             const at = now();
-            const limit = Math.min(targetMs, at - startedAt);
-            const jump = Math.max(0, limit - ms[UPTIME_MS]);
-            if (jump === 0)
+            const real = at - startedAt;
+            const jump = (targetMs < real ? targetMs : real) - ms[UPTIME_MS];
+            if (!(jump > 0))
             {
                 overtaken++;
                 return 0;
