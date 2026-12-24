@@ -21,15 +21,15 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
-/** A context on the fake device, with guest memory. */
-function rig(){
+/** A context on the fake device, with guest memory. @param {object} [road]  how S3TC goes up */
+function rig(road = {}){
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{} });
     /** @type {string[]} */
     const divergences = [];
     const renderer = createGpuRenderer({
-        backend,
+        backend, ...road,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         divergence: detail=>divergences.push(detail),
     });
@@ -181,6 +181,110 @@ void main() { c = texture(image, uv) + textureLod(image, uv, 0.0); }`);
         assert.ok(unswizzled.length > 0, 'the identity is another pipeline');
         assert.doesNotMatch(unswizzled, /f32\(0\), \w+\.r, f32\(1\)/);
         assert.deepEqual(r.divergences, []);
+    });
+
+test('an ARB fragment program reads a swizzled texture\'s components as they are set, by the unit'
+    + ' each instruction names', async()=>{
+    const r = rig();
+    const { gl } = r;
+    gl.glActiveTextureARB(GL.TEXTURE0 + 2);
+    texel(gl);
+    gl.glTexParameterfv(GL.TEXTURE_2D, GL.TEXTURE_SWIZZLE_RGBA,
+        [GL.BLUE, GL.ZERO, GL.RED, GL.ONE]);
+    gl.glActiveTextureARB(GL.TEXTURE0);
+    texel(gl);
+    assembly(r, 'TEMP a;\nTEX a, fragment.texcoord[0], texture[0], 2D;\n'
+        + 'TEX result.color, a, texture[2], 2D;\n');
+    quad(gl);
+    await r.swap();
+    const code = r.modules().join('\n');
+    assert.match(code, /let v\d+ = textureSample\(t0Texture/, 'unit 0 as it is');
+    assert.match(code, /let (texel\d+) = textureSample\(t2Texture[^;]*;\s*let v\d+ = vec4<f32>\(\1\.b, f32\(0\), \1\.r, f32\(1\)\);/,
+        'unit 2 remapped');
+    assert.deepEqual(r.divergences, []);
+});
+
+// --- a format without alpha over blocks with some ---
+
+/** A DXT1 block of three colours whose first texel is the fourth, and one with none. */
+const FOURTH = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0x03, 0x00, 0x00, 0x00);
+const THREE = Uint8Array.of(0x1f, 0x00, 0x00, 0xf8, 0x01, 0x00, 0x00, 0x00);
+
+/** @param {ReturnType<typeof rig>} r @param {string} body  an ARB fragment program's, in use */
+function assembly(r, body){
+    const text = `!!ARBfp1.0\n${body}END\n`;
+    const [name] = r.gl.glGenProgramsARB(1);
+    r.gl.glBindProgramARB(GL.FRAGMENT_PROGRAM_ARB, name);
+    r.bytes.set(new TextEncoder().encode(text), 0x4000);
+    r.gl.glProgramStringARB(GL.FRAGMENT_PROGRAM_ARB, GL.PROGRAM_FORMAT_ASCII_ARB, text.length,
+        0x4000);
+    assert.equal(r.gl.glGetError(), GL.NO_ERROR);
+    r.gl.glEnable(GL.FRAGMENT_PROGRAM_ARB);
+}
+
+/** Whether what was built since `from` reads alpha as one. @param {any} r @param {number} from */
+const opaque = (r, from)=>/vec4<f32>\((\w+)\.r, \1\.g, \1\.b, f32\(1\)\)/.test(
+    r.modules().slice(from).join('\n'));
+
+test('DXT1 without alpha reads one in its fourth colour as BC, whenever such a block comes, and'
+    + ' DXT1 with alpha and a texture with no such block are read as they are', async()=>{
+    for (const [format, block, reads] of /** @type {[number, Uint8Array, boolean][]} */ ([
+        [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, FOURTH, true],
+        [GL.COMPRESSED_RGB_S3TC_DXT1_EXT, THREE, false],
+        [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, FOURTH, false]]))
+    {
+        for (const late of [false, true])
+        {
+            const r = rig({ compressedTextures: true });
+            const { gl } = r;
+            gl.glBindTexture(GL.TEXTURE_2D, gl.glGenTextures(1)[0]);
+            gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, format, 4, 4, 0, 8,
+                late ? THREE : block);
+            assembly(r, 'TEX result.color, fragment.texcoord[0], texture[0], 2D;\n');
+            quad(gl);
+            await r.swap();
+            if (late)
+            {
+                assert.equal(opaque(r, 0), false);
+                // The device holds the blocks alone by now; these come from the program's memory.
+                r.bytes.set(block, 0x5000);
+                gl.glCompressedTexSubImage2DARB(GL.TEXTURE_2D, 0, 0, 0, 4, 4, format, 8, 0x5000);
+                quad(gl);
+                await r.swap();
+            }
+            assert.equal(gl.glGetError(), GL.NO_ERROR);
+            assert.equal(opaque(r, 0), reads, `${format.toString(16)}, late ${late}`);
+            assert.equal(/** @type {any} */ (r.renderer.diagnostics()).decoded.levels, 0,
+                'its blocks stay blocks');
+            assert.deepEqual(r.divergences, []);
+        }
+    }
+});
+
+test('a block with a fourth colour written into a DXT1 texture that went up as ASTC has it decoded',
+    async()=>{
+        for (const drawn of [false, true])
+        {
+            const r = rig({ astcTextures: true });
+            const { gl } = r;
+            gl.glBindTexture(GL.TEXTURE_2D, gl.glGenTextures(1)[0]);
+            gl.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+            gl.glEnable(GL.TEXTURE_2D);
+            const format = GL.COMPRESSED_RGB_S3TC_DXT1_EXT;
+            gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, format, 4, 4, 0, 8, THREE);
+            if (drawn)
+            {
+                quad(gl);
+                await r.swap();
+            }
+            gl.glCompressedTexSubImage2DARB(GL.TEXTURE_2D, 0, 0, 0, 4, 4, format, 8, FOURTH);
+            quad(gl);
+            await r.swap();
+            const { decoded, transcoded } = /** @type {any} */ (r.renderer.diagnostics());
+            assert.deepEqual([decoded.levels, transcoded.levels], [1, drawn ? 1 : 0]);
+            assert.deepEqual(r.divergences, []);
+        }
     });
 
 // --- rectangles (3.1) ---

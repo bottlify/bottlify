@@ -55,7 +55,7 @@ import {
     createTextureObject, isTextureComplete, knownOf, levelKey, ownBytes, textureEdits, unionRect,
     widenWritten,
 } from './objects.js';
-import { dxt1ToAstc, dxt1Transcodes } from '../webgpu/internal/astc.js';
+import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
 import { UniformSlot } from '../webgpu/internal/bindings.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
@@ -93,7 +93,7 @@ const blockSide = format=>(/^(bc|astc|etc)/.test(format) ? 4 : 1);
 const wholeBlocks = (extent, block)=>Math.ceil(extent / block) * block;
 import {
     FRAGMENT_PROGRAM_BINDING, FRAGMENT_PROGRAM_GROUP, VARYING_TEXCOORDS,
-    VERTEX_PROGRAM_BINDING, samplerBinding, samplerIndex,
+    VERTEX_PROGRAM_BINDING, needsOf, samplerBinding, samplerIndex,
 } from './arb-wgsl.js';
 import {
     BLIT_UNIFORM_FLOATS, CLEAR_UNIFORM_FLOATS, CLIP_PLANES, COPY_UNIFORM_FLOATS, READS, READS_ALL,
@@ -1870,7 +1870,7 @@ export function createGpuRenderer(services){
                 const image = texture.levels.get(levelKey(level, face));
                 const mapped = image?.compressed ? formats[image.compressed.format] : undefined;
                 if (!mapped || (format !== null && format !== mapped)
-                    || (mapped === ASTC_FROM_DXT1 && !transcodable(/** @type {any} */ (image))))
+                    || (mapped === ASTC_FROM_DXT1 && image?.fourthColour))
                 {
                     return null;
                 }
@@ -1886,25 +1886,6 @@ export function createGpuRenderer(services){
             }
         }
         return format;
-    };
-
-    /**
-     * Whether a DXT1 level's blocks transcode to ASTC, asked of its blocks
-     * once: a texture's format is settled at each use.
-     *
-     * @type {WeakMap<Uint8Array, boolean>}
-     */
-    const transcodes = new WeakMap();
-    /** @param {{ compressed: { bytes: Uint8Array }, width: number, height: number }} image */
-    const transcodable = image=>{
-        const { bytes } = image.compressed;
-        let known = transcodes.get(bytes);
-        if (known === undefined)
-        {
-            known = dxt1Transcodes(bytes, image.width, image.height);
-            transcodes.set(bytes, known);
-        }
-        return known;
     };
 
     /** @param {TextureRecord} copy */
@@ -3695,7 +3676,8 @@ export function createGpuRenderer(services){
             DRAW_GLSL.subroutines = scene.subroutines ?? null;
         }
         state.glsl = glsl ? DRAW_GLSL : null;
-        state.samplerSwizzles = glsl ? samplerSwizzlesOf(scene, glsl) : '';
+        state.samplerSwizzles = glsl ? samplerSwizzlesOf(scene, glsl)
+            : scene.programs.fragment ? unitSwizzlesOf(scene, scene.programs.fragment.ir) : '';
         state.twoSide = glsl || scene.programs.vertex ? scene.twoSide : false;
         state.units = units;
         state.colourSum = scene.colourSum;
@@ -3872,6 +3854,36 @@ export function createGpuRenderer(services){
             if (code)
             {
                 list += `${list ? ',' : ''}${index}:${code}`;
+            }
+        }
+        return list;
+    };
+
+    /** What each ARB fragment program samples. @type {WeakMap<object, readonly any[]>} */
+    const programSamples = new WeakMap();
+    /**
+     * The same of the textures an ARB fragment program samples, by their units.
+     *
+     * @param {import('./pipeline.js').Scene} scene
+     * @param {import('./arb-program.js').ParsedProgram} ir
+     */
+    const unitSwizzlesOf = (scene, ir)=>{
+        let samples = programSamples.get(ir);
+        if (samples === undefined)
+        {
+            const known = needsOf(ir);
+            samples = 'needs' in known ? known.needs.textures.map(({ unit, target })=>({ unit,
+                binding: samplerBinding(unit), cube: target === 'CUBE',
+                rectangle: target === 'RECT' })) : [];
+            programSamples.set(ir, samples);
+        }
+        let list = '';
+        for (let k = 0; k < samples.length; k++)
+        {
+            const code = knownOf(textureForBinding(scene, samples[k], true)).swizzle;
+            if (code)
+            {
+                list += `${list ? ',' : ''}${samples[k].unit}:${code}`;
             }
         }
         return list;
@@ -5007,12 +5019,6 @@ export function createGpuRenderer(services){
         let texture = entry.sampler !== undefined && executable
             ? textureForSampler(scene, executable, entry)
             : textureForBinding(scene, entry, plan.fragmentBlock);
-        if (entry.sampler === undefined && (scene.programs.fragment || scene.programs.vertex)
-            && knownOf(texture).swizzle)
-        {
-            diverge('an assembly program sampled a swizzled texture, and read its'
-                + ' components unswizzled');
-        }
         // Sampled while it is drawn into: GL leaves it undefined, and
         // WebGPU refuses the pass. The depth of a draw that writes no depth
         // is only read, which WebGPU allows as a read-only aspect of the
