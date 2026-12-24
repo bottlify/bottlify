@@ -2022,6 +2022,11 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const interfaces = bound(handle);
+                if (interfaces && (dcOf(handle)?.boundSurface?.bitCount ?? 32) <= 8)
+                {
+                    host.divergence?.('GdiGradientFill',
+                        'at eight bits and fewer a gradient is not dithered');
+                }
                 return interfaces && interfaces.gradientFill(handle >>> 0, used, shapes, mode >>> 0)
                     ? 1 : 0;
             },

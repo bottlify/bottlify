@@ -1348,7 +1348,12 @@ export function createGdiDrawing(options = {}){
                 ...request,
                 dest: context.surface,
                 clip: context.clip,
-            }));
+            }), undefined, [{
+                left: Math.min(request.xDest, request.xDest + request.destWidth),
+                top: Math.min(request.yDest, request.yDest + request.destHeight),
+                right: Math.max(request.xDest, request.xDest + request.destWidth),
+                bottom: Math.max(request.yDest, request.yDest + request.destHeight),
+            }]);
         },
 
         /**

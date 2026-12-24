@@ -122,7 +122,7 @@ test('sixteen bits are dithered in fives, and a named layout has no alpha', ()=>
     };
     // 0x8400 is half way between two of 32 steps: half the pixels take the upper.
     const [low, high] = [0x840000, 0x8c0000];
-    const halves = [low, high, low, high, high, low, high, low].flatMap(each=>[each]);
+    const halves = [low, high, low, high, high, low, high, low];
     for (const mode of [GRADIENT_FILL_RECT_H, GRADIENT_FILL_RECT_V])
     {
         assert.deepEqual(reds({ bitCount: 16, format: '555' }, mode), [...halves, ...halves]);
