@@ -21,7 +21,6 @@
   "layers/win32/kernel32/seh.js": 2,
   "layers/win32/kernel32/seh64.js": 3,
   "layers/win32/kernel32/shared-data.js": 1,
-  "layers/win32/kernel32/sync.js": 1,
   "layers/win32/kernel32/teb.js": 6,
   "layers/win32/kernel32/timezones.js": 1,
   "layers/win32/msvcirt/functions.js": 6,
