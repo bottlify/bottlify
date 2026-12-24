@@ -1010,7 +1010,7 @@
  "modules/core/src/letterbox.js": 5,
  "modules/core/src/memory-zones.js": 2,
  "modules/core/src/process/beside.js": 4,
- "modules/core/src/process/bundle-mount.js": 16,
+ "modules/core/src/process/bundle-mount.js": 14,
  "modules/core/src/process/controller.js": 11,
  "modules/core/src/process/directory-translation-store.js": 1,
  "modules/core/src/process/image-resources.js": 2,
