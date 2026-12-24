@@ -2361,6 +2361,69 @@ test('a NULL target is locked where it was made to be, and one is a texture\'s l
     'no texture stands for either');
 });
 
+test('a draw into a target smaller than its depth buffer writes no depth past the target, and one'
+    + ' into a NULL target writes what the depth buffer has of the viewport', async()=>{
+    // Wine's d3d9 visual.c test_null_format.
+    const h = harness({ width: 16, height: 16 });
+    const { device } = h;
+    const NONE = D3DFMT.NULL;
+    /** @param {number} width @param {number} height @param {number} format */
+    const target = (width, height, format)=>{
+        /** @type {{ surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateRenderTarget(width, height, format, false, made), D3D_OK);
+        return made.surface;
+    };
+    /** @param {number} width @param {number} height */
+    const depth = (width, height)=>{
+        /** @type {{ surface?: any }} */
+        const made = {};
+        assert.equal(device.CreateDepthStencilSurface(width, height, D3DFMT.D24S8, made), D3D_OK);
+        return made.surface;
+    };
+    const [large, small] = [depth(16, 16), depth(8, 6)];
+    const triangle = new Uint8Array([vertex(0, 0, 0), vertex(8, 0, 0), vertex(0, 8, 0)]
+        .flatMap(bytes=>[...bytes]));
+    assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+    /**
+     * What a draw's pass attaches and where it may write.
+     *
+     * @param {any} into @param {any} beside
+     * @param {{ X: number, Y: number, Width: number, Height: number }} viewport
+     */
+    const drawn = async(into, beside, viewport)=>{
+        h.gpu.reset();
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetRenderTarget(0, into), D3D_OK);
+        assert.equal(device.SetDepthStencilSurface(beside), D3D_OK);
+        assert.equal(device.SetViewport({ ...viewport, MinZ: 0, MaxZ: 1 }), D3D_OK);
+        assert.equal(device.Clear(0, null, D3DCLEAR.ZBUFFER, 0, 1, 0), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, TRIANGLE_STRIDE),
+            D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        assert.deepEqual(h.gpu.errors, []);
+        const calls = h.gpu.calls.filter((/** @type {any} */ call)=>
+            ['setScissorRect', 'draw'].includes(call.op));
+        const last = calls.findLastIndex((/** @type {any} */ call)=>call.op === 'draw');
+        const { rect } = calls.slice(0, last).findLast((/** @type {any} */ call)=>
+            call.op === 'setScissorRect');
+        const attached = h.gpu.of('beginRenderPass').at(-1).descriptor.depthStencilAttachment;
+        const { size, label } = attached.view.texture.descriptor;
+        return { cut: rect, depth: [size.width, size.height, label] };
+    };
+    const whole = { X: 0, Y: 0, Width: 16, Height: 16 };
+    const low = { X: 0, Y: 2, Width: 16, Height: 14 };
+    assert.deepEqual(await drawn(target(8, 6, D3DFMT.A8R8G8B8), large, low),
+        { cut: [0, 2, 8, 4], depth: [16, 16, 'depth'] }, 'cut at the target\'s edge');
+    assert.deepEqual(await drawn(target(8, 6, NONE), large, low),
+        { cut: [0, 2, 16, 14], depth: [16, 16, 'depth'] }, 'and at none where it is none');
+    assert.deepEqual(await drawn(target(16, 16, NONE), small, whole),
+        { cut: [0, 0, 8, 6], depth: [8, 6, 'depth'] }, 'its own depth buffer, though smaller');
+    assert.deepEqual((await drawn(target(16, 16, D3DFMT.A8R8G8B8), small, whole)).depth,
+        [16, 16, 'depth-stand-in']);
+});
+
 test('INTZ is a depth texture alone and NULL a target alone, beside a card that has them', ()=>{
     for (const driverFormats of [['INTZ', 'NULL'], ['NULL'], []])
     {
