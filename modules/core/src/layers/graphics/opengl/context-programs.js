@@ -144,6 +144,24 @@ export function installProgramCalls(context, kernel){
             env,
             attribValues,
             attribArrays,
+            /**
+             * A generic attribute's pointer as it is, with nothing refused.
+             *
+             * @param {number} index @param {number} size @param {number} type
+             * @param {number} normalised @param {number} stride @param {number} pointer
+             * @param {number} buffer  the buffer object it is an offset into, 0 for none
+             */
+            putAttribPointer(index, size, type, normalised, stride, pointer, buffer){
+                const array = kernel.side.arrayAlias?.record(index) ?? attribArrays[index];
+                array.size = size;
+                array.type = type;
+                array.normalised = normalised;
+                array.stride = stride;
+                array.pointer = pointer;
+                array.buffer = buffer;
+                array.integer = 0;
+                kernel.side.attribBinding?.fromPointer(index);
+            },
 
             /** @param {number} target @returns {number} */
             envVersion(target){
@@ -671,17 +689,8 @@ export function installProgramCalls(context, kernel){
             }
             // An aliased index is the conventional array: the generic write
             // is another way of writing the same pointer record.
-            const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
-             */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
-            array.size = size;
-            array.type = type;
-            array.normalised = normalised ? 1 : 0;
-            array.stride = stride;
-            array.pointer = pointer;
-            array.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
-            array.integer = 0;
-            kernel.side.attribBinding?.fromPointer(index);
+            kernel.side.programs.putAttribPointer(index, size, type, normalised ? 1 : 0, stride,
+                pointer, record(GL.ARRAY_BUFFER_BINDING).values[0]);
         },
 
         /**

@@ -67,6 +67,8 @@ const PURE_GETTERS = new Set([
     'supports', 'pendingReadback',
     // OpenGL's: the buffers whose bytes this side has to ask for, and those bytes come.
     'storesAsked', 'storeVersion', 'takeStore',
+    // And which calls of a ring's runs this side leaves to the played one, and what was bound.
+    'leaves', 'takeBound',
     // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
     // this side's write watch (`playRing`); the run made then is what is sent.
     'ringMarks',

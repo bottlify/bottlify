@@ -73,7 +73,7 @@ const TRAP = 0x7800;
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
 const ROUTINES = 0x60000;
-const ROUTINE_SPAN = 0x380;
+const ROUTINE_SPAN = 0x400;
 const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */
@@ -1534,6 +1534,7 @@ async function play(steps, shared, mode, turn = null){
     return { wrong, taken, trapped, turned, stops: processor.stops, draws: ring.reads.length,
         reads: ring.reads,
         stores: ring.opengl.diagnostics().storesAsked,
+        left: /** @type {number} */ (ring.opengl.diagnostics().ringLeft),
         named: /** @type {Record<string, number>} */ (ring.opengl.diagnostics().ringIndices),
         presented: ring.presented.length };
 }
@@ -1549,7 +1550,8 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
         + ' and the picture as every call made at once would', { timeout: 600000 }, async()=>{
         /** @type {string[]} */
         const wrong = [];
-        const total = { taken: 0, trapped: 0, inside: 0, reserved: 0, draws: 0, presented: 0 };
+        const total = { taken: 0, trapped: 0, inside: 0, reserved: 0, draws: 0, presented: 0,
+            left: 0 };
         for (let seed = 0; seed < SEEDS[mode]; seed++)
         {
             const shared = seed % 2 === 1;
@@ -1562,6 +1564,7 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
             total.reserved += outcome.stops.reserved;
             total.draws += outcome.draws;
             total.presented += outcome.presented;
+            total.left += outcome.left;
         }
         assert.deepEqual(wrong, [],
             'the ring leaves both threads\' contexts as calls made at once');
@@ -1575,6 +1578,12 @@ for (const mode of /** @type {Mode[]} */ (['processor', 'device', 'worker']))
         if (mode !== 'processor')
         {
             assert.ok(total.draws > 0, 'the GPU was given draws');
+        }
+        if (mode === 'worker')
+        {
+            // Runs in no doubt, played without some calls, among those played whole.
+            assert.ok(total.left > total.taken / 100 && total.left < total.taken * 0.9,
+                `${total.left} calls of ${total.taken} in runs of no doubt`);
         }
     });
 }
@@ -1857,6 +1866,223 @@ test(UNFLUSHED, async()=>{
     ], true, 'processor');
     assert.deepEqual(wrong, []);
 });
+
+/**
+ * What the engine's own context leaves to its twin (`PASSED`) is known to it all the same: a
+ * run its routines have all seen, its calls in an order that shows which object or unit each
+ * reached. Each `round` is made until nothing of it is in doubt, then once more turned round.
+ */
+const LEFT = /** @type {Record<string, (first: boolean) => [string, ...number[]][]>} */ ({
+    'state of a texture unit after the unit is chosen': first=>[0, 1].flatMap(unit=>{
+        const on = (unit === 0) === first;
+        return /** @type {[string, ...number[]][]} */ ([
+            ['glActiveTextureARB', GL.TEXTURE0 + unit],
+            [on ? 'glEnable' : 'glDisable', GL.TEXTURE_2D],
+            ['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, on ? GL.REPLACE : GL.MODULATE],
+            ['glTexGeni', GL.S, GL.TEXTURE_GEN_MODE, on ? GL.OBJECT_LINEAR : GL.EYE_LINEAR],
+            ['glMatrixMode', GL.TEXTURE],
+            ['glLoadIdentity'],
+            ...(on ? [(['glScalef', f(2), f(2), f(2)])]
+                : []),
+        ]);
+    }),
+    'parameters of the texture bound': first=>[1, 2].flatMap(name=>
+        /** @type {[string, ...number[]][]} */ ([
+            ['glBindTexture', GL.TEXTURE_2D, name],
+            ['glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S,
+                (name === 1) === first ? GL.REPEAT : GL.CLAMP],
+        ])),
+    'the buffers written': first=>[1, 2].flatMap(name=>
+        /** @type {[string, ...number[]][]} */ ([
+            ['glBindBufferARB', GL.ARRAY_BUFFER, name],
+            ['glBufferDataARB', GL.ARRAY_BUFFER, (name === 1) === first ? 64 : 32, DATA[0],
+                GL.STATIC_DRAW],
+        ])),
+    'the textures of the units and the programs bound': first=>[
+        ['glActiveTextureARB', GL.TEXTURE0],
+        ['glBindTexture', GL.TEXTURE_2D, first ? 1 : 2],
+        ['glBindTexture', GL.TEXTURE_CUBE_MAP, first ? 4 : 0],
+        ['glActiveTextureARB', GL.TEXTURE0 + 1],
+        ['glBindTexture', GL.TEXTURE_2D, first ? 2 : 1],
+        ['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, first ? 5 : 6],
+        ['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, first ? 7 : 8],
+        ['glProgramLocalParameter4fARB', GL.FRAGMENT_PROGRAM_ARB, 1, f(first ? 1 : 2), 0, 0, 0],
+        ['glProgramEnvParameter4fARB', GL.VERTEX_PROGRAM_ARB, 3, 0, f(first ? 3 : 4), 0, 0],
+    ],
+    'the arrays, their buffers and enables': first=>[
+        ['glBindBufferARB', GL.ARRAY_BUFFER, first ? 1 : 2],
+        ['glVertexPointer', first ? 2 : 3, GL.FLOAT, VERTEX_BYTES, first ? 0 : 4],
+        ['glNormalPointer', GL.FLOAT, first ? 0 : VERTEX_BYTES, 8],
+        ['glColorPointer', 4, GL.UNSIGNED_BYTE, VERTEX_BYTES, first ? 12 : 16],
+        ['glClientActiveTextureARB', GL.TEXTURE0 + (first ? 1 : 0)],
+        ['glTexCoordPointer', first ? 2 : 4, GL.FLOAT, VERTEX_BYTES, 16],
+        [first ? 'glEnableClientState' : 'glDisableClientState', GL.TEXTURE_COORD_ARRAY],
+        ['glVertexAttribPointerARB', 6, first ? 2 : 4, GL.UNSIGNED_BYTE, first ? 1 : 0,
+            VERTEX_BYTES, 20],
+        [first ? 'glEnableVertexAttribArrayARB' : 'glDisableVertexAttribArrayARB', 6],
+        ['glBindBufferARB', GL.ELEMENT_ARRAY_BUFFER, first ? 0 : 1],
+    ],
+});
+/** What `snapshot` reads of neither unit nor array. @type {[string, number[], number][]} */
+const LEFT_READ = [
+    ...[0, 1].flatMap(unit=>/** @type {[string, number[], number][]} */ ([
+        ['glActiveTextureARB', [GL.TEXTURE0 + unit], 0],
+        ['glClientActiveTextureARB', [GL.TEXTURE0 + unit], 0],
+        ['glIsEnabled', [GL.TEXTURE_2D], 0],
+        ['glGetIntegerv', [GL.TEXTURE_BINDING_2D], 4],
+        ['glGetIntegerv', [GL.TEXTURE_BINDING_CUBE_MAP], 4],
+        ['glGetTexEnviv', [GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE], 4],
+        ['glGetTexGeniv', [GL.S, GL.TEXTURE_GEN_MODE], 4],
+        ['glGetFloatv', [GL.TEXTURE_MATRIX], 64],
+        ['glGetIntegerv', [GL.TEXTURE_COORD_ARRAY_SIZE], 4],
+        ['glIsEnabled', [GL.TEXTURE_COORD_ARRAY], 0],
+    ])),
+    ...[1, 2].flatMap(name=>/** @type {[string, number[], number][]} */ ([
+        ['glBindTexture', [GL.TEXTURE_2D, name], 0],
+        ['glGetTexParameteriv', [GL.TEXTURE_2D, GL.TEXTURE_WRAP_S], 4],
+        ['glBindBufferARB', [GL.ARRAY_BUFFER, name], 0],
+        ['glGetBufferParameterivARB', [GL.ARRAY_BUFFER, GL.BUFFER_SIZE], 4],
+    ])),
+    ...[GL.VERTEX_PROGRAM_ARB, GL.FRAGMENT_PROGRAM_ARB].flatMap(target=>
+        /** @type {[string, number[], number][]} */ ([
+            ['glGetProgramivARB', [target, GL.PROGRAM_BINDING_ARB], 4],
+            ['glGetProgramEnvParameterfvARB', [target, 3], 16],
+            ['glGetProgramLocalParameterfvARB', [target, 1], 16],
+        ])),
+    ['glGetIntegerv', [GL.VERTEX_ARRAY_SIZE], 4],
+    ['glGetIntegerv', [GL.VERTEX_ARRAY_BUFFER_BINDING], 4],
+    ['glGetIntegerv', [GL.NORMAL_ARRAY_STRIDE], 4],
+    ['glGetIntegerv', [GL.ELEMENT_ARRAY_BUFFER_BINDING], 4],
+    ['glGetPointerv', [GL.COLOR_ARRAY_POINTER], 4],
+    ...[GL.VERTEX_ATTRIB_ARRAY_ENABLED_ARB, GL.VERTEX_ATTRIB_ARRAY_SIZE_ARB,
+        GL.VERTEX_ATTRIB_ARRAY_NORMALIZED_ARB, GL.VERTEX_ATTRIB_ARRAY_POINTER_ARB].map(query=>
+        /** @type {[string, number[], number]} */ (['glGetVertexAttribivARB', [6, query], 4])),
+];
+for (const [what, round] of Object.entries(LEFT))
+{
+    test(`the engine knows ${what}, whichever calls of a run it leaves to its twin`, async()=>{
+        /** @param {boolean} first @returns {Step[]} */
+        const made = first=>[...round(first).map(([name, ...args])=>({ on: 0, ring: name, args })),
+            { on: 0, host: 'glGetError' }];
+        /** @type {Step[]} */
+        const read = LEFT_READ.map(([host, args, out])=>({ on: 0, host,
+            args: out ? [...args, 'out'] : args, out }));
+        // A pointer the program's own library call set between is said again by the routine.
+        /** @type {Step[]} */
+        const between = [{ on: 0, host: 'glInterleavedArrays', args: [GL.V2F, 0, 0] }];
+        /** @type {Step[]} */
+        const other = [{ on: 0, ring: 'glLineWidth', args: [f(2)] },
+            { on: 0, host: 'glGetError' }];
+        // A round is played whole when first made and after what the host was asked: each
+        // read follows one that is not, turned the other way from the last that was.
+        const rounds = [...made(true), ...made(false), ...made(true)];
+        const outcome = await play([...rounds, ...read, ...rounds, ...made(false), ...read,
+            ...between, ...rounds, ...made(false), ...made(true), ...read,
+            // Said whole, then changed by the host: a run that says nothing of it brings
+            // nothing back.
+            ...between, ...made(false), ...between, ...other, ...other, ...read], false, 'worker');
+        assert.deepEqual(outcome.wrong, []);
+        assert.ok(outcome.left >= 2 * round(true).length, `${outcome.left} calls of runs in no`
+            + ' doubt');
+    });
+}
+
+/** @param {string} name @param {(number | string)[]} args @returns {Step} */
+const inRing = (name, ...args)=>({ on: 0, ring: name, args });
+/** @param {string} name @param {(number | string)[]} args @returns {Step} */
+const atHost = (name, ...args)=>({ on: 0, host: name, args });
+/** A texture's wrap, read by its name. @param {number} name @returns {Step[]} */
+const wrapOf = name=>[atHost('glBindTexture', GL.TEXTURE_2D, name),
+    { on: 0, host: 'glGetTexParameteriv', args: [GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, 'out'],
+        out: 4 }];
+
+test('a copy into the texture bound is one into it on the engine too', async()=>{
+    // Texture 2, bound where each run ends, has no level: a copy into it would be an error.
+    const copied = [inRing('glBindTexture', GL.TEXTURE_2D, 1),
+        inRing('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 4, 4),
+        inRing('glBindTexture', GL.TEXTURE_2D, 2), atHost('glGetError')];
+    const outcome = await play([
+        atHost('glBindTexture', GL.TEXTURE_2D, 1),
+        atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, SIDE, SIDE, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, 0),
+        ...copied, ...copied, ...copied,
+    ], false, 'worker');
+    assert.deepEqual(outcome.wrong, []);
+    assert.ok(outcome.left >= 3, 'a run in no doubt');
+});
+
+test('a run played between turns leaves its binds to no later one', async()=>{
+    const seen = [2, 1, 2].flatMap(name=>[inRing('glBindTexture', GL.TEXTURE_2D, name),
+        atHost('glGetError')]);
+    /** @type {Step[]} */
+    const steps = [...seen, inRing('glBindTexture', GL.TEXTURE_2D, 1),
+        // Played before this one, which its routine has not seen.
+        inRing('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP),
+        atHost('glGetError'), ...wrapOf(1), ...wrapOf(2)];
+    const outcome = await play(steps, false, 'worker', at=>(at === seen.length + 1 ? 1 : 0));
+    assert.deepEqual(outcome.wrong, []);
+    assert.equal(outcome.turned, 1, 'the bind played between turns');
+});
+
+test('a list being compiled takes every call, and leaves what is bound', async()=>{
+    const bound = [1, 2].flatMap(name=>[inRing('glBindTexture', GL.TEXTURE_2D, name),
+        atHost('glGetError'), inRing('glBindTexture', GL.TEXTURE_2D, name),
+        atHost('glGetError')]);
+    /** @type {Step} */
+    const binding = { on: 0, host: 'glGetIntegerv', args: [GL.TEXTURE_BINDING_2D, 'out'],
+        out: 4 };
+    const outcome = await play([
+        atHost('glNewList', 5, GL.COMPILE), ...bound, atHost('glEndList'), binding,
+        atHost('glCallList', 5), binding,
+    ], false, 'worker');
+    assert.deepEqual(outcome.wrong, []);
+});
+
+for (const [what, name] of /** @type {const} */ ([['', 5], [' past the block\'s marks', 20000]]))
+{
+    test(`a name a run bound${what} is there for the contexts that share it, whoever is current`,
+        async()=>{
+            const bound = [inRing('glBindTexture', GL.TEXTURE_2D, name), atHost('glGetError'),
+                inRing('glBindTexture', GL.TEXTURE_2D, 1)];
+            const outcome = await play([
+                ...bound, ...bound, ...bound,
+                // The other context of the group on this thread: it finds the name, takes it
+                // away and hands out others, while the first is current nowhere.
+                { on: 1, host: 'wglMakeCurrent', args: [0, 0] },
+                atHost('wglMakeCurrent', HDCS[1], 'B'),
+                atHost('glIsTexture', name),
+                { on: 0, host: 'glGenTextures', args: [6, 'out'], out: 24 },
+                { on: 0, host: 'glDeleteTextures', args: [1, DATA[0]],
+                    data: new Uint8Array(u32(name)) },
+                atHost('wglMakeCurrent', HDCS[0], 'A'),
+                ...bound, atHost('glIsTexture', name), ...bound,
+            ], true, 'worker');
+            assert.deepEqual(outcome.wrong, []);
+            assert.ok(outcome.left >= 2, `${outcome.left} calls of runs in no doubt`);
+        });
+}
+
+test('indices first drawn by a run of which the engine draws nothing are kept by both sides',
+    async()=>{
+        /** @param {number} first @returns {Step[]} */
+        const drawn = first=>[
+            { on: 0, ring: 'glDrawElements', args: [GL.TRIANGLES, KEPT_COUNT - 6,
+                GL.UNSIGNED_SHORT, KEPT_INDICES[0] + first * 2] },
+            { on: 0, host: 'glGetError' }];
+        const outcome = await play([
+            { on: 0, ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 1] },
+            { on: 0, ring: 'glBufferDataARB', args: [GL.ARRAY_BUFFER, VERTICES * VERTEX_BYTES,
+                DATA[0], GL.STATIC_DRAW], data: vertexBytes(3) },
+            { on: 0, ring: 'glVertexPointer', args: [2, GL.FLOAT, VERTEX_BYTES, 0] },
+            { on: 0, ring: 'glEnableClientState', args: [GL.VERTEX_ARRAY] },
+            ...drawn(0), ...[1, 2, 3, 4, 5, 6].flatMap(()=>drawn(6)),
+        ], false, 'worker');
+        assert.deepEqual(outcome.wrong, []);
+        assert.equal(outcome.left, 6, 'every draw but the first left to the twin');
+        // Watched at the first look, its copy handed over once, and kept from then on.
+        assert.ok(outcome.named.handed === 1 && outcome.named.kept >= 3,
+            JSON.stringify(outcome.named));
+    });
 
 /**
  * One context on its own, for what goes wrong with no ring and no second

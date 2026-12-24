@@ -659,6 +659,22 @@ export function installTextureCalls(context, kernel){
         },
         activeUnit: ()=>active,
         /**
+         * And a unit's textures bound as `words` have them from `at`.
+         *
+         * @param {number} unit @param {Int32Array} words @param {number} at
+         */
+        bindUnit(unit, words, at){
+            const { bindings } = units[unit];
+            for (let slot = 0; slot < GL_TEXTURE_SLOTS.length; slot++)
+            {
+                const name = words[at + slot] >>> 0;
+                if (bindings.get(GL_TEXTURE_SLOTS[slot]) !== name)
+                {
+                    bindings.set(GL_TEXTURE_SLOTS[slot], name);
+                }
+            }
+        },
+        /**
          * A unit's texture of each of `GL_TEXTURE_SLOTS`, into `words` from `at`.
          *
          * @param {number} unit @param {Uint32Array} words @param {number} at

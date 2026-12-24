@@ -40,7 +40,7 @@ import {
     translation,
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
-import { GL_BOUND, GL_UNITS, GL_UNIT_WORDS } from '../seam/block.js';
+import { GL_BLOCK, GL_BOUND, GL_UNITS, GL_UNIT_WORDS } from '../seam/block.js';
 import { createShareGroup } from './objects.js';
 import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
@@ -846,6 +846,8 @@ export function createGlContext(options = {}){
     const bound = new Uint32Array((GL_BOUND.END - GL_BOUND.ACTIVE_UNIT) / 4);
     /** @param {number} at  of `GL_BOUND` */
     const boundAt = at=>(at - GL_BOUND.ACTIVE_UNIT) / 4;
+    /** The calls of a run this context leaves to its twin (`PASSED`), null for none. */
+    let passed = /** @type {Uint8Array | null} */ (null);
     const boundWords = ()=>{
         const { matrices, side } = kernel;
         bound[boundAt(GL_BOUND.ACTIVE_UNIT)] = side.activeUnit();
@@ -874,6 +876,35 @@ export function createGlContext(options = {}){
         },
         get listOpen(){
             return compiling !== null;
+        },
+        /**
+         * Which calls the next runs leave to the twin that draws: none here without one.
+         *
+         * @param {Uint8Array | null} slots
+         */
+        leaves(slots){
+            passed = drawsElsewhere ? slots : null;
+        },
+        /**
+         * Takes over what the block says is bound and where the arrays are: a run was played
+         * without those calls. Each object is there, its first bind having been played.
+         *
+         * @param {Int32Array} words  the block's, from `GL_BLOCK.ARRAY_BUFFER`
+         * @param {Int32Array} pointers  `GL_POINTERS` as it was taken last, and is after
+         */
+        takeBound(words, pointers){
+            const { side } = kernel;
+            const from = (GL_BOUND.ACTIVE_UNIT - GL_BLOCK.ARRAY_BUFFER) / 4;
+            side.takeArrays(words, pointers);
+            side.programs.bindings.set(GL.VERTEX_PROGRAM_ARB,
+                words[from + boundAt(GL_BOUND.VERTEX_PROGRAM)] >>> 0);
+            side.programs.bindings.set(GL.FRAGMENT_PROGRAM_ARB,
+                words[from + boundAt(GL_BOUND.FRAGMENT_PROGRAM)] >>> 0);
+            for (let unit = 0; unit < GL_UNITS; unit++)
+            {
+                side.bindUnit(unit, words,
+                    from + boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
+            }
         },
         /** The error glGetError would answer, left as it is. */
         get errorFlag(){
@@ -1011,7 +1042,7 @@ export function createGlContext(options = {}){
          * @returns {number} how many calls were made
          */
         commands(pieces, copies){
-            return playPieces(context, pieces, copies, refusedRun);
+            return playPieces(context, pieces, copies, refusedRun, passed);
         },
 
         // --- the error flag ---

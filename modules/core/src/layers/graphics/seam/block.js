@@ -341,6 +341,15 @@ export const GL_BOUND = Object.freeze({
 });
 
 /**
+ * Each array's last pointer call, by its bit in `GL_BLOCK.ARRAYS`: which call (`KIND`), its
+ * arguments, and the array buffer bound then. Zeroes where the host has said the state since.
+ */
+export const GL_POINTERS = Object.freeze({
+    AT: GL_BOUND.END, COUNT: 18, WORDS: 8, ARGUMENTS: 1, BUFFER: 7,
+    KIND: Object.freeze({ VERTEX: 1, NORMAL: 2, COLOR: 3, TEXTURE: 4, GENERIC: 5 }),
+});
+
+/**
  * A byte a name of each kind, set where a routine binds it, which may make the object: the
  * host hands out no such name (`glGen*`). A name past them is found by the object alone.
  */

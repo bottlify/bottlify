@@ -1023,6 +1023,8 @@ export function createGraphicsLibraries(
                 imageTimes: gl ? gl.imageTimes : [],
                 // OpenGL calls the command ring carried past the bridge.
                 openglCommandCalls: gl ? gl.commandCalls : 0,
+                // Of those, the ones of runs in no doubt: played without what the engine knows.
+                openglCallsUndoubted: gl ? gl.ringLeft : 0,
                 // Client-index draws that named the indices by address.
                 openglRingIndices: gl ? gl.ringIndices : null,
                 openglDoubts: gl ? gl.doubts : null,

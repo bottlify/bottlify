@@ -445,9 +445,13 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @param {number} [from]  where in `records` the run begins, in bytes
      * @param {number} [to]  and where it ends
+     * @param {Uint8Array | null} [passed]  by slot: calls not made here, their effect known to
+     *     this side by other means
      * @returns {number} how many calls were made
      */
-    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
+        passed = null)=>
+    {
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
@@ -458,7 +462,7 @@ export function commandSet(slots, table){
         running++;
         try
         {
-            return playRun(run, device, records, objects, refused, from, to);
+            return playRun(run, device, records, objects, refused, from, to, passed);
         }
         finally
         {
@@ -531,8 +535,9 @@ export function commandSet(slots, table){
      * @param {ReturnType<typeof makeRun>} run
      * @param {any} device @param {ByteSource} records @param {readonly any[]} objects
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
+     * @param {Uint8Array | null} passed
      */
-    const playRun = (run, device, records, objects, refused, from, to)=>{
+    const playRun = (run, device, records, objects, refused, from, to, passed)=>{
         const end = Math.min(to, records.byteLength);
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
@@ -549,12 +554,19 @@ export function commandSet(slots, table){
         let made = 0;
         for (let at = Math.floor(from / 4); at < last;)
         {
-            const entry = bySlot[near === null ? placed[base + at] : near.at(at)];
+            const slot = near === null ? placed[base + at] : near.at(at);
+            const entry = bySlot[slot];
             const length = (near === null ? placed[base + at + 1] : near.at(at + 1)) >>> 2;
             if (entry === undefined || length < ARGS + entry.args || at + length > last)
             {
                 refused('commands', 0);
                 break;
+            }
+            if (passed !== null && passed[slot] !== 0)
+            {
+                made++;
+                at += length;
+                continue;
             }
             let own = placed;
             let args = base + at + ARGS;

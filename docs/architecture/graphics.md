@@ -360,9 +360,14 @@ flowchart TB
   the host's that may change what an error hangs on, empties the table. Beside that the block
   keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
   matrix mode and its stacks' depths) and marks each name a routine binds, which may make an
-  object (`GL_NAMES`), so that `glGen*` hands out none of them. With a graphics worker the
-  engine's own context makes no draw of the ring that could leave nothing there but an error it
-  can rule out (`passedOn`): the worker's alone does. A draw whose copied
+  object (`GL_NAMES`), so that `glGen*` hands out none of them. It keeps each array's last
+  pointer call too (`GL_POINTERS`). With a graphics worker the engine's own context plays a run
+  its routines had no doubt of without the calls whose effect it has otherwise (`PASSED`):
+  draws and clears, binds, pointers and array enables, which it takes from the block once the
+  run is played (`takeBound`), and program parameters and uniforms, whose getters the worker
+  answers. The binds are played where the run also writes into what is bound, or is played
+  between turns, when its thread may be past it. A doubtful run is played whole, so an error,
+  a new name and its object are found as they always were. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
   them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
   that range, so a graphics worker is sent the copy once and the address after, until the
