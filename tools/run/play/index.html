@@ -130,6 +130,8 @@ async function play(){
     const app = await createApp({
         canvas,
         executable,
+        // Handed over, not copied: the page has no use for it past here.
+        transfer: [executable.buffer],
         imagePath: `C:\\${prefix ? `${prefix}\\` : ''}${manifest.entry}`,
         bundle: { url: `${base}/bundle.btl`, id, prefix,
             indexSha256: manifest.bundle?.indexSha256 },
