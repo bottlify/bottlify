@@ -179,6 +179,14 @@ const COUPLED_WORK = 0.5;
  */
 const VISIT_MS = 2;
 
+/**
+ * The share of what a thread runs that it stands for visitors before it goes to another
+ * executor after all: one ms for ten. Short visits can fill an executor: beside a thread of 0.5 ms
+ * of work and 0.25 of wait the one that stayed had a fifth of it, and the other executor idled. A
+ * game's sound thread takes a hundredth. Chosen, not measured.
+ */
+const VISIT_SHARE = 1 / 10;
+
 /** How many turns of `turnMs` a deadline must be beyond for a turn to take one. */
 const TURN_CLEAR = 4;
 
@@ -1196,6 +1204,7 @@ export function createScheduler(options){
      */
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
+        next.ranHere = remote === undefined;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -1321,6 +1330,12 @@ export function createScheduler(options){
         next.boosted = false;
         next.takesTurn = false;
         row[QUANTUM_USED] += held;
+        // What visits may still cost it, earned by what it runs, wherever (`waitsHere`).
+        next.patience = Math.min(VISIT_MS, next.patience + held * VISIT_SHARE);
+        if (staying !== null && staying !== next && remote === undefined)
+        {
+            staying.patience -= held;
+        }
         row[SINCE_WAIT] += held;
         // A turn given away is no wait: a thread spinning on Sleep(0) is no short visitor.
         if (next.state === ThreadState.BLOCKED && !next.gaveTurn)
@@ -2517,14 +2532,16 @@ export function createScheduler(options){
     /** The thread that waits for this executor's visitor in the turn being chosen. @type {any} */
     let staying = null;
     /**
-     * Whether `thread`, at home here, waits for the one taken here rather than go to another
-     * executor: that one mostly waits again within `VISIT_MS`, and has not run as long this
-     * time. One thread at most: a second would find the first here after the visitor.
+     * Whether `thread`, at home here or run here last, waits for the one taken here rather than
+     * go to another executor, be it its home: that one mostly waits again within `VISIT_MS`,
+     * and has not run as long this time, and visits have cost `thread` little (`VISIT_SHARE`).
+     * One thread at most: a second would find the first here after the visitor.
      * @param {any} thread @param {any} visitor
      */
     const waitsHere = (thread, visitor)=>{
         const row = threadFields.numbers(visitor);
-        if (staying !== null || thread.home !== 0 || !allowedOn(thread, 0)
+        if (staying !== null || thread.home !== 0 && !thread.ranHere
+            || !allowedOn(thread, 0) || thread.patience <= 0
             || row[BETWEEN_WAITS] < 0 || row[BETWEEN_WAITS] >= VISIT_MS
             || row[SINCE_WAIT] >= VISIT_MS)
         {
@@ -2580,11 +2597,13 @@ export function createScheduler(options){
                     break;
                 }
             }
-            if (home === 0 && here === null)
+            // One that ran here last, whatever its home, goes on here where nobody was chosen
+            // before it; behind a visitor it waits for that one (`waitsHere`).
+            if (here === null && (home === 0 || next.ranHere && allowedOn(next, 0)))
             {
                 here = next;
             }
-            else if (remoteAt >= 0)
+            else if (remoteAt >= 0 && !next.ranHere)
             {
                 goingRemotes.push(free[remoteAt]);
                 goingThreads.push(next);
@@ -3100,6 +3119,10 @@ export function createScheduler(options){
                  * before the first (`waitsHere`). */
                 sinceWait: 0,
                 betweenWaits: -1,
+                /** Whether its last slice was on the process's own executor. */
+                ranHere: false,
+                /** Host ms it may still stand for visitors here (`waitsHere`). */
+                patience: VISIT_MS,
                 /** Back from a wait and not run since (`rejoin`). */
                 rejoined: false,
                 /** In a wait that gave its turn away: its place is behind its equals. */
