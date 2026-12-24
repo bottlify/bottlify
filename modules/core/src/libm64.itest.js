@@ -51,7 +51,7 @@ test('a 64-bit process\'s logf and expf run in the guest, and hands only its edg
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }), 24,
             'logf(e) is 1, expf(2) 7, logf(0) minus infinity');
-        const calls = /** @type {any} */ (app.diagnostics()
+        const calls = /** @type {any} */ (app.debug.tables()
             .find((/** @type {any} */ layer)=>layer.name === 'bridge'))?.metrics?.byFunction ?? [];
         const logf = calls.find((/** @type {string} */ line)=>line.startsWith('ucrtbase.dll!logf '));
         assert.match(logf ?? '', /^ucrtbase\.dll!logf 1 /, 'the host saw logf(0) alone');

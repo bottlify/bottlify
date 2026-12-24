@@ -475,10 +475,11 @@ flowchart TB
   assembly programs go through `arb-wgsl.js`.
 - **Textures** of up to eight bits a channel go to the GPU as `bgra8unorm`, those of sixteen and
   thirty-two bits a channel as half floats (`rgba16float`, `rg16float`, `r16float`), the formats
-  every WebGPU device filters and blends; DXT-compressed ones are decoded on the CPU by
-  default (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
-  through the one S3TC codec D3DX reads and writes them with too (media's `internal/s3tc.js`).
-  Asked to keep them, the device that draws grants it (`webgpu/features.js` `blockTexturesOn`):
+  every WebGPU device filters and blends; DXT-compressed ones stay compressed
+  (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
+  or are decoded on the CPU where the GPU takes no such blocks, through the one S3TC codec D3DX
+  reads and writes them with too (media's `internal/s3tc.js`). The device that draws grants it
+  (`webgpu/features.js` `blockTexturesOn`):
   a root played in the graphics worker carries the ask there and that worker's device decides,
   as the program's own thread has no device or not the one that draws. In Direct3D 10 and 11 a DXT volume stays compressed only where the GPU has
   `texture-compression-bc-sliced-3d`, and a 16-bit normalised texture is kept in 32-bit floats

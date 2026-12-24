@@ -833,10 +833,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * guest code. A slice out has its side pumped by `step`; between slices nothing
          * else does, so this pumps it, woken by the bell every send to it rings.
          *
+         * @param {boolean} [whole]  with what its regions are walked for, else its counts
          * @returns {Promise<Record<string, any> | null>}
          */
-        async diagnostics(){
-            const asked = link.call('worker', 'diagnostics', []);
+        async diagnostics(whole = true){
+            const asked = link.call('worker', 'diagnostics', [whole]);
             const quit = { asleep: false, ended: false };
             let settled = false;
             const done = ()=>{

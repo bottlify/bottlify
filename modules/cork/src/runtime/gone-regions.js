@@ -33,6 +33,8 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
     const afterSeconds = Object.fromEntries([...AGES, 'more'].map(age=>[age, 0]));
     /** @type {Record<string, number>} */
     const byTime = { 1: 0, 2: 0, 3: 0, more: 0 };
+    /** What they came back in (`cameBack`). */
+    const from = { instance: 0, module: 0, cut: 0, formed: 0 };
     let regions = 0;
     return {
         /** @param {Iterable<Let>} records */
@@ -51,8 +53,10 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
         /** How often it was let go, `TIMES_MOST` at the most. @param {Let} record */
         times: ({ entry, entryTop })=>(by.get(keyOf(entry, entryTop)) ?? 0) & TIMES_MOST,
         /** A region is published: whether it was gone till now, counted if so.
-         * @param {Let} record */
-        cameBack({ entry, entryTop }){
+         * @param {Let} record
+         * @param {keyof typeof from} [as]  in an instance still here, in its stored module whole,
+         *     cut out of it into one of its own, or formed again */
+        cameBack({ entry, entryTop }, as = 'formed'){
             const key = keyOf(entry, entryTop), one = by.get(key) ?? 0;
             const at = one >> TIMES_BITS, times = one & TIMES_MOST;
             if (at === 0)
@@ -63,11 +67,13 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
             afterSeconds[AGES.find(age=>gone < age) ?? 'more']++;
             byTime[times > 3 ? 'more' : times]++;
             regions++;
+            from[as]++;
             by.set(key, times);
             return true;
         },
         /** Those that came back: how many, by the seconds they were gone (up to each), and by
-         * the time it was that they had been let go. */
-        report: ()=>({ regions, afterSeconds: { ...afterSeconds }, byTime: { ...byTime } }),
+         * the time it was that they had been let go, and by what they came back in. */
+        report: ()=>({ regions, afterSeconds: { ...afterSeconds }, byTime: { ...byTime },
+            from: { ...from } }),
     };
 }

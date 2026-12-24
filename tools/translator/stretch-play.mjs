@@ -9,13 +9,18 @@
  * on this machine with nothing of the engine around it: whether the record is whole, and what
  * the program's own code takes a frame.
  *
- *     node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON]
+ *     node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] [--ways]
  *
  * It plays the record twice. First held to it: every crossing met in its order, at its address
  * and, where it was recorded with `--stretch-proof`, with the guest's memory as it was. Then
  * for the time, the sums left out, from an empty translator: in milliseconds of this machine,
  * whose noise is in them. `pe-count.mjs --stretch` counts machine instructions instead, the
  * same on any machine, and is what a translator is judged by.
+ *
+ * With `--ways` it is played once more with cork counting how control went between blocks, and
+ * told by the thousand of the program's instructions: how its calls went, why one was not
+ * formed into its caller, how it came back, and how a jump back was taken (`Mechanism` in
+ * layout.js says what each is). The counting costs time and is no part of the plays before it.
  *
  * What is not in it is said last: the engine's own work between the crossings, by the share it
  * had of the recorded run, and the graphics.
@@ -31,11 +36,25 @@ const text = (name, other)=>(args.includes(name) ? args[args.indexOf(name) + 1] 
 const file = args[0];
 if (file === undefined || file.startsWith('--'))
 {
-    console.error('usage: node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON]');
+    console.error('usage: node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON]'
+        + ' [--ways]');
     process.exit(2);
 }
 const root = resolve(text('--root', fileURLToPath(new URL('../../', import.meta.url))));
 const cork = JSON.parse(text('--cork', '{}'));
+
+/** `Mechanism`'s counts as they are told, those of one question together.
+ * @type {[string, string[]][]} */
+const WAYS = [
+    ['calls', ['CALL_FORMED', 'CALL_PREDICTED', 'CALL_LINKED', 'CALL_REL', 'CALL_INDIRECT',
+        'CALL_LEFT', 'CALL_ELSEWHERE', 'EMPTY_RETURN']],
+    ['a callee was apart for', ['APART_UNPREDICTED', 'APART_MISSED', 'APART_TRANSLATED',
+        'APART_BLOCKS', 'APART_BYTES', 'APART_SHAPE', 'APART_NESTED', 'APART_FULL']],
+    ['returns', ['RET_FORMED', 'RET_TO_CALL', 'RET_LEFT']],
+    ['jumps back', ['JUMP_LOOP', 'JUMP_DISPATCH', 'JUMP_OUT']],
+    ['through the entry hash', ['TRANSFER']],
+    ['an inc or dec that computes the carry it keeps', ['CARRY_UNKNOWN']],
+];
 
 /** The middle and the greatest of some figures. @param {number[]} figures */
 const middleAndWorst = figures=>{
@@ -82,4 +101,40 @@ if (frames.length > 1)
 const { all, guest } = header.ms;
 console.log(`not in it: the engine's work at the crossings and between turns, ${
     (all - guest).toFixed(0)} of the recorded run's ${all.toFixed(0)} ms, and the graphics`);
+if (args.includes('--ways'))
+{
+    const counted = await stretchHost(root, file,
+        { ...cork, blockProfile: true, copyCauses: true });
+    const ran = counted.play({ proof: false }).instructions;
+    const { mechanisms, copies, heldBytes = 0 } = counted.host.cork().diagnostics();
+    if (!mechanisms || Object.values(mechanisms).every(count=>count === 0))
+    {
+        throw new Error('not measured: this tree counted no way between blocks');
+    }
+    console.log(`by the thousand of ${(ran / 1e6).toFixed(0)} M instructions:`);
+    for (const [title, names] of WAYS)
+    {
+        console.log(`  ${title}: ${names.map(name=>`${name} ${
+            name in mechanisms ? (mechanisms[name] / ran * 1000).toFixed(2) : 'not counted'}`)
+            .join(', ')}`);
+    }
+    if (copies === undefined)
+    {
+        throw new Error('not measured: this tree does not say why code is held twice');
+    }
+    const { bytes, distinct, again: second = {}, copies: by } = copies;
+    console.log(`guest code its regions hold: ${bytes} bytes, ${distinct} distinct (${
+        (bytes / distinct).toFixed(2)}x), in ${(heldBytes / 1024).toFixed(0)} KB of wasm. Held`
+        + ' once, by why it is held again: the wasm it would save, by its share of the bytes, and'
+        + ' the ways between regions it would add by the thousand instructions:');
+    for (const [why, { bytes: again, blocks, crossed }] of Object.entries(by))
+    {
+        console.log(`  ${why.padEnd(8)} ${String(blocks).padStart(6)} blocks ${
+            (again / bytes * heldBytes / 1024).toFixed(0).padStart(7)} KB ${crossed === undefined
+            ? 'not counted' : (crossed / ran * 1000).toFixed(2).padStart(8)}`);
+    }
+    console.log(`  again, by what the second region of an entry has other than the first: ${
+        Object.entries(second).map(([what, one])=>`${what} ${one.regions} regions ${
+            (one.bytes / bytes * heldBytes / 1024).toFixed(0)} KB`).join(', ') || 'none'}`);
+}
 process.exit(0);
