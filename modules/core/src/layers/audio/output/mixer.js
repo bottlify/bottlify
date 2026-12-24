@@ -373,9 +373,12 @@ function createSharedMixer(options){
         }
     };
 
-    /** The device's count of blocks as last seen, and when it was seen to move. */
-    let blocksSeen = counts.look()[BLOCKS];
-    let movedAt = clock();
+    /**
+     * The device's count of blocks as last seen, and when it was seen to move: from the first
+     * look, as the program's clock may not be there yet when its mixer is made.
+     */
+    let blocksSeen = -1;
+    let movedAt = 0;
     /** What `standing` last answered: a track reads it at every write, and no clock for it. */
     let stands = false;
     /** Whether the device takes nothing, and has not for `STANDS_MS`: looked at once a turn. */
