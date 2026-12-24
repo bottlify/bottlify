@@ -484,6 +484,9 @@ test('a translated loop counts past a word without boxing the total on each run'
         assert.equal(m.runtime.run(entry, step).retired, step);
     }
     assert.equal(m.runtime.counters().retired, 5 * step);
+    // Asked for the first time here, as another executor is at the end of a run.
+    const { translatedShare, allRetired } = m.runtime.diagnostics();
+    assert.deepEqual([translatedShare, allRetired], [1, 5 * step]);
     const bytes = await bytesPerCall(()=>{
         m.runtime.run(entry, 8);
     });
@@ -1816,10 +1819,10 @@ test('a block of a stored region that can no longer be published is translated a
         await settle();
         assert.ok(first.runtime.entryOf(LOOP) >= 0);
         await first.runtime.flush();
-        // The region's entry is an instruction no region begins with now (iret); the
+        // The region's entry is an instruction no region begins with now (retf); the
         // loop's head, a block of it in the store's map, is met again and again.
         const second = machine({ store, bundleId: 'test' });
-        second.write(CODE, [0xcf, ...COUNTDOWN.slice(1)]);
+        second.write(CODE, [0xcb, ...COUNTDOWN.slice(1)]);
         second.setReg(4, 0x80000);
         await settle();
         for (let turn = 0; turn < 6 && second.runtime.entryOf(LOOP) < 0; turn++)

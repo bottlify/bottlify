@@ -22,7 +22,7 @@ import { transformPosition } from '../d3d8/render.js';
 import { blendChannel } from '../webgpu/internal/reference.js';
 import { viewportState } from '../webgpu/internal/viewport.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 

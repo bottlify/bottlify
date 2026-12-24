@@ -9,10 +9,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createThreadingFunctions, listProcesses } from './threading.js';
 import { compiledAt } from '../../../system/guest-code.js';
+import { LOOKS_BESIDE } from './sync-guest.js';
 import { COMPILED as SYNC_I386 } from './sync-guest.x86.js';
 import { COMPILED as SYNC_LONG } from './sync-guest.x64.js';
 import { loadedModules, serveCall } from './cross-process.js';
 import { createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
+import { RunNames } from '../../../system/object-names.js';
 import { createSyncObjects } from '../../kernel/internal/sync.js';
 import { CLOSE_HANDLE, createFileFunctions } from './files.js';
 import { createHandleTable, FIRST_HANDLE } from '../../kernel/internal/handles.js';
@@ -608,12 +610,10 @@ test('a timed wait carries a deadline, and a zero one is a poll', ()=>{
 test('a mutex created with initial ownership is taken by its creator', ()=>{
     const { kernel, fns, current } = setup();
 
-    fns.CreateMutexA.handler([0, 1, 0]);
-    assert.equal(kernel.state.waits.length, 1, 'the creator acquires it');
-    assert.equal(kernel.state.waits[0].thread, current);
-
-    fns.CreateMutexA.handler([0, 0, 0]);
-    assert.equal(kernel.state.waits.length, 1, 'without initial ownership, nobody takes it');
+    const made = (/** @type {number} */ handle)=>kernel.handles.resolve(handle, 'mutex');
+    assert.equal(made(fns.CreateMutexA.handler([0, 1, 0])).owner, current, 'the creator has it');
+    assert.equal(made(fns.CreateMutexA.handler([0, 0, 0])).owner, null,
+        'without initial ownership, nobody takes it');
 });
 
 test('ExitThread ends the thread and parks it', ()=>{
@@ -721,8 +721,7 @@ test('the Ex creators take their options as flags, and make the same objects', (
 
     const mutex = kernel.handles.resolve(
         fns.CreateMutexExA.handler([0, 0, CREATE_MUTEX_INITIAL_OWNER, ALL_ACCESS]), 'mutex');
-    assert.deepEqual(kernel.state.waits.at(-1).object, mutex);
-    assert.equal(kernel.state.waits.at(-1).thread, current, 'taken by the caller');
+    assert.equal(mutex.owner, current, 'the caller has it');
 
     const semaphore = fns.CreateSemaphoreExW.handler([0, 1, 4, 0, 0, ALL_ACCESS]);
     assert.equal(kernel.handles.resolve(semaphore, 'semaphore').maximum, 4);
@@ -1920,15 +1919,17 @@ test('CompareObjectHandles says whether two handles name one object', ()=>{
 
 test('waits, sets and releases place the code of the process\'s width, their table\'s address in'
     + ' it', ()=>{
-    for (const [pointerSize, compiled] of /** @type {const} */ ([[4, SYNC_I386], [8, SYNC_LONG]]))
+    for (const [pointerSize, compiled, processors] of /** @type {const} */ ([
+        [4, SYNC_I386, 1], [4, SYNC_I386, 2], [8, SYNC_LONG, 1], [8, SYNC_LONG, 2]]))
     {
         const memory = new Uint8Array(1 << 20);
         let free = 0x1000;
         let words = 0;
         const fns = /** @type {any} */ (createThreadingFunctions(/** @type {any} */ ({
-            pointerSize, kernel: { mirrorEvents: (/** @type {number} */ at)=>{
-                words = at;
-            } }, namedObjects: createNamedObjects(),
+            pointerSize, kernel: { processors: ()=>processors,
+                placeWords: (/** @type {number} */ at)=>{
+                    words = at;
+                } }, namedObjects: createNamedObjects(),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = free;
                 free += (bytes + 15) & -16;
@@ -1943,8 +1944,11 @@ test('waits, sets and releases place the code of the process\'s width, their tab
             assert.equal(fns[name].guestLong, true, `${name}: placed in a 64-bit process too`);
             const at = fns[name].guest({ register: ()=>0x7000_0000 });
             assert.deepEqual([...memory.subarray(at, at + record.code.length)],
-                [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words })],
-                `${name}: the code ${pointerSize * 8} bits build`);
+                [...compiledAt(record, at, 0x7000_0000, { HANDLE_WORDS: words,
+                    // A mutex is looked at again only where its owner may run meanwhile.
+                    ...name === 'WaitForSingleObject' && processors > 1
+                        ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} })],
+                `${name}: the code ${pointerSize * 8} bits build on ${processors} processors`);
         }
     }
 });
@@ -2004,7 +2008,7 @@ test('remote names take no process words and leave no stand-in after the last cl
         close: (/** @type {number} */ id)=>closed.push(id),
         peek: (/** @type {string} */ kind, /** @type {string} */ name)=>
             name === 'Existing' ? { id: 8 } : null,
-        reference(){},
+        reference: ()=>true,
     };
     const names = createRemoteNamedObjects({ objects, kernel: sync });
     const { fns, kernel } = setup({ 8192: 'event', 8200: 'mutex',
@@ -2037,6 +2041,40 @@ test('remote names take no process words and leave no stand-in after the last cl
     assert.deepEqual(closed, [1, 2, 3, 8, 8, 8]);
     assert.equal(names.nameOf(second), null);
     assert.equal(sync.summary().objects, 0);
+});
+
+test('a native create without OBJ_OPENIF collides with a name made since it looked', ()=>{
+    const table = new RunNames();
+    const other = createNamedObjects({ table });
+    const names = createNamedObjects({ table });
+    // The run as a create finds it: another process makes the name behind the look.
+    const raced = { ...names, existing(/** @type {any} */ ...args){
+        const found = names.existing(args[0], args[1], args[2]);
+        if (!found)
+        {
+            other.remember(args[0], args[1], { kind: args[1], waiters: [] }, false, ()=>{});
+        }
+        return found;
+    } };
+    const memory = new Uint8Array(0x3000);
+    const view = new DataView(memory.buffer);
+    const { fns } = setup({}, { namedObjects: raced, guest: guestOver(memory) });
+    const { NtCreateEvent, NtCreateMutant } = fns.CreateEventW.natives;
+    const OBJ_OPENIF = 0x80;
+    const name = '\\BaseNamedObjects\\only';
+    [24, 0, 0x1100, 0, 0, 0].forEach((value, i)=>view.setUint32(0x1000 + i * 4, value, true));
+    view.setUint32(0x1100, name.length * 2, true);
+    view.setUint32(0x1104, 0x1200, true);
+    [...name].forEach((c, i)=>view.setUint16(0x1200 + i * 2, c.charCodeAt(0), true));
+
+    assert.equal(NtCreateEvent.handler([0x2000, 0, 0x1000, 0, 0]) >>> 0, 0xc0000035);
+    assert.equal(view.getUint32(0x2000, true), 0, 'and no handle');
+    const [kept] = [...table.values()].filter(({ kind })=>kind === 'event');
+    assert.equal(kept.refs, 1, 'the other process\'s alone');
+    view.setUint32(0x100c, OBJ_OPENIF, true);
+    assert.equal(NtCreateEvent.handler([0x2000, 0, 0x1000, 0, 0]) >>> 0, 0x40000000);
+    assert.equal(kept.refs, 2);
+    assert.equal(NtCreateMutant.handler([0x2000, 0, 0x1000, 0]) >>> 0, 0xc0000024);
 });
 
 test('a refused open checks the name without making a stand-in', ()=>{
