@@ -112,6 +112,17 @@ function handsOutByName(name){
 const RUN = 'commands';
 const RUN_LIST = 1;
 
+/** What an object is, for a message: its class, or some of what it can do. @param {any} object */
+function kindOf(object){
+    if (object === null || object === undefined)
+    {
+        return 'none';
+    }
+    const name = object.constructor?.name;
+    return name && name !== 'Object' ? `a ${name}`
+        : `an object with ${Object.keys(object).slice(0, 4).join(', ')}`;
+}
+
 /** The calls that hand out one of a texture's levels as an object of its own. */
 const LEVELS = new Set(['GetSurfaceLevel', 'GetCubeMapSurface', 'GetVolumeLevel']);
 
@@ -2028,7 +2039,12 @@ export function createRecording(options){
             {
                 shipPending(target, name, args, source);
             }
-            const number = /** @type {number} */ (numbers.get(target));
+            const number = numbers.get(target);
+            if (number === undefined)
+            {
+                throw new Error(`remote: ${name} called on ${kindOf(target)} handed out where`
+                    + ' neither side numbers what it finds (`bindAll`)');
+            }
             if (target.type !== sitesType)
             {
                 sitesType = target.type;
@@ -2994,10 +3010,12 @@ export function createPlayer({ root, lend }){
     const sentCounts = new Map();
     /**
      * Every service of the caller's, played: whatever is asked of it, the
-     * answer the caller's gave in the recorded call.
+     * answer the caller's gave in the recorded call. It counts no references, by which a
+     * device's object is known (`isCounted`): it has no number on the recording side.
      */
     const standIn = new Proxy({}, {
-        get: (_, key)=>(typeof key === 'string' ? ()=>active?.replies?.[replied++] : undefined),
+        get: (_, key)=>(typeof key === 'string' && key !== 'addRef'
+            ? ()=>active?.replies?.[replied++] : undefined),
     });
     const reader = createReader({ ref: objectAt, service: ()=>standIn, run: RUN });
 
@@ -3101,6 +3119,13 @@ export function createPlayer({ root, lend }){
                 const counted = refsTo(target, args[0]);
                 holdAsCounted(call.t, target);
                 return counted;
+            }
+            if (typeof target?.[playing] !== 'function')
+            {
+                // Its number is another object's here, and so may every later one be: no call
+                // after it could be trusted with the program's memory.
+                throw new Error(`remote: ${playing} called on object ${call.t}, which is`
+                    + ` ${kindOf(target)} on the played side and has no such method`);
             }
             // Once the call has read its lends the program may write there.
             const lentCount = call.lentCount;
