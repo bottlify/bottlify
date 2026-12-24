@@ -243,6 +243,9 @@ export function createDiagnostics(state){
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
         formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
+        // no translator was there to compile; regions that waited for theirs to be compiled.
+        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -777,6 +780,8 @@ export function createDiagnostics(state){
             ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
+            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
+            waitedCompiled: counts.waitedCompiled,
             // Stored modules a translator read, cut and compiled (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,

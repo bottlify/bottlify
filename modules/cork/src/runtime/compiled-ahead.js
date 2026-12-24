@@ -22,6 +22,54 @@ import { widthOf } from '../emit/width.js';
  * memory64 may hold. */
 const NOWHERE = -1;
 
+/**
+ * The body from which on a function's first call is not left to an executor's thread
+ * (`firstCallBytes`): V8's baseline compiler takes some 50 us a KB in node, and took 280 in a
+ * loaded Chromium, where five functions of 148 KB one after another held a game for 296 ms.
+ */
+export const FIRST_CALL_BYTES = 16384;
+
+/** The export of a region's copies (`emitCopies`), by its region's. @param {string} name */
+export const copiesOf = name=>`${name}-copies`;
+
+/** A function of a module by its export's name. @typedef {{ name: string, bytes: number }} Body */
+/** Functions their first call compiles: how many, their bodies' bytes and the largest's.
+ * @typedef {{ functions: number, bytes: number, largest: number }} FirstCalls */
+
+/**
+ * What a new module's functions wait for: the regions with a `large` one, theirs or their
+ * copies', to be compiled before they are published, and what is left to first calls. Those of
+ * `done` are compiled already.
+ *
+ * @param {readonly Body[]} bodies @param {readonly string[]} done  regions, by their exports
+ * @param {number} bound  the bytes from which on one is large
+ * @returns {{ large: string[], firstCalls: FirstCalls }}
+ */
+export function firstCallsOf(bodies, done, bound){
+    /** @param {Body} body */
+    const regionOf = ({ name })=>name.replace(/-copies$/, '');
+    const ready = new Set(done);
+    const left = bodies.filter(body=>!ready.has(regionOf(body)));
+    const large = new Set(left.filter(({ bytes })=>bytes >= bound).map(regionOf));
+    const firstCalls = { functions: 0, bytes: 0, largest: 0 };
+    for (const body of left)
+    {
+        // A region is compiled with its copies where they are exported, or they are small.
+        if (!large.has(regionOf(body)) || body.name !== regionOf(body) && body.bytes < bound)
+        {
+            addFirstCalls(firstCalls, { functions: 1, bytes: body.bytes, largest: body.bytes });
+        }
+    }
+    return { large: [...large], firstCalls };
+}
+
+/** @param {FirstCalls} into @param {FirstCalls} more */
+export function addFirstCalls(into, { functions, bytes, largest }){
+    into.functions += functions;
+    into.bytes += bytes;
+    into.largest = Math.max(into.largest, largest);
+}
+
 /** What an import of `kind` is given: nothing calls or reads it, a range apart.
  * @param {string} name @param {WebAssembly.ImportExportKind} kind
  * @param {WebAssembly.Memory} memory @param {boolean} wide  the range is an i64 */
@@ -46,7 +94,8 @@ function standIn(name, kind, memory, wide){
  * @param {WebAssembly.Memory} memory  the run's, which nothing is written into
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {import('../wasm/features.js').Features} features
- * @param {readonly string[]} names  the exports to compile, those the module has not left out
+ * @param {readonly string[]} names  the regions' exports to compile, those the module has not
+ *     left out
  * @returns {number}  the functions compiled; one that did not trap is an error thrown
  */
 export function compileFunctions(module, memory, layout, features, names){
@@ -65,12 +114,13 @@ export function compileFunctions(module, memory, layout, features, names){
     let compiled = 0;
     try
     {
-        for (const name of names)
+        // A region's copies with it, where they are exported.
+        for (const name of new Set(names.flatMap(one=>[one, copiesOf(one)])))
         {
             const fn = /** @type {any} */ (exports[name]);
             if (fn === undefined)
             {
-                // A region the emitter refused.
+                // A region the emitter refused, or one with no copies to export.
                 continue;
             }
             // The label and the budget, then the registers a transfer carries, the range last.
