@@ -1658,7 +1658,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8 and 9? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list",
+   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, files, sound, OpenGL, Direct3D 8, 9 and 11? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list",
    "command": "node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]",
    "tests": [
     "tools/checks/check-garbage.test.js"

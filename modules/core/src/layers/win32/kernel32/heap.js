@@ -4856,11 +4856,6 @@ export function createHeapFunctions(host){
             commitGuard: page=>virtualAlloc(page, PAGE_SIZE, MEM_COMMIT,
                 PAGE_READWRITE | PAGE_GUARD, null) !== 0,
         },
-        /**
-         * @param {number} address
-         * @returns {{ state: number, protect: number, end: number }}  `end`: where
-         *          the run of pages with this answer stops
-         */
         /** @type {import('./process-memory.js').PageState} */
         [PAGE_STATE]: (address, until, into)=>regionAnswer(address, pageState, into, until),
         VirtualAllocEx: {
