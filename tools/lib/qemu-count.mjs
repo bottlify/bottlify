@@ -24,8 +24,8 @@
  * judges an arm by the rest (`work`).
  */
 
-import { existsSync, fdatasyncSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync }
-    from 'node:fs';
+import { closeSync, existsSync, fdatasyncSync, mkdtempSync, openSync, readFileSync, readSync,
+    readdirSync, renameSync, rmSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -74,23 +74,62 @@ export function kindOfName(name){
 /** How far past the last wasm function listed one that is not may lie. */
 const WASM_PAST = 1 << 24;
 
+/** How much of a file `linesOf` reads at once. */
+const READ_BYTES = 1 << 20;
+
+/**
+ * A file's lines, read as they are asked for: a long run's blocks do not fit in one string.
+ *
+ * @param {string} path
+ * @returns {Generator<string>}
+ */
+export function* linesOf(path){
+    const file = openSync(path, 'r');
+    try
+    {
+        const bytes = Buffer.alloc(READ_BYTES);
+        let rest = '';
+        for (let length = 0; (length = readSync(file, bytes, 0, bytes.length, null)) > 0;)
+        {
+            const lines = (rest + bytes.toString('latin1', 0, length)).split('\n');
+            rest = lines.pop() ?? '';
+            yield* lines;
+        }
+        if (rest !== '')
+        {
+            yield rest;
+        }
+    }
+    finally
+    {
+        closeSync(file);
+    }
+}
+
 /**
  * The plugin's counts by address, told by V8's list of what it put where, mark by mark.
  *
- * @param {string} counted  the plugin's file: a mark, a block's address, its instructions since
- *     the mark before and how many it has; `end` and the mark after each mark's blocks
- * @param {string} listed   V8's (`perf-PID.map`): an address, a size, a name
+ * @param {Iterable<string>} counted  the plugin's file's lines: a mark, a block's address, its
+ *     instructions since the mark before and how many it has; `end` and the mark after each
+ *     mark's blocks
+ * @param {Iterable<string>} listed   V8's (`perf-PID.map`): an address, a size, a name
  * @param {number} marks
  * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
  *     without symbols; `unlisted` what of it lies among the wasm code, which V8 never listed
  */
 export function namedCounts(counted, listed, marks){
-    const code = listed.split('\n').flatMap(line=>{
+    /** @type {{ at: number, end: number, kind: keyof Kinds }[]} */
+    const code = [];
+    for (const line of listed)
+    {
         const [, at, size, name] = /^(\w+) (\w+) (.*)$/.exec(line) ?? [];
         const kind = name === undefined ? null : kindOfName(name);
-        return kind === null ? [] : [{ at: parseInt(at, 16), end: parseInt(at, 16)
-            + parseInt(size, 16), kind }];
-    }).sort((a, b)=>a.at - b.at);
+        if (kind !== null)
+        {
+            code.push({ at: parseInt(at, 16), end: parseInt(at, 16) + parseInt(size, 16), kind });
+        }
+    }
+    code.sort((a, b)=>a.at - b.at);
     const wasm = code.filter(({ kind })=>kind === 'baseline' || kind === 'helpers');
     const sums = Array.from({ length: marks }, ()=>/** @type {Kinds & { unlisted: number }} */ (
         Object.fromEntries([...KINDS, 'unlisted'].map(kind=>[kind, 0]))));
@@ -112,10 +151,10 @@ export function namedCounts(counted, listed, marks){
         }
         return 'other';
     };
-    /** @type {Map<string, keyof Kinds>} */
+    /** @type {Map<number, keyof Kinds>} */
     const known = new Map();
     let ended = 0;
-    for (const line of counted.trimEnd().split('\n'))
+    for (const line of counted)
     {
         const [mark, at, count, size] = line.split(' ');
         if (mark === 'end' && Number(at) === ended)
@@ -129,8 +168,8 @@ export function namedCounts(counted, listed, marks){
                 ended}`);
         }
         const place = parseInt(at, 16);
-        const listedAs = known.get(at) ?? kindAt(place);
-        known.set(at, listedAs);
+        const listedAs = known.get(place) ?? kindAt(place);
+        known.set(place, listedAs);
         const lost = listedAs === 'other' && wasm.length > 0 && place >= wasm[0].at
             && place < /** @type {{ end: number }} */ (wasm.at(-1)).end + WASM_PAST;
         // A jump alone is a slot of a module's jump table, which V8 lists nowhere.
@@ -355,8 +394,7 @@ export function runCounted(dir, args, env = {}, target = {}, { named = false } =
         const marks = list === undefined
             ? told.map(counts=>/** @type {Kinds & { unlisted: number }} */ (Object.fromEntries(
                 [...KINDS, 'unlisted'].map(kind=>[kind, kind === 'other' ? counts[4] : 0]))))
-            : namedCounts(readFileSync(blocks, 'latin1'),
-                readFileSync(join(dirOfRun, list), 'latin1'), told.length);
+            : namedCounts(linesOf(blocks), linesOf(join(dirOfRun, list)), told.length);
         told.forEach((counts, at)=>SYMBOLS.forEach((kind, k)=>{
             marks[at][kind] += counts[k];
         }));
