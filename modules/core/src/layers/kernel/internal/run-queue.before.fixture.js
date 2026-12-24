@@ -11,7 +11,15 @@
  * stood in the way of those coming back to the front (`toFront`).
  */
 
+import { KeptList } from '../../../system/kept-list.js';
 import { ThreadState, absolutePriority, pinOf } from './thread-state.js';
+
+/** @param {any[]} threads @returns {KeptList<any>} */
+const listOf = threads=>{
+    const list = new KeptList();
+    threads.forEach(thread=>list.push(thread));
+    return list;
+};
 
 /** @param {(thread: any) => Float64Array} rowOf @param {number} had
  * @returns {import('./run-queue.js').RunQueue} */
@@ -39,10 +47,10 @@ export function createWalkedQueue(rowOf, had){
         return threads;
     };
     return {
-        get taking(){ return threads.filter(takesPart); },
+        get taking(){ return listOf(threads.filter(takesPart)); },
         get passedOver(){
-            return threads.filter(thread=>thread.resumedSinceRan === true
-                && thread.suspendCount > 0 && thread.state === ThreadState.READY);
+            return listOf(threads.filter(thread=>thread.resumedSinceRan === true
+                && thread.suspendCount > 0 && thread.state === ThreadState.READY));
         },
         join(thread){ threads.push(thread); },
         changed(){},
