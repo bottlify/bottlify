@@ -853,11 +853,13 @@ export function createCorkHost(config){
             stateAt = run.page * 65536;
             // Placed: the frames keep their head in it, and never take it for a frame.
             spacePages.placed(run.page, slotBytes / 65536);
-            // Frames another held once: the tables are zero as a runtime starts on them.
-            if (run.given.length > 0)
+            // The tables are zero as a runtime starts on them. Only the pages another held need
+            // clearing: one written is memory the tab pays for, used or not.
+            const bytes = new Uint8Array(reaching(
+                /** @type {WebAssembly.Memory} */ (spaceMemory), stateAt + slotBytes));
+            for (const page of run.given)
             {
-                new Uint8Array(reaching(/** @type {WebAssembly.Memory} */ (spaceMemory),
-                    stateAt + slotBytes), stateAt, slotBytes).fill(0);
+                bytes.fill(0, page * 65536, (page + 1) * 65536);
             }
         }
         else if (slotAt === undefined)
