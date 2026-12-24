@@ -20,7 +20,7 @@
 
 import { createBitFunctions } from './bits.js';
 import { MSVCRT_STYLE, PRINT_STYLE, formatToString, guestAccess, sequentialArguments,
-    varargsSlots, variadicSlots } from './format.js';
+    varargsSlots } from './format.js';
 import { createStringFunctions } from './strings.js';
 import { createSecureFunctions } from './secure.js';
 import { INVALID_PARAMETERS, createInvalidParameterWatch } from './invalid-parameter.js';
@@ -370,9 +370,6 @@ export function createMsvcrtFunctions(host){
         { readWideString: utf16.read, cLocale: true, decodeBytes: decodeAnsi,
             style: printStyle(), ...memoryAccess });
 
-    /** @param {number[]} args @param {number} fixed */
-    const render = (args, fixed)=>narrowText(args[fixed - 1], args.slice(fixed));
-
     /**
      * The _snprintf family's answer: at most `count` characters, with the
      * terminator only when the text is shorter than that -- a text of
@@ -471,9 +468,9 @@ export function createMsvcrtFunctions(host){
 
     const uncountedWide = variadic(
         'int swprintf(wchar_t *buffer, const wchar_t *format, ...)',
-        args=>{
-            const text = wideText(args[1], args.slice(2));
-            utf16.write(args[0], text);
+        ([buffer, format], rest)=>{
+            const text = wideText(format, rest.slots());
+            utf16.write(buffer, text);
             return text.length;
         });
 
@@ -972,9 +969,9 @@ export function createMsvcrtFunctions(host){
         /** The count returned excludes the terminator, which is written anyway. */
         sprintf: variadicEntry(2, vsprintf, variadic(
             'int sprintf(char *buffer, const char *format, ...)',
-            args=>{
-                const text = render(args, 2);
-                ansi.write(args[0], text);
+            ([buffer, format], rest)=>{
+                const text = narrowText(format, rest.slots());
+                ansi.write(buffer, text);
                 return text.length;
             })),
 
@@ -985,7 +982,8 @@ export function createMsvcrtFunctions(host){
          */
         _snprintf: variadicEntry(3, _vsnprintf, variadic(
             'int _snprintf(char *buffer, size_t count, const char *format, ...)',
-            args=>countedPrint(args[0], args[1], render(args, 3)))),
+            ([buffer, count, format], rest)=>
+                countedPrint(buffer, count, narrowText(format, rest.slots())))),
 
         vsprintf,
         _vsnprintf,
@@ -1011,7 +1009,8 @@ export function createMsvcrtFunctions(host){
         _vsnwprintf,
         _snwprintf: variadicEntry(3, _vsnwprintf, variadic(
             'int _snwprintf(wchar_t *buffer, size_t count, const wchar_t *format, ...)',
-            args=>countedWide(args[0], args[1], args[2], args.slice(3)))),
+            ([buffer, count, format], rest)=>
+                countedWide(buffer, count, format, rest.slots()))),
         /**
          * msvcrt's own, which takes no count: the text and its terminator,
          * however long, and the count of its characters. `_swprintf` is
@@ -1122,7 +1121,8 @@ export function createMsvcrtFunctions(host){
          */
         sprintf_s: variadicEntry(3, vsprintf_s, variadic(
             'int sprintf_s(char *buffer, size_t size, const char *format, ...)',
-            args=>boundedPrint(args[0], args[1], args[2], args.slice(3)))),
+            ([buffer, size, format], rest)=>
+                boundedPrint(buffer, size, format, rest.slots()))),
 
         vsprintf_s,
 
@@ -1288,6 +1288,11 @@ export function createMsvcrtFunctions(host){
         } : {},
         // The secure printers the 2005 runtime added over msvcrt.dll's, each `...`
         // form the body of its `va_list` one over the caller's own slots.
+        /** How many characters the text would take, its terminator left out. */
+        _scprintf: { ...variadic('int _scprintf(const char *format, ...)', ([format], rest)=>
+            narrowText(format, rest.slots()).length), noRoom: -1 },
+        _scwprintf: { ...variadic('int _scwprintf(const wchar_t *format, ...)', ([format], rest)=>
+            wideText(format, rest.slots()).length), noRoom: -1 },
         [LATER_PRINTERS]: {
             _vsnprintf_s: signed(
                 'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
@@ -1299,17 +1304,18 @@ export function createMsvcrtFunctions(host){
                 })),
             _snprintf_s: variadic(
                 'int _snprintf_s(char *buffer, size_t size, size_t count, const char *format, ...)',
-                args=>cutPrint(1, args[0], args[1], args[2], args[3],
-                    ()=>variadicSlots(args, 4))),
+                ([buffer, size, count, format], rest)=>
+                    cutPrint(1, buffer, size, count, format, rest.slots)),
             _snwprintf_s: variadic(
                 'int _snwprintf_s(wchar_t *buffer, size_t size, size_t count, '
                     + 'const wchar_t *format, ...)',
-                args=>cutPrint(2, args[0], args[1], args[2], args[3],
-                    ()=>variadicSlots(args, 4))),
+                ([buffer, size, count, format], rest)=>
+                    cutPrint(2, buffer, size, count, format, rest.slots)),
             vswprintf_s,
             swprintf_s: variadicEntry(3, vswprintf_s, variadic(
                 'int swprintf_s(wchar_t *buffer, size_t size, const wchar_t *format, ...)',
-                args=>boundedWide(args[0], args[1], args[2], ()=>variadicSlots(args, 3)))),
+                ([buffer, size, format], rest)=>
+                    boundedWide(buffer, size, format, rest.slots))),
         },
         [PRINT_STYLE]: {
             /**

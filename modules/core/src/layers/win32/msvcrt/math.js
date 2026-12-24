@@ -99,6 +99,20 @@ function nextAfter(x, y){
 }
 
 /**
+ * modff, which a 32-bit msvcrt.dll has not: the fraction, the whole part stored. An infinity,
+ * whose fraction is a zero of its sign, and a NaN are the handler's.
+ *
+ * @param {{ fpu: import('./float.js').FloatHost, guest: import('../common/guest.js').Guest }} host
+ */
+export const modffEntry = host=>guestEntry(inGuestMath.modff, MATH_CODE.modff, host,
+    { noRoom: 0, ...returningSingle(host.fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
+        const x = readSingle([bits], 0);
+        const whole = Number.isFinite(x) ? Math.trunc(x) : x;
+        host.guest.setF32(wholeAddress(out), whole);
+        return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : Math.sign(x) * 0;
+    }) });
+
+/**
  * @typedef {Object} MathHost
  * @property {import('../common/guest.js').Guest} guest  What the handlers and the
  *     routines in the guest read and write, at the process's width: a 64-bit
@@ -497,6 +511,8 @@ export function createMathFunctions(host){
         modf: signed(
             'double modf(double x, double *intptr)',
             guestEntry(inGuestMath.modf, MATH_CODE.modf, floatHost)),
+
+        ...wide ? { modff: modffEntry(floatHost) } : {},
 
         /** In the guest */
         floor: signed('double floor(double x)', guestEntry(inGuest.floor, COMPILED.floor, host)),

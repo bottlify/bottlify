@@ -30,6 +30,7 @@
 import { compiledAt } from '../../../system/guest-code.js';
 import { setSingle } from './float.js';
 import { wholeAddress } from '../common/pointers.js';
+import { VARIADIC } from './cdecl.js';
 import { createGuest } from '../common/guest.js';
 import { writeMade } from '../../../system/port.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -111,6 +112,7 @@ const FLOAT_BIT_HELPERS = {
  * @property {number} [argBytes]
  * @property {string} [sig]
  * @property {(args: number[]) => number} handler
+ * @property {number} [noRoom]  The answer where there is no memory for the call.
  */
 
 /**
@@ -549,7 +551,8 @@ export function guestExport(compiled, fallback){
         // convention is one, and `this` is in RCX either way.)
         const trap = builder.register({
             convention: convention === 'thiscall' ? 'stdcall' : convention,
-            ...declared, handler: fallback.handler });
+            ...declared, handler: fallback.handler,
+            ...fallback.noRoom === undefined ? {} : { noRoom: fallback.noRoom } });
         if (record.code[host - 1] !== MOV_EAX)
         {
             builder.jump(host, trap);
@@ -787,7 +790,7 @@ export function variadicEntry(fixed, form, own){
         0xc3,                                               // ret
     ];
     return { ...own.sig === undefined ? {} : { sig: own.sig }, convention: 'cdecl',
-        argBytes: argBytesOf(own), handler: own.handler,
+        argBytes: argBytesOf(own), handler: own.handler, [VARIADIC]: /** @type {any} */ (own)[VARIADIC],
         code: (/** @type {CodeBuilder | undefined} */ builder)=>joined(head, form.code, builder),
         ...long ? { long: (/** @type {CodeBuilder | undefined} */ builder)=>
             joined(longHead, long, builder) } : {} };

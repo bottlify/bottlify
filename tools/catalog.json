@@ -1785,7 +1785,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "How many exports have no signature, name a type of no kind, or patch a parameter's width by hand; each number only falls (--list says which)",
+   "question": "How many exports have no signature, name a type of no kind, take their variadic arguments by hand, or patch a parameter's width; each number only falls (--list says which)",
    "command": "node tools/checks/check-signatures.mjs [--write] [--list [library]]",
    "tests": [
     "tools/checks/check-signatures.test.js",
