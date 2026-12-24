@@ -981,8 +981,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             out.close();
         },
 
-        /** Whether both rings are closed, by either side. */
-        closed: ()=>out.closed() && back.closed(),
+        /** Whether it was closed here, or both rings by the other side. */
+        closed: ()=>ended || (out.closed() && back.closed()),
 
         /** How many presents the played side still owes. */
         behind: ()=>presents - presented,
