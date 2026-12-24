@@ -633,7 +633,8 @@ export function createWin32Module(){
             // the kernel runs its threads on -- and its affinity: one record,
             // which every interface that counts or sets them asks at the call.
             const processors = createProcessors(
-                /** @type {import('./kernel32/processor.js').ProcessorKernel} */ (kernel));
+                /** @type {import('./kernel32/processor.js').ProcessorKernel} */ (kernel),
+                ()=>bridge.park());
             /**
              * A thread made here starts on its process's processors, and with a
              * block of its own, made by whoever owns the process's, which win32
@@ -3983,6 +3984,7 @@ export function createWin32Module(){
                         setLastErrorFor: setErrorOn,
                         setLastError: setError,
                         namedObjects,
+                        processors,
                         close: handle=>closeHandle(handle),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
@@ -4143,11 +4145,6 @@ export function createWin32Module(){
                         /** @param {number} milliseconds */
                         sleep: milliseconds=>kernel.sleep(kernel.currentThread(), milliseconds),
                         park: ()=>bridge.park(),
-                        // The caller gives up its turn and is woken at once with
-                        // `result`: the scheduler chooses its processor again.
-                        /** @param {string} reason @param {number} result */
-                        reschedule: (reason, result)=>kernel.block(kernel.currentThread(), reason,
-                            { deadline: kernel.clock.virtualTime(), result }),
                         // Sleep(0): the rest of the turn to another thread ready to
                         // run, one of lower priority too (decisions.md A314); false,
                         // and nothing given, when there is none. The caller sits out
