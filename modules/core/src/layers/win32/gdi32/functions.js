@@ -980,6 +980,7 @@ export function createGdiFunctions(host){
         // program's: nobody else can have a handle to delete it.
         objects.remove(dc.defaultBitmap);
         contexts.delete(dc.hdc);
+        drawing.unbind(dc);
         host.handles.close(dc.hdc);
     };
 

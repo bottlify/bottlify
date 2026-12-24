@@ -2490,3 +2490,40 @@ test('ExtTextOut counts ANSI bytes and UTF-16 units through split glyphs', ()=>{
     assert.equal(fns.ExtTextOutW.handler([hdc, 0, 0, 0, 0, STRUCT, 3, 0]), 1);
     assert.deepEqual(seen, ['€\0A', 'Ω😀']);
 });
+
+test('a context that ended leaves nothing behind in the drawing engine, however it ended', ()=>{
+    // A program that takes a window's context for each line it prints makes hundreds, and the
+    // engine kept each with its state and the pixels it drew into.
+    const { fns, gdi, dc, drawnInto, section } = painted(8, 8);
+    const draw = (/** @type {number} */ hdc)=>fns.SetPixel.handler([hdc, 1, 1, 0xff]);
+    draw(dc);
+    const before = drawnInto();
+    assert.ok(before > 0, 'the engine draws');
+    const window = { left: 0, top: 0, right: 8, bottom: 8 };
+    const ways = {
+        ReleaseDC: ()=>{
+            const hdc = gdi.windowDcs.get(0x10, window);
+            draw(hdc);
+            return ()=>assert.equal(gdi.windowDcs.release(0x10, hdc), 1);
+        },
+        DeleteDC: ()=>{
+            const { dc: hdc } = section(8, 8);
+            draw(hdc);
+            return ()=>assert.equal(fns.DeleteDC.handler([hdc]), 1);
+        },
+        'a bitmap lent a context': ()=>{
+            const bitmap = fns.CreateCompatibleBitmap.handler([dc, 4, 4]);
+            return ()=>assert.ok(gdi.bitmapPixels(bitmap));
+        },
+    };
+    for (const [way, begin] of Object.entries(ways))
+    {
+        for (let turn = 0; turn < 3; turn++)
+        {
+            const end = begin();
+            assert.ok(way.startsWith('a bitmap') || drawnInto() > before, `${way}: drawn into`);
+            end();
+            assert.equal(drawnInto(), before, way);
+        }
+    }
+});
