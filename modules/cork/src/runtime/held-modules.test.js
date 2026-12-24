@@ -275,7 +275,7 @@ async function ceilingRun(seed, config){
         const d = diagnostics(m);
         return { state: [m.reg(0), m.reg(1), m.reg(3), m.reg(4), ...m.read(DATA, count * 4)],
             most: Math.max(...held), evictions: d.evictions, broughtBack: d.broughtBack,
-            cacheHits: d.cacheHits, heldBytes: d.heldBytes, heldModules: d.heldModules,
+            from: d.returns.from, heldBytes: d.heldBytes, heldModules: d.heldModules,
             overdrawnBytes: d.overdrawnBytes };
     }
     finally
@@ -309,7 +309,7 @@ for (const [seed, mode] of CEILING_RUNS)
         assert.ok(held.most <= cacheBytes, `held ${held.most} of ${cacheBytes}`);
         assert.ok(held.evictions > 10, `${held.evictions} modules let go`);
         assert.ok(held.broughtBack > 10, `${held.broughtBack} regions brought back`);
-        assert.ok(held.cacheHits >= held.broughtBack, 'from the store, not translated again');
+        assert.equal(held.from.formed, 0, 'from the store, not translated again');
     });
 }
 

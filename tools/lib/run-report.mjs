@@ -191,10 +191,13 @@ export function describeReturns(returns){
     {
         return 'not measured';
     }
-    const { regions, afterSeconds: { more, ...ages }, byTime } = returns;
+    const { regions, afterSeconds: { more, ...ages }, byTime, from } = returns;
     return regions === 0 ? '0' : `${regions} regions (gone ${Object.entries(ages)
         .map(([age, n])=>`up to ${age} s ${n}`).join(', ')}, longer ${more}; for the first time`
-        + ` ${byTime[1]}, the second ${byTime[2]}, the third ${byTime[3]}, later ${byTime.more})`;
+        + ` ${byTime[1]}, the second ${byTime[2]},`
+        + ` the third ${byTime[3]}, later ${byTime.more}; cut out of`
+        + ` their stored module ${from.cut}, in it whole ${from.module}, in an instance still here`
+        + ` ${from.instance}, formed again ${from.formed})`;
 }
 
 /**
