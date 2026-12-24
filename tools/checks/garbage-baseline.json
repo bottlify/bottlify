@@ -716,6 +716,30 @@
     "numbers": 585
    }
   },
+  "heap": {
+   "engine": {
+    "sites": {
+     "(anonymous) modules/core/src/layers/bridge/internal/dispatch.js": 0.0233,
+     "(no JS caller)": 0.0172,
+     "account modules/core/src/layers/kernel/internal/threads.js": 0.0108,
+     "answerAsked modules/core/src/process/run-cache.js": 0.00737,
+     "drain modules/core/src/layers/win32/kernel32/shared-views.js": 0.00848,
+     "enter modules/core/src/layers/win32/kernel32/shared-views.js": 0.00848,
+     "hereNow modules/core/src/layers/kernel/internal/threads.js": 0.0131,
+     "insert modules/core/src/layers/win32/kernel32/heap.js": 1.41,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.00837,
+     "ready modules/core/src/layers/kernel/internal/threads.js": 0.0131,
+     "remove modules/core/src/layers/win32/kernel32/heap.js": 0.0294,
+     "returnSpan modules/core/src/layers/win32/kernel32/heap.js": 1.12,
+     "run modules/core/src/process/controller.js": 0.00942,
+     "takeKept modules/core/src/layers/win32/kernel32/heap.js": 0.253,
+     "tick modules/core/src/layers/win32/winmm/functions.js": 0.00842,
+     "tick modules/core/src/layers/win32/winmm/player.js": 0.00743,
+     "turn cellar/src/bell.js": 0.0127
+    },
+    "numbers": 5.56
+   }
+  },
   "files": {
    "engine": {
     "sites": {

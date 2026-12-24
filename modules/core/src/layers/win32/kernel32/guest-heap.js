@@ -168,7 +168,8 @@ const OWN = GUEST_HEAP;
  * (`heap.js`'s `createHeapAllocator`).
  *
  * @typedef {Object} Backend
- * @property {(bytes: number, options?: { alignment?: number, owner?: any }) => number} allocate
+ * @property {(bytes: number, options?: number | { alignment?: number, owner?: any })
+ *     => number} allocate  a number: the heap that owns it
  * @property {(address: number, bytes: number,
  *     options?: { owner?: any, reserving?: boolean, held?: boolean }) => boolean} allocateAt
  * @property {(address: number) => boolean} free
@@ -707,7 +708,7 @@ export function createGuestHeap({ allocator, arena, memory, alignment = 8 }){
                             return address;
                         }
                     }
-                    return allocator.allocate(bytes, handle ? { owner } : options);
+                    return allocator.allocate(bytes, options);
                 },
                 allocateAt: (address, bytes, options)=>
                     allocator.allocateAt(address, bytes, options),

@@ -2614,6 +2614,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/heap-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that gives a block of its heap back and takes one of another size, round and round, both calls the host's",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gdi-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

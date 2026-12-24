@@ -16,6 +16,7 @@ import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
 import { fileRoundsProgram } from '../fixtures/file-rounds-program.mjs';
 import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
+import { heapProgram } from '../fixtures/heap-program.mjs';
 import { inputProgram } from '../fixtures/input-program.mjs';
 import { threadsProgram } from '../fixtures/threads-program.mjs';
 import { directSoundTone, waveOutTone, wasapiTone } from '../fixtures/tone-program.mjs';
@@ -35,6 +36,8 @@ export const ENDLESS = {
     input: { program: inputProgram },
     // A file read by 4 KB and written to another, round and round.
     files: { program: ()=>fileRoundsProgram() },
+    // Blocks of the heap given back and taken, round and round.
+    heap: { program: heapProgram },
     // A buffer kept full as it plays, the program asleep between.
     sound: { program: ()=>directSoundTone({ endless: true }) },
     // The same with the page's audio thread at the other end, and beside twenty-nine buffers more.

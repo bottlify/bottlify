@@ -1763,6 +1763,20 @@ export function createCorkHost(config){
     const callerTotals = ()=>Object.fromEntries(Object.entries(callers)
         .map(([name, [maps, unmaps]])=>[name, [maps, unmaps]]));
     /**
+     * Frames [first, end) mapped, asked again where there is no room yet for the `wanted` of
+     * them that are new. Apart from `backRange`: every block of a heap asks that, mostly of
+     * frames it has, and a function that makes a closure makes its scope at each call.
+     *
+     * @param {number} first @param {number} end @param {number} wanted
+     * @returns {ReturnType<typeof roomFor>}
+     */
+    const mapFrames = (first, end, wanted)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        const map = ()=>opened.map(first * 0x10000, (end - first) * 0x10000);
+        const answer = map();
+        return answer === 'later' ? roomFor(wanted, map) : answer;
+    };
+    /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
      * range one run of the RAM where it can be, so a region read across its frames'
      * edges (a thread's stack, decisions.md B13) lies in the RAM as in the opened. A
@@ -1772,7 +1786,6 @@ export function createCorkHost(config){
      * @param {number} from @param {number} to @param {string} [caller]
      */
     const backRange = (from, to, caller)=>{
-        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
         let wanted = 0;
@@ -1807,14 +1820,7 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const map = ()=>opened.map(first * 0x10000, (end - first) * 0x10000);
-        /** @type {ReturnType<typeof roomFor>} */
-        let answer = map();
-        if (answer === 'later')
-        {
-            answer = roomFor(wanted, map);
-        }
-        if (answer !== 'ok')
+        if (mapFrames(first, end, wanted) !== 'ok')
         {
             giveGuestRam(wanted * 0x10000);
             return false;

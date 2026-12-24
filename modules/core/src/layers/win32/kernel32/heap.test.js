@@ -16,6 +16,7 @@ import {
     GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
     createAddressIndex, createHeapAllocator, createHeapFunctions, freeRunEnd, heapRunEnd,
 } from './heap.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createPageRun } from './process-memory.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { GUEST_HEAP, createGuestHeap } from './guest-heap.js';
@@ -3757,4 +3758,32 @@ test('a 64-bit process\'s whole block crosses no frame\'s edge or is backed in o
             assert.equal(runs.size, 1, `turn ${turn}: ${bytes} bytes at ${at.toString(16)}`);
         }
     }
+});
+
+test('a heap that gives and takes blocks round and round makes no garbage of them', async()=>{
+    // A load: thousands of blocks live, the oldest of a ring given back for a new one of another
+    // size, so spans are split and joined at every call.
+    const { fns } = setup({ base: 0x100000, size: 0x8000000 });
+    const heap = fns.GetProcessHeap.handler();
+    const sizes = Array.from({ length: 1021 }, (_, at)=>1100 + at * 7919 % 30000);
+    const ring = Array.from({ length: 2000 }, (_, at)=>
+        fns.HeapAlloc.handler([heap, 0, sizes[at % sizes.length]]));
+    assert.ok(ring.every(address=>address !== 0));
+    const taken = [heap, 0, 0];
+    const given = [heap, 0, 0];
+    let turn = 0;
+    const round = ()=>{
+        const at = turn * 7 % ring.length;
+        given[2] = ring[at];
+        fns.HeapFree.handler(given);
+        taken[2] = sizes[turn++ % sizes.length];
+        ring[at] = fns.HeapAlloc.handler(taken);
+    };
+    // Compiled first: the lists a handler's arguments are taken apart by are gone then.
+    for (let warm = 0; warm < 100_000; warm++)
+    {
+        round();
+    }
+    const made = await bytesPerCall(round);
+    assert.ok(made < 40, `${made} bytes a block given back and one taken`);
 });
