@@ -2286,6 +2286,7 @@ export function createHarness(canvas, how = {}){
         // on the others, the most threads at once, and why none ran if they did not.
         result.executors = {
             refused: metrics('cpu').executorsRefused ?? null,
+            opened: metrics('cpu').executorsOpened ?? [],
             others: (metrics('cpu').executors ?? []).length,
             slices: metrics('kernel').executorSlices ?? null,
             mostAtOnce: metrics('kernel').mostAtOnce ?? null,

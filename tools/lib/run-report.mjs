@@ -306,6 +306,29 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
             + ' of MB on the renderer\'s malloc; take each in a run of its own';
 }
 
+/** How long after an executor opened its cost to the frames is looked for, and before it. */
+const OPENING_MS = 5000;
+
+/**
+ * What opening an executor cost the program: the longest frame from when it was asked for to
+ * five seconds after it was open, beside the longest of the five seconds before.
+ *
+ * @param {{ index: number, asked: number, open: number }[]} opened  `executorsOpened`
+ * @param {{ startedAt: number, ms: number }[]} frames  The run's frames, on the same clock.
+ * @returns {string[]}
+ */
+export function describeOpenings(opened, frames){
+    const longest = (/** @type {number} */ from, /** @type {number} */ to)=>{
+        const ms = frames.filter(one=>one.startedAt + one.ms > from && one.startedAt < to)
+            .map(one=>one.ms);
+        return ms.length === 0 ? 'not measured' : `${Math.max(...ms).toFixed(1)} ms`;
+    };
+    return opened.map(({ index, asked, open })=>`executor ${index} asked for at ${
+        (asked / 1000).toFixed(1)} s, open ${(open - asked).toFixed(0)} ms later: longest frame ${
+        longest(asked, open + OPENING_MS)} from then to 5 s after, ${
+        longest(asked - OPENING_MS, asked)} in the 5 s before`);
+}
+
 /**
  * What mapping files (images, views) held the program's thread for, and what its waits for
  * pages of memory did, in one line.
