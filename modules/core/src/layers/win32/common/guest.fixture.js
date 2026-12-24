@@ -84,8 +84,11 @@ export function testAtWidths(name, body){
  *
  * @param {Uint8Array} bytes @param {number[]} [ends] @param {number} [from] @param {number} [at]
  * @param {number[]} [frames] physical frame boundaries, independent of virtual regions
+ * @param {boolean} [mirrored] the bytes lie from address 0 as well as `at`
  */
-export function accessorsOver(bytes, ends = [], from = 0, at = 0, frames = []){
+export function accessorsOver(bytes, ends = [], from = 0, at = 0, frames = [],
+    mirrored = false)
+{
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const regions = createRegionMap();
     const top = at + bytes.length;
@@ -94,12 +97,19 @@ export function accessorsOver(bytes, ends = [], from = 0, at = 0, frames = []){
     starts.forEach((base, index)=>regions.register({ name: `test ${index}`, base,
         size: (starts[index + 1] ?? top) - base, kind: RegionKind.STACK,
         access: Access.READ_WRITE }));
+    if (mirrored)
+    {
+        regions.register({ name: 'low', base: 0, size: bytes.length, kind: RegionKind.STACK,
+            access: Access.READ_WRITE });
+    }
+    /** @param {number} address */
+    const offset = address=>(mirrored && address < at ? address : address - at);
     const cuts = [...frames].sort((a, b)=>a - b);
     return createAccessors({ regions, raw: {
-        readPhysical: (address, length)=>bytes.subarray(address - at, address - at + length),
+        readPhysical: (address, length)=>bytes.subarray(offset(address), offset(address) + length),
         contiguousPhysical: (address, length)=>
             cuts.some(cut=>cut > address && cut < address + length)
-                ? null : bytes.subarray(address - at, address - at + length),
+                ? null : bytes.subarray(offset(address), offset(address) + length),
         foldPhysical: (address, length, take, seed)=>{
             let start = address;
             const end = address + length;
@@ -107,13 +117,14 @@ export function accessorsOver(bytes, ends = [], from = 0, at = 0, frames = []){
             {
                 if (cut > start && cut < end)
                 {
-                    seed = take(seed, start - address, bytes.subarray(start - at, cut - at));
+                    seed = take(seed, start - address, bytes.subarray(offset(start), offset(cut)));
                     start = cut;
                 }
             }
-            return take(seed, start - address, bytes.subarray(start - at, end - at));
+            return take(seed, start - address,
+                bytes.subarray(offset(start), offset(start) + end - start));
         },
-        snapshotPhysical: (address, length)=>bytes.slice(address - at, address - at + length),
+        snapshotPhysical: (address, length)=>bytes.slice(offset(address), offset(address) + length),
         writePhysicalInto: (address, length, make)=>{
             let start = address;
             const end = address + length;
@@ -121,15 +132,15 @@ export function accessorsOver(bytes, ends = [], from = 0, at = 0, frames = []){
             {
                 if (cut > start && cut < end)
                 {
-                    make(bytes.subarray(start - at, cut - at), start - address);
+                    make(bytes.subarray(offset(start), offset(cut)), start - address);
                     start = cut;
                 }
             }
-            make(bytes.subarray(start - at, end - at), start - address);
+            make(bytes.subarray(offset(start), offset(start) + end - start), start - address);
         },
-        writePhysical: (address, data)=>bytes.set(data, address - at),
-        readU32: address=>view.getUint32(address - at, true),
-        writeU32Data: (address, value)=>view.setUint32(address - at, value >>> 0, true),
+        writePhysical: (address, data)=>bytes.set(data, offset(address)),
+        readU32: address=>view.getUint32(offset(address), true),
+        writeU32Data: (address, value)=>view.setUint32(offset(address), value >>> 0, true),
     } });
 }
 

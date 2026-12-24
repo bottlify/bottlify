@@ -70,8 +70,8 @@ import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import {
-    addressParams, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn, pointerWidth,
-    wholeAddress, wideOf,
+    addressParams, addressed, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn,
+    pointerWidth, wholeAddress, wideOf,
 } from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -1535,6 +1535,7 @@ export function createWindowFunctions(host){
         {
             return 0;
         }
+        const carries = addressed(wParam, lParam, wide);
         // What the window manager sends itself -- activation, destruction,
         // the messages a call it answers makes -- runs the procedure on the
         // thread that caused it, even for another thread's window, where
@@ -1548,7 +1549,7 @@ export function createWindowFunctions(host){
         }
         return callProcedure(record.wndProc, {
             hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0, lParam: lParam >>> 0,
-            ...unicode ? { unicode } : {}, ...wide ? { wide } : {},
+            ...unicode ? { unicode } : {}, ...carries ? { wide: carries } : {},
         }, thread);
     };
 
@@ -1730,12 +1731,13 @@ export function createWindowFunctions(host){
         {
             return send(hwnd, message, wParam, lParam, thread, unicode, how.wide);
         }
+        const wide = addressed(wParam, lParam, how.wide);
         /** @type {SentMessage} */
         const sent = {
             hwnd: record.hwnd, message: message >>> 0, wParam: wParam >>> 0,
             lParam: lParam >>> 0, unicode, kind: how.kind ?? ISMEX_SEND, replied: false,
             result: 0, from: self, callback: how.callback ?? 0, data: how.data ?? 0,
-            ...how.wide ? { wide: how.wide } : {},
+            ...wide ? { wide } : {},
         };
         listOf(inbox, owner).push(sent);
         host.queue.sent?.(owner);
@@ -2154,8 +2156,8 @@ export function createWindowFunctions(host){
         // A class this process never registered can still be another's, named
         // by its string; an atom is only ever this process's to spell out.
         const className = classPointer === 0 ? null
-            : cls?.name ?? ((classPointer >>> 0) > LAST_ATOM
-                ? text.read(classPointer >>> 0, MAX_CLASS_NAME) : null);
+            : cls?.name ?? (wholeAddress(classPointer) > LAST_ATOM
+                ? text.read(wholeAddress(classPointer), MAX_CLASS_NAME) : null);
         if (classPointer !== 0 && className === null)
         {
             return 0;
@@ -3319,7 +3321,7 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_CLASS_DOES_NOT_EXIST);
             return 0;
         }
-        if ((out >>> 0) === 0)
+        if (wholeAddress(out) === 0)
         {
             return 0;
         }
@@ -3327,7 +3329,8 @@ export function createWindowFunctions(host){
         const reported = { ...procRead(cls, text.wide),
             instance: classes.reportedInstance(cls, instance),
             className: wholeAddress(className) };
-        writeWindowClass(guest, out >>> 0, reported, L, extended ? L.WNDCLASSEXA : undefined);
+        writeWindowClass(guest, wholeAddress(out), reported, L,
+            extended ? L.WNDCLASSEXA : undefined);
         return cls.atom || 1;
     };
 
@@ -9141,8 +9144,8 @@ export function createWindowFunctions(host){
                 {
                     return text.write(wholeAddress(out), (elsewhere ?? record).title, room);
                 }
-                return (/** @type {any} */ (table))[`SendMessage${text.wide ? 'W' : 'A'}`]
-                    .handler([record.hwnd, WM_GETTEXT, room, wholeAddress(out)]);
+                return sendAcross(record.hwnd, WM_GETTEXT, room, wholeAddress(out),
+                    host.callerThread?.(), text.wide);
             },
         },
 

@@ -1694,7 +1694,9 @@ test('with a font engine a string is as wide as the engine draws it', ()=>{
     memory.fill(OUT, 4);
     assert.equal(fns.GetCharWidth32A.handler([hdc, 0x41, 0x43, OUT]), 1);
     assert.deepEqual([memory.i32(OUT), memory.i32(OUT + 4), memory.i32(OUT + 8)], [5, 4, 5]);
-    assert.equal(fns.GetCharWidthA, fns.GetCharWidth32A);
+    memory.fill(OUT, 4);
+    assert.equal(fns.GetCharWidthA.handler([hdc, 0x41, 0x43, OUT]), 1, 'under its older name');
+    assert.deepEqual([memory.i32(OUT), memory.i32(OUT + 4), memory.i32(OUT + 8)], [5, 4, 5]);
     assert.equal(fns.GetCharWidth32A.handler([hdc, 0x43, 0x41, OUT]), 0, 'a backwards range');
 });
 
@@ -2536,7 +2538,9 @@ test('the W spellings of the font calls measure what the A ones measure', ()=>{
     fns.GetTextExtentPoint32A.handler([hdc, TEXT_A, 5, SIZE_A]);
     assert.equal(fns.GetTextExtentPoint32W.handler([hdc, TEXT_W, 5, SIZE_W]), 1);
     assert.equal(memory.i32(SIZE_W), memory.i32(SIZE_A));
-    assert.equal(fns.GetTextExtentPointW, fns.GetTextExtentPoint32W);
+    memory.fill(SIZE_W, 2);
+    assert.equal(fns.GetTextExtentPointW.handler([hdc, TEXT_W, 5, SIZE_W]), 1);
+    assert.equal(memory.i32(SIZE_W), memory.i32(SIZE_A), 'under its older name');
     assert.equal(argBytesOf(fns.CreateFontW), 56);
 });
 
@@ -2555,7 +2559,10 @@ test('ABC widths are each character\'s own advance, and agree with GetCharWidth'
             [0, memory.i32(WIDTHS + index * 4), 0]);
     }
     assert.equal(fns.GetCharABCWidthsA.handler([hdc, 0x43, 0x41, ABCS]), 0, 'a reversed range');
-    assert.equal(fns.GetCharWidthW, fns.GetCharWidth32W);
+    const third = memory.i32(WIDTHS + 8);
+    memory.fill(WIDTHS, 3);
+    assert.equal(fns.GetCharWidthW.handler([hdc, 0x41, 0x43, WIDTHS]), 1);
+    assert.equal(memory.i32(WIDTHS + 8), third, 'under its older name');
 });
 
 test('TranslateCharsetInfo answers a character set, a code page or a font signature\'s bits', ()=>{
@@ -2901,7 +2908,7 @@ test('an enhanced metafile DC closes into a metafile handle; a Windows 3 one rec
     // The Windows 3 metafile the same way, each Close ending only its own kind.
     const old = fns.CreateMetaFileA.handler([0]);
     assert.equal(fns.GetObjectType.handler([old]), 4, 'OBJ_METADC');
-    assert.ok(said.some(line=>line.startsWith('CreateMetaFileA: drawing')));
+    assert.ok(said.some(line=>line.startsWith('CreateMetaFile: drawing')));
     assert.equal(fns.CloseEnhMetaFile.handler([old]), 0);
     const closed = fns.CloseMetaFile.handler([old]);
     assert.equal(fns.GetObjectType.handler([closed]), 9, 'OBJ_METAFILE');
@@ -3086,7 +3093,7 @@ test('GetTextExtentExPoint answers the extent of each prefix and how many fit', 
     assert.equal(memory.u32(SIZE_AT), one * 3);
     assert.equal(fns.GetTextExtentExPointW.handler([hdc, 0, 3, 0, 0, 0, SIZE_AT]), 0);
     assert.equal(fns.GetOutlineTextMetricsW.handler([hdc, 0, 0]), 0, 'no outline font here');
-    assert.equal(fns.GetKerningPairsW.handler(), 0);
+    assert.equal(fns.GetKerningPairsW.handler([hdc, 0, 0]), 0);
     assert.equal(fns.GetFontData.handler([hdc, 0, 0, 0, 0]), 0xffffffff, 'no whole file');
     assert.equal(fns.GetFontData.handler([hdc, 0x64616568, 0, 0, 0]), 0xffffffff, "no 'head'");
     const CMAP = 0x70616d63;
@@ -3289,7 +3296,7 @@ test('a metafile is copied in memory, enumerates as empty, and plays no record',
     errors.length = 0;
     memory.putString(STRUCT, 'copy.wmf');
     assert.equal(fns.CopyMetaFileA.handler([copy, STRUCT]), 0, 'not onto disk');
-    assert.ok(said.some(line=>line.startsWith('CopyMetaFileA:') && line.includes('on disk')));
+    assert.ok(said.some(line=>line.startsWith('CopyMetaFile:') && line.includes('on disk')));
     assert.equal(fns.CopyMetaFileW.handler([0x9999, 0]), 0, 'not a metafile');
     assert.deepEqual(errors, [50, 6]);
 

@@ -2287,7 +2287,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     const extractIcons = ([file, index, cx, cy, icons, ids, count], text)=>{
         const volume = host.files;
-        const path = (text.optional(file >>> 0, MAX_PATH) ?? '').trim();
+        const path = (text.optional(wholeAddress(file), MAX_PATH) ?? '').trim();
         // An empty name is ~0, not a count (Wine's resource test_PrivateExtractIcons).
         if (path === '')
         {
@@ -3338,18 +3338,18 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 sayUnfollowed(number.get, number.value);
                 return settled(asked, ini);
             }
-            if ((value >>> 0) === 0)
+            if (wholeAddress(value) === 0)
             {
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            guest.set32s(value >>> 0, [number.value]);
+            guest.set32s(wholeAddress(value), [number.value]);
             return 1;
         }
         const structure = structureSettings.get(asked);
         if (structure)
         {
-            return structureSetting(structure, asked, value >>> 0, ini);
+            return structureSetting(structure, asked, wholeAddress(value), ini);
         }
         const metricSetting = metricSettings.get(asked);
         if (metricSetting)
@@ -3387,7 +3387,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         }
         switch (asked){
             case SPI_GETMOUSE:
-                guest.set32s(value >>> 0, mouseThresholds);
+                guest.set32s(wholeAddress(value), mouseThresholds);
                 return 1;
             case SPI_SETMOUSE:
                 mouseThresholds = [0, 4, 8].map(at=>guest.u32(wholeAddress(value) + at));
@@ -3396,7 +3396,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 guest.setBytes(wholeAddress(value), logFontBytes(iconFont, text));
                 return 1;
             case SPI_SETICONTITLELOGFONT:
-                iconFont = readLogFont(guest, value >>> 0, text);
+                iconFont = readLogFont(guest, wholeAddress(value), text);
                 return settled(asked, ini);
             case SPI_GETICONMETRICS:
             case SPI_SETICONMETRICS: {
@@ -3416,10 +3416,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     iconSpacing.across = Math.max(across, LEAST_ICON_SPACING);
                     iconSpacing.down = Math.max(down, LEAST_ICON_SPACING);
                     wrap.value = titleWrap >>> 0;
-                    iconFont = readLogFont(guest, (value >>> 0) + 16, text);
+                    iconFont = readLogFont(guest, wholeAddress(value) + 16, text);
                     return settled(asked, ini);
                 }
-                guest.set32s((value >>> 0) + 4, [iconSpacing.across, iconSpacing.down,
+                guest.set32s(wholeAddress(value) + 4, [iconSpacing.across, iconSpacing.down,
                     wrap.value]);
                 guest.setBytes(wholeAddress(value) + 16, logFontBytes(iconFont, text));
                 return 1;
@@ -3447,10 +3447,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 text.write(wholeAddress(value), wallpaper, param >>> 0);
                 return 1;
             case SPI_SETDESKWALLPAPER:
-                wallpaper = text.optional(value >>> 0) ?? '';
+                wallpaper = text.optional(wholeAddress(value)) ?? '';
                 return settled(asked, ini);
             case SPI_GETNONCLIENTMETRICS:
-                return nonClientMetrics(value >>> 0, text);
+                return nonClientMetrics(wholeAddress(value), text);
             case SPI_GETWORKAREA:
                 writeRect(guest, value, workAreaRect());
                 return 1;
@@ -3458,7 +3458,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             // the screen, the work area being where a program asks to put
             // its windows.
             case SPI_SETWORKAREA: {
-                const area = readRect(guest, value >>> 0);
+                const area = readRect(guest, wholeAddress(value));
                 if (area.right <= area.left || area.bottom <= area.top)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -3480,7 +3480,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 if (asked === SPI_GETMINIMIZEDMETRICS)
                 {
-                    guest.set32s((value >>> 0) + 4, minimizedMetrics);
+                    guest.set32s(wholeAddress(value) + 4, minimizedMetrics);
                     return 1;
                 }
                 const [width, across, down, arrange] = [4, 8, 12, 16]
@@ -3835,11 +3835,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        if (!record || (out >>> 0) === 0 || room <= 0)
+        if (!record || wholeAddress(out) === 0 || room <= 0)
         {
             return 0;
         }
-        return text.write(out >>> 0,
+        return text.write(wholeAddress(out),
             real ? record.realClass ?? record.className : record.className, room);
     };
 

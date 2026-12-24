@@ -248,7 +248,7 @@ export function createDirectoryListFunctions({ host, call }){
             return 0;
         }
         const thread = host.callerThread?.();
-        const spec = form.optional(pathSpec >>> 0, MAX_PATH) ?? '';
+        const spec = form.optional(wholeAddress(pathSpec), MAX_PATH) ?? '';
         let attributes = kinds & ~DDL_POSTMSGS;
         if (attributes === DDL_DRIVES)
         {
@@ -280,9 +280,9 @@ export function createDirectoryListFunctions({ host, call }){
             }
             files.setCurrentDirectory(target);
         }
-        if ((pathSpec >>> 0) !== 0)
+        if (wholeAddress(pathSpec) !== 0)
         {
-            form.write(pathSpec >>> 0, pattern, MAX_PATH);
+            form.write(wholeAddress(pathSpec), pattern, MAX_PATH);
         }
         const send = 'SendMessageA';
         const reset = combo ? CB_RESETCONTENT : LB_RESETCONTENT;
