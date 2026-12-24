@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fakeDirectory } from './directory.fixture.js';
-import { collect, collectFrom, placementOf, publish, saveBottle, saveLayer } from './index.js';
+import { collectFrom, placementOf, publish, saveBottle, saveLayer } from './index.js';
+import { collect } from './prefix.js';
 
 /** A prefix with one installed file, which is the least a bottle is made of. */
 const PREFIX = {

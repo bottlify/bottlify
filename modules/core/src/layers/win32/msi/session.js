@@ -99,7 +99,25 @@ const FEATURE_UI_DISALLOW_ABSENT = 0x10;
  * @property {string | null} target  Full path, once costed.
  */
 
-/** @typedef {import('./machine.js').Machine} Machine */
+/**
+ * The machine the installer describes in its properties.
+ *
+ * @typedef {Object} Machine
+ * @property {import('../kernel32/versions.js').WindowsVersion} windows
+ * @property {string} computerName
+ * @property {string} userName
+ * @property {string} userSid
+ * @property {number} language
+ * @property {number} screenWidth
+ * @property {number} screenHeight
+ * @property {number} colorBits
+ * @property {number} memoryMegabytes
+ * @property {string} tempFolder   With a trailing backslash.
+ * @property {(name: string) => string | null} environment
+ * @property {() => Date} now
+ * @property {boolean} [amd64]  A 64-bit Windows: its system folder is the 64-bit one, the
+ *     32-bit one SysWOW64.
+ */
 
 /** @param {string} path */
 const slashed = path=>(path.endsWith('\\') ? path : `${path}\\`);
