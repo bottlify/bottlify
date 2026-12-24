@@ -248,6 +248,8 @@ export function processController(deps){
                 wakes };
             const idle = { ...pending, others: false, ready: false };
             const guest = { instructions: 0 };
+            // Whether the clock was credited as the last turn ended, with nothing waited for since.
+            let credited = false;
             const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
@@ -300,8 +302,13 @@ export function processController(deps){
                     // What passed since the last slice ended -- the yield, the
                     // pump, the cursors, the polls -- is the program's time as
                     // much as the slice was, and it is credited before the
-                    // sound is pumped so that a cursor read there is current.
-                    creditClock();
+                    // sound is pumped so that a cursor read there is current. A turn
+                    // that follows one that ran begins where that one credited it.
+                    if (!credited)
+                    {
+                        creditClock();
+                    }
+                    credited = false;
 
                     // So that a host function suspended on a guest callback goes on
                     // between turns. Only while a call is suspended: an await is some
@@ -644,6 +651,7 @@ export function processController(deps){
                     // the wall time. A slow machine is a slow machine; a machine
                     // where no time passes is a broken one.
                     creditClock();
+                    credited = step.ran !== null;
 
                     if (step.ran)
                     {
