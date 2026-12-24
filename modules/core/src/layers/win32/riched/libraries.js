@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { guidBytes } from '../../../system/guid.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
@@ -16,7 +17,7 @@ import { wholeAddress } from '../common/pointers.js';
  * NULL as "no rich edit on this machine" and gives up on the dialog. So the
  * libraries exist, holding the classes, and export what the text-services
  * side of riched20 offers as a documented refusal: windowless text services
- * are not provided.
+ * are not provided, their interfaces' names are.
  */
 
 const E_INVALIDARG = 0x80070057;
@@ -32,6 +33,9 @@ export function createRichedLibraries(host){
     return {
         'RICHED32.DLL': {},
         'RICHED20.DLL': {
+            IID_ITextServices: { data: ()=>guidBytes('{8D33F740-CF58-11CE-A89D-00AA006CADC5}') },
+            IID_ITextHost: { data: ()=>guidBytes('{13E670F4-1A5A-11CF-ABEB-00AA00B65EA1}') },
+            IID_ITextHost2: { data: ()=>guidBytes('{13E670F5-1A5A-11CF-ABEB-00AA00B65EA1}') },
             /**
              * The out pointer is cleared, so a caller that checks it rather
              * than the HRESULT sees nothing made.
