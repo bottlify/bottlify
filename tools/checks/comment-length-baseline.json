@@ -660,7 +660,6 @@
  "modules/core/src/layers/win32/kernel32/shared-data.js": 2,
  "modules/core/src/layers/win32/kernel32/shared-views.js": 2,
  "modules/core/src/layers/win32/kernel32/slimsync.js": 6,
- "modules/core/src/layers/win32/kernel32/slist.js": 2,
  "modules/core/src/layers/win32/kernel32/spawn.js": 10,
  "modules/core/src/layers/win32/kernel32/string-types.js": 1,
  "modules/core/src/layers/win32/kernel32/sync-natives.js": 2,

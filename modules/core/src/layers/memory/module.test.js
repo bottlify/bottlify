@@ -532,10 +532,15 @@ test('a lock\'s word is swapped in one step where the RAM is only for who looks 
         await memoryModule.dispose();
     });
 
-test('beside another executor a swap is one step or an error, never a read and a write', async()=>{
+test('beside another executor a swap is one step to every thread, or an error', async()=>{
     const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
     const view = new DataView(ram.buffer);
-    const machine = { ...wideMachine().cpu, executorBell: ()=>({}) };
+    let held = 0;
+    const machine = { ...wideMachine().cpu, executorBell: ()=>({}),
+        lockHeld: (/** @type {() => any} */ work)=>{
+            held++;
+            return work();
+        } };
     /** @param {any} shown */
     const opened = async shown=>{
         const memory = await open(await testLog(), { ...machine, ramView: ()=>shown,
@@ -557,9 +562,15 @@ test('beside another executor a swap is one step or an error, never a read and a
         view.setUint32(at, held, true);
         assert.equal(view.getBigUint64(0x1000, true), 0x8877665544332211n, 'its neighbours stay');
     }
-    // Across two quadwords no one access reaches it.
-    assert.throws(()=>memory.compareExchangeU32(0x1005, 0, 1), /one step/);
-    assert.throws(()=>memory.compareExchangeU64(0x1004, 0n, 1n), /one step/);
+    assert.equal(held, 0, 'none of them needs the word split locks are made under');
+    // Across two quadwords no one access reaches it: made holding that word, as the guest's is.
+    assert.equal(memory.compareExchangeU32(0x1005, 0x00887766, 0xaabbccdd), 0x00887766);
+    assert.equal(view.getUint32(0x1005, true), 0xaabbccdd);
+    assert.equal(memory.compareExchangeU32(0x1005, 1, 2), 0xaabbccdd, 'refused');
+    const quad = view.getBigUint64(0x1004, true);
+    assert.equal(memory.compareExchangeU64(0x1004, quad, 0x1122334455667788n), quad);
+    assert.equal(view.getBigUint64(0x1004, true), 0x1122334455667788n);
+    assert.equal(held, 3);
     await memoryModule.dispose();
     // And where the RAM is shown to nobody.
     const hidden = await opened(null);
