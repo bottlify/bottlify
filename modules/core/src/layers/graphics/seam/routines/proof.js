@@ -26,11 +26,11 @@ import { GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS, GL_UNIT_WORDS } from '../block
 /**
  * `key`: what an error of the call hangs on, null where the block does not hold it, kept in
  * `places` (a power of two) from `at`. In doubt whatever the key: outside `primitive`, a
- * negative one of `signs`, `ordered`'s second below its first, a value `only` does not name.
- * `stack`: a matrix saved or taken back, no error while there is room or one.
- * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number,
- *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[],
- *     ordered?: readonly [number, number], only?: Values, stack?: 1 | -1 }} Proof
+ * negative one of `signs`, `ordered`'s second below its first, a value `only` does not name; a
+ * matrix saved or taken back (`stack`) with no room or none; the bound buffer's `store`.
+ * @typedef {{ key: readonly KeyPart[] | null, places: number, at: number, only?: Values,
+ *     primitive?: 'outside' | 'inside' | 'any', signs?: readonly number[], stack?: 1 | -1,
+ *     ordered?: readonly [number, number], store?: 'given' | 'part' }} Proof
  */
 
 /** How many places in a row a key may lie in, from its own: keys that share one keep both. */
@@ -85,6 +85,65 @@ const stackCode = by=>[
 ];
 
 /**
+ * The buffers whose store a call was no error of, by name, each at its own place: the epoch it
+ * was kept under, the name, and how many bytes the store has at the least. A place for so many.
+ */
+const STORES = 512;
+export const STORE_BYTES = STORES * 16;
+
+/**
+ * What an error of a call that writes a buffer's store hangs on: whether the buffer bound was
+ * written with none since the host last changed it, and whether a part ends within what its
+ * store is known to hold. In doubt otherwise, and kept either way: a part that was no error
+ * says how much there is. A context that shares the buffers may give one less room in a ring
+ * of its own: nothing is known then.
+ *
+ * @param {'given' | 'part'} store @param {number} base  the table's place from the block
+ * @param {number} slot  the call's @returns {Part[]}
+ */
+const storeCode = (store, base, slot)=>[
+    [0x83, 0xb9, ...imm32(GL_DOUBT.SHARED), 0x00],               // cmp dword [ecx+SHARED], 0
+    { jcc: 0x75, to: 'unsure', near: true },                     // jne unsure
+    argAt([0x8b], EAX, 0),                                       // mov eax, [esp+target]
+    // ARRAY_BUFFER and ELEMENT_ARRAY_BUFFER are neighbours, as their words are.
+    [0x83, 0xe0, 0x01],                                          // and eax, 1
+    [0x8b, 0x84, 0x81, ...imm32(GL_BLOCK.ARRAY_BUFFER)],         // mov eax, [ecx+eax*4+disp]
+    [0x89, 0xc2],                                                // mov edx, eax
+    [0x81, 0xe2, ...imm32(STORES - 1)],                          // and edx, stores - 1
+    [0xc1, 0xe2, 0x04],                                          // shl edx, 4
+    [0x8d, 0x94, 0x11, ...imm32(base)],                          // lea edx, [ecx+edx+base]
+    [0x3b, 0x42, 0x04],                                          // cmp eax, [edx+4]
+    { jcc: 0x75, to: 'other', near: true },                      // jne other
+    [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],                      // mov eax, [ecx+EPOCH]
+    [0x3b, 0x02],                                                // cmp eax, [edx]
+    { jcc: 0x75, to: 'old', near: true },                        // jne old
+    ...(store === 'given' ? /** @type {Part[]} */ ([
+        argAt([0x8b], EAX, 1),                                   // mov eax, [esp+size]
+        [0x89, 0x42, 0x08],                                      // mov [edx+8], eax
+        { jcc: 0xeb, to: 'stored', near: true }]) : /** @type {Part[]} */ ([ // jmp stored
+        argAt([0x8b], EAX, 1),                                   // mov eax, [esp+offset]
+        argAt([0x03], EAX, 2),                                   // add eax, [esp+size]
+        [0x3b, 0x42, 0x08],                                      // cmp eax, [edx+8]
+        { jcc: 0x76, to: 'stored', near: true },                 // jbe stored
+        [0x89, 0x42, 0x08],                                      // mov [edx+8], eax
+        { jcc: 0xeb, to: 'unsure', near: true }])),              // jmp unsure
+    { label: 'other' },
+    [0x89, 0x42, 0x04],                                          // mov [edx+4], eax
+    { label: 'old' },
+    argAt([0x8b], EAX, 1),                                       // mov eax, [esp+size or offset]
+    ...(store === 'given' ? [] : [argAt([0x03], EAX, 2)]),       // add eax, [esp+size]
+    [0x89, 0x42, 0x08],                                          // mov [edx+8], eax
+    [0x8b, 0x81, ...imm32(GL_DOUBT.EPOCH)],                      // mov eax, [ecx+EPOCH]
+    [0x89, 0x02],                                                // mov [edx], eax
+    { label: 'unsure' },
+    // In doubt, and its arguments looked up all the same: they are kept with it.
+    [0x83, 0xb9, ...imm32(GL_DOUBT.CALL), 0x00],                 // cmp dword [ecx+CALL], 0
+    { jcc: 0x75, to: 'stored' },                                 // jne stored
+    [0xc7, 0x81, ...imm32(GL_DOUBT.CALL), ...imm32(slot)],       // mov dword [ecx+CALL], slot
+    { label: 'stored' },
+];
+
+/**
  * The code, with the block in ECX; EAX and EDX are its own. A call the block mirrors is the
  * host's between glBegin and glEnd (`out`), where the context refuses it and the mirror would
  * not; nothing else here decides whether the routine takes the call.
@@ -94,10 +153,11 @@ const stackCode = by=>[
  * @returns {Part[]}
  */
 export function proofCode(proof, slot, mirrored = false){
-    const { key, at, places, primitive = 'outside', signs = [], ordered, only, stack } = proof;
+    const { key, at, places, primitive = 'outside', signs = [], ordered, only, stack,
+        store } = proof;
     /** @type {Part[]} */
     const parts = [];
-    if ((key || stack) && primitive !== 'any')
+    if ((key || stack || store) && primitive !== 'any')
     {
         parts.push(
             [0x83, 0xb9, ...imm32(GL_BLOCK.PRIMITIVE), 0x00],    // cmp dword [ecx+PRIMITIVE], 0
@@ -129,6 +189,10 @@ export function proofCode(proof, slot, mirrored = false){
             ])),
             { jcc: 0xeb, to: 'doubt', near: true },              // jmp doubt
             { label: 'known' });
+    }
+    if (store)
+    {
+        parts.push(...storeCode(store, GL_PROOFS, slot));
     }
     if (stack)
     {

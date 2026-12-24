@@ -2167,6 +2167,38 @@ const HANGS = {
             step('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.STATIC_DRAW)],
         error: GL.INVALID_OPERATION,
     },
+    'a part past the end of its buffer': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, 16, 'data'),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [step('glBufferSubDataARB', GL.ARRAY_BUFFER, 24, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a store made smaller than the part': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [step('glBufferDataARB', GL.ARRAY_BUFFER, 8, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
+    'a part of a buffer mapped since': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        then: [{ make: gl=>gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY) },
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 16, 16, 'data')],
+        error: GL.INVALID_OPERATION,
+    },
+    'a part that begins before its buffer': {
+        seen: [step('glBindBufferARB', GL.ARRAY_BUFFER, 1),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 32, 0, GL.STATIC_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, 16, 'data')],
+        then: [step('glBufferSubDataARB', GL.ARRAY_BUFFER, -8, 16, 'data')],
+        error: GL.INVALID_VALUE,
+    },
     'an open primitive': {
         seen: [step('glLoadIdentity'), step('glBegin', GL.LINES), step('glEnd')],
         then: [step('glBegin', GL.LINES), step('glLoadIdentity')],
@@ -2237,8 +2269,60 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     ];
     const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
     assert.deepEqual(wrong, []);
-    assert.deepEqual(doubts.errors, { asked: 3, sure: 2 });
+    assert.deepEqual(doubts.errors, { asked: 3, sure: 2, unread: 2 });
     assert.equal(doubts.runs.doubtful, 1);
+});
+
+test('buffers written again, whole and in parts, are in no doubt, whatever else is bound', ()=>{
+    // A vertex cache's frame: more pairs of a vertex and an index buffer than any table holds.
+    const frame = [
+        ...Array.from({ length: 120 }, (_, i)=>[
+            step('glBindBufferARB', GL.ELEMENT_ARRAY_BUFFER, 200 + i % 7),
+            step('glBindBufferARB', GL.ARRAY_BUFFER, 1 + i),
+            step('glBufferDataARB', GL.ARRAY_BUFFER, 64, 0, GL.STREAM_DRAW),
+            step('glBufferSubDataARB', GL.ARRAY_BUFFER, i % 5 * 8, 16 + i % 3 * 8, 'data')]).flat(),
+        atHost('glGetError'),
+    ];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts.by));
+});
+
+test('an error nobody asked for leaves the runs after it in no doubt, and is there when asked',
+    ()=>{
+        const frame = [step('glEnable', GL.BLEND), step('glDepthFunc', GL.LESS),
+            atHost('glFlush')];
+        const { wrong, answers, doubts } = sequence([...frame, step('glEnable', BAD),
+            atHost('glFlush'), ...frame, ...frame, ...frame, ...frame, atHost('glHint', BAD, BAD),
+            ...frame, ...frame, ...frame, atHost('glGetError'), atHost('glGetError')]);
+        assert.deepEqual(wrong, []);
+        assert.deepEqual(answers.slice(-2), [GL.INVALID_ENUM, GL.NO_ERROR]);
+        // The first frame, the error, and a frame after each of the two.
+        assert.ok(doubts.runs.doubtful <= 4, JSON.stringify(doubts));
+        assert.deepEqual(doubts.failed, { 'a run doubted at glEnable 0x500': 1,
+            'glHint 0x500': 1 });
+    });
+
+test('names generated and images given leave in no doubt what they do not decide', ()=>{
+    const frame = [step('glEnable', GL.BLEND), step('glBindTexture', GL.TEXTURE_2D, 1),
+        step('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR),
+        atHost('glFlush')];
+    const { wrong, doubts } = sequence([...frame,
+        { host: 'glGenTextures', args: [2, 'out'], out: 8 }, ...frame,
+        { host: 'glGenBuffersARB', args: [2, 'out'], out: 8 }, ...frame,
+        atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0),
+        ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.runs.doubtful, 1, JSON.stringify(doubts));
+});
+
+test('glGetError is answered with the ring unread where nothing in it is in doubt', ()=>{
+    const frame = [step('glEnable', GL.BLEND), step('glDepthFunc', GL.LESS), atHost('glGetError')];
+    const { wrong, doubts } = sequence([...frame, ...frame, ...frame, step('glEnable', BAD),
+        atHost('glGetError'), ...frame]);
+    assert.deepEqual(wrong, []);
+    assert.equal(doubts.errors.asked, 5);
+    assert.equal(doubts.errors.unread, 2, JSON.stringify(doubts));
 });
 
 test('names a routine bound are handed out by no glGen, and are again once deleted', ()=>{

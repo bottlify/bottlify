@@ -865,7 +865,7 @@ export function createOpengl(services){
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
         const entry = { span, block, reader, since: 0, epoch: 1, proved: false,
-            unsure: false, wrong: true,
+            unsure: false, wrong: true, failed: 0,
             pointers: new Int32Array(GL_POINTERS.COUNT * GL_POINTERS.WORDS) };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
@@ -889,7 +889,8 @@ export function createOpengl(services){
         if (context)
         {
             const own = rings.get(context);
-            const before = own ? context.errorFlag : 0;
+            // One a call of the host's left (`publishSources` counts it): the run's is its own.
+            own && takeError(own, context);
             const calls = ringCalls;
             settling = context;
             try
@@ -902,13 +903,26 @@ export function createOpengl(services){
             }
             if (own)
             {
-                doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
+                doubts.settle(own, context.takeError(), ringCalls !== calls);
                 if (services.verifyBlock && !own.wrong && !context.listOpen)
                 {
                     verifyWords(guest, own.block, context,
                         detail=>services.divergence?.('OpenGL', detail, 'loss'));
                 }
             }
+        }
+    };
+    /**
+     * An error on the context taken over by its ring's doubts, so that a later one is seen.
+     *
+     * @param {import('./doubts.js').Doubted} ring @param {any} context
+     * @param {string} [name]  the call that raised it
+     */
+    const takeError = (ring, context, name = 'the host')=>{
+        const error = context.takeError();
+        if (error !== GL.NO_ERROR)
+        {
+            doubts.failure(ring, error, name);
         }
     };
     /**
@@ -940,7 +954,13 @@ export function createOpengl(services){
     const unprove = why=>{
         const context = current();
         const own = context && rings.get(context);
-        if (own)
+        if (own && doubts.images(why))
+        {
+            // What hangs on a framebuffer's images or a level's size alone (`IMAGES`).
+            const at = own.block + GL_DOUBT.BUFFERS;
+            guest.set32(at, (guest.u32(at) + 1) >>> 0);
+        }
+        else if (own)
         {
             doubts.empty(own, why);
         }
@@ -972,7 +992,7 @@ export function createOpengl(services){
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = (stand = false)=>{
+    const publishSources = (stand = false, name = 'the host')=>{
         const context = current();
         const ring = context ? rings.get(context) : undefined;
         if (ring !== undefined)
@@ -985,7 +1005,8 @@ export function createOpengl(services){
                 guest.fill(ring.block + GL_POINTERS.AT, 0, ring.pointers.byteLength);
                 ring.pointers.fill(0);
             }
-            ring.wrong = context.errorFlag !== GL.NO_ERROR;
+            ring.wrong = false;
+            takeError(ring, context, name);
         }
     };
     /**
@@ -1013,6 +1034,25 @@ export function createOpengl(services){
         {
             tebsOf.set(context, teb);
             ring.wrong = true;
+        }
+        noteShared();
+    };
+    /**
+     * Tells each context current on a thread whether another with its objects is, whose ring may
+     * change what is kept of them. Where that changes, what was kept is proved no more.
+     */
+    const noteShared = ()=>{
+        for (const context of tebsOf.keys())
+        {
+            const ring = rings.get(context);
+            const shared = [...tebsOf.keys()].some(other=>other !== context
+                && other.shareGroup === context.shareGroup) ? 1 : 0;
+            if (ring && guest.u32(ring.block + GL_DOUBT.SHARED) !== shared)
+            {
+                guest.set32(ring.block + GL_DOUBT.SHARED, shared);
+                ring.proved = true;
+                doubts.empty(ring, 'objects shared or not');
+            }
         }
     };
 
@@ -1856,6 +1896,7 @@ export function createOpengl(services){
             {
                 guest.set32(teb + TEB_GL_CONTEXT, 0);
                 tebsOf.delete(context);
+                noteShared();
             }
             // Its ring was played when it stopped being current, or by this entry; one
             // current on another thread may be written there still, and is left.
@@ -2011,11 +2052,14 @@ export function createOpengl(services){
         glGetError: ()=>{
             const context = current();
             const ring = context && rings.get(context);
-            if (ring)
+            if (!ring)
             {
-                doubts.errorAsked(ring);
+                return context?.glGetError() ?? GL.INVALID_OPERATION;
             }
-            return context?.glGetError() ?? GL.INVALID_OPERATION;
+            // What is kept came first; the context's own is of a call since.
+            const kept = doubts.errorAsked(ring, false);
+            const own = context.takeError();
+            return kept !== GL.NO_ERROR ? kept : own;
         },
 
         glGetString: ([name])=>guestString(current()?.glGetString(name >>> 0)),
@@ -2835,6 +2879,18 @@ export function createOpengl(services){
         const said = ()=>doubts.asked(name, first, performance.now() - began);
         coming.then(said, said);
     };
+    /**
+     * What glGetError answers with the ring left as it is: a run in no doubt raises none. Null
+     * where something in it is in doubt.
+     *
+     * @returns {number | null}
+     */
+    const errorUnread = ()=>{
+        const context = current();
+        const ring = context && rings.get(context);
+        return ring && !ring.reader.pending() && context.errorFlag === GL.NO_ERROR
+            ? doubts.errorAsked(ring, true) : null;
+    };
     /** The handlers that answer at once, for a caller on this side that cannot wait.
      * @type {Record<string, (args: number[]) => number | Promise<number>>} */
     const atOnce = {};
@@ -2863,7 +2919,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources(stand);
+                    publishSources(stand, name);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -2876,16 +2932,17 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources(stand);
+                publishSources(stand, name);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
         };
         const stored = services.remote && READS_STORES.test(name)
             ? (/** @type {number[]} */ args)=>afterStores(taken, name, args) : taken;
+        const unread = name === 'glGetError' ? errorUnread : null;
         const made = atOnce[name] = !asks ? stored : args=>{
             const began = performance.now();
-            const answered = stored(args);
+            const answered = unread?.() ?? stored(args);
             if (answered instanceof Promise)
             {
                 askedLater(answered, name, args[0], began);
@@ -2926,6 +2983,12 @@ export function createOpengl(services){
         withContext(body){
             drain();
             const context = current();
+            const ring = context && rings.get(context);
+            if (ring && ring.failed !== GL.NO_ERROR)
+            {
+                context.putError(ring.failed);
+                ring.failed = GL.NO_ERROR;
+            }
             try
             {
                 return context ? body(context) : null;

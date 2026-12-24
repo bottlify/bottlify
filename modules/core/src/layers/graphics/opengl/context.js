@@ -1056,6 +1056,16 @@ export function createGlContext(options = {}){
 
         // --- the error flag ---
 
+        /** The error as glGetError answers it, for the engine's own keeping (`doubts.js`). */
+        takeError(){
+            const code = error;
+            error = GL.NO_ERROR;
+            return code;
+        },
+        /** One taken put back, for a caller that reads the context itself. @param {number} code */
+        putError(code){
+            error = code;
+        },
         glGetError(){
             const code = error;
             error = GL.NO_ERROR;

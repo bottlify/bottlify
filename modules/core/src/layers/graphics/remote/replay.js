@@ -69,6 +69,8 @@ const PURE_GETTERS = new Set([
     'storesAsked', 'storeVersion', 'takeStore',
     // And which calls of a ring's runs this side leaves to the played one, and what was bound.
     'leaves', 'takeBound',
+    // The error a program asks for is this side's, kept by its ring's doubts (`doubts.js`).
+    'takeError', 'putError',
     // OpenGL's: which of a ring run's draws' copied indices still lie at their address, by
     // this side's write watch (`playRing`); the run made then is what is sent.
     'ringMarks',

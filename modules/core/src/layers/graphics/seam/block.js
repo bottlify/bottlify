@@ -312,6 +312,8 @@ export const GL_DOUBT = Object.freeze({
     BUFFERS: 68,
     /** What a kept key was kept under: raised, every one kept before is none. Never 0. */
     EPOCH: 72,
+    /** Whether another context with the same objects is current on a thread. */
+    SHARED: 76,
 });
 
 /** The texture targets a unit binds, in the order of its words in `GL_BOUND.TEXTURES`. */

@@ -381,7 +381,11 @@ flowchart TB
   whether an error is possible at all: each keeps the arguments it has seen, with the words of
   the block an error of the call hangs on, and marks the block doubtful at any it has not
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
-  the host's that may change what an error hangs on, empties the table. Beside that the block
+  the host's that may change what an error hangs on, empties the table. For the buffers written
+  it keeps how much each store holds at the least, so that a part within it is in no doubt. An
+  error is taken off the context as it is found and kept for the program to ask for, so that
+  the runs after it are judged by themselves; `glGetError` is answered with the ring left as it
+  is where nothing in it is in doubt. Beside that the block
   keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
   matrix mode and its stacks' depths) and each array's last pointer call (`GL_POINTERS`). A name
   bound for the first time is a doubt, so its object is made before any `glGen*` looks for a

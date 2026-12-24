@@ -227,6 +227,9 @@ const SETUP = /** @type {Step[]} */ ([
     atHost('glAttachShader', 'program', 'shader'),
     atHost('glLinkProgram', 'program'),
     atHost('glUseProgram', 'program'),
+    // Its name is no glGen*'s: only the extension's call makes it one.
+    atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 7),
+    atHost('glBindFramebufferEXT', GL.FRAMEBUFFER, 0),
     atHost('glBindTexture', GL.TEXTURE_2D, 1),
     atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, SIDE, SIDE, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0),
     ...[1, 2].flatMap(name=>[atHost('glBindBuffer', GL.ARRAY_BUFFER, name),
@@ -267,7 +270,8 @@ for (let part = 0; part < PARTS; part++)
                 for (const round of rounds)
                 {
                     steps.push(...round.map(([ring, ...args])=>({ on: 0, ring, args })),
-                        atHost('glGetError'));
+                        // Played, then compared (`held`).
+                        atHost('glFlush'), atHost('glGetError'));
                 }
             }
             // One round in three is played in two, a turn of the engine's within it.
