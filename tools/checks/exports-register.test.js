@@ -50,7 +50,8 @@ test('the bridge registers every function of a 64-bit process\'s libraries', asy
                 bridge.register(`${library}!${name}`, spec);
                 const { convention = 'stdcall', handler } = spec;
                 dispatcher.register(registered, { name: `${library}!${name}`, convention, handler,
-                    argBytes: argBytesOf(spec, { thiscall: convention === 'thiscall', name }), spec });
+                    spec,
+                    argBytes: argBytesOf(spec, { thiscall: convention === 'thiscall', name }) });
                 dispatcher.entry(registered);
             }
             catch (e){
