@@ -7108,6 +7108,9 @@ export function createWin32Module(){
                 {
                     libraries['ntdll.dll'][name] = /** @type {any} */ (seh64.table)[name];
                 }
+                // kernel32 exports it at 64 bits alone, in every Windows that has them.
+                libraries['KERNEL32.dll'].RtlCompareMemory =
+                    libraries['ntdll.dll'].RtlCompareMemory;
                 // The growable tables are ntdll's alone, from Windows 8 on: a
                 // JIT that finds none installs a callback range instead.
                 const growable = ['RtlAddGrowableFunctionTable', 'RtlGrowFunctionTable',
