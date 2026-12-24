@@ -1357,7 +1357,8 @@ function describe(result, context, calls, symbols){
             }
             if (one.unanswered)
             {
-                say(`    e${one.index}: its last report ${one.unanswered}; the one before:`);
+                say(`    e${one.index}: its last report ${one.unanswered}; the one before,`
+                    + ` ${seconds(one.answeredMsAgo)} old:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
             // Where this executor's interpreter spent its instructions (`timings`).

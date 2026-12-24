@@ -453,6 +453,11 @@ test('the final report waits for an executor that has not answered yet, and no l
         const answered = await executorsAnswered(async()=>[process([row(1, false)]), null,
             process([row(1, false), row(2, ++asks < 4)])], { forMs: 5000, everyMs: 1 });
         assert.deepEqual([asks, answered], [4, 0]);
+        // One that answered as the run began, and is asked again, is waited for as well.
+        asks = 0;
+        await executorsAnswered(async()=>[process([{ index: 1, retired: 0,
+            waiting: ++asks < 3 }])], { forMs: 5000, everyMs: 1 });
+        assert.equal(asks, 3);
         // One whose link refuses says so: that is an answer.
         assert.equal(await executorsAnswered(async()=>[process([{ index: 1,
             answer: 'not answered: LinkRecordRefused' }])], { forMs: 5000, everyMs: 1 }), 0);

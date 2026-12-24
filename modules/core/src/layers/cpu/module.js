@@ -330,12 +330,12 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
- * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, unless one is out; it answers between its slices. One refused is
- * said in the row and counted (`executorReportsRefused`); one still out says since when it was
- * asked and whether a slice is out.
+ * Another executor's row of the process's account, as its translator answered last, how long
+ * ago that was, and the next report asked of it, unless one is out; it answers between its
+ * slices. One refused is said in the row and counted (`executorReportsRefused`); one asked before
+ * and still out is `waiting`, with since when and whether a slice is out: the figures are older.
  *
- * @param {{ figures: any, remoteFigures: Map<number, any>,
+ * @param {{ figures: any, remoteFigures: Map<number, any>, remoteAnswered: Map<number, number>,
  *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
  * @param {any} remote
  */
@@ -350,6 +350,7 @@ export function executorRow(instance, remote){
         remote.diagnostics().then((/** @type {any} */ value)=>{
             remoteAsked.delete(remote.index);
             instance.remoteFigures.set(remote.index, value);
+            instance.remoteAnswered.set(remote.index, performance.now());
             instance.remoteUnanswered.delete(remote.index);
         }, (/** @type {any} */ e)=>{
             remoteAsked.delete(remote.index);
@@ -363,6 +364,9 @@ export function executorRow(instance, remote){
     }
     const figures = instance.remoteFigures.get(remote.index);
     const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
+    const out = `not answered yet: ${asked === undefined ? 'asked now, for the first time'
+        : `asked ${Math.round(performance.now() - asked)} ms ago`},`
+        + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}`;
     // What its slices retired is the process's to say, now, and
     // so is what the process's turns in their channel woke.
     const instructions = remote.retired?.() ?? null;
@@ -396,13 +400,14 @@ export function executorRow(instance, remote){
         // `cork` above: what it formed, took from the store and left.
         cork: figures,
         said,
-        // Why the last report asked was not answered: the figures above are the one before.
-        unanswered,
+        // How old the figures above are; and why the last report asked was not answered, or
+        // that it is still out: they are the one before.
+        answeredMsAgo: Math.round(performance.now()
+            - /** @type {number} */ (instance.remoteAnswered.get(remote.index))),
+        waiting: unanswered === null && asked !== undefined,
+        unanswered: unanswered ?? (asked === undefined ? null : out),
     } : { index: remote.index, instructions, said, waiting: unanswered === null,
-        answer: unanswered ?? `not answered yet: ${asked === undefined
-            ? 'asked now, for the first time'
-            : `asked ${Math.round(performance.now() - asked)} ms ago`},`
-            + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}` };
+        answer: unanswered ?? out };
 }
 
 /**
@@ -518,6 +523,7 @@ export function createCpuModule(){
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
+             *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, closedRows: Map<number, any>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
@@ -576,6 +582,8 @@ export function createCpuModule(){
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
                 remoteFigures: new Map(),
+                // And when that was.
+                remoteAnswered: new Map(),
                 // Why the last report asked of each was not answered, where it was not.
                 remoteUnanswered: new Map(),
                 // When the first report still out was asked of each.
@@ -940,6 +948,7 @@ export function createCpuModule(){
                 state.retiredClosed += remote.retired();
                 state.closedRows.set(index, closedRow(state, remote));
                 state.remoteFigures.delete(index);
+                state.remoteAnswered.delete(index);
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
