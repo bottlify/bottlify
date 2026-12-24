@@ -15,6 +15,8 @@ import { Codec, openBundle } from '../layers/filesystem/internal/bundle/format.j
 import { createBlockCache, resolveBlockStore } from '../layers/filesystem/internal/bundle/cache.js';
 import { BLOCK_DIRECTORY, blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
+import { createFiller } from './bundle-filler.js';
+import { createLineMeasure } from './line-measure.js';
 import { isVirtual } from './process-layout.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
@@ -52,10 +54,13 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
  *
  * @param {import('../bundle-fetch.js').BundleFetch} fetch @param {number} offset
  * @param {import('../bundle-fetch.js').Places} places @param {number} stallMs
+ * @returns {Promise<import('./line-measure.js').RequestTimes>}
  */
 async function unlessStalled(fetch, offset, places, stallMs){
     const stopped = new AbortController();
-    let last = performance.now();
+    const began = performance.now();
+    let last = began;
+    let first = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     let timer;
     const look = ()=>{
@@ -73,7 +78,11 @@ async function unlessStalled(fetch, offset, places, stallMs){
         await fetch(offset, places, { signal: stopped.signal,
             arrived: ()=>{
                 last = performance.now();
+                first ||= last;
             } });
+        const ended = performance.now();
+        return { bytes: placesLength(places), firstMs: (first || ended) - began,
+            wholeMs: ended - began };
     }
     catch (e){
         throw stopped.signal.aborted ? stopped.signal.reason : e;
@@ -110,7 +119,8 @@ async function unlessStalled(fetch, offset, places, stallMs){
  *
  * @param {any} deps
  * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
- *            verify?: () => string | null) => Promise<void>}
+ *            verify?: () => string | null) => Promise<import('./line-measure.js').RequestTimes>}
+ *     how the attempt that brought them went
  */
 export function retryingFetch({ fetch, events, retry }){
     const attempts = retry?.attempts ?? 6;
@@ -126,7 +136,7 @@ export function retryingFetch({ fetch, events, retry }){
         {
             try
             {
-                await unlessStalled(fetch, offset, places, stallMs);
+                const times = await unlessStalled(fetch, offset, places, stallMs);
                 // Checked here rather than by the caller so that bytes which
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
@@ -136,7 +146,7 @@ export function retryingFetch({ fetch, events, retry }){
                 {
                     throw new Error(wrong);
                 }
-                return;
+                return times;
             }
             catch (e){
                 failure = e;
@@ -262,8 +272,7 @@ const MAX_WINDOW_SCALE = 8;
 /**
  * How much a miss brings in, by how far away the bundle is.
  *
- * @param {number} roundTripMs  The shortest of the bundle's recent requests;
- *     0 before there is one.
+ * @param {number} roundTripMs  The line's (`createLineMeasure`).
  * @returns {number} bytes
  */
 export function windowFor(roundTripMs){
@@ -765,38 +774,10 @@ async function mountOneBundle(deps){
         events,
         retry: spec.retry,
     });
-    /**
-     * How long the bundle's last requests took. The shortest of them is the
-     * round trip with the least transfer in it: what a miss costs whatever it
-     * brings (`windowFor`).
-     *
-     * @type {number[]}
-     */
-    const recentMs = [];
-    const ROUND_TRIPS_KEPT = 8;
-    // One background pass per bundle. A demand ending, the link becoming
-    // slow enough for parallel filling, or shutdown can let it proceed.
-    /** @type {(() => void) | null} */
-    let filler = null;
-    const resumeFill = ()=>{
-        const wake = filler;
-        filler = null;
-        wake?.();
-    };
-    /** @type {typeof retrying} */
-    const fetchInto = async(offset, places, verify)=>{
-        const began = performance.now();
-        await retrying(offset, places, verify);
-        recentMs.push(performance.now() - began);
-        if (recentMs.length > ROUND_TRIPS_KEPT)
-        {
-            recentMs.shift();
-        }
-        if (filler && roundTrip() >= NEAR_ROUND_TRIP_MS)
-        {
-            resumeFill();
-        }
-    };
+    const line = createLineMeasure();
+    /** @type {(...asked: Parameters<typeof retrying>) => Promise<void>} */
+    const fetchInto = async(offset, places, verify)=>line.tell(
+        await retrying(offset, places, verify));
     /**
      * A range as an array of its own, for what is parsed or handed on whole
      * rather than kept in the cache: the header, the index, a member read
@@ -810,7 +791,6 @@ async function mountOneBundle(deps){
         await fetchInto(offset, [bytes], verify && (()=>verify(bytes)));
         return bytes;
     };
-    const roundTrip = ()=>(recentMs.length === 0 ? 0 : Math.min(...recentMs));
 
     /**
      * A block, turned back into bytes as it is fetched, which is already an
@@ -937,6 +917,7 @@ async function mountOneBundle(deps){
         device,
         atOnce: now !== undefined,
         blocks: cache,
+        reached: index=>filler.read(index),
         // A game lives in a directory of its own, the way an installation does.
         // At the root of the volume a program's own directory and the system
         // root are the same place, so every answer to "where do I live" happens
@@ -1347,11 +1328,6 @@ async function mountOneBundle(deps){
         }
     };
 
-    // What a read is waiting on right now. The background filler stands aside
-    // whenever this is above zero: a block a parked thread wants is worth more
-    // than any block nobody has asked for.
-    let waiting = 0;
-    let stopped = false;
     /** Blocks brought in ahead of a read, ever. */
     let ahead = 0;
     /**
@@ -1378,7 +1354,7 @@ async function mountOneBundle(deps){
         // windows, and windows of 16 MiB evicted each other's blocks before
         // the read that wanted them came back for them -- a start fetched
         // four times its bundle and never got going.
-        const window = cache.backed && !untimed ? windowFor(roundTrip())
+        const window = cache.backed && !untimed ? windowFor(line.roundTrip())
             : READ_AHEAD_BYTES;
         // A stored block of a bottle read from the device is read there when it
         // is wanted: brought in ahead, it would be a body no read takes.
@@ -1412,7 +1388,7 @@ async function mountOneBundle(deps){
             : [...new Set(reaching.map(block=>inFlight.get(block.index)))]
                 .filter(promise=>promise !== undefined);
         const owned = (local ? absent : reaching).filter(block=>!inFlight.has(block.index));
-        waiting++;
+        filler.readWaits();
         const request = inParallel(groupBlocks(owned), untimed ? 1 : MAX_CONCURRENT_REQUESTS,
             fetchGroup);
         for (const block of owned)
@@ -1446,10 +1422,7 @@ async function mountOneBundle(deps){
         }
         finally
         {
-            if (--waiting === 0)
-            {
-                resumeFill();
-            }
+            filler.readGoesOn();
             for (const block of owned)
             {
                 inFlight.delete(block.index);
@@ -1466,130 +1439,61 @@ async function mountOneBundle(deps){
         await cache.persist();
     };
 
-    /**
-     * Brings groups in one at a time, and only while no read is parked. Both
-     * follow from what the filler is for: it exists to use idle time, so the
-     * moment the time stops being idle it has to give the connections back to
-     * the read that a player is actually waiting on.
-     *
-     * Except where the bundle is far (`NEAR_ROUND_TRIP_MS`): there a parked
-     * read is a round trip's wait however wide the line, and a level loading is
-     * a read parked nearly all the time, so a filler that stood aside never ran
-     * while it mattered. It goes on beside the read, one request against the
-     * read's six, and a read that wants a block of its request waits for it
-     * rather than asking again.
-     *
-     * @param {{ start: number, end: number, blocks: any[] }[]} groups
-     * @returns {Promise<boolean>} whether to go on
-     */
-    const fillGroups = async groups=>{
-        for (const group of groups)
-        {
-            while (true)
+    const filler = createFiller({
+        count: bundle.blockCount,
+        block: index=>bundle.block(index),
+        // The translation seed's blocks are the store's business, read once.
+        absent: index=>!has(index) && !inFlight.has(index) && (member === null
+            || index < member.firstBlock || index >= member.firstBlock + member.blocks),
+        requestBytes: ()=>2 * windowFor(line.roundTrip()),
+        full: ()=>cache.full(),
+        order: cache.order(),
+        async bring(blocks){
+            for (const group of groupBlocks(blocks))
             {
-                // A store that is full keeps no more: filling it would fetch
-                // the rest of the bundle into the heap and let it go again.
-                if (stopped || cache.full())
+                const request = fetchGroup(group);
+                for (const block of group.blocks)
                 {
-                    return false;
+                    inFlight.set(block.index, request);
                 }
-                if (waiting === 0 || roundTrip() >= NEAR_ROUND_TRIP_MS)
+                try
                 {
-                    break;
+                    await request;
                 }
-                await /** @type {Promise<void>} */ (new Promise(resolve=>{
-                    filler = resolve;
-                }));
-            }
-            // Only what is still missing, regrouped: a read may have brought
-            // part of this group in while the filler stood aside.
-            const missing = group.blocks
-                .filter(block=>!has(block.index) && !inFlight.has(block.index));
-            if (missing.length === 0)
-            {
-                continue;
-            }
-
-            try
-            {
-                for (const part of groupBlocks(missing))
+                finally
                 {
-                    const request = fetchGroup(part);
-                    for (const block of part.blocks)
+                    for (const block of group.blocks)
                     {
-                        inFlight.set(block.index, request);
-                    }
-                    try
-                    {
-                        await request;
-                    }
-                    finally
-                    {
-                        for (const block of part.blocks)
-                        {
-                            if (inFlight.get(block.index) === request)
-                            {
-                                inFlight.delete(block.index);
-                            }
-                        }
+                        inFlight.delete(block.index);
                     }
                 }
-                await cache.persist();
             }
-            catch (e){
-                // A run that cannot be filled in the background is still a run.
-                // The blocks it failed on will be asked for again, in front of a
-                // parked thread, where the failure belongs.
-                events.emit('bundle-prefetch-failed',
-                    { start: group.start, reason: /** @type {any} */ (e).message });
-                return false;
-            }
+            await cache.persist();
             events.emit('bundle-prefetch', {
                 resident: cache.diagnostics().resident,
                 blocks: bundle.blockCount,
             });
-        }
-        return true;
-    };
+        },
+    });
 
     /**
-     * Fills the rest of the cache while the game is not asking for anything.
+     * Fills the rest of the cache while the program reads nothing (`createFiller`).
      *
-     * First what the last run asked for, in the order it asked: a start reads
-     * the same things in the same order every time, so that is the one thing
-     * known about what will be read next, and each of those blocks comes in
-     * with its window the way a miss would. Then the whole bundle, in container
-     * order, taken one request at a time out of the gaps -- not a guess about
-     * what will be read next, so nothing about it can be wrong about the game's
-     * access pattern, it can only be early or late.
-     *
-     * Off when the blocks have nowhere to go. Filling a bounded heap cache with
+     * Off when the blocks have nowhere to go: filling a bounded heap cache with
      * a whole bundle would evict as fast as it fills, and pay for every byte of
      * it twice.
      */
-    const fill = async()=>{
+    const fill = ()=>{
         // A bottle read from the device has nothing to bring: filled, it was a
         // second copy of itself in the store.
         if (!cache.backed || spec.prefetch === false || device || untimed)
         {
             return;
         }
-
-        for (const index of cache.order())
-        {
-            if (!has(index)
-                && !await fillGroups(groupBlocks(withWindow([bundle.block(index)], bundle, has))))
-            {
-                return;
-            }
-        }
-
-        // The translation seed's blocks are the store's business, read once.
-        const all = Array.from({ length: bundle.blockCount },
-            (unused, index)=>bundle.block(index))
-            .filter(block=>member === null || block.index < member.firstBlock
-                || block.index >= member.firstBlock + member.blocks);
-        await fillGroups(groupBlocks(all));
+        // A run that cannot be filled in the background is still a run: what is
+        // missing is asked for again in front of a read, where the failure belongs.
+        filler.run().catch(e=>events.emit('bundle-prefetch-failed',
+            { reason: e?.message ?? String(e) }));
     };
 
     /**
@@ -1690,8 +1594,7 @@ async function mountOneBundle(deps){
         /** Range requests made and bytes asked for, ever. */
         ranges: ()=>({ ...ranges }),
         stop(){
-            stopped = true;
-            resumeFill();
+            filler.stop();
             cache.close();
         },
     };
