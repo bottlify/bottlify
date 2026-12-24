@@ -4155,7 +4155,7 @@ export function createGpuRenderer(services){
      * to be reused when nothing it was built from has moved.
      *
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
-     *           mvp: number[], floats: number,
+     *           mvp: Float64Array, floats: number,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
      *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
@@ -4305,7 +4305,7 @@ export function createGpuRenderer(services){
         // The context's entry, written over: it holds what the scene named, never the scene
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
-            mvp: [], floats,
+            mvp: new Float64Array(16), floats,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
             current: { color: new Float64Array(4), secondary: new Float64Array(4),
                 normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
@@ -4314,7 +4314,9 @@ export function createGpuRenderer(services){
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
-        keepNumbers(kept, 'mvp', mvp);
+        // Whole, not through `keepNumbers`: its loop takes lists of several kinds, and in a
+        // browser's V8 each number it read of this one was an object, 16 a draw.
+        kept.mvp.set(mvp);
         kept.floats = floats;
         keepUnits(kept, scene.units);
         const parts = kept.current;
