@@ -21,7 +21,7 @@
  */
 
 import { writeRange } from '../../../system/port.js';
-import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { ByteRange, ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 import { putAt } from '../../../system/put.js';
 
@@ -1371,7 +1371,20 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
                     throw e;
                 }
                 return outside(()=>{
-                    node.tree?.roomAhead?.(runs, bytes.length);
+                    for (let tries = 0; tries < ROOM_TRIES
+                        && node.tree?.roomAhead?.(runs, bytes.length) === true; tries++)
+                    {
+                        try
+                        {
+                            return this.writeOnce(node, offset, bytes);
+                        }
+                        catch (_e){
+                            if (!diskFull(_e))
+                            {
+                                throw _e;
+                            }
+                        }
+                    }
                     return this.writeOnce(node, offset, bytes, true);
                 });
             }

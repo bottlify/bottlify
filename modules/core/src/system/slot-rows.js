@@ -11,17 +11,18 @@ import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 /** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} Run */
 
 /**
- * Local columns in the run's memory. The owner returns the placement at
+ * Columns in the run's memory, one thread's alone unless `shape` says `local: false`.
+ * The owner returns the placement at
  * `table.memory.at` when the last row is gone. Standalone callers have no run.
  * @param {Run | undefined} run
- * @param {{ columns: string[], rows: number, slots?: boolean }} shape
+ * @param {{ columns: string[], rows: number, slots?: boolean, local?: boolean }} shape
  * @param {number} [extra]  Space for fractional columns.
  * @param {number} [at]  its placement, where the caller made it
  */
 export function localTable(run, shape, extra = 0, at = run?.place(tableBytes(shape) + extra)){
     try
     {
-        return openTable(createTableMemory({ ...shape, local: true, memory: run?.memory, at }));
+        return openTable(createTableMemory({ local: true, ...shape, memory: run?.memory, at }));
     }
     catch (e){
         if (at !== undefined)

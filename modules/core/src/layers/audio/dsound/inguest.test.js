@@ -109,12 +109,25 @@ test('GetCurrentPosition in the guest answers and writes as its JavaScript at bo
     }
 });
 
-/** A buffer a device plays, its row, and both ways to ask it for its cursors. */
-function played(){
+/**
+ * A buffer a device plays, its row, and both ways to ask it for its cursors.
+ *
+ * @param {{ ahead?: number }} [options]  `ahead`: how far, in ms, the processor's counter is past
+ *     the guest's clock as it was last credited, which `pass` moves. The guest reads the counter,
+ *     and so does the host for a device's cursor, each read past every one before it
+ */
+function played({ ahead = 0 } = {}){
     const memory = new DataView(new ArrayBuffer(0x20000));
     /** The program's samples. */
     const SAMPLES = 0x10000;
     let time = 1000;
+    let last = 0;
+    /** The counter, `later` ms on from the credited clock. */
+    const counted = (later = 0)=>last = Math.max(last + 1,
+        Math.floor((time + ahead + later) * TICKS));
+    const readClock = ahead > 0 ? (/** @type {Float64Array} */ into, /** @type {number} */ at)=>{
+        into[at] = counted() / TICKS;
+    } : undefined;
     let next = 0x100;
     const guest = {
         u32: (/** @type {number} */ at)=>memory.getUint32(at, true),
@@ -139,7 +152,8 @@ function played(){
     const device = playedTable(mixer.table);
     const format = { channels: 2, sampleRate: 44100, bitsPerSample: 16, blockAlign: 4 };
     const bytes = 17640;
-    const buffer = createSoundBuffer({ bytes, address: SAMPLES, format, now: ()=>time });
+    const buffer = createSoundBuffer({ bytes, address: SAMPLES, format, now: ()=>time,
+        readClock });
     const rows = createBufferRows({ guest: /** @type {any} */ (guest), bits: 32, ticksPerMs: TICKS,
         now: ()=>time, allocateCode: ()=>0, compareExchangeU32: compareExchange,
         locksInGuest: ()=>true,
@@ -166,7 +180,8 @@ function played(){
     /** The guest's helpers over this memory, `host` answering what it leaves. */
     const helpers = (/** @type {() => number} */ host, later = 0)=>/** @type {any} */ ({ ...guest,
         setU32: guest.set32, ptr: guest.u32, pointerBytes: 4, teb: ()=>THREAD, compareExchange,
-        tscLow: ()=>Math.floor((time + later) * TICKS) >>> 0, host });
+        tscLow: ()=>(ahead > 0 ? counted(later) : Math.floor((time + later) * TICKS)) >>> 0,
+        host });
     /** Lock and Unlock as the host answers them. @type {Record<string, (...args: number[]) => number>} */
     const inHost = {
         Lock: (offset, length, first, firstBytes, second, secondBytes, flags)=>(
@@ -295,6 +310,61 @@ test('the write cursor never steps back, read by the clock between the pumps', (
         p.rows.pumped(p.buffer);
     }
     assert.ok(went > 20 * p.bytes, `${went} bytes gone round`);
+});
+
+test('nor where the counter is ahead of the clock last credited, nor where the row is read once'
+    + ' more after the host has looked at the device, nor where the host is asked between', ()=>{
+    // 11025 frames a second are half a step of the row's rate off a whole one.
+    for (const [ahead, frequency] of [[0.02, 44100], [0.2, 11025], [1, 48000]])
+    {
+        const pick = random(9);
+        const p = played({ ahead });
+        p.buffer.setFrequency(frequency);
+        p.buffer.play(DSBPLAY_LOOPING);
+        p.rows.answered(p.buffer);
+        let last = /** @type {number[]} */ (p.inGuest())[1];
+        let went = 0;
+        let hosts = 0;
+        const forward = (/** @type {number} */ write, /** @type {string} */ whose)=>{
+            const by = (write - last + p.bytes) % p.bytes;
+            assert.ok(by < p.bytes / 2, `${ahead} ms ahead, ${whose}: from ${last} to ${write}`);
+            went += by;
+            last = write;
+        };
+        /** The write cursor by the guest's code, or by the host for a row too old. */
+        const asked = (/** @type {number} */ later)=>{
+            const answer = p.inGuest(later);
+            if (answer)
+            {
+                return answer[1];
+            }
+            const [, write] = p.cursors();
+            p.rows.answered(p.buffer);
+            return write;
+        };
+        for (let step = 0; step < 6000; step++)
+        {
+            const later = pick() % 90 / 10;
+            forward(asked(later), `step ${step}, the guest`);
+            p.pass(pick() % 5 === 0 ? pick() % 9 : 0, Math.max(later, pick() % 40 / 10));
+            if (pick() % 4 === 0)
+            {
+                // The pump has seen the device, and a thread on another executor reads the row
+                // as it still is.
+                p.cursors();
+                const more = pick() % 30 / 10;
+                forward(asked(more), `step ${step}, the old row`);
+                p.pass(0, more);
+            }
+            if (pick() % 7 === 0)
+            {
+                hosts++;
+                forward(p.cursors()[1], `step ${step}, the host`);
+            }
+            p.rows.pumped(p.buffer);
+        }
+        assert.ok(went > 20 * p.bytes && hosts > 500, `${went} bytes gone round`);
+    }
 });
 
 test('a row too old, unread, or whose buffer tells its positions is the host\'s', ()=>{

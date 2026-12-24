@@ -35,7 +35,7 @@ import { wholeAddress } from '../../../system/address.js';
  * @property {import('../../../system/port.js').Port} guest  the guest's memory
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {(width: number, height: number) => void} [resolution]
- * @property {(window: number, fullscreen: boolean) => void} [shownIn]  hears each picture
+ * @property {import('./present-window.js').ShownIn} [shownIn]  hears each picture
  *     presented, with its window (`present-window.js`)
  */
 

@@ -3228,6 +3228,38 @@ test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never 
     assert.equal(read(), third + 1n, 'an earlier sample cannot take back a tick past 32 bits');
 });
 
+test('the engine reads the time-stamp counter in the guest\'s milliseconds, past what the program'
+    + ' was last told and before what it is told next', t=>{
+    t.mock.method(performance, 'now', ()=>1000);
+    const h = host();
+    let ms = 5000;
+    h.useGuestClock(()=>ms);
+    const read = ()=>{
+        load(h, 0x11000, [0x0f, 0x31, 0xf4]);
+        h.writeReg32('eip', 0x11000);
+        h.wake?.();
+        h.runSlice(10);
+        return (h.readReg32('edx') >>> 0) * 2 ** 32 + (h.readReg32('eax') >>> 0);
+    };
+    const cell = new Float64Array(2);
+    const counts = ()=>{
+        h.readTimeStamp(cell, 1);
+        return Math.round(cell[1] * CORK_TSC_MHZ * 1000);
+    };
+    let last = read();
+    for (let round = 0; round < 20; round++)
+    {
+        // The clock stands, as within a slice, then moves, then is found behind the counter.
+        ms += [0, 0, 7, -3][round % 4];
+        h.publishGuestClock();
+        for (const next of [counts(), counts(), read(), read()])
+        {
+            assert.ok(next > last, `round ${round}: ${next} after ${last}`);
+            last = next;
+        }
+    }
+});
+
 test('rdtsc goes on with the host from the moment the guest\'s clock was moved, to a credit\'s cap',
     t=>{
         let at = 1000;

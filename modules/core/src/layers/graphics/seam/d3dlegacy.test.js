@@ -49,7 +49,7 @@ import {
 import { D3DPRIMCAPS, D3DVERTEXBUFFERDESC } from './structs.js';
 import { guidBytes } from '../../../system/guid.js';
 import { bufferPort } from '../../../system/port.js';
-import { SHADOW } from './block.js';
+import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { DDSURFACEDESC, DDSURFACEDESC2, readSurfaceDesc, writeSurfaceDesc }
     from '../ddraw/structs.js';
@@ -72,7 +72,7 @@ import {
 } from '../d3d7/constants.js';
 import { D3DCLEAR, D3DPT } from '../d3d8/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
-import { withPointers } from '../../memory/pointers.fixture.js';
+import { NAN_BITS, withPointers } from '../../memory/pointers.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 import { videoCard } from '../../win32/devices.js';
@@ -216,8 +216,11 @@ function seamed(observe = ()=>null, assembly = {}){
     const allocateGuest = (/** @type {number} */ size)=>{
         const at = guestNext;
         guestNext += size + 0xfff & ~0xfff;
+        guestHeld.add(at);
         return at;
     };
+    /** What is out of it. @type {Set<number>} */
+    const guestHeld = new Set();
     /** @type {any[]} */
     const roots = [];
     /** @type {{ entry: number, args: number[], seen: any }[]} */
@@ -245,6 +248,8 @@ function seamed(observe = ()=>null, assembly = {}){
         publisher,
         present: ()=>{},
         allocate: assembly.guest ? allocateGuest : undefined,
+        free: at=>assert.ok(guestHeld.delete(at), 'what is freed was held'),
+        ringBytes: COMMAND_RING_BYTES,
         /** @param {{ entry: number, args: number[] }} call */
         callGuest: async({ entry, args })=>{
             callbacks.push({ entry, args: [...args], seen: observe(box, args) });
@@ -264,6 +269,7 @@ function seamed(observe = ()=>null, assembly = {}){
 
     const h = {
         box,
+        guestHeld,
         roots,
         publisher,
         callbacks,
@@ -496,6 +502,18 @@ test('IDirect3D3 is a query away from IDirectDraw4, and keeps the object alive w
         assert.equal(h.release(d3d), 0);
         h.assertAllReleased();
     });
+
+test('a third-generation device let go gives back the memory of the one under it', ()=>{
+    const h = seamed(undefined, { guest: true });
+    const given = [0, 1, 2].map(()=>{
+        const { device } = h.createDevice(h.create4());
+        assert.notEqual(h.box.memory.readU32(device + 4), 0, 'it has a block');
+        const during = h.guestHeld.size;
+        assert.equal(h.release(device), 0);
+        return during - h.guestHeld.size;
+    });
+    assert.deepEqual(given, [2, 2, 2], 'its block and its ring, each time');
+});
 
 test('CreateDevice makes a third-generation device that answers only its own interfaces', ()=>{
     const h = seamed();
@@ -1353,6 +1371,19 @@ test('each version lists and finds its own devices: the ramp emulation before ID
     assert.deepEqual([listed[2][0].flags, listed[2][0].devCaps], [0x7ff, 0x551],
         'through IDirect3D3');
     h.assertAllReleased();
+});
+
+test('a matrix handle set and read back keeps a NaN\'s bits', ()=>{
+    const h = seamed();
+    const device = h.query(h.surface1(h.create1()), DEVICE_IDS.HAL).pointer;
+    const { memory } = h.box;
+    assert.equal(h.device1(device, 'CreateMatrix', [0x4600]), D3D_OK);
+    const handle = memory.readU32(0x4600);
+    const given = Array.from({ length: 16 }, (_, k)=>NAN_BITS[k % 4]);
+    given.forEach((bits, k)=>memory.writeU32(0x6000 + k * 4, bits));
+    assert.equal(h.device1(device, 'SetMatrix', [handle, 0x6000]), D3D_OK);
+    assert.equal(h.device1(device, 'GetMatrix', [handle, 0x6100]), D3D_OK);
+    assert.deepEqual(given.map((_, k)=>memory.readU32(0x6100 + k * 4)), given);
 });
 
 test('a surface asked for a device is one, with the surface\'s interfaces and count', ()=>{

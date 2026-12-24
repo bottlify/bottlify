@@ -23,7 +23,7 @@ const u32 = value=>[
 ];
 
 /** Where the library asks to be, and how far it reaches. */
-const LIBRARY_BASE = 0x07000000;
+const LIBRARY_BASE = 0x03800000;
 
 function buildProgram(){
     return buildExe({
@@ -131,6 +131,6 @@ test('a program based inside the heap\'s span has the memory below its image', a
         await app.dispose();
     }
     assert.deepEqual(spaceAbove(IMAGE_BASE + 0x2b0000, IMAGE_BASE),
-        { moduleBase: 0x02000000, stackPoolBase: 0x08000000, heapBase: 0x0c000000 },
+        { moduleBase: 0x02000000, stackPoolBase: 0x04000000, heapBase: 0x08000000 },
         'the layout stays where it is');
 });

@@ -47,9 +47,9 @@ const OCCLUSION = 9;
 const INTERVAL_IMMEDIATE = 0x80000000;
 /** The levels of a level's texture, 16 by 16, and the arithmetic of its shaders. */
 export const LEVELS = 5;
-export const SHADER_INSTRUCTIONS = 58;
-/** ps_2_0: dcl t0, then mul r0, t0, c0 and on over r0, mov oC0, r0. */
-const SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
+export const SHADER_INSTRUCTIONS = 240;
+/** ps_2_x: dcl t0, then mul r0, t0, c0 and on over r0, mov oC0, r0. */
+const SHADER = [0xffff0201, 0x0200001f, 0x80000000, 0xb00f0000,
     0x03000005, 0x800f0000, 0xb0e40000, 0xa0e40000,
     ...Array.from({ length: SHADER_INSTRUCTIONS - 2 },
         ()=>[0x03000005, 0x800f0000, 0x80e40000, 0xa0e40000]).flat(),

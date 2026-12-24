@@ -18,7 +18,7 @@
  *
  *     node tools/run/game.mjs <bundle-id> [--turns N] [--wait SECONDS] [--run-seconds N]
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
- *                                  [--digest-texels]
+ *                                  [--digest-texels] [--verify-block]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
@@ -36,7 +36,8 @@
  *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations] [--watch-left]
- *                                  [--memory-dump S[,S...]] [--memory-pressure]
+ *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
+ *                                  [--gpu-trace FROM,TO]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -72,6 +73,8 @@ import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
+import { takeTab } from '../lib/take-tab.mjs';
+import { gpuTraceLines, takeGpuTrace } from '../lib/gpu-trace.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
@@ -79,8 +82,9 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
     describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
     describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings, describeTabMemory,
-    describeWriteWatch, describeTogether, describeOpenings, describeTakenOff, takenOff,
+    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeMemoryRoad, describeTabMemory, describeWriteWatch, describeTogether,
+    describeOpenings, describeTakenOff, takenOff,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -406,6 +410,12 @@ function parse(argv){
         heapSnapshots: argv.includes('--heap-snapshot')
             ? argv[argv.indexOf('--heap-snapshot') + 1].split(',').map(Number) : [],
         memoryPressure: argv.includes('--memory-pressure'),
+        // At this second the whole tab in one table that adds up: the dump, the bottle by who has
+        // room in it, both threads' heaps by module, what is left unnamed (`tab-account.mjs`).
+        tab: number('--tab', 0),
+        // From this second to that, what the browser's GPU process did (`gpu-trace.mjs`).
+        gpuTrace: argv.includes('--gpu-trace')
+            ? argv[argv.indexOf('--gpu-trace') + 1].split(',').map(Number) : null,
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
@@ -513,6 +523,8 @@ function parse(argv){
         // Every OpenGL upload digested, on both sides: a millisecond a megabyte of the thread
         // the upload holds, so only where the report is to compare them.
         digestTexels: argv.includes('--digest-texels'),
+        // What guest code keeps of an OpenGL context held against it at each call into the host.
+        verifyBlock: argv.includes('--verify-block'),
         keepImages: argv.includes('--keep-images')
             ? argv[argv.indexOf('--keep-images') + 1].split(',').map(Number) : [],
         skipTexture: argv.includes('--skip-texture')
@@ -990,6 +1002,7 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
+    say(`  ${describeMemoryRoad(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
@@ -1720,6 +1733,27 @@ function describe(result, context, calls, symbols){
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
             }
+            const long = lent?.longWaits;
+            if (lent)
+            {
+                say(`      waits for room or an answer over 20 ms: ${long?.long
+                    ?? 'not measured'}`);
+            }
+            for (const wait of [...long?.longest ?? []].sort((a, b)=>b.ms - a.ms).slice(0, 10))
+            {
+                const mb = (/** @type {any} */ size)=>(Number(size) / 2 ** 20).toFixed(1);
+                const stash = Object.entries(wait.stash)
+                    .sort((a, b)=>Number(b[1]) - Number(a[1]))
+                    .map(([kind, held])=>`${kind} ${mb(held)}`).join(', ');
+                say(`        ${wait.ms} ms for ${wait.for}${wait.bytes === 0 ? ''
+                    : `, a copy of ${wait.bytes} bytes; the stash held ${mb(wait.stashed)} MB:`
+                        + ` ${stash || 'nothing unread'}`}`);
+                for (const one of wait.worker)
+                {
+                    say(`          ${String(one.ms).padStart(5)} ms  ${one.did}${one.short > 0
+                        ? `, after ${one.short} under 1 ms` : ''}`);
+                }
+            }
             if (graphics.callsToWorker)
             {
                 const heaviest = graphics.callsToWorker.split(' | ').slice(0, 8);
@@ -1830,6 +1864,10 @@ function describe(result, context, calls, symbols){
             say(`      heaviest buffer kinds: ${gpuHeld.heaviestBufferKinds.join(', ') || 'none'}`);
             const kinds = gpuHeld.heaviestTextureKinds.join(', ') || 'none';
             say(`      heaviest texture kinds: ${kinds}`);
+            // Those that waited say how many a load asked for in one go.
+            say(`      shader modules: ${gpuHeld.shaders ? `${gpuHeld.shaders.builds} made,`
+                + ` ${gpuHeld.shaders.reused} asked for again, at most`
+                + ` ${gpuHeld.shaders.waitedMost} waiting their turn` : 'not measured'}`);
             // A held count that only grows is groups kept over objects the program let go of.
             const groups = gpuHeld.bindGroups;
             say(groups ? `      bind groups: made ${groups.created}, found again ${groups.reused},`
@@ -1865,6 +1903,19 @@ function describe(result, context, calls, symbols){
                 : 'not measured'}; pipelines built: fixed-function`
                 + ` ${device.fixedPipelines?.built ?? 'not measured'}, shader programs`
                 + ` ${device.programs?.built ?? 'not measured'}`);
+            // Whether a shader's text could be compiled as the program makes the shader.
+            for (const [kind, use] of Object.entries(device.shaderUse ?? {}))
+            {
+                say(`      ${kind} shaders: ${device.shadersMade?.[kind] ?? 'not measured'} made,`
+                    + ` ${use.drawn} drawn with, in ${use.texts} texts, at most ${use.most} of one;`
+                    + ` first drawn ${use.leadMs === null ? 'not measured'
+                        : `${Math.round(use.leadMs)} ms`} after its making in the middle,`
+                    + ` ${use.within100} within 100 ms; ${use.firstKinds} kinds of first text`);
+                for (const [tag, count] of use.first)
+                {
+                    say(`        ${count} first as ${tag}`);
+                }
+            }
             const verified = device.verifyDynamic;
             if (verified)
             {
@@ -2268,6 +2319,24 @@ function describe(result, context, calls, symbols){
             say(`  ${line}`);
         }
     }
+    if (result.gpuTrace)
+    {
+        say('');
+        say(`the browser's GPU process from ${result.gpuTrace.span.join(' to ')} s:`);
+        for (const line of result.gpuTrace.lines)
+        {
+            say(`  ${line}`);
+        }
+    }
+    if (result.tab)
+    {
+        say('');
+        say(`the tab at ${result.tab.at} s, in MB of 2^20 bytes:`);
+        for (const line of result.tab.lines)
+        {
+            say(`  ${line}`);
+        }
+    }
     const dumps = result.memoryDumps ?? [];
     const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
     if (spoiled)
@@ -2666,6 +2735,7 @@ export async function game(options){
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,
             digestTexels: options.digestTexels,
+            verifyBlock: options.verifyBlock,
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
@@ -2764,6 +2834,28 @@ export async function game(options){
         }, at * 1000));
         // One dump at a time: each collects every isolate, and two at once would mix.
         let dumping = Promise.resolve();
+        /** @type {Promise<string[] | string> | null} */
+        let gpuTraced = null;
+        const [traceFrom, traceTo] = options.gpuTrace ?? [0, 0];
+        const gpuTimer = traceTo > traceFrom ? setTimeout(()=>{
+            const path = memoryTrace().replace(/-memory\.json$/, '-gpu.json');
+            // In the dumps' turn: the browser takes one trace at a time.
+            const taken = dumping.then(()=>takeGpuTrace(/** @type {CdpEndpoint} */ (cdp),
+                (traceTo - traceFrom) * 1000, path))
+                .then(events=>[...gpuTraceLines(events), `the trace: ${path}`])
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            gpuTraced = taken;
+        }, traceFrom * 1000) : null;
+        /** @type {Promise<string[] | string> | null} */
+        let tabTaken = null;
+        const tabTimer = options.tab > 0 ? setTimeout(()=>{
+            const taken = dumping.then(()=>takeTab({ cdp: /** @type {CdpEndpoint} */ (cdp),
+                sessionId, page, path: memoryTrace().replace(/-memory\.json$/, '-tab') }))
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            tabTaken = taken;
+        }, options.tab * 1000) : null;
         const memoryTimers = options.memoryDumps.map(at=>setTimeout(()=>{
             const dumped = dumping.then(()=>dumpMemory(cdp, memoryTrace(), page))
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3170,6 +3262,18 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            if (options.gpuTrace)
+            {
+                clearTimeout(gpuTimer ?? undefined);
+                const traced = await (gpuTraced ?? 'not measured: the run ended first');
+                result.gpuTrace = { span: options.gpuTrace, lines: [traced].flat() };
+            }
+            if (tabTimer !== null)
+            {
+                clearTimeout(tabTimer);
+                const taken = await (tabTaken ?? 'not measured: the run ended first');
+                result.tab = { at: options.tab, lines: [taken].flat() };
+            }
             clearInterval(footprintTimer);
             result.footprint = footprint;
             result.browser = browser.browser;

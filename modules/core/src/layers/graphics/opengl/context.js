@@ -40,6 +40,7 @@ import {
     translation,
 } from './matrix.js';
 import { createImmediate } from './immediate.js';
+import { GL_BOUND, GL_UNITS, GL_UNIT_WORDS } from '../seam/block.js';
 import { createShareGroup } from './objects.js';
 import { giveBackGroup, giveBackList } from './deleted-objects.js';
 import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState, stateList }
@@ -831,6 +832,7 @@ export function createGlContext(options = {}){
         gpuBacked: ()=>gpu !== null && attached,
         twinDraws: ()=>drawsElsewhere && attached && plain(),
         keepTexels: options.keepTexels !== false,
+        storesElsewhere: drawsElsewhere,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),
         holdBuffer: holding('gl/buffer'),
@@ -841,7 +843,38 @@ export function createGlContext(options = {}){
         side: {},
     };
 
+    const bound = new Uint32Array((GL_BOUND.END - GL_BOUND.ACTIVE_UNIT) / 4);
+    /** @param {number} at  of `GL_BOUND` */
+    const boundAt = at=>(at - GL_BOUND.ACTIVE_UNIT) / 4;
+    const boundWords = ()=>{
+        const { matrices, side } = kernel;
+        bound[boundAt(GL_BOUND.ACTIVE_UNIT)] = side.activeUnit();
+        bound[boundAt(GL_BOUND.VERTEX_PROGRAM)] = side.programs.bindings.get(
+            GL.VERTEX_PROGRAM_ARB);
+        bound[boundAt(GL_BOUND.FRAGMENT_PROGRAM)] = side.programs.bindings.get(
+            GL.FRAGMENT_PROGRAM_ARB);
+        bound[boundAt(GL_BOUND.MATRIX_MODE)] = matrixMode;
+        bound[boundAt(GL_BOUND.MODELVIEW_DEPTH)] = matrices.modelview.depth;
+        bound[boundAt(GL_BOUND.PROJECTION_DEPTH)] = matrices.projection.depth;
+        for (let unit = 0; unit < GL_UNITS; unit++)
+        {
+            bound[boundAt(GL_BOUND.TEXTURE_DEPTHS) + unit] = matrices.texture[unit]?.depth ?? 0;
+            side.unitTextures(unit, bound,
+                boundAt(GL_BOUND.TEXTURES) + unit * GL_UNIT_WORDS);
+        }
+        return bound;
+    };
     const context = {
+        /**
+         * What `GL_BOUND` holds of the context, its words in their order: filled again by the
+         * next look. A list being compiled is open with it, or none (`listOpen`).
+         */
+        get boundWords(){
+            return boundWords();
+        },
+        get listOpen(){
+            return compiling !== null;
+        },
         /** The error glGetError would answer, left as it is. */
         get errorFlag(){
             return error;
@@ -2019,6 +2052,17 @@ export function createGlContext(options = {}){
             if (!PRIMITIVE_MODES.has(mode))
             {
                 setError(GL.INVALID_ENUM);
+                return;
+            }
+            // As a draw by arrays (3.0 section 2.6.1, 3.2 section 2.12.1).
+            if (kernel.side.takesMode?.(mode) === false)
+            {
+                setError(GL.INVALID_OPERATION);
+                return;
+            }
+            if (!kernel.side.drawComplete())
+            {
+                setError(GL.INVALID_FRAMEBUFFER_OPERATION);
                 return;
             }
             if (packs)

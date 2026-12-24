@@ -60,7 +60,7 @@ const IMPORTS = {
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
             'GetCurrentThread@0', 'GetSystemInfo@4', 'IsProcessorFeaturePresent@4', 'GetVersion@0',
-            'VirtualAlloc@16', 'VirtualFree@12', 'VirtualQuery@12', 'GetLastError@0',
+            'GlobalMemoryStatusEx@4', 'VirtualAlloc@16', 'VirtualFree@12', 'VirtualQuery@12', 'GetLastError@0',
             'SetLastError@4', 'LoadLibraryA@4', 'GetProcAddress@8',
             'CreateProcessA@40', 'GetExitCodeProcess@8', 'CloseHandle@4', 'CreateFileA@28',
             'ReadFile@20', 'GetCommandLineA@0', 'WaitForMultipleObjects@16',
@@ -160,6 +160,9 @@ const IMPORTS = {
         ],
     },
     'DDRAW.dll': { undecorated: ['DirectDrawCreateEx@16'] },
+    'D3D8.dll': {
+        undecorated: ['Direct3DCreate8@4'],
+    },
     'D3D9.dll': {
         undecorated: ['Direct3DCreate9@4'],
     },
@@ -259,6 +262,8 @@ const PROGRAMS = [
     { name: 'crowded64', source: 'crowded.c', cxx: false, x64: true },
     { name: 'crowded_guard', source: 'crowded_guard.c', cxx: false, library: true },
     { name: 'crowded_guard64', source: 'crowded_guard.c', cxx: false, x64: true, library: true },
+    { name: 'promised', source: 'promised.c', cxx: false },
+    { name: 'promised64', source: 'promised.c', cxx: false, x64: true },
     { name: 'locks64', source: 'locks64.c', cxx: false, x64: true },
     { name: 'low64', source: 'low64.c', cxx: false, x64: true },
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },
@@ -281,6 +286,9 @@ const PROGRAMS = [
     // DirectDraw at both widths, from one source.
     { name: 'ddraw', source: 'ddraw.c', cxx: false },
     { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
+    // Devices of Direct3D 8, 9 and 11 let go of one after another, their calls still played.
+    { name: 'devices', source: 'devices.c', cxx: false },
+    { name: 'devices64', source: 'devices.c', cxx: false, x64: true },
     // Which card the machine has, asked of every API at both widths.
     { name: 'card', source: 'card.c', cxx: false },
     { name: 'card64', source: 'card.c', cxx: false, x64: true },
