@@ -219,7 +219,7 @@ for (const [name, own] of /** @type {const} */ ([['fibers', false], ['fibers', t
         { timeout: 60_000 }, async()=>{
             const executable = new Uint8Array(await readFile(
                 new URL(`../../../../test/fixtures/${name}.exe`, import.meta.url)));
-            const app = await createApp({ executable, memorySize: 512 * 2 ** 20,
+            const app = await createApp({ executable,
                 commandLine: `"C:\\${name}.exe"${own ? ' own' : ''}` });
             let text = '';
             app.attachLog((/** @type {number} */ _handle, /** @type {string} */ said)=>{

@@ -16,6 +16,7 @@ import { bothWidths, gatePairs, sideOf } from '../common/text.fixture.js';
 import { createMessageQueue } from './messages.js';
 import { DEVMODE, DISPLAY_DEVICE, MONITORINFOEX } from './structs.js';
 import { createWindowFunctions } from './windows.js';
+import { testDirectory } from './directory.fixture.js';
 
 const WS_CHILD_VISIBLE = 0x50000000;
 const LISTBOX_ID = 100;
@@ -56,6 +57,7 @@ const side = at=>sideOf({ ...at, make: (guest, bytes)=>{
     const files = volume();
     /** @type {any} */
     const fns = createWindowFunctions(/** @type {any} */ ({
+        directory: testDirectory(),
         guest,
         handles: {
             open: (/** @type {string} */ type, /** @type {any} */ object)=>{
