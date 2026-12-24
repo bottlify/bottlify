@@ -2614,7 +2614,7 @@
    "tests": []
   },
   {
-   "path": "tools/fixtures/heap-program.mjs",
+   "path": "tools/fixtures/heap-blocks-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,

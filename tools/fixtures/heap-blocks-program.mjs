@@ -19,7 +19,7 @@ const HELD = 1024;
 export const HEAP_CALLS = 2;
 
 /** @returns {Uint8Array} */
-export const heapProgram = ()=>buildExe({
+export const heapBlocksProgram = ()=>buildExe({
     imports: { 'KERNEL32.dll': ['GetProcessHeap', 'HeapAlloc', 'HeapFree'] },
     codeSize: 0x1000,
     data: { heap: u32(0), size: u32(0), ring: new Array(4 * HELD).fill(0) },

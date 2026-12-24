@@ -22,7 +22,7 @@ import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-l
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { FILE_CALLS } from '../fixtures/file-rounds-program.mjs';
-import { HEAP_CALLS } from '../fixtures/heap-program.mjs';
+import { HEAP_CALLS } from '../fixtures/heap-blocks-program.mjs';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { RATE } from '../fixtures/tone-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
