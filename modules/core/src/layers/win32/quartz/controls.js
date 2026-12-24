@@ -25,6 +25,7 @@ const gain = level=>level <= SILENT ? 0 : 10 ** (level / 2000);
 export function audioControls(){
     return { volume: 0, balance: 0, levels: [1, 1], stride: 0,
         at: 0, narrow: /** @type {import('./filter.js').CopyInto | null} */ (null),
+        device: /** @type {import('./filter.js').Output | null} */ (null),
         track: /** @type {import('./filter.js').AudioTrack | null} */ (null) };
 }
 
@@ -97,7 +98,6 @@ const WAVE = struct([['wFormatTag', 'u16'], ['nChannels', 'u16'], ['nSamplesPerS
 const VFW_E_INVALIDMEDIATYPE = 0x80040200;
 const VFW_E_NO_AUDIO_HARDWARE = 0x80040256;
 const E_OUTOFMEMORY = 0x8007000e;
-const E_FAIL = 0x80004005;
 const GET_POINTER = 3;
 const GET_ACTUAL_DATA_LENGTH = 11;
 
@@ -144,7 +144,12 @@ export function audioFormat(host, type, audio){
         return S_OK;
     }
     const bitsPerSample = bits === 64 ? 32 : bits;
-    const track = host.openOutput?.()?.open({ channels, sampleRate, bitsPerSample, float });
+    const device = host.openOutput?.();
+    if (!device || host.output && host.output() !== device)
+    {
+        return VFW_E_NO_AUDIO_HARDWARE;
+    }
+    const track = device.open({ channels, sampleRate, bitsPerSample, float });
     if (!track || track.slot < 0)
     {
         track?.close();
@@ -162,6 +167,7 @@ export function audioFormat(host, type, audio){
             into[at + i + 3] = word >>> 24;
         }
     } : null;
+    audio.device = device;
     audio.track = track;
     track.balance = audio.levels;
     return S_OK;
@@ -233,9 +239,16 @@ export async function playSample(host, pin, sample, state){
     {
         host.free(scratch);
     }
-    let stalls = 0;
     for (let sent = 0; sent < size && generation === state.generation;)
     {
+        // The browser can suspend a live device until the next gesture.
+        if (host.output && host.output() !== audio.device)
+        {
+            track.close();
+            audio.track = null;
+            audio.device = null;
+            return VFW_E_NO_AUDIO_HARDWARE;
+        }
         if (track.paused)
         {
             await waitForFilter(state.held, 0xffffffff);
@@ -245,11 +258,6 @@ export async function playSample(host, pin, sample, state){
         const take = room - room % audio.stride;
         if (!take)
         {
-            // A device that stopped draining must not strand a streaming thread.
-            if (++stalls > 100)
-            {
-                return E_FAIL;
-            }
             await waitForFilter(state.held, 10);
             continue;
         }
@@ -263,7 +271,6 @@ export async function playSample(host, pin, sample, state){
             audio.at = 0;
         }
         sent += take;
-        stalls = 0;
     }
     return S_OK;
 }

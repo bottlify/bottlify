@@ -266,9 +266,11 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         guest.setPtr(table + 9 * width, 9);
         guest.setPtr(table + 11 * width, 11);
         let preroll = false;
+        let suspended = false;
+        let present = true;
         const track = {
             balance: [1, 1], closed: false, at: 0,
-            room: ()=>doubles ? 8 : 4,
+            room: ()=>suspended ? 0 : doubles ? 8 : 4,
             /**
              * @param {number} bytes @param {import('../common/guest.js').Guest['snapshot']} produce
              * @param {number} from
@@ -278,6 +280,7 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
                 produce(from, bytes, pcm, this.at);
                 this.at += bytes;
             },
+            reset(){},
             close(){ this.closed = true; },
         };
         let doubles = false;
@@ -290,6 +293,7 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         let failure = 0;
         const make = renderersOver({
             guest, currentThread: ()=>null, openOutput: ()=>mixer,
+            output: ()=>present ? mixer : null,
             allocate: ()=>{
                 held = true;
                 return 256;
@@ -333,6 +337,24 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         assert.equal(held, false);
         assert.deepEqual(track.balance, [1, 0]);
         assert.deepEqual([...pcm], [1, 2, 3, 4, 5, 6, 7, 8]);
+        track.at = 0;
+        suspended = true;
+        const pending = pin.spec.receive(pin, sample);
+        await new Promise(done=>setTimeout(done, 3000));
+        assert.equal(track.at, 0);
+        suspended = false;
+        assert.equal(await pending, 0, 'a context can wait for a gesture for three seconds');
+        assert.equal(track.at, 8);
+        assert.deepEqual([...pcm], [1, 2, 3, 4, 5, 6, 7, 8]);
+        suspended = true;
+        const interrupted = pin.spec.receive(pin, sample);
+        await new Promise(done=>setImmediate(done));
+        assert.equal(object.state.state2.held.length, 1);
+        pin.spec.flush(pin, true);
+        assert.equal(await interrupted, 0);
+        pin.spec.flush(pin, false);
+        assert.equal(track.at, 8);
+        suspended = false;
         assert.equal(put.invoke(object, [10000]), 0);
         assert.deepEqual(track.balance, [0, 1]);
         preroll = true;
@@ -373,6 +395,11 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         guest.setF64(1032, 0.25);
         assert.equal(await pin.spec.receive(pin, sample), 0);
         assert.deepEqual([...new Float32Array(pcm.buffer)], [-0.5, 0.25]);
+        suspended = true;
+        const lost = pin.spec.receive(pin, sample);
+        await new Promise(done=>setImmediate(done));
+        present = false;
+        assert.equal(await lost, 0x80040256, 'the output has gone away');
         await pin.spec.disconnected(pin);
     });
 

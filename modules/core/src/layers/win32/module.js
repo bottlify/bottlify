@@ -1942,6 +1942,7 @@ export function createWin32Module(){
                     filters: {
                         guest,
                         openOutput: config?.openOutput,
+                        output: config?.output,
                         automation: ()=>arrived('OLEAUT32.dll', ole=>ole[TYPE_LIBRARIES]),
                         clearVariant: (/** @type {number} */ at)=>arrived('OLEAUT32.dll',
                             ole=>ole.VariantClear.handler([at])),

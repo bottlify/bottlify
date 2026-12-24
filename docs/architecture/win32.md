@@ -252,6 +252,9 @@ sequenceDiagram
   A WAVEFORMATEX can supply the encoding. They feed PCM or float samples into the
   mixer's ring and apply the levels on its track. They narrow 64-bit floats to
   the mixer's 32-bit precision in that ring. A flush discards queued sound.
+  If the browser suspends the device, Receive waits for ring space until playback
+  resumes, the stream stops or flushes, or the device goes away. A missing output
+  gives VFW_E_NO_AUDIO_HARDWARE.
   An audio sample marked as preroll satisfies a pending pause. It returns
   without waiting for Run and never reaches the output. Flushing a held frame
   leaves the paused renderer waiting for another. A completed preroll survives

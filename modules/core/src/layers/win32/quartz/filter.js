@@ -204,6 +204,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  *     | Promise<import('../oleaut32/objects.js').Dispatch>} [automation]
  * @property {(at: number) => number | Promise<number>} [clearVariant]
  * @property {() => Output | null} [openOutput]
+ * @property {() => Output | null} [output]  The device with a reader, even while suspended.
  * @property {IcmHost} [icm]  The installable compressors, for the AVI Decompressor.
  * @property {AcmHost} [acm]  The audio compression manager, for the ACM Wrapper.
  */
