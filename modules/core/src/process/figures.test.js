@@ -79,7 +79,8 @@ test('a process that never answers holds nobody up: its counters are read where 
 
 test('without a name the answer is the names there are', async()=>{
     const { run, processes, missing } = await figuresOf('', app);
-    assert.deepEqual(run, { runCache: ['budget', 'spaces'], storeModules: 'string',
+    assert.deepEqual(run, { runCache: ['budget', 'spaces'],
+        runCacheHeldFor: 'string', storeModules: 'string',
         translationPool: 'string' });
     assert.deepEqual(processes[0].figures, { kernel: ['sharedTime', 'plain'],
         cpu: ['cork', 'executors'] });
