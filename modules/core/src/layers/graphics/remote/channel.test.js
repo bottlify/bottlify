@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
-import { RoomRefused } from '@bottlify/cellar';
+import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { createPlayer } from './replay.js';
 import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRingOut, placeRings }
@@ -1028,6 +1028,82 @@ test('a read-back borrows its record for one synchronous write at the full guest
     assert.equal(sent.received().wrote, 1);
     assert.deepEqual([...new Set(received)], [0x56]);
 });
+
+/** A program that does not read, a full reply ring, and a bottle with no memory for the rest. */
+const stalledFull = async()=>{
+    const run = await trackedRun();
+    const rings = ownRings({ calls: 4096, replies: 256 });
+    /** @type {string[]} */
+    const failures = [];
+    let full = false;
+    const place = (/** @type {number} */ size)=>{
+        if (full)
+        {
+            throw new RoomRefused(`no page for ${size} bytes`, 'none');
+        }
+        return run.place(size);
+    };
+    const receiver = createReceiver({ rings, run: { ...run, place }, serve: false,
+        played: /** @type {any} */ ({ read(){
+            throw new Error('a call that could not be played');
+        }, spent: (/** @type {any} */ buffer, /** @type {() => void} */ done)=>done() }) });
+    const sent = createSender({ rings, run, on: { failed: why=>failures.push(why) } });
+    receiver.writeBack(41, new Uint8Array(1901));
+    full = true;
+    const close = ()=>new Promise(resolve=>receiver.close(()=>resolve(undefined)));
+    return { receiver, sent, failures, close, async over(closing = /** @type {Promise<unknown> | null} */ (null)){
+        for (let turn = 0; turn < 80 && failures.length === 0; turn++)
+        {
+            await turns(1);
+        }
+        sent.close();
+        await (closing ?? close());
+        run.close();
+    } };
+};
+
+test('a reply the bottle has no memory for ends the root by that name', async()=>{
+    const { receiver, failures, over } = await stalledFull();
+    receiver.post({ type: 'diagnostics', diagnostics: 'x'.repeat(4000) });
+    await over();
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /no page for \d+ bytes/);
+    assert.doesNotMatch(failures[0], /closed its reply ring/);
+});
+
+test('a graphics thread said gone is told apart from a ring it closed', async()=>{
+    for (const gone of [true, false])
+    {
+        const run = await createMemory({ memory: { hot: 8 << 20 } });
+        const rings = placeRings(run, { calls: 4096, replies: 4096 });
+        /** @type {string[]} */
+        const failures = [];
+        // The other thread's identity: of the same table, said gone here or closing its end.
+        const other = run.identity.identities.join();
+        const end = openRingOut(rings.replies, { identity: other });
+        const sent = createSender({ rings, run, on: { failed: why=>failures.push(why) } });
+        await turns(2);
+        gone ? run.identity.identities.gone(other.id) : end.close();
+        for (let turn = 0; turn < 200 && failures.length === 0; turn++)
+        {
+            await turns(1);
+        }
+        assert.match(failures[0] ?? 'nothing', gone ? /thread is gone/ : /closed its reply ring/);
+        sent.close();
+        run.close();
+    }
+});
+
+test('why the reading stopped is told though the ring is full and the root closes at once',
+    async()=>{
+        const { receiver, sent, failures, close, over } = await stalledFull();
+        sent.writer.u8(OP.CALL);
+        sent.called(WAIT.NONE, 'Draw');
+        sent.flush();
+        receiver.take();
+        await over(close());
+        assert.match(failures[0], /a call that could not be played/);
+    });
 
 test('one stalled root queues only its reply suffix while another still presents', async t=>{
     const run = await trackedRun();

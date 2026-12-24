@@ -727,7 +727,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         serving = back.serve().then(()=>{
             if (!ended && !failure)
             {
-                stop('the graphics worker closed its reply ring');
+                stop(back.otherGone() ? 'the graphics worker\'s thread is gone: it ended, or was'
+                    + ' ended' : 'the graphics worker closed its reply ring');
             }
         }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
