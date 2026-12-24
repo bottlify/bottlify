@@ -70,6 +70,7 @@ import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, HYBRID_LIGHTING, VERTEX_SAMPLER_BINDING, fixedVertexStage,
     translateShader, varyingLocation,
 } from '../d3d9/wgsl.js';
+import { createShaderUse } from './shader-use.js';
 import {
     D3DSAMP, D3DTSS9, D3DVERTEXTEXTURESAMPLER0, SAMPLER_COUNT, SAMPLER_STATE_KEY,
 } from '../d3d9/samplerstates.js';
@@ -7399,6 +7400,7 @@ export function createRenderer(options){
      * @type {WeakMap<object, Map<string, any>>}
      */
     const translations = new WeakMap();
+    const shaderUse = createShaderUse();
     /** @type {Map<string, any>} the fixed vertex stages of hybrids, by declaration and shapes */
     const hybridStages = new Map();
     /** What has been reported once already about a program. */
@@ -7465,6 +7467,11 @@ export function createRenderer(options){
             const { wgsl, ...rest } = make(shader);
             made = { ...rest, text: shaderTexts.of(wgsl, shader, one=>make(one).wgsl) };
             held.set(tag, made);
+            // 'vs' is read for its interface only and never compiled.
+            if (tag !== 'vs')
+            {
+                shaderUse.translated(tag.startsWith('ps') ? 'pixel' : 'vertex', shader, tag);
+            }
         }
         return made;
     };
@@ -12512,6 +12519,7 @@ export function createRenderer(options){
                 shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,
                 programs: programs.stats(),
+                shaderUse: shaderUse.report(),
                 // The fixed-function pipelines the backend built, and the GPU's
                 // own time per pass where the device stamps passes: what a
                 // draw that is slow on the GPU, or rebuilt every frame, shows as.

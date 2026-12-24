@@ -2351,6 +2351,17 @@
    "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site. `posted <type>` is a message handed to postMessage to clone, by its `type` and its sender: the bytes of its values, estimated, without what it transfers or shares."
   },
   {
+   "path": "tools/lib/gpu-trace.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What the browser's GPU process did over some seconds, by thread and by Dawn's names, and its main thread's longest tasks (`game.mjs --gpu-trace FROM,TO`)",
+   "command": "",
+   "tests": [
+    "tools/lib/gpu-trace.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/tab-account.mjs",
    "category": "lib",
    "kind": "library",
