@@ -53,6 +53,7 @@ const WAYS = [
     ['returns', ['RET_FORMED', 'RET_TO_CALL', 'RET_LEFT']],
     ['jumps back', ['JUMP_LOOP', 'JUMP_DISPATCH', 'JUMP_OUT']],
     ['through the entry hash', ['TRANSFER']],
+    ['an inc or dec that computes the carry it keeps', ['CARRY_UNKNOWN']],
 ];
 
 /** The middle and the greatest of some figures. @param {number[]} figures */
