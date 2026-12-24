@@ -26,6 +26,10 @@ const S_OK = 0;
 const E_POINTER = 0x80004003;
 const E_FAIL = 0x80004005;
 const VFW_E_NOT_CONNECTED = 0x80040209;
+const WM_SIZE = 0x05;
+const SIZE_MINIMIZED = 1;
+const SM_CXMIN = [28];
+const SM_CYMIN = [29];
 const WM_CLOSE = 0x10;
 const WM_NCDESTROY = 0x82;
 const CLASS = 'ActiveMovie Window';
@@ -59,6 +63,12 @@ export function rendererWindows(host, closed){
     const procedure = (record, message, thread)=>{
         const hwnd = record.hwnd;
         const filter = owners.get(hwnd);
+        if (filter && message.message === WM_SIZE && message.wParam !== SIZE_MINIMIZED)
+        {
+            const { video } = filter.state2;
+            video.clientWidth = message.lParam & 0xffff;
+            video.clientHeight = message.lParam >>> 16;
+        }
         const drain = filter?.state2.window.MessageDrain;
         const code = message.message;
         if (drain && drain !== hwnd && (code === WM_MOUSEACTIVATE
@@ -218,8 +228,12 @@ export function rendererWindows(host, closed){
         {
             // The window can predate the connection, through IOverlay.
             const frame = frameOf(record.style, record.exStyle);
-            await controls.move(hwnd, record.x, record.y, video.width + frame.edge * 2,
-                video.height + frame.edge * 2 + frame.caption);
+            const user = windows?.user;
+            const width = Math.max(video.width + frame.edge * 2,
+                user ? await user('GetSystemMetrics', SM_CXMIN) : 0);
+            const height = Math.max(video.height + frame.edge * 2 + frame.caption,
+                user ? await user('GetSystemMetrics', SM_CYMIN) : 0);
+            await controls.move(hwnd, record.x, record.y, width, height);
         }
         return hr;
     };

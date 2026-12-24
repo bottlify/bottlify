@@ -14,6 +14,7 @@ import { SOUND_DEVICE_GUID } from '../devices.js';
 import { VARIANT } from '../common/variant.js';
 import { createComRegistry } from '../ole32/objects.js';
 import { registerQuartzClasses } from './graph.js';
+import { MEDIASUBTYPE } from './colorspace.js';
 import { createPassThru } from './passthru.js';
 
 /** The renderers over one base, its seeking passed through over the same. @param {any} host */
@@ -687,9 +688,11 @@ testAtWidths('IVideoWindow moves and shows the same window that IOverlay lends',
     const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
     const hwnd = 0x8102;
     const record = { x: 0, y: 0, width: 0, height: 0, style: 0, title: 'Film' };
+    /** @type {any} */
+    let proc;
     /** @type {import('./filter.js').Windows} */
     const windows = {
-        register: ()=>{},
+        register: definition=>{ proc = definition.procedure; },
         controls: {
             popup: ()=>hwnd,
             live: handle=>handle === hwnd ? record : null,
@@ -739,6 +742,17 @@ testAtWidths('IVideoWindow moves and shows the same window that IOverlay lends',
     assert.deepEqual([guest.i32(out), guest.i32(out + 4)], [32, 24]);
     assert.equal(await call('SetWindowPosition', -3, 5, 65, 48), 0);
     assert.deepEqual([record.x, record.y, record.width, record.height], [-3, 5, 65, 48]);
+    const size = ()=>m.invoke(video, IID_IBASIC_VIDEO, 'get_DestinationWidth', [out]);
+    await proc({ hwnd }, { message: 5, wParam: 0, lParam: 31 << 16 | 57 });
+    assert.equal(await size(), 0);
+    assert.equal(guest.u32(out), 57);
+    await m.invoke(video, IID_IBASIC_VIDEO, 'SetDestinationPosition', [0, 0, 57, 31]);
+    await proc({ hwnd }, { message: 5, wParam: 0, lParam: 35 << 16 | 62 });
+    assert.equal(await size(), 0);
+    assert.equal(guest.u32(out), 57);
+    await m.invoke(video, IID_IBASIC_VIDEO, 'SetDefaultDestinationPosition');
+    assert.equal(await size(), 0);
+    assert.equal(guest.u32(out), 62);
     assert.equal(await call('get_Caption', out), 0);
     assert.equal(guest.wstr(guest.ptr(out)), 'Film');
     assert.equal(await call('put_AutoShow', 0), 0);
@@ -754,4 +768,50 @@ testAtWidths('IVideoWindow moves and shows the same window that IOverlay lends',
     await m.invoke(video, IID_IBASE_FILTER, 'Run', [0, 0]);
     assert.equal(record.style, 0x10000000);
     video.release();
+});
+
+testAtWidths('the video properties follow the connection, palette and client area', async width=>{
+    const m = machine(width);
+    const { guest } = m.host;
+    const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+    const make = renderersOver(m.host).get(clsid);
+    assert.ok(make);
+    const renderer = createComObject(clsid, make());
+    const input = renderer.state.pins[0];
+    const out = m.allocate(16);
+    const query = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+        m.invoke(renderer, IID_IBASIC_VIDEO, name, args);
+    assert.equal(await query('get_VideoWidth', 0) >>> 0, 0x80004003);
+    assert.equal(await query('get_VideoWidth', out) >>> 0, 0x80040209);
+    assert.equal(await query('GetVideoSize', out, out + 4) >>> 0, 0x80040209);
+    assert.equal(await query('GetVideoPaletteEntries', 0, 2, 0, out) >>> 0, 0x80004003);
+    assert.equal(await query('GetVideoPaletteEntries', 0, 2, out, 0) >>> 0, 0x80040209);
+    const type = m.mediaType(MEDIATYPE_VIDEO, MEDIASUBTYPE.RGB8, FORMAT_VIDEO_INFO);
+    const length = VIDEOINFOHEADER.SIZE + 8;
+    const header = m.allocate(length);
+    const bitmap = header + VIDEOINFOHEADER.bmiHeader;
+    guest.set32(bitmap + B.biSize, B.SIZE);
+    guest.set32(bitmap + B.biWidth, 32);
+    guest.set32(bitmap + B.biHeight, 24);
+    guest.set16(bitmap + B.biPlanes, 1);
+    guest.set16(bitmap + B.biBitCount, 8);
+    guest.set32(bitmap + B.biClrUsed, 2);
+    guest.set32(bitmap + B.SIZE + 4, 0x123456);
+    const media = AM_MEDIA_TYPE.at(width);
+    guest.setPtr(type + media.pbFormat, header);
+    guest.set32(type + media.cbFormat, length);
+    const upstream = m.guestObject({ 9: ([, at])=>{ guest.set32(at, 1); return 0; } });
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'ReceiveConnection', [upstream, type]), 0);
+    assert.equal(await query('GetVideoPaletteEntries', 0, 2, out, 0), 0);
+    assert.equal(guest.u32(out), 2);
+    assert.equal(await query('GetVideoPaletteEntries', 1, 2, out, out + 4), 0);
+    assert.equal(guest.u32(out), 1);
+    assert.equal(guest.u32(out + 4), 0x563412);
+    assert.equal(await query('SetDestinationPosition', 0, 0, 32, 24), 0);
+    assert.equal(await query('IsUsingDefaultDestination'), 1);
+    assert.equal(await query('SetDefaultDestinationPosition'), 0);
+    assert.equal(await query('IsUsingDefaultDestination'), 0);
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'Disconnect'), 0);
+    assert.equal(await query('get_BitRate', out) >>> 0, 0x80040209);
+    renderer.release();
 });

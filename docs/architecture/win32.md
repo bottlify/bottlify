@@ -328,6 +328,10 @@ sequenceDiagram
   The renderer reads size, frame time and bit rates from the connected
   VIDEOINFOHEADER. The bitmap depth determines the stride even if the
   subtype disagrees. I420 frames include both chroma planes.
+  Until connection, the renderer returns VFW_E_NOT_CONNECTED for stream
+  properties. An indexed DIB yields PALETTEENTRY colors in caller memory.
+  A default destination follows the client area on resize. An explicit
+  destination keeps its dimensions even if it originally filled that area.
   GetCurrentImage can report the DIB size before Pause.
   It writes the header and pixels directly to the caller's buffer only
   while Receive holds a paused frame. Run, Stop and flushing release it.
