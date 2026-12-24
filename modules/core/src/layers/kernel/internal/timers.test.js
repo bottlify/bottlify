@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
 import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
  * A scheduler on a clock the test moves, with a cpu that runs no
@@ -35,6 +36,7 @@ function harness(){
         resumeContextAt: ()=>{},
         newContext: ()=>({}),
         runSlice: ()=>0,
+        ...stackByEsp,
         readReg32: ()=>0,
         eip: ()=>0,
     };

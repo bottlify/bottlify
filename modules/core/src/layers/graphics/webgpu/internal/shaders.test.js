@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createShaderCache } from './shaders.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 
 /** @param {Record<string, any[]>} compilationMessages */
 function cache(compilationMessages = {}){

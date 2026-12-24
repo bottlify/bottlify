@@ -188,20 +188,18 @@ export function createSystemModules(host){
     };
 
     /**
-     * Where a module's exports lie that say they are leaves (`leaf`): x86-64 that moves
-     * neither the stack nor a register a callee keeps before any instruction that may fault,
-     * so the caller's frame is found from one. No other of ours says where it put them.
+     * Where the exports lie that are code of their own and are asked for by an address: all of
+     * a 64-bit module's, whose frame an unwinder reads off them (`routine-frames.js`), and any
+     * with stretches whose faults are its own.
      *
-     * @param {Record<string, any>} table @param {any[]} exports
-     * @param {(exported: string) => number | null} addressOf
-     * @returns {[number, number][]}  each one's start and end
+     * @param {any[]} exports @param {(exported: string) => number | null} addressOf
+     * @returns {import('../layers/win32/kernel32/routine-faults.js').Routine[]}
      */
-    const leavesOf = (table, exports, addressOf)=>exports
-        .filter(entry=>table[entry.name]?.leaf && 'code' in entry)
-        .map(entry=>{
-            const at = Number(addressOf(entry.name));
-            return [at, at + entry.code.length];
-        });
+    const routinesOf = (exports, addressOf)=>exports.filter(entry=>'code' in entry
+        && (long || entry.code.faults)).map(entry=>{
+        const from = Number(addressOf(entry.name));
+        return { from, to: from + entry.code.length, faults: entry.code.faults };
+    });
 
     /**
      * Runs `make` with its routines taken from a place's pages and the stubs
@@ -283,8 +281,8 @@ export function createSystemModules(host){
         const installed = host.clientFiles?.[name];
         const { base, size } = placeOf(name, host.start + own.granules[0] * GRANULE,
             (own.granules[1] - own.granules[0]) * GRANULE, installed);
-        /** @type {[number, number][]} */
-        const leaves = [];
+        /** @type {import('../layers/win32/kernel32/routine-faults.js').Routine[]} */
+        const routines = [];
         const held = loader.hold({ name, base, size, long, region, exportsAt: ()=>{
             const table = tableOf();
             const { made: exports, taken } = inPlace(region, own, ()=>
@@ -293,20 +291,21 @@ export function createSystemModules(host){
                 headers: installed ? installedHeaders(installed, base) ?? undefined : undefined,
                 written: (/** @type {any} */ module)=>{
                     unbroken(table, exports, module.addressOf);
-                    leaves.push(...long ? leavesOf(table, exports, module.addressOf) : []);
+                    routines.push(...routinesOf(exports, module.addressOf));
                     places.took?.(region, { ...taken, granules: Math.ceil(module.size / GRANULE) });
                 } };
         } });
-        return recordOf(name, base, size, held, leaves);
+        return recordOf(name, base, size, held, routines);
     };
 
     /**
      * A module's record, as the process's table keeps it.
      *
      * @param {string} name @param {number} base @param {number} size
-     * @param {{ place: () => any }} held @param {[number, number][]} leaves  as it is placed
+     * @param {{ place: () => any }} held
+     * @param {import('../layers/win32/kernel32/routine-faults.js').Routine[]} routines  as placed
      */
-    const recordOf = (name, base, size, held, leaves)=>{
+    const recordOf = (name, base, size, held, routines)=>{
         /** What the loader made of it. @type {any} */
         let module = null;
         /** @type {Map<number, string> | null} */
@@ -329,7 +328,7 @@ export function createSystemModules(host){
             return names.get(address) ?? null;
         });
         const record = {
-            leaves,
+            routines,
             name,
             base,
             /** What its image takes; until it is made, the span held for it. */

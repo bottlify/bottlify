@@ -57,8 +57,9 @@ test('watched: named buffers with their owner, unnamed ones with their site, sma
         // A buffer handed away is no longer this thread's.
         structuredClone(unnamed.buffer, { transfer: [unnamed.buffer] });
         assert.equal(buffersListed().some(one=>one.bytes === 3 * MIB && !one.named), false);
-        const table = buffersTable([{ realm: 'graphics worker', layer: 'graphics',
-            purpose: 'mirror page', kind: null, bytes: 4 * MIB, shared: false, named: true }]);
+        const table = buffersTable({ platform: [], listed: [{ realm: 'graphics worker',
+            layer: 'graphics', purpose: 'mirror page', kind: null, bytes: 4 * MIB, shared: false,
+            named: true }] });
         assert.equal(table.metrics.listed?.[0].realm, 'graphics worker');
         assert.equal(table.metrics.bytes, 4 * MIB + 3 * MIB + 2 * MIB + 1.5 * MIB + MIB);
         assert.equal(table.metrics.unnamedBytes, 1.5 * MIB);
@@ -127,3 +128,64 @@ test('the watch lists buffers down to the size it is asked for', ()=>{
         stop();
     }
 });
+
+/** Collects what nothing reaches, and lets the registry hear of it. */
+const collect = async()=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    for (let round = 0; round < 5; round++)
+    {
+        await new Promise(done=>setTimeout(done, 5));
+        gc();
+    }
+};
+
+test('what the platform makes is counted whatever its size, with the most held at once',
+    async()=>{
+        const plain = Response.prototype.arrayBuffer;
+        const stop = watchBuffers('engine');
+        const figures = ()=>/** @type {any} */ (buffersTable().metrics).platform;
+        try
+        {
+            await (async()=>{
+                const whole = await new Blob([new Uint8Array(2 * MIB)]).arrayBuffer();
+                const piece = await new Blob([new Uint8Array(1000)]).arrayBuffer();
+                assert.equal(whole.byteLength + piece.byteLength, 2 * MIB + 1000);
+                assert.deepEqual(figures(), [{ realm: 'engine', made: 2, bytes: 2 * MIB + 1000,
+                    held: 2 * MIB + 1000, peak: 2 * MIB + 1000 }]);
+                const [listed] = buffersListed().filter(one=>/arrayBuffer/.test(one.purpose));
+                assert.deepEqual([listed.purpose, listed.bytes, listed.named],
+                    ['Blob.arrayBuffer', 2 * MIB, false]);
+                assert.match(String(listed.site), /buffers\.test\.js/);
+            })();
+            await collect();
+            assert.equal(figures()[0].held, 0, 'what was collected is held no more');
+            assert.equal(figures()[0].peak, 2 * MIB + 1000, 'and the most there was stays');
+
+            const reader = new ReadableStream({ start(controller){
+                controller.enqueue(new Uint8Array(300));
+                controller.enqueue('not bytes');
+                controller.close();
+            } }).getReader();
+            for (let read = await reader.read(); !read.done;)
+            {
+                read = await reader.read();
+            }
+            assert.equal(figures()[0].made, 3, 'a chunk of bytes is one, a text is none');
+            await assert.rejects(new Response(new ReadableStream({ start(controller){
+                controller.error(new Error('broken'));
+            } })).arrayBuffer(), /broken/);
+            const other = { realm: 'process worker', made: 1, bytes: 5, held: 5, peak: 5 };
+            const run = runBuffers([[{ name: 'buffers', metrics: { platform: [other] } }],
+                [{ name: 'buffers', metrics: { platform: [other, figures()[0]] } }]]);
+            assert.deepEqual(/** @type {any} */ (run.metrics).platform.map(
+                (/** @type {any} */ one)=>one.realm), ['engine', 'process worker']);
+        }
+        finally
+        {
+            stop();
+        }
+        assert.equal(Response.prototype.arrayBuffer, plain);
+    });

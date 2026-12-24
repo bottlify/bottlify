@@ -75,7 +75,7 @@ test('a module no bare name finds is still there by its base, and the program by
     const main = record('app', 0x00400000, { path: 'C:\\App\\app.exe' });
     table.add(face, null);
     assert.equal(table.find('comctl32'), null);
-    assert.equal(table.atBase(0x30000000 + 2 ** 32), face, 'a base taken as a dword');
+    assert.equal(table.atBase(0x30000000 + 2 ** 32), null, 'not cut to a dword');
     assert.equal(table.find(null), null);
     table.setMain(main, 'app.exe');
     assert.equal(table.find(null), main);
@@ -112,9 +112,9 @@ test('module handles with equal low dwords stay distinct during a resource looku
     const high = record('high.dll', 0x1_81000000);
     table.add(low, 'low');
     table.add(high, 'high');
-    assert.equal(table.atWholeBase(low.base | 0), low);
-    assert.equal(table.atWholeBase(high.base), high);
+    assert.equal(table.atBase(low.base | 0), low);
+    assert.equal(table.atBase(high.base), high);
     table.remove(high);
-    assert.equal(table.atWholeBase(high.base), null);
-    assert.equal(table.atWholeBase(low.base), low);
+    assert.equal(table.atBase(high.base), null);
+    assert.equal(table.atBase(low.base), low);
 });

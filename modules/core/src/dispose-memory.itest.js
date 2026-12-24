@@ -20,7 +20,7 @@ import { createApp } from './app.js';
 import { createApp as createPackaged } from './index.js';
 import { GUEST_KEY } from './system/buffers.js';
 import { releaseWorkspace } from '../../cork/src/emit/workspace.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { d3d8FramesProgram } from '../../../tools/fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../../../tools/fixtures/d3d9-frames-program.mjs';
 import { gdiFramesProgram } from '../../../tools/fixtures/gdi-frames-program.mjs';

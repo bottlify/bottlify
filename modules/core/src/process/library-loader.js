@@ -19,7 +19,7 @@ import { roomDenied } from '../system/byte-range.js';
 import { parsePe, readGuestExports, readGuestImports } from '../layers/loader/internal/pe.js';
 import { guestResource } from '../layers/loader/internal/resources.js';
 import { readGuestTls } from '../layers/loader/internal/tls.js';
-import { mapImage } from '../layers/loader/internal/image.js';
+import { imageLayout, mapImage } from '../layers/loader/internal/image.js';
 import { blockLayouts } from '../layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from '../layers/win32/kernel32/debug-events.js';
 import { searchesBesideProgram } from '../layers/win32/kernel32/modules.js';
@@ -315,9 +315,9 @@ export function createLibraryLoader(deps){
                 events.emit('guest-return', frame.named.length
                     ? { name: frame.label, strings: frame.named, result: answer }
                     : { name: frame.label, result: answer });
-                const esp = (cpu.readReg32('esp') >>> 0) - 4;
+                const esp = cpu.stackPointer() - 4;
                 memory.writeU32(esp, frame.returnTo);
-                cpu.writeReg32('esp', esp);
+                cpu.setStackPointer(esp);
                 return answer;
             },
         });
@@ -349,6 +349,32 @@ export function createLibraryLoader(deps){
         errorsByThread.set(thread ?? noThread, errors);
         return errors;
     };
+
+    /**
+     * Why each library asked for in vain could not be had, by module key, as it was last
+     * said: a program asks for one that is not there a thousand times over, and a line for
+     * each pushed the rest of the journal out. What is kept is what was said, never the
+     * answer: the library is looked for at every ask (`foundNow`).
+     *
+     * @type {Map<string, string>}
+     */
+    const saidMissing = new Map();
+    /**
+     * Says that a library could not be had, once until the reason is another.
+     *
+     * @param {string} key @param {{ name: string, path: string, reason?: string }
+     *     | { names: string[], reason: string }} what
+     */
+    const sayMissing = (key, what)=>{
+        const why = what.reason ?? 'not found';
+        if (saidMissing.get(key) !== why)
+        {
+            saidMissing.set(key, why);
+            events.emit('names' in what ? 'libraries-missing' : 'library-missing', what);
+        }
+    };
+    /** A library asked for is had: missing again, it is said again. @param {string} key */
+    const foundNow = key=>void saidMissing.delete(key);
 
     /** What a step of `inOrder` answers when it has to wait, and so to hold the lock. */
     const NEEDS_LOCK = Symbol('needs the loader lock');
@@ -760,7 +786,7 @@ export function createLibraryLoader(deps){
                     });
                     if (!opened)
                     {
-                        events.emit('library-missing', { name, path: wanted });
+                        sayMissing(key, { name, path: wanted });
                         return 0;
                     }
                     const file = opened.bytes;
@@ -776,7 +802,7 @@ export function createLibraryLoader(deps){
                         // machine is a library it cannot have, not a fault in
                         // the machine: the load fails with ERROR_BAD_EXE_FORMAT,
                         // as Windows fails it.
-                        events.emit('library-missing', {
+                        sayMissing(key, {
                             name, path: wanted, reason: /** @type {Error} */ (e).message,
                         });
                         errors.set(key, ERROR_BAD_EXE_FORMAT);
@@ -787,7 +813,7 @@ export function createLibraryLoader(deps){
                     {
                         absentLibraries.add(key);
                         errors.set(key, place.error);
-                        events.emit('libraries-missing', { names: [name], reason: place.refused });
+                        sayMissing(key, { names: [name], reason: place.refused });
                         return 0;
                     }
 
@@ -816,7 +842,7 @@ export function createLibraryLoader(deps){
                         librarySpace.giveBack(base);
                         errors.set(key, code === 'MACHINE_MEMORY' ? ERROR_NOT_ENOUGH_MEMORY
                             : ERROR_BAD_EXE_FORMAT);
-                        events.emit('library-missing', {
+                        sayMissing(key, {
                             name, path: wanted, reason: /** @type {Error} */ (e).message,
                         });
                         return 0;
@@ -842,7 +868,7 @@ export function createLibraryLoader(deps){
                     {
                         memory.release(region);
                         librarySpace.giveBack(base);
-                        events.emit('libraries-missing', { names: [name], reason: own.refused });
+                        sayMissing(key, { names: [name], reason: own.refused });
                         return 0;
                     }
                     if (own)
@@ -946,7 +972,7 @@ export function createLibraryLoader(deps){
                                     await releaseLibrary(other, asked);
                                 }
                             }
-                            events.emit('libraries-missing', { names: [name], reason });
+                            sayMissing(key, { names: [name], reason });
                             return 0;
                         };
                         if (absent.length > 0)
@@ -1108,11 +1134,12 @@ export function createLibraryLoader(deps){
                             }
                         }
                         errors.set(key, ERROR_DLL_INIT_FAILED);
-                        events.emit('libraries-missing', { names: [name],
+                        sayMissing(key, { names: [name],
                             reason: raised !== null ? `its initialisation raised 0x${
                                 (raised >>> 0).toString(16)}` : 'its DllMain answered FALSE' });
                         return 0;
                     }
+                    foundNow(key);
                     events.emit('library-loaded', { name, base });
                     return base;
                 })();
@@ -1143,6 +1170,7 @@ export function createLibraryLoader(deps){
                 }
             }
             const attach = ()=>{
+                foundNow(key);
                 markLoaded(table);
                 table.references = (table.references ?? 0) + 1;
                 // One of ours asked for unresolved is left unattached, and a later
@@ -1178,7 +1206,7 @@ export function createLibraryLoader(deps){
         // "could not open" and then exits on. Without it the only trace is a
         // zero, and a zero says nothing about which path was tried -- which is
         // the whole question.
-        events.emit('library-missing', {
+        sayMissing(key, {
             name,
             path: isKnownDll(name) ? 'KnownDLLs' : candidates.join(';'),
         });
@@ -1246,6 +1274,7 @@ export function createLibraryLoader(deps){
                 || pathKey(directory) === pathKey(SYSTEM_LIBRARY_DIRECTORIES[0])) ? named : null;
         if (loaded && loaded.loaded !== false)
         {
+            foundNow(key);
             loaded.references = (loaded.references ?? 0) + 1;
             return loaded.base;
         }
@@ -1255,6 +1284,7 @@ export function createLibraryLoader(deps){
          * @returns {number}
          */
         const record = held=>{
+            foundNow(key);
             const handle = (held.base | layout) >>> 0;
             dataFiles.set(handle, {
                 ...held, references: 1, release: ()=>releaseData(handle),
@@ -1277,16 +1307,17 @@ export function createLibraryLoader(deps){
             {
                 errors.set(key, ERROR_FILE_NOT_FOUND);
             }
-            events.emit('library-missing', { name, path: 'as data' });
+            sayMissing(key, { name, path: 'as data' });
             return 0;
         }
         return (async()=>{
-            const file = (await openImageFile(filesystem, deps.blocks(), wanted, code=>{
+            const opened = await openImageFile(filesystem, deps.blocks(), wanted, code=>{
                 if (code === 'SHARING_VIOLATION')
                 {
                     errors.set(key, ERROR_SHARING_VIOLATION);
                 }
-            }))?.bytes ?? null;
+            });
+            const file = opened?.bytes ?? null;
             let image;
             try
             {
@@ -1305,7 +1336,7 @@ export function createLibraryLoader(deps){
                     errors.set(key, file.length === 0 ? ERROR_FILE_INVALID
                         : ERROR_BAD_EXE_FORMAT);
                 }
-                events.emit('library-missing', { name, path: wanted, reason: 'not an image' });
+                sayMissing(key, { name, path: wanted, reason: 'not an image' });
                 return 0;
             }
             // LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE keeps writers off the file
@@ -1336,15 +1367,23 @@ export function createLibraryLoader(deps){
                     filesystem.close(hold);
                 }
                 errors.set(key, place.error);
-                events.emit('libraries-missing', { names: [name], reason: place.refused });
+                sayMissing(key, { names: [name], reason: place.refused });
                 return 0;
             }
             const region = `${name} as data at 0x${place.base.toString(16)}`;
-            memory.register({
+            // Not moved, whatever its base, and nothing of it the program's to write.
+            const laid = layout === 1
+                ? { size, runs: /** @type {[number, number, number][]} */ ([[0, 0, file.length]]),
+                    delta: 0, relocations: null, imageBaseAt: -1, width: /** @type {const} */ (4) }
+                : imageLayout(image, image.imageBase, file.length);
+            const { sourced } = memory.register({
                 name: region, base: place.base, size,
                 kind: memory.RegionKind.IMAGE, access: memory.Access.READ_WRITE,
+                ...opened?.lies ? { image: { place: opened.lies,
+                    layout: { ...laid, base: place.base, writable: [] } } } : {},
             });
-            if (layout === 1)
+            // Mapped from the file, each frame is read as it is touched; else all of it now.
+            if (!sourced && layout === 1)
             {
                 // The file as it is, a frame's worth at a time.
                 for (let at = 0; at < file.length; at += 0x10000)
@@ -1352,7 +1391,7 @@ export function createLibraryLoader(deps){
                     memory.writeBytes(place.base + at, file.at(at, 0x10000));
                 }
             }
-            else
+            else if (!sourced)
             {
                 // Laid out where it is mapped, not in a copy written there after.
                 const guest = memory.port();

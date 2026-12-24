@@ -24,7 +24,8 @@
  */
 
 import { createDomInput } from '../layers/input/dom.js';
-import { journalPlaces, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { journalPlaces } from './journal-places.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { receivedVolume } from './exit-volume.js';
@@ -324,26 +325,6 @@ export async function createRemoteApp(wiring){
             ? new Error(`${name}: the log keeper was disposed`) : e));
     });
 
-    /**
-     * The frames or the profile of the process that presents, one read for
-     * `frames`, `drops` and `profile`. With concurrency each process keeps its
-     * own in its worker and the run's block holds none, so the engine asks the
-     * process that presents (`presentingLog`); otherwise the keeper reads them
-     * from the run's block. Null where no process has a frame to read.
-     *
-     * @param {'frames' | 'profile'} read @param {number} arg
-     * @returns {Promise<any>}
-     */
-    const presenting = async(read, arg)=>{
-        if (multiple)
-        {
-            return request('debug.presentingLog', [read, arg]);
-        }
-        const answer = await ask(read, [arg]);
-        const none = read === 'frames' ? answer?.length === 0 : answer?.frames === 0;
-        return none ? null : answer;
-    };
-
     /** The run's sound table, where it came after the start (`sound-table`, `id: 'run'`). @type {Uint8Array | null} */
     let runTable = null;
     /** @param {string} name @param {unknown} payload */
@@ -416,12 +397,13 @@ export async function createRemoteApp(wiring){
                 {
                     traffic['log-memory']++;
                 }
-                const ready = toKeeper.call('keeper', 'attach', [places, base]);
+                const ready = toKeeper.call('keeper', 'attach', [places, base, multiple]);
                 latestLog = journalPlaces(places, message.end.memory);
                 await ready;
             };
             pageLink?.close();
-            const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal);
+            const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal,
+                async(id, places)=>void await toKeeper.call('keeper', 'process', [id, places]));
             pageLink = link;
             for (const use of beforeLink.splice(0))
             {
@@ -757,17 +739,19 @@ export async function createRemoteApp(wiring){
             ],
 
             /** @param {number} [worst] */
-            profile: async worst=>(await presenting('profile', worst ?? 5))
-                ?? { notMeasured: NO_TIMED_FRAME },
+            profile: async worst=>{
+                const profile = await ask('profile', [worst ?? 5]);
+                return profile.frames > 0 ? profile : { notMeasured: NO_TIMED_FRAME };
+            },
             /** @param {number} [count] */
-            frames: async count=>(await presenting('frames', count ?? 240)) ?? [],
+            frames: count=>ask('frames', [count ?? 240]),
             /**
              * The last `count` frames' drops, each told why, and the rates of
              * the slowest frames (`frame-drops.js`), read on this thread.
              *
              * @param {number} [count]
              */
-            drops: async count=>frameDrops((await presenting('frames', count ?? 1000)) ?? []),
+            drops: async count=>frameDrops(await ask('frames', [count ?? 1000])),
             /** @param {string} layer */
             counters: layer=>ask('counters', [layer]),
             /**
@@ -808,16 +792,16 @@ export async function createRemoteApp(wiring){
                 // `written` is the last record's sequence plus one rather than
                 // a counter of its own: the sequence is what the ring
                 // publishes, and one decoded record is the cost of asking.
-                const [tail, lost, own] = await Promise.all([
+                const [tail, lost, rejected] = await Promise.all([
                     ask('recent', [1]),
                     ask('lost'),
-                    ask('counters', ['log']),
+                    ask('rejected'),
                 ]);
                 return {
                     written: tail.length > 0 ? tail[0].sequence + 1 : 0,
                     capacity,
                     lost,
-                    rejected: own.rejected ?? 0,
+                    rejected,
                 };
             },
         },

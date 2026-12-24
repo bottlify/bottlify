@@ -861,12 +861,9 @@ export async function layerConfig(deps){
             keyState: key=>core().api('input')?.keyState?.(key) ?? 0,
             /** @param {number} key */
             asyncKeyState: key=>core().api('input')?.asyncKeyState?.(key) ?? 0,
-            // The whole keyboard, as GetKeyboardState fills its caller's array
-            // and SetKeyboardState writes back: the same state GetKeyState
-            // reads one key at a time, so the two can never disagree.
+            // The whole keyboard, as GetKeyboardState fills its caller's array:
+            // the same state GetKeyState reads one key at a time.
             keyboardState: ()=>core().api('input')?.keyboardState?.() ?? null,
-            /** @param {Uint8Array} bytes */
-            setKeyboardState: bytes=>core().api('input')?.setKeyboardState?.(bytes),
             // The same reporter the graphics layer gets: a Win32 function that
             // accepts a flag it does not act on owes the reader the same
             // warning as a Direct3D state that is stored and unused.
@@ -917,6 +914,15 @@ export async function layerConfig(deps){
                 read: name=>core().api('cpu').readReg32(name),
                 /** @param {string} name @param {number} value */
                 write: (name, value)=>core().api('cpu').writeReg32(name, value),
+                /** An instruction of the process's, read a byte at a time. */
+                instructionAt: (/** @type {(at: number) => number} */ read,
+                    /** @type {number} */ address)=>core().api('cpu').instructionAt(read, address),
+                /** One of a 64-bit thread's, whole. @param {string} name */
+                read64: name=>core().api('cpu').readReg64(name),
+                /** @param {string} name @param {bigint} value */
+                write64: (name, value)=>core().api('cpu').writeReg64(name, value),
+                /** Where the running thread's stack is, whole at either width. */
+                stack: ()=>core().api('cpu').stackPointer(),
                 /** A long-mode thread's registers whole (`longState`). */
                 long: ()=>core().api('cpu').longState(),
                 /**
@@ -998,7 +1004,7 @@ export async function layerConfig(deps){
                  * exception directory, for the x64 unwinder (`imageOf`): the
                  * `.pdata` table is an RVA and a size in the fourth data
                  * directory, read off the image a module carries. One of ours
-                 * carries none, and is one where its code is a leaf.
+                 * carries none: `routineOf` has its code.
                  *
                  * @param {number} address
                  */
@@ -1008,23 +1014,36 @@ export async function layerConfig(deps){
                     const at = wholeAddress(address);
                     for (const module of modules.all())
                     {
-                        if (module.loaded === false
+                        if (module.loaded === false || !module.image
                             || at < module.base || at >= module.base + (module.size ?? 0))
                         {
                             continue;
                         }
-                        if (!module.image && !module.leaves?.some(
-                            (/** @type {[number, number]} */ [from, to])=>at >= from && at < to))
-                        {
-                            return null;
-                        }
-                        const directory = module.image?.directories?.[DIR_EXCEPTION];
+                        const directory = module.image.directories?.[DIR_EXCEPTION];
                         return {
                             base: module.base,
                             size: module.size ?? 0,
                             table: directory && directory.size > 0
                                 ? { address: directory.address, size: directory.size } : null,
                         };
+                    }
+                    return null;
+                },
+                /**
+                 * The routine of ours an address in one of our modules lies in, of those a
+                 * module keeps (`routinesOf`); null elsewhere.
+                 *
+                 * @param {number} address
+                 */
+                routineOf: address=>{
+                    const at = wholeAddress(address);
+                    for (const { base, size = 0, routines } of modules.all())
+                    {
+                        if (routines && at >= base && at < base + size)
+                        {
+                            return routines.find((/** @type {{ from: number, to: number }} */ one)=>
+                                at >= one.from && at < one.to) ?? null;
+                        }
                     }
                     return null;
                 },
@@ -1084,7 +1103,7 @@ export async function layerConfig(deps){
                 /** @param {any} asked */
                 resolved: asked=>events.emit('resolved', asked),
                 ...resourceLookup(()=>mainModule(),
-                    { get: modules.atWholeBase, values: modules.all }, dataFiles,
+                    { get: modules.atBase, values: modules.all }, dataFiles,
                     (address, length)=>guestFields(core().api('memory').port(), address, length)),
                 /**
                  * The version resource of a file on the volume, by path: what

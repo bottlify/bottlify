@@ -391,7 +391,7 @@ export function captureTrace(sources){
                 at: describeAddress(sources, thread.parkedReturn ?? thread.context.eip),
                 // Parked in a call, a thread resumes on the stack the call
                 // left; its saved registers are the trap's.
-                stack: walkStack(sources, thread.resumeStack ?? thread.context.reg32[4],
+                stack: walkStack(sources, thread.resumeStack ?? cpu.stackOf(thread.context),
                     thread.context.reg32[5], thread.stackBase ?? Infinity).frames,
             }));
     }
