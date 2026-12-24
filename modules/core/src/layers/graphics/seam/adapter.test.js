@@ -6,40 +6,41 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GPU_PROFILES, describeAdapter, profileBehaviour, profileCaps } from './adapter.js';
-import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
+import { ADAPTER_GUID, cardCaps, writeCard } from './adapter.js';
+import { VIDEO_CARDS, videoCard } from '../../win32/devices.js';
 
-test('the adapter is shown with the browser\'s vendor, or with its profile\'s card', ()=>{
-    assert.deepEqual(describeAdapter({ vendor: 'Apple' }),
-        { vendorId: 0x106b, deviceId: 0, description: VIDEO_ADAPTER_NAME });
-    assert.deepEqual(describeAdapter(null),
-        { vendorId: 0, deviceId: 0, description: VIDEO_ADAPTER_NAME });
-    // A profile's card, whatever the browser's is; the name stays the machine's own.
-    assert.deepEqual(describeAdapter({ vendor: 'apple', profile: 'sm2' }),
-        { vendorId: 0x1002, deviceId: 0x4e48, description: VIDEO_ADAPTER_NAME });
-    assert.equal(describeAdapter({ vendor: 'intel', profile: 'other' }).vendorId, 0x8086,
-        'a profile it does not know is no profile');
-});
+const MODEL3 = { vertex: { major: 3, minor: 0 }, pixel: { major: 3, minor: 0 } };
+const DIRECT3D8 = { vertex: { major: 1, minor: 1 }, pixel: { major: 1, minor: 4 } };
 
-test('a profile brings its card\'s shader versions, model by model', ()=>{
+test('a card brings its shader versions, none newer than the interface has', ()=>{
     for (const [name, major] of /** @type {[string, number][]} */ ([['sm1', 1], ['sm2', 2],
         ['sm3', 3], ['sm4', 3]]))
     {
-        const caps = profileCaps({ profile: name });
+        const caps = cardCaps(VIDEO_CARDS[name], MODEL3);
         assert.equal(caps.vertexShaderVersion?.major, major, name);
         assert.equal(caps.pixelShaderVersion?.major, major, name);
+        const older = cardCaps(VIDEO_CARDS[name], DIRECT3D8);
+        assert.deepEqual(older.vertexShaderVersion, { major: 1, minor: 1 }, name);
+        assert.deepEqual(older.pixelShaderVersion, { major: 1, minor: major === 1 ? 3 : 4 }, name);
     }
-    assert.deepEqual(profileCaps({ profile: 'sm1' }).pixelShaderVersion, { major: 1, minor: 3 });
-    assert.deepEqual(profileCaps({ vendor: 'apple' }), {});
-    assert.equal(Object.keys(GPU_PROFILES).join(), 'sm1,sm2,sm3,sm4');
+    assert.deepEqual(cardCaps(videoCard({ vendor: 'nvidia' }), MODEL3), { rectangleBump: false },
+        'the browser\'s card has the engine\'s own shaders, and is not taken for one of the time');
 });
 
-test('the GeForce4 profile takes a texbem offset into a rectangle in texels, and no other', ()=>{
-    assert.deepEqual(profileBehaviour({ profile: 'sm1' }), { rectangleBump: true });
-    for (const name of ['sm2', 'sm3', 'sm4'])
+test('the GeForce4 takes a texbem offset into a rectangle in texels, and no other card', ()=>{
+    for (const [name, card] of Object.entries(VIDEO_CARDS))
     {
-        assert.deepEqual(profileBehaviour({ profile: name }), { rectangleBump: false }, name);
+        assert.equal(cardCaps(card, MODEL3).rectangleBump, name === 'sm1', name);
     }
-    assert.deepEqual(profileBehaviour({ vendor: 'nvidia' }), { rectangleBump: false },
-        'the browser\'s card is not taken for one of the time');
+});
+
+test('an identifier has the card from its driver\'s version to the GUID, and nothing beside', ()=>{
+    const block = new Uint8Array(48).fill(0xee);
+    writeCard(block, 4, VIDEO_CARDS.sm4);
+    const view = new DataView(block.buffer, 4);
+    // 7.15.11.65, the low half of the LARGE_INTEGER first.
+    assert.deepEqual(Array.from({ length: 6 }, (_, k)=>view.getUint32(k * 4, true)),
+        [0x000b0041, 0x0007000f, 0x10de, 0x0191, 0x039c10de, 0xa2]);
+    assert.deepEqual(block.slice(28, 44), ADAPTER_GUID);
+    assert.deepEqual([...block.slice(0, 4), ...block.slice(44)], Array(8).fill(0xee));
 });

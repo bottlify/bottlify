@@ -17,6 +17,9 @@
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
  *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
  *     the boundary.
+ *   - `traps`: traps that hand on to an export's handler and do not say its declaration
+ *     (`bareTrapsOf`), by file: an argument that crosses there is not made by its type. None is
+ *     allowed.
  *
  * The exports are read of win32 and the layers above it as the bridge is handed them, so one
  * made by a helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
@@ -27,7 +30,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import { handlersOf, sourceOf } from './handler-parameters.mjs';
+import { bareTrapsOf, handlersOf, sourceOf } from './handler-parameters.mjs';
 import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
@@ -77,13 +80,15 @@ export function exportsOf(libraries){
 }
 
 /**
- * The patches of every handler of the layers, by patch.
+ * The patches of every handler of the layers, by patch, and the bare traps, by file.
  *
- * @returns {Record<string, string[]>}
+ * @returns {{ patches: Record<string, string[]>, traps: Record<string, string[]> }}
  */
-export function patches(){
+export function sitesOfLayers(){
     /** @type {Record<string, string[]>} */
     const found = {};
+    /** @type {Record<string, string[]>} */
+    const traps = {};
     for (const entry of readdirSync(LAYERS, { recursive: true, withFileTypes: true }))
     {
         if (!entry.isFile() || !/\.js$/.test(entry.name)
@@ -102,8 +107,14 @@ export function patches(){
                     node.getText(source).slice(0, 60)}`);
             }
         }
+        for (const trap of bareTrapsOf(source))
+        {
+            const file = path.slice(REPO_ROOT.length + 1);
+            const { line } = source.getLineAndCharacterOfPosition(trap.getStart(source));
+            (traps[file] ??= []).push(`${file}:${line + 1}`);
+        }
     }
-    return found;
+    return { patches: found, traps };
 }
 
 /** @typedef {Record<string, Record<string, number>>} Counts */
@@ -122,7 +133,7 @@ const total = by=>new Set(Object.values(by).flat()).size;
  * @param {Counts} counts @param {Counts} baseline
  */
 export function compare(counts, baseline){
-    return ['unsigned', 'untyped', 'patches'].flatMap(kind=>{
+    return ['unsigned', 'untyped', 'patches', 'traps'].flatMap(kind=>{
         const [now, was] = [counts[kind] ?? {}, baseline[kind] ?? {}];
         return [...new Set([...Object.keys(now), ...Object.keys(was)])].sort().flatMap(key=>{
             const [count, allowed] = [now[key] ?? 0, was[key] ?? 0];
@@ -144,7 +155,7 @@ if (isMain(import.meta.url))
     let found;
     try
     {
-        found = { ...exportsOf(libraries), patches: patches() };
+        found = { ...exportsOf(libraries), ...sitesOfLayers() };
     }
     finally
     {
@@ -177,7 +188,8 @@ if (isMain(import.meta.url))
     }
     const summary = `${total(found.unsigned)} exports without a signature, ${
         total(found.untyped)} with a type of no kind, ${total(found.patches)
-    } patches of width on a parameter`;
+    } patches of width on a parameter, ${total(found.traps)
+    } traps without their export's declaration`;
     const wrong = compare(counts, baseline);
     if (wrong.length > 0)
     {
