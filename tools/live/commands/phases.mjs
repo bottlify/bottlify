@@ -200,7 +200,8 @@ export function processLines(after, before, spanMs, top){
         for (const [name, [instructions, ms, ready, waited, host, crossings]] of rows.slice(0, top))
         {
             lines.push(`  thread ${name}: slices ${secs(ms, spanMs)}, ready ${secs(ready, spanMs)},`
-                + ` answers waited for ${secs(waited, spanMs)}, host calls ${secs(host, spanMs)};`
+                + ` answers waited for ${secs(waited, spanMs)}, host calls ${
+                    after.threads[name][4] === null ? NOT : secs(host, spanMs)};`
                 + ` ${crossings} crossings, ${(instructions / 1e6).toFixed(0)} M instructions`);
         }
     }

@@ -31,15 +31,17 @@ export function threadWindow(before, row, frames = row.frames){
         const was = before.threadTimes?.[name] ?? [];
         const d = now.map((/** @type {number} */ value, /** @type {number} */ at)=>
             (value - (was[at] ?? 0)) * per);
-        return { name, d, priority: now[6], raised: now[7] - (was[7] ?? 0) };
+        return { name, d, timed: now[4] !== null, priority: now[6],
+            raised: now[7] - (was[7] ?? 0) };
     }).filter(one=>one.d[0] > 0 || one.d[1] > 0.05 || one.d[2] > 0.05)
         .sort((left, right)=>right.d[0] - left.d[0]);
-    for (const { name, d, priority, raised } of rows.slice(0, 10))
+    for (const { name, d, timed, priority, raised } of rows.slice(0, 10))
     {
         const computing = d[1] - d[3];
         lines.push(`  ${name.padEnd(10)} ${(d[0] / 1e6).toFixed(2).padStart(7)}  ${d[1].toFixed(1)
             .padStart(6)}  ${d[2].toFixed(1).padStart(6)}  ${d[3].toFixed(1).padStart(6)}  ${
-            d[4].toFixed(1).padStart(6)}  ${d[5].toFixed(0).padStart(5)}  ${computing > 0.05
+            timed ? d[4].toFixed(1).padStart(6) : 'not measured'}  ${
+            d[5].toFixed(0).padStart(5)}  ${computing > 0.05
             ? (d[0] / computing / 1000).toFixed(0).padStart(5) : '    -'}${
             priority === undefined ? '' : `  p${priority} raised ${raised}`}`);
     }
