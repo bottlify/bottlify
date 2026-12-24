@@ -106,6 +106,9 @@ export const SETTINGS = {
         doc: 'The wasm bytes of the modules running regions are in, past which those gone'
             + ' longest without running are let go (0: no ceiling); the core sets a ceiling'
             + ' only where `crossTailCalls` is off, the iOS path below.' },
+    bottleStep: { kind: 'host', value: undefined, shown: '64 MiB on JavaScriptCore, else 0',
+        doc: 'The bytes the run\'s memory grows by at least (0: by what is taken): JavaScriptCore'
+            + ' counts as alive each older length something still holds, and collects the later.' },
     collectMs: { kind: 'host', value: 10_000,
         doc: 'Milliseconds between two collections each thread of the run asks of JavaScriptCore,'
             + ' which beside a large shared memory lets as much garbage stand; every 2 s while'
