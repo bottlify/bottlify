@@ -16,7 +16,7 @@
 
 import { createSender, sharedNow } from './channel.js';
 import { placeRings } from './ring.js';
-import { mayWait } from '@bottlify/cellar';
+import { bufferReaching, mayWait } from '@bottlify/cellar';
 import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LOW_FRAMES, placeLending } from './lending.js';
@@ -25,7 +25,7 @@ import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
 import { recordedDirect3D10 } from './d3d10.js';
-import { framePresenter } from './pictures.js';
+import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
 
 /**
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
@@ -35,6 +35,7 @@ import { framePresenter } from './pictures.js';
  *     entryBytes?: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
+/** GPUTextureUsage, here without the browser's global. */
 /**
  * The least time between batches of calls no call waits on: a millisecond
  * keeps the played side fed many times a frame, at a fraction of the
@@ -53,6 +54,8 @@ const BATCH_GAP_MS = 1;
  */
 const OWNS_NAMES = Object.freeze({ opengl: 'texels', d3d8: 'texels', d3d9: 'texels',
     d3d10: 'resources' });
+
+const USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, RENDER_ATTACHMENT: 0x10 };
 
 /**
  * What of a root's services crosses to its twin: the plain values -- the
@@ -267,6 +270,184 @@ export async function attachGraphicsWorker(run, worker, said = console.error, ti
             target, method)) } })).link);
     link.serve().catch(e=>said(`the graphics worker's link stopped: ${errorText(e)}`));
     return { link, handlers };
+}
+
+/**
+ * @typedef {(frame: { surface: any, frameIndex: number, source?: number }) => void} Present
+ * @typedef {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
+ *     height?: number, frameIndex: number, format: string, source?: number }} Picture
+ * @typedef {{ texture: any, view: any, width: number, height: number, format: string,
+ *     destination: { texture: any }, extent: number[] }} Upload
+ * @typedef {ReturnType<typeof import(
+ *     '../webgpu/internal/presenter.js').createPresenter>['uploadLayer']} UploadLayer
+ */
+
+/**
+ * @param {any} device @param {Present | undefined} presentTo @param {() => void} refused
+ * @param {UploadLayer} [uploadLayer]
+ */
+function framePresenter(device, presentTo, refused, uploadLayer){
+    /** An unnamed frame or a sink with no layers needs a texture here. @type {Upload | null} */
+    let own = null;
+    let frames = 0;
+    // A copy's source and a write's layout, filled again a frame: the queue reads them
+    // before it returns.
+    /** @type {{ source: any }} */
+    const external = { source: null };
+    const layout = { bytesPerRow: 0 };
+    /** What `presentTo` is handed, read before it returns and filled again for the next. */
+    const shown = { surface: /** @type {Upload | null} */ (null), frameIndex: 0,
+        source: /** @type {number | undefined} */ (undefined) };
+    /**
+     * The queue orders the upload after the previous use of the layer. Keep
+     * the old picture through a resize until the queue accepts the new one.
+     * @param {Upload | null | undefined} previous @param {Picture} frame
+     */
+    const write = (previous, frame)=>{
+        const { bitmap, pixels, bytesPerRow, format } = frame;
+        let surface = previous;
+        let texture;
+        try
+        {
+            const width = bitmap ? bitmap.width : /** @type {number} */ (frame.width);
+            const height = bitmap ? bitmap.height : /** @type {number} */ (frame.height);
+            if (!surface || surface.width !== width || surface.height !== height
+                || surface.format !== format)
+            {
+                const extent = [width, height];
+                texture = device.createTexture({
+                    label: frame.source === undefined ? 'graphics-worker-frame'
+                        : `layer of process ${frame.source >>> 0}`,
+                    size: extent,
+                    format,
+                    usage: USAGE.COPY_SRC | USAGE.COPY_DST | USAGE.TEXTURE_BINDING
+                        | USAGE.RENDER_ATTACHMENT,
+                });
+                surface = { texture, view: texture.createView(), width, height, format,
+                    destination: { texture }, extent };
+            }
+            if (bitmap)
+            {
+                external.source = bitmap;
+                device.queue.copyExternalImageToTexture(external, surface.destination,
+                    surface.extent);
+            }
+            else
+            {
+                layout.bytesPerRow = bytesPerRow ?? width * 4;
+                writeTextureFrom(device.queue, surface.destination,
+                    /** @type {Uint8Array} */ (pixels), layout, surface.extent);
+            }
+        }
+        catch (e){
+            texture?.destroy();
+            // Safari can refuse a picture taken from the worker's WebGPU
+            // canvas. From the next frame the worker sends pixels instead.
+            if (external.source && /** @type {any} */ (e)?.name === 'InvalidStateError')
+            {
+                refused();
+                return null;
+            }
+            throw e;
+        }
+        return surface;
+    };
+    /** @param {Upload | null} surface @param {number} frameIndex @param {number} [source] */
+    const hand = (surface, frameIndex, source)=>{
+        shown.surface = surface;
+        shown.frameIndex = frameIndex;
+        shown.source = source;
+        /** @type {Present} */ (presentTo)(shown);
+    };
+    /** @param {Picture} frame */
+    const present = frame=>{
+        const { bitmap, pixels, frameIndex, source: drewFor } = frame;
+        if (!device || !presentTo)
+        {
+            bitmap?.close?.();
+            return;
+        }
+        // A frame counted, not sent: presented with no picture to show.
+        if (!bitmap && !pixels)
+        {
+            frames++;
+            hand(null, frameIndex, drewFor);
+            return;
+        }
+        let surface;
+        try
+        {
+            surface = drewFor === undefined ? undefined
+                : uploadLayer?.(device, drewFor, frame, write);
+            if (surface === undefined)
+            {
+                surface = write(own, frame);
+                if (surface && own !== surface)
+                {
+                    own?.texture.destroy();
+                    own = surface;
+                }
+            }
+        }
+        finally
+        {
+            external.source = null;
+            bitmap?.close?.();
+        }
+        if (surface)
+        {
+            frames++;
+            hand(surface, frameIndex, drewFor);
+        }
+    };
+
+    return { present, frames: ()=>frames, dispose(){
+        own?.texture.destroy();
+        own = null;
+    } };
+}
+
+/**
+ * The process holds the pixels until this side has submitted the upload.
+ * A final drain on the same link orders their release after the last frame.
+ *
+ * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'give'>} run
+ * @param {any} device @param {Present} presentTo
+ * @param {number} [source] @param {UploadLayer} [uploadLayer]
+ */
+export function processDisplay(run, device, presentTo, source, uploadLayer){
+    const at = run.place(SHOWN_BYTES);
+    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+        run.memory.buffer)), at, true);
+    const presentation = framePresenter(device, presentTo, ()=>{}, uploadLayer);
+    return {
+        at,
+        handlers: {
+            /**
+             * @param {number} start @param {number} length @param {number} width
+             * @param {number} height @param {number} bytesPerRow @param {string} format
+             * @param {number} frameIndex
+             */
+            frame(start, length, width, height, bytesPerRow, format, frameIndex){
+                try
+                {
+                    const pixels = new Uint8Array(bufferReaching(run.memory, start + length),
+                        start, length);
+                    presentation.present({ pixels, width, height, bytesPerRow, format,
+                        frameIndex, source });
+                }
+                finally
+                {
+                    shown.show(frameIndex, sharedNow());
+                }
+            },
+            drain: ()=>shown.serial(),
+        },
+        dispose(){
+            presentation.dispose();
+            run.give(at);
+        },
+    };
 }
 
 /**
@@ -525,8 +706,7 @@ function join(worker, connection, run, link){
  * @param {(frame: { surface: any, frameIndex: number, source?: number }) => void}
  *     [options.presentTo]  where a frame goes, as the backend of this thread hands its
  *     own on, with the process that drew it where the worker was told
- * @param {import('./pictures.js').UploadLayer} [options.uploadLayer]
- *     writes a named picture into its retained layer
+ * @param {UploadLayer} [options.uploadLayer]  writes a named picture into its retained layer
  * @param {() => void} [options.framePlayed]  where this thread shows no frames (no
  *     `presentTo`): told each time the worker has played one of its presents, where
  *     its frame ends for the journal

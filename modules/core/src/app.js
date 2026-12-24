@@ -22,7 +22,6 @@ import {
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
-import { displayThere } from './layers/graphics/remote/canvas-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
@@ -85,7 +84,7 @@ import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
-import { cacheSpace, ownedSpace } from './layers/cache/module.js';
+import { cacheSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
@@ -3942,10 +3941,8 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            // `shows`: the worker has the canvas; else what the starter kept of it.
-            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
-            options = { ...options, device: { ...local, screen, ...drawing?.worker
-                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
+            options = { ...options, device: drawing?.worker
+                ? { ...local, worker: drawing.worker, link: drawing.link } : local };
         }
         catch (e){
             if (!runGiven)
@@ -4178,67 +4175,44 @@ async function startApp(options, onFailure){
     // here -- from the GPU the worker opened and the canvas the device carries
     // -- and handed to every machine, so a replacement does not reconfigure
     // the canvas or clear the frame the parent last presented.
-    /** The process's own surfaces, where the screen is the graphics thread's. */
-    const displayed = options.device?.shows && runCache && !options.graphics?.presenter
-        ? await displayThere(run, options.device.link.link, options.processId ?? FIRST_PROCESS_ID,
-            ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
-            detail=>events.emit('loss', { api: 'graphics', detail }))
-        : null;
-    const unshown = new Set();
-    /** @param {string} detail */
-    const leftOut = detail=>{
-        if (!unshown.has(detail))
-        {
-            unshown.add(detail);
-            events.emit('loss', { api: 'graphics', detail: `not in this trial: ${detail}` });
-        }
-    };
-    if (options.device?.shows)
-    {
-        /** @type {any} */ (options.device.link).handlers.screen.said = leftOut;
-    }
     /** @type {any} */
-    const presenter = options.graphics?.presenter ?? (displayed
-        ? createPresenter({ display: /** @type {any} */ ({ ...displayed, said: leftOut }),
-            now: options.device.now, maxFps: options.maxFps ?? SETTINGS.frame.maxFps,
-            presentTo: ()=>leftOut('a frame drawn on the engine\'s thread (Vulkan) is not shown') })
-        : options.device
-            ? createPresenter({
-                device: options.device.device,
-                queue: options.device.queue,
-                screen: options.device.screen,
-                canvas: options.device.canvas,
-                now: options.device.now,
-                maxFps: options.maxFps ?? SETTINGS.frame.maxFps,
-                // One bound for the run: every machine's frames go onto one queue.
-                maxFrameLatency: options.graphics?.maxFrameLatency,
-                // A build with no canvas but with a sink of its own -- a test
-                // harness reading the frame back -- still gets its frames.
-                presentTo: options.device.presentTo,
-                // The host's own record of the frames: it owns the canvas and the
-                // counts a page reads, and a frame reaching the canvas is the one
-                // thing it cannot compute for itself.
-                onFrame: options.device.onFrame,
-                onPresented: options.device.onPresented,
-                onPresentFailed: options.device.onPresentFailed,
-                frameClock: options.device.frameClock,
-                // What it keeps between frames (a surface converted on its way
-                // up), held in the run's cache under names of the run's own.
-                ...runCache ? { scratches: (/** @type {string} */ name)=>runCache.scratch(name) }
-                    : joinedRooms ? { scratches: joinedRooms.scratch } : {},
-                // The run's windows, by which the screen is composed of every
-                // process's picture while more than one has a window showing.
-                windows: ()=>system.windows?.manager?.stack ?? [],
-                foreground: ()=>{
-                    const manager = system.windows?.manager;
-                    const hwnd = manager?.foreground() ?? 0;
-                    return hwnd !== 0 ? manager.get(hwnd)?.processId ?? null : null;
-                },
-            })
+    const presenter = options.graphics?.presenter ?? (options.device
+        ? createPresenter({
+            device: options.device.device,
+            queue: options.device.queue,
+            screen: options.device.screen,
+            canvas: options.device.canvas,
+            now: options.device.now,
+            maxFps: options.maxFps ?? SETTINGS.frame.maxFps,
+            // One bound for the run: every machine's frames go onto one queue.
+            maxFrameLatency: options.graphics?.maxFrameLatency,
+            // A build with no canvas but with a sink of its own -- a test
+            // harness reading the frame back -- still gets its frames.
+            presentTo: options.device.presentTo,
+            // The host's own record of the frames: it owns the canvas and the
+            // counts a page reads, and a frame reaching the canvas is the one
+            // thing it cannot compute for itself.
+            onFrame: options.device.onFrame,
+            onPresented: options.device.onPresented,
+            onPresentFailed: options.device.onPresentFailed,
+            frameClock: options.device.frameClock,
+            // What it keeps between frames (a surface converted on its way
+            // up), held in the run's cache under names of the run's own.
+            ...runCache ? { scratches: (/** @type {string} */ name)=>runCache.scratch(name) }
+                : joinedRooms ? { scratches: joinedRooms.scratch } : {},
+            // The run's windows, by which the screen is composed of every
+            // process's picture while more than one has a window showing.
+            windows: ()=>system.windows?.manager?.stack ?? [],
+            foreground: ()=>{
+                const manager = system.windows?.manager;
+                const hwnd = manager?.foreground() ?? 0;
+                return hwnd !== 0 ? manager.get(hwnd)?.processId ?? null : null;
+            },
+        })
         // A process in a worker of its own has no GPU: its surfaces' pictures
         // go to the thread that has one, as bytes, each burst as it flushes.
-            : options.graphics?.display ? createPresenter({ display: options.graphics.display })
-                : null);
+        : options.graphics?.display ? createPresenter({ display: options.graphics.display })
+            : null);
 
     // The translation store is the run's as well: a child's machine is built
     // beside its paused parent's, and a second store opened on the same
@@ -4560,9 +4534,7 @@ async function startApp(options, onFailure){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device,
-            ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
-                presenter.show(frame) },
+            device: options.device.device, presentTo: frame=>presenter.show(frame),
             uploadLayer: presenter.uploadLayer, run })
         : null;
     // The first process's journal is the run's: every process built after it,

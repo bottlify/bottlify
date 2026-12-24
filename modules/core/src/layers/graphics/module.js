@@ -600,8 +600,7 @@ export function createGraphicsModule(){
                     // read back come on it.
                     link: device?.link ?? config?.clientLink ?? null,
                     device: device?.device,
-                    // Shown on the graphics thread, no frame comes back.
-                    presentTo: /** @type {any} */ (device)?.shows ? undefined : device?.presentTo,
+                    presentTo: device?.presentTo,
                     uploadLayer: config?.presenter?.uploadLayer,
                     framePlayed: config?.framePlayed,
                     holdAnswer: bridge.holdAnswer,
