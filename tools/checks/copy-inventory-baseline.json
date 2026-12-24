@@ -1456,7 +1456,6 @@
    "guest -> host, string": 4
   },
   "src/layers/win32/msvcrt/guest-code.js": {
-   "block copied (.slice)": 1,
    "block into block (.set)": 3,
    "guest -> host (readMemory)": 2,
    "guest read use": 2,
@@ -1940,9 +1939,9 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/shlwapi/ordinals.js": {
-   "block into block (.set)": 4,
+   "block into block (.set)": 3,
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/shlwapi/path.js": {
    "host -> guest (writeMemory)": 15

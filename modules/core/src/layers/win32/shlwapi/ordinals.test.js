@@ -54,10 +54,10 @@ function machine(libraries = {}, pointerSize = /** @type {4 | 8} */ (4)){
      */
     const object = methods=>{
         const at = m.base.allocate(16);
-        const table = m.base.allocate(methods.length * 4);
+        const table = m.base.allocate(methods.length * pointerSize);
         methods.forEach((run, slot)=>{
             guest.set(nextEntry, run);
-            m.view.setUint32(table + slot * 4, nextEntry, true);
+            m.view.setUint32(table + slot * pointerSize, nextEntry, true);
             nextEntry += 16;
         });
         m.view.setUint32(at, table, true);
@@ -475,6 +475,85 @@ test('ConnectToConnectionPoint advises the sink, and SimpleInvoke calls every si
     assert.deepEqual(trace, ['container.Release', 'Unadvise 1', 'point.Release']);
     assert.equal(refs, 1);
     assert.equal(m.fns.ConnectToConnectionPoint.handler([sink, 0, 1, 0, cookie, 0]), E_FAIL);
+});
+
+/** What an address in the memory here stands for past 4 GiB. */
+const FAR = 2 ** 32;
+
+/** A 64-bit machine whose objects all lie past 4 GiB. */
+function farMachine(){
+    const m = machine({}, 8);
+    const { method } = m.base.guest;
+    m.base.guest.method = (at, slot)=>{
+        assert.ok(at >= FAR, `an object's pointer is whole: 0x${at.toString(16)}`);
+        return method(at - FAR, slot);
+    };
+    /** An object handed back at `out`. */
+    const give = (/** @type {number} */ out, /** @type {number} */ at)=>{
+        m.view.setBigUint64(out, BigInt(at) + BigInt(FAR), true);
+        return S_OK;
+    };
+    return { ...m, give };
+}
+
+test('at 64 bits the interfaces a helper is handed are called whole', ()=>{
+    const m = farMachine();
+    /** @type {number[][]} */
+    const invoked = [];
+    /** @type {string[]} */
+    const trace = [];
+    const itself = (/** @type {() => number} */ at)=>
+        (/** @type {number[]} */ [, , out])=>m.give(out, at());
+    const released = (/** @type {string} */ name)=>()=>(trace.push(name), 0);
+    const sink = m.object([itself(()=>sink), ()=>1, released('sink'), ()=>0, ()=>0, ()=>0,
+        ([self, dispId, , , , params])=>{
+            invoked.push([self, dispId, ...m.memory.subarray(params, params + 24)]);
+            return S_OK;
+        }]);
+    let given = false;
+    const enumerator = m.object([()=>0, ()=>1, released('enumerator'), ([, count, data, got])=>{
+        assert.ok(got >= data + 8 * count, 'the count lies past the pointers');
+        const more = !given;
+        given = true;
+        return more ? m.give(data, sink) : 1;
+    }]);
+    const point = m.object([()=>0, ()=>1, released('point'), ()=>0, ()=>0,
+        ([, at])=>(trace.push(`Advise ${at - FAR === sink}`), S_OK), ()=>S_OK,
+        ([, out])=>m.give(out, enumerator)]);
+    const container = m.object([itself(()=>container), ()=>1, released('container'), ()=>0,
+        ([, , out])=>m.give(out, point)]);
+    const out = m.put('', false, 16);
+    assert.equal(m.fns.ConnectToConnectionPoint.handler([sink + FAR, 0, 1, container + FAR, 0,
+        out]), S_OK);
+    assert.equal(m.view.getBigUint64(out, true), BigInt(point) + BigInt(FAR));
+    assert.equal(m.fns.IConnectionPoint_SimpleInvoke.handler([point + FAR, 0xa0, 0]), S_OK);
+    assert.deepEqual(invoked, [[sink + FAR, 0xa0, ...new Array(24).fill(0)]],
+        'an empty DISPPARAMS of 24 bytes');
+    assert.deepEqual(trace, ['container', 'Advise true', 'sink', 'sink', 'enumerator']);
+
+    trace.length = 0;
+    const target = m.object([()=>0, ()=>1, released('target'), ()=>0, ()=>0x1234]);
+    const provider = m.object([itself(()=>provider), ()=>1, released('provider'),
+        ([, , , at])=>m.give(at, target)]);
+    assert.equal(m.fns.IUnknown_QueryServiceExec.handler([provider + FAR, 0, 0, 1, 2, 3, 4]),
+        0x1234);
+    assert.deepEqual(trace, ['provider', 'target']);
+});
+
+test('at 64 bits a property bag is handed a VARIANT of 24 bytes, empty but for its type', ()=>{
+    const m = farMachine();
+    const value = m.count(0);
+    /** @type {number[]} */
+    let asked = [];
+    const bag = m.object([()=>0, ()=>1, ()=>0, ([, , at])=>{
+        asked = [...m.memory.subarray(at, at + 24)];
+        m.view.setInt32(at + 8, -7, true);
+        return S_OK;
+    }]);
+    assert.equal(m.fns.SHPropertyBag_ReadLONG.handler([bag + FAR, m.put('name', true), value]),
+        S_OK);
+    assert.deepEqual(asked, [VT_I4, ...new Array(23).fill(0)]);
+    assert.equal(m.view.getInt32(value, true), -7);
 });
 
 test('SHPropertyBag_ReadLONG takes only a VT_I4 the bag gives back', ()=>{

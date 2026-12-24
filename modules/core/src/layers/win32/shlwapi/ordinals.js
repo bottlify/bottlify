@@ -124,7 +124,6 @@ const FDTF_DEFAULT = FDTF_SHORTDATE | FDTF_SHORTTIME;
 const VT_EMPTY = 0;
 const VT_I4 = 3;
 const WIDE_VARIANTS = new Set([5, 6, 7, 20, 21]);
-const VARIANT_SIZE = 16;
 /** Those whose value is a dword at either width: the integers to 32 bits, a float, a BOOL, an
  * error, and the empty type, packed as an integer. */
 const DWORD_VARIANTS = new Set([0, 1, 2, 3, 4, 10, 11, 16, 17, 18, 19, 22, 23]);
@@ -183,8 +182,6 @@ const SLOT = Object.freeze({
 
 const ACCEPT_LANGUAGE_KEY = 'Software\\Microsoft\\Internet Explorer\\International';
 
-/** @param {number} value */
-const wordBytes = value=>Uint8Array.of(value & 0xff, (value >>> 8) & 0xff);
 
 /**
  * @typedef {Record<string, { handler: (args: number[]) => any }>} Exports
@@ -477,7 +474,7 @@ export function createOrdinalFunctions(host){
 
     /**
      * Steps over scratch that holds the interfaces' IIDs and room for the
-     * pointers the calls hand back, freed when the steps end. Without a way
+     * pointers the calls hand back, eight bytes each, freed when the steps end. Without a way
      * to call the guest, nothing of the program's is called: E_NOTIMPL, as
      * Windows 8 answers the helpers that are not there.
      *
@@ -521,40 +518,40 @@ export function createOrdinalFunctions(host){
      * @param {number} point @param {number} dispId @param {number} params
      */
     const invokeSinks = (point, dispId, params)=>withObjects(function* (iid, out){
-        if ((point >>> 0) === 0)
+        if (wholeAddress(point) === 0)
         {
             return E_INVALIDARG;
         }
         // An empty DISPPARAMS for none: Invoke is never handed NULL.
-        const args = (params >>> 0) === 0 ? out + 32 : params >>> 0;
-        if ((params >>> 0) === 0)
+        const args = wholeAddress(params) || out + 32;
+        if (args === out + 32)
         {
-            guest.fill(args, 0, 16);
+            guest.fill(args, 0, DISPPARAMS.at(guest.pointerSize).SIZE);
         }
         if ((yield* method(point, SLOT.EnumConnections, out)) < 0)
         {
             return S_OK;
         }
-        const enumerator = guest.u32(out);
+        const enumerator = guest.ptr(out);
         try
         {
             for (;;)
             {
-                guest.fill(out + 8, 0, 12);
-                if ((yield* method(enumerator, SLOT.Next, 1, out + 8, out + 16)) !== S_OK)
+                guest.fill(out + 16, 0, 16);
+                if ((yield* method(enumerator, SLOT.Next, 1, out + 16, out + 24)) !== S_OK)
                 {
                     break;
                 }
-                const sink = guest.u32(out + 8);
+                const sink = guest.ptr(out + 16);
                 if (sink === 0)
                 {
                     continue;
                 }
-                guest.set32(out + 4, 0);
-                if ((yield* queryInterface(sink, iid('dispatch'), out + 4)) >= 0
-                    && guest.u32(out + 4))
+                guest.setPtr(out + 8, 0);
+                if ((yield* queryInterface(sink, iid('dispatch'), out + 8)) >= 0
+                    && guest.ptr(out + 8))
                 {
-                    const dispatch = guest.u32(out + 4);
+                    const dispatch = guest.ptr(out + 8);
                     yield* method(dispatch, SLOT.Invoke, dispId, iid('null'), 0, DISPATCH_METHOD,
                         args, 0, 0, 0);
                     yield* release(dispatch);
@@ -594,14 +591,14 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const container = guest.u32(out);
-                    status = yield* method(container, SLOT.FindConnectionPoint, riid, out + 4);
+                    const container = guest.ptr(out);
+                    status = yield* method(container, SLOT.FindConnectionPoint, riid, out + 8);
                     yield* release(container);
                     if (status < 0)
                     {
                         return status;
                     }
-                    const point = guest.u32(out + 4);
+                    const point = guest.ptr(out + 8);
                     status = (connect | 0) !== 0
                         ? yield* method(point, SLOT.Advise, sink, cookie)
                         : yield* method(point, SLOT.Unadvise,
@@ -652,15 +649,15 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const provider = guest.u32(out);
+                    const provider = guest.ptr(out);
                     status = yield* method(provider, SLOT.QueryService, service,
-                        iid('commandTarget'), out + 4);
+                        iid('commandTarget'), out + 8);
                     yield* release(provider);
                     if (status < 0)
                     {
                         return status;
                     }
-                    const target = guest.u32(out + 4);
+                    const target = guest.ptr(out + 8);
                     status = yield* method(target, SLOT.Exec, group, command, options, input,
                         output);
                     yield* release(target);
@@ -688,15 +685,15 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const provider = guest.u32(out);
+                    const provider = guest.ptr(out);
                     status = yield* method(provider, SLOT.QueryService, iid('profferService'),
-                        iid('profferService'), out + 4);
+                        iid('profferService'), out + 8);
                     yield* release(provider);
                     if (status < 0)
                     {
                         return status;
                     }
-                    const proffer = guest.u32(out + 4);
+                    const proffer = guest.ptr(out + 8);
                     if (wholeAddress(provided) !== 0)
                     {
                         status = yield* method(proffer, SLOT.ProfferService, service, provided,
@@ -738,7 +735,7 @@ export function createOrdinalFunctions(host){
                     {
                         if ((yield* queryInterface(unknown, iid(name), out)) >= 0)
                         {
-                            const persist = guest.u32(out);
+                            const persist = guest.ptr(out);
                             const status = yield* method(persist, SLOT.GetClassID, clsid);
                             yield* release(persist);
                             return status;
@@ -764,9 +761,8 @@ export function createOrdinalFunctions(host){
                     return E_INVALIDARG;
                 }
                 return withObjects(function* (iid, out){
-                    const variant = new Uint8Array(VARIANT_SIZE);
-                    variant.set(wordBytes(VT_I4), 0);
-                    guest.setBytes(out, variant);
+                    guest.fill(out, 0, VARIANT.at(guest.pointerSize).SIZE);
+                    guest.set16(out, VT_I4);
                     const status = yield* method(bag, SLOT.Read, name, out, 0);
                     if (status < 0)
                     {
