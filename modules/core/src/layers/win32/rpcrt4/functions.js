@@ -122,20 +122,14 @@ export function createRpcFunctions(host){
         return RPC_S_OK;
     };
 
-    // The proxy/stub runtime and MIDL's stubs lay a stub message, an RPC
-    // message and a proxy out as a 32-bit process does, and read a stub's
-    // arguments off a 32-bit stack; in a 64-bit process their entry points
-    // are not bound, a missing import the loader names, until they are laid
-    // out at the width.
-    const narrow = guest.pointerSize === 4;
     /** @type {Partial<ReturnType<typeof createRuntime>>} */
-    const runtime = narrow && host.runtime
+    const runtime = host.runtime
         ? createRuntime({ ...host.runtime, guest, allocate: host.allocate, free: host.free,
             divergence: detail=>report('rpcrt4', detail) })
         : {};
 
     /** @type {Partial<ReturnType<typeof createMidl>>} */
-    const midl = narrow && host.midl
+    const midl = host.midl
         ? createMidl({ ...host.midl, guest, allocate: host.allocate, free: host.free,
             divergence: detail=>report('rpcrt4', detail) })
         : {};

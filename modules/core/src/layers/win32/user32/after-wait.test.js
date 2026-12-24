@@ -7,6 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 import { afterWait } from './after-wait.js';
 
 /** A host whose caller is `running` unless a call is being answered for a named thread. */
@@ -57,4 +58,19 @@ test('after a wait the step runs as the call of the thread it began for', async(
 
 test('a host with no way to name a thread runs the step as it stands', async()=>{
     assert.equal(await afterWait({})(Promise.resolve(2), answer=>answer * 2), 4);
+});
+
+test('a step with no wait makes nothing', async()=>{
+    const andThen = afterWait(fakeHost());
+    let steps = 0;
+    const step = ()=>void steps++;
+    // `idle`: the measure tells what ran by a function's name, and this one has none.
+    const made = await bytesMadeIn('user32/after-wait.js', ()=>{
+        for (let i = 0; i < 10_000; i++)
+        {
+            andThen(0, step);
+        }
+    }, { idle: ['user32/after-wait.js'], windows: 4 }) / 10_000;
+    assert.ok(steps >= 10_000, 'the steps ran');
+    assert.ok(made < 8, `${made} bytes a step`);
 });

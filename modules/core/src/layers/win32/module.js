@@ -60,7 +60,7 @@ import {
 import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
-import { createSeh64, raxOf } from './kernel32/seh64.js';
+import { createSeh64 } from './kernel32/seh64.js';
 import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
@@ -2687,6 +2687,7 @@ export function createWin32Module(){
                 continueAt: registers=>bridge.continueAt(registers),
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
+                drive: steps=>bridge.drive(steps),
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: ()=>kernel.currentThread(),
@@ -2745,10 +2746,6 @@ export function createWin32Module(){
                     // Guest code of ours, in a module or placed by itself.
                     routineOf: address=>modules.routineOf?.(address) ?? placeCode.placeOf(address),
                     instructionAt: cpuRegisters.instructionAt,
-                    // A JIT's lookup callback, called on the thread whose
-                    // exception is being dispatched.
-                    /** @param {number} entry @param {number[]} args */
-                    callGuest: (entry, args)=>raxOf(bridge.callGuest({ entry, args })),
                 })
                 : null;
             /** @type {ReturnType<typeof createSeh64> | null} */
@@ -2757,11 +2754,9 @@ export function createWin32Module(){
                     guest,
                     unwinder,
                     longState: ()=>cpuRegisters.long(),
+                    drive: steps=>bridge.drive(steps),
                     vectored: seh.vectored,
                     /** @param {any} call */
-                    callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
-                        raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
-                            stackAtRest: stack })),
                     callGuest: call=>bridge.callGuest(call),
                     stackPointer: thread=>restingStack(thread),
                     callbackFrame: thread=>wholeAddress(thread.callbackFrames.at(-1).frameBase),
@@ -2810,7 +2805,8 @@ export function createWin32Module(){
                     currentThread: ()=>kernel.currentThread(),
                     translatorOf: thread=>/** @type {any} */ (libraries['msvcrt.dll'])[
                         TRANSLATOR_OF](thread),
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    run: steps=>dispatcher.run(steps),
+                    handedOn: (interpreter, found)=>dispatcher.handedOn(interpreter, found),
                     abort: why=>abortProcess(why),
                     park: ()=>bridge.park(),
                     divergence: config?.divergence,
@@ -2861,6 +2857,8 @@ export function createWin32Module(){
             const raiseRpc = code=>libraries['KERNEL32.dll'].RaiseException.handler(
                 [code >>> 0, EXCEPTION_NONCONTINUABLE, 0, 0]);
             let rpcRaiseTrap = 0;
+            /** The status each thread sent to the trap is to raise. @type {WeakMap<object, number>} */
+            const raisedLater = new WeakMap();
             /**
              * The same from a handler that has awaited something, and is no
              * longer where its thread's registers are: the thread is sent from
@@ -2877,15 +2875,16 @@ export function createWin32Module(){
                     return Promise.resolve(raiseRpc(code));
                 }
                 rpcRaiseTrap ||= bridge.register('<RpcRaiseException>', {
-                    argBytes: 4,
-                    /** @param {number[]} args */
-                    handler: ([status])=>raiseRpc(status),
+                    argBytes: 0,
+                    handler: ()=>raiseRpc(raisedLater.get(
+                        /** @type {object} */ (bridge.callerThread())) ?? 0),
                 });
-                const esp = call.restingStack - 8;
-                memory.writeU32(esp, call.hostReturn >>> 0);
-                memory.writeU32(esp + 4, code >>> 0);
-                return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp },
-                    { below: call.restingStack }));
+                raisedLater.set(thread, code >>> 0);
+                // The routine's return address, where the call's own was.
+                const stack = wholeAddress(call.restingStack) - guest.pointerSize;
+                guest.setPtr(stack, wholeAddress(call.hostReturn));
+                return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp: stack },
+                    { below: wholeAddress(call.restingStack) }));
             };
 
             /**
@@ -3450,6 +3449,7 @@ export function createWin32Module(){
                 currentThread: ()=>kernel.currentThread(),
                 guest,
                 setLastError: setError,
+                divergence: config?.divergence,
                 call: name=>{
                     const entry = libraries['KERNEL32.dll']?.[name]
                         ?? libraries['USER32.dll']?.[name];
@@ -4182,7 +4182,10 @@ export function createWin32Module(){
                         setLastError: setError,
                         registers: ()=>Object.fromEntries([...registerNames, 'eflags']
                             .map(name=>[name, cpuRegisters.read(name)])),
-                        setRegisters,
+                        longRegisters: ()=>({ ...cpuRegisters.long(),
+                            rip: Number(cpuRegisters.read64('rip')) }),
+                        continueAt: (registers, options)=>bridge.continueAt(registers, options),
+                        testAlert: ()=>apcs.testAlert(),
                         divergence: config?.divergence,
                         // A job's processes ended as TerminateProcess ends one:
                         // through a handle of the moment, or this process's own.
@@ -4668,12 +4671,11 @@ export function createWin32Module(){
                         registers: ()=>Object.fromEntries(
                             registerNames.map(name=>[name, cpuRegisters.read(name)])),
                         setRegisters,
-                        /** @param {any} call */
-                        callGuest: call=>bridge.callGuest(call),
+                        run: seh.run,
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
                         currentThread: ()=>kernel.currentThread(),
                         teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
-                        unwind: seh.unwind,
+                        unwindSteps: seh.unwindSteps,
                         divergence: config?.divergence,
                     }).table,
                     // A 64-bit process's marks are its own: the registers whole,
@@ -4812,13 +4814,11 @@ export function createWin32Module(){
                         isMapped,
                         registers: ()=>Object.fromEntries(
                             registerNames.map(name=>[name, cpuRegisters.read(name)])),
-                        /** @param {any} call */
-                        callGuest: call=>bridge.callGuest(call),
+                        run: seh.run,
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
                         currentThread: ()=>kernel.currentThread(),
-                        raise: what=>seh.raise(what),
-                        unwind: (targetFrame, address, options)=>
-                            seh.unwind(targetFrame, address, options),
+                        raise: what=>seh.raise(what, undefined, ()=>0),
+                        unwindSteps: seh.unwindSteps,
                         abort: abortProcess,
                         park: ()=>bridge.park(),
                         divergence: config?.divergence,
@@ -6715,6 +6715,12 @@ export function createWin32Module(){
                     // writes, and sends interface pointers as ole32's OBJREFs.
                     runtime: {
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        guardedCall: (entry, args, thread)=>callGuarded({
+                            entry, args, thread, failed: 0x80010105,
+                            report: (code, at)=>config?.divergence?.('COM',
+                                `exception 0x${code} at 0x${at} in a method called by another`
+                                + ' process, answered RPC_E_SERVERFAULT'),
+                        }),
                         callerThread: ()=>bridge.callerThread(),
                         register: (name, fn)=>bridge.register(name, { ...fn, lastError: false }),
                         raise: code=>raiseRpc(code),

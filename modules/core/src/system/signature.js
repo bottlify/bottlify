@@ -524,7 +524,9 @@ const KIND_TYPES = [
     ['size', [...SIZES]],
     ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
         // A time_t is a pointer's width: 32 bits in the 32-bit C runtime, 64 in the 64-bit one.
-        'OAHWND', 'OAEVENT', 'SHANDLE_PTR', 'time_t']],
+        'OAHWND', 'OAEVENT', 'SHANDLE_PTR', 'time_t',
+        // A union of a pointer and a LONG_PTR.
+        'CLIENT_CALL_RETURN']],
     // Those the host makes up, whether a header calls them a HANDLE, a void * or a UINT_PTR.
     ['handle', ['HANDLE', 'AUTHZ_AUDIT_EVENT_HANDLE', 'AUTHZ_CLIENT_CONTEXT_HANDLE',
         'AUTHZ_RESOURCE_MANAGER_HANDLE', 'BCRYPT_ALG_HANDLE', 'BCRYPT_HANDLE', 'BCRYPT_HASH_HANDLE',

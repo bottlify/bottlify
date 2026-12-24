@@ -25,14 +25,13 @@ const CURRENT_THREAD = 0xfffffffe;
  * A thread whose block says its stack runs from 0x8000 up to 0x9000.
  *
  * @param {{ registers?: Record<string, number>,
- *     setRegisters?: (values: Record<string, number>) => void,
  *     divergence?: (api: string, detail: string) => void,
  *     flushProcessWrites?: () => true | Promise<true>,
  *     processors?: { count: () => number, systemMask: () => number },
  *     namedObjects?: any, pointerSize?: number }} [given]
  */
 function machine(given = {}){
-    const { registers = {}, setRegisters, divergence, flushProcessWrites = ()=>true, processors,
+    const { registers = {}, divergence, flushProcessWrites = ()=>true, processors,
         namedObjects, pointerSize } = given;
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
@@ -94,7 +93,6 @@ function machine(given = {}){
                 }
                 return 1;
             },
-            setRegisters,
             divergence,
             processors,
             postCompletion: (port, packet)=>posted.push([port, packet]),
@@ -103,8 +101,7 @@ function machine(given = {}){
             },
         }));
     /** @param {string} name @param {...number} args */
-    const call = (name, ...args)=>(name === 'NtContinue'
-        ? /** @type {any} */ (fns.RtlCaptureContext).natives.NtContinue : fns[name]).handler(args);
+    const call = (name, ...args)=>fns[name].handler(args);
     return { bytes, view, errors, handles, call, fns, childHandle, threadHandle, thread, child,
         ended, posted, jobEvents: ()=>jobEvents };
 }
@@ -142,38 +139,6 @@ test('RtlCaptureContext is the caller\'s registers as it will be on return', ()=
     assert.equal(view.getUint32(0x2000 + 0xb0, true), 1, 'EAX');
     assert.equal(view.getUint32(0x2000 + 0x9c, true), 6, 'EDI');
     assert.equal(view.getUint32(0x2000 + 0xc0, true), 0x246);
-});
-
-test('NtContinue goes on from the groups a context names and answers its EAX', ()=>{
-    /** @type {Record<string, number>[]} */
-    const set = [];
-    /** @type {string[]} */
-    const said = [];
-    const { view, call } = machine({ registers: { esp: 0x8f00, ebp: 0x8f40 },
-        setRegisters: values=>set.push(values), divergence: (api, detail)=>said.push(detail) });
-    view.setUint32(0x8f00, 0x401234, true);
-    call('RtlCaptureContext', 0x2000);
-    view.setUint32(0x2000 + 0xb0, 0x77, true);
-    assert.equal(call('NtContinue', 0x2000, 0), 0x77);
-    assert.deepEqual(set.at(-1), { edi: 6, esi: 5, ebx: 4, edx: 3, ecx: 2, eax: 0x77,
-        ebp: 0x8f40, eip: 0x401234, eflags: 0x246, esp: 0x8f08 });
-    view.setUint32(0x2000, 0x10001, true);
-    assert.equal(call('NtContinue', 0x2000, 0), 1, 'no integer group: EAX stays');
-    assert.deepEqual(Object.keys(set.at(-1) ?? {}), ['ebp', 'eip', 'eflags', 'esp']);
-    assert.equal(said.length, 0);
-    view.setUint32(0x2000, 0x1000b, true);
-    call('NtContinue', 0x2000, 0);
-    assert.match(said.join(), /floating-point/);
-});
-
-test('NtContinue gives the thread the debug registers its context names', ()=>{
-    const { view, call, thread } = machine({ setRegisters: ()=>{} });
-    view.setUint32(0x2000, 0x10010, true);
-    [0x42424242, 0, 0x100f0fe7, 0x0abebabe, 0, 0x115].forEach((value, index)=>
-        view.setUint32(0x2004 + index * 4, value, true));
-    call('NtContinue', 0x2000, 0);
-    assert.deepEqual(/** @type {any} */ (thread).debugRegisters,
-        { dr0: 0x42424242, dr1: 0, dr2: 0x100f0fe7, dr3: 0x0abebabe, dr6: 0, dr7: 0x115 });
 });
 
 test('RtlCaptureStackBackTrace walks the frame chain within the thread\'s stack', ()=>{

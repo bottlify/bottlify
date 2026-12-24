@@ -236,6 +236,7 @@
  "layers/win32/programs/runonce.js",
  "layers/win32/programs/table.js",
  "layers/win32/programs/winver.js",
+ "layers/win32/rpcrt4/layouts.js",
  "layers/win32/run-registry.js",
  "layers/win32/shlwapi/text.js",
  "layers/win32/steamclient/client.js",

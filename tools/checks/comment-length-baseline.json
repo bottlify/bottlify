@@ -879,7 +879,7 @@
  "modules/core/src/layers/win32/riched/richedit.js": 2,
  "modules/core/src/layers/win32/rpcrt4/functions.js": 1,
  "modules/core/src/layers/win32/rpcrt4/midl.js": 4,
- "modules/core/src/layers/win32/rpcrt4/ndr.js": 4,
+ "modules/core/src/layers/win32/rpcrt4/ndr.js": 3,
  "modules/core/src/layers/win32/rpcrt4/proxyfile.js": 2,
  "modules/core/src/layers/win32/rpcrt4/runtime.js": 2,
  "modules/core/src/layers/win32/script/active-script.js": 4,
