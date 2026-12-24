@@ -312,12 +312,14 @@ const EMITTED = {
     // fsin, fcos, fsincos, fptan, fpatan and f2xm1 answer a NaN themselves; 266 was that alone.
     266: 'dcbcef466f614463',
     267: 'a669976ef6b0f677',
+    // A signalling NaN and what is invalid raise IE in every x87 function.
+    268: 'bf105dc32355ee89',
     // At 64 bits a block tests a pointer's low four bits once, and none of a fixed address.
     269: '7d2f88d5059a064e',
     // Flat, accesses off one sum of registers each take their displacement in the instruction.
     270: '3186422fa811c93b',
     // An address an instruction computes itself is not the one prepared before it.
-    271: 'de2c19f936f3a67e',
+    271: 'de9d5462fd82a35b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -1758,11 +1758,12 @@ function setsFor(count){
  * the pending visits in depth-first order. A retry reuses both lists.
  */
 class StackWalk {
+    // Of words: a double read out of a table is an object at each call it is handed to.
     /** @param {Int32Array} reached @param {Int32Array} offsets */
     constructor(reached, offsets){
         this.reached = reached;
         this.offsets = offsets;
-        this.rows = f64Table(1 + 5 * reached.length);
+        this.rows = i32Table(1 + 5 * reached.length);
         this.pending = 0;
         this.used = 1;
     }
@@ -1789,7 +1790,7 @@ class StackWalk {
         }
         if (this.used === this.rows.length)
         {
-            const more = f64Table(this.used * 2 - 1);
+            const more = i32Table(this.used * 2 - 1);
             more.set(this.rows);
             this.rows = more;
         }
@@ -1803,6 +1804,18 @@ class StackWalk {
         this.reached[block] = this.pending = at;
         return true;
     }
+}
+
+/** The exit of the vector in an i32 local. @param {RegionEmitter} e @param {number} local */
+function pushVectorOf({ b }, local){
+    b.localGet(local).i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
+}
+
+/** The exit of the 4 GiB block an i64 local's address lies in (`FAR`).
+ * @param {RegionEmitter} e @param {number} local */
+function pushFarOf({ b }, local){
+    b.localGet(local).i64const(32n).op(I64_SHR_U).op(I64_WRAP).i32const(FAR).op(I32.add)
+        .i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
 }
 
 export class RegionEmitter {
@@ -3089,9 +3102,8 @@ export class RegionEmitter {
             closeTables();
         }
         this.charge();
-        this.exitWithKind(Exit.UNTRANSLATED, vector, ARITH_FLAGS, local < 0 ? undefined : ()=>{
-            b.localGet(local).i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
-        });
+        this.exitWithKind(Exit.UNTRANSLATED, vector, ARITH_FLAGS,
+            local < 0 ? undefined : pushVectorOf, local);
     }
 
     /**
@@ -4138,7 +4150,12 @@ export class RegionEmitter {
             }
             const reset = windows[row + 5] === 2;
             const origin = reset ? at : fromIn;
-            const delta = (reset ? 0 : offsetIn) + windows[row + 4];
+            const moved = (reset ? 0 : offsetIn) + windows[row + 4];
+            const delta = moved | 0;
+            if (delta !== moved)
+            {
+                return -1;
+            }
             // A call returning to this region has already checked the callee's
             // final stack pointer in checkFrameAssumptions, including ret n.
             const returned = this.callReturn && callsOut(block, this.labels)
@@ -7703,22 +7720,20 @@ export class RegionEmitter {
      * @param {number} local
      */
     exitFar(local){
-        const { b } = this;
-        b.localGet(local).op(I64_WRAP).localSet(Local.eip);
+        this.b.localGet(local).op(I64_WRAP).localSet(Local.eip);
         this.charge();
-        this.exitWithKind(Exit.UNTRANSLATED, 0, ARITH_FLAGS, ()=>{
-            b.localGet(local).i64const(32n).op(I64_SHR_U).op(I64_WRAP).i32const(FAR).op(I32.add)
-                .i32const(8).op(I32.shl).i32const(Exit.UNTRANSLATED).op(I32.or);
-        });
+        this.exitWithKind(Exit.UNTRANSLATED, 0, ARITH_FLAGS, pushFarOf, local);
     }
 
     /**
      * @param {number} kind @param {number} vector
      * @param {number} [live]  the flags the code it leaves for reads before it writes them
-     * @param {() => void} [pushCode]  pushes the exit's code, where it is known only as the
-     *     code runs (`exitFar`), in place of `kind` and `vector`
+     * @param {(e: RegionEmitter, of: number) => void} [pushCode]  pushes the exit's code,
+     *     where it is known only as the code runs (`exitFar`), in place of `kind` and `vector`;
+     *     a function of the module's, as a closure would cost an object at every access
+     * @param {number} [of]  what it is given
      */
-    exitWithKind(kind, vector, live = ARITH_FLAGS, pushCode = undefined){
+    exitWithKind(kind, vector, live = ARITH_FLAGS, pushCode = undefined, of = 0){
         if (this.x87.active)
         {
             x87Normalise(this);
@@ -7760,7 +7775,7 @@ export class RegionEmitter {
             // Its vector kept: a far exit's says where the RIP lies.
             if (pushCode)
             {
-                pushCode();
+                pushCode(this, of);
                 this.b.localTee(Local.t0).i32const(~0xff).op(I32.and)
                     .i32const(Exit.STALE).op(I32.or).localGet(Local.t0).localGet(Local.stale)
                     .op(0x1b).localSet(Local.t0);
@@ -7773,7 +7788,7 @@ export class RegionEmitter {
         }
         else if (pushCode)
         {
-            pushCode();
+            pushCode(this, of);
             this.b.localSet(Local.t0);
         }
         if (code !== undefined)

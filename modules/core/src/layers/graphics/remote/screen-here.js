@@ -107,8 +107,8 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
         return is;
     };
     /**
-     * A frame presented on this thread: on the canvas as the task ends, where of several drawn in
-     * one task only the last would be seen.
+     * A frame presented on this thread, taken as it is now: on the canvas as the task ends, where
+     * of several drawn in one task only the last would be seen.
      *
      * @param {{ surface: any, frameIndex: number, source?: number }} frame
      * @param {number} at  when the program presented it
@@ -126,6 +126,7 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas, keptCanvas
             return;
         }
         newestAt.set(source, at);
+        screen.take(frame);
         watch?.presented(frame.frameIndex);
         if (newest.size === 0)
         {

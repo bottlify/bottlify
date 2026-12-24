@@ -15,7 +15,7 @@
  * what it handed the device -- draws, bind groups, bytes to copy.
  *
  *     node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N] [--profile OUT]
- *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT]
+ *         [--heap OUT] [--all] [--uploads] [--json] [--digest OUT] [--indices]
  *
  * `--reps` plays the capture that many times, each on a worker of its own,
  * and reports every one: the first frames of the measured window are warm
@@ -41,6 +41,9 @@
  * work, and the first line that differs is where they parted. The device then
  * keeps its log, so the times are not a measurement.
  *
+ * `--indices` counts, over the whole capture, the draws by index that reach past their vertices
+ * and the good ones after them from the same buffer (`lib/indices-past.mjs`): what Safari drops.
+ *
  * `--root DIR` names a checkout whose graphics worker takes each root's calls
  * through its rings (`remote/ring.js`), as this one's does.
  */
@@ -57,6 +60,7 @@ import { createMemory } from '@bottlify/cellar';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 import { createCaptureBorrower } from '../lib/capture-borrower.mjs';
+import { indicesLine, watchIndices } from '../lib/indices-past.mjs';
 
 const args = process.argv.slice(2);
 /** @param {string} name @param {string} fallback */
@@ -68,7 +72,7 @@ if (!file)
 {
     console.error('usage: node tools/read/graphics-replay.mjs FILE [--root DIR] [--reps N]'
         + ' [--profile OUT] [--heap OUT] [--all] [--uploads] [--json]'
-        + ' [--digest OUT]');
+        + ' [--digest OUT] [--indices]');
     process.exit(2);
 }
 const root = pathToFileURL(`${resolve(flag('--root', '.'))}/`).href;
@@ -223,6 +227,7 @@ const createDigest = ()=>{
  */
 const play = async(profiled, checked = false)=>{
     const gpu = createFakeDevice({ quiet: digestOut === '' });
+    const pastVertices = checked && args.includes('--indices') ? watchIndices(gpu) : null;
     const digest = digestOut === '' ? null : createDigest();
     if (digest)
     {
@@ -479,7 +484,8 @@ const play = async(profiled, checked = false)=>{
     const looked = borrowers.length > 0 && borrowers.every(one=>one.missing() !== null);
     const missing = looked ? { reads: missed(), measured: missed() - missedBefore,
         first: borrowers.map(one=>one.missing()?.first).find(Boolean) ?? '' } : null;
-    return { about, missing, frames, told, digests };
+    return { about, missing, frames, told, digests,
+        indices: pastVertices && indicesLine(pastVertices) };
 };
 
 /**
@@ -527,7 +533,7 @@ let about = /** @type {any} */ ({});
  * A play of its own first, not timed: how many reads the capture had nothing for, as a
  * checkout that reads more than the one captured makes. Null, not measured.
  */
-const { missing } = await play(false, true);
+const { missing, indices } = await play(false, true);
 if (missing && missing.reads > 0)
 {
     process.exitCode = 1;
@@ -570,7 +576,7 @@ for (let rep = 0; rep < reps; rep++)
 }
 if (json)
 {
-    console.log(JSON.stringify({ file, root, about, missing, results }));
+    console.log(JSON.stringify({ file, root, about, missing, indices, results }));
 }
 else
 {
@@ -607,6 +613,10 @@ else
     if (profileOut)
     {
         console.log(`profile of the measured frames: ${profileOut}`);
+    }
+    if (indices)
+    {
+        console.log(indices);
     }
     console.log(!missing ? 'reads the capture has no bytes for: not measured (the checkout'
         + ' played has no place to look from)'

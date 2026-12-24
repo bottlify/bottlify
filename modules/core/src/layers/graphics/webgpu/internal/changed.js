@@ -182,11 +182,19 @@ export class PageMarks
         this.words = new Uint32Array((count + 31) >>> 5);
         /** How many pages are marked. */
         this.size = 0;
-        if (all && count > 0)
+        if (all)
         {
-            this.words.fill(0xffffffff);
-            this.words[this.words.length - 1] = bitsFrom(0, (count - 1) & 31);
-            this.size = count;
+            this.reset(true);
+        }
+    }
+
+    /** Every page marked, or none. @param {boolean} all */
+    reset(all){
+        this.words.fill(all ? 0xffffffff : 0);
+        this.size = all ? this.count : 0;
+        if (all && this.count > 0)
+        {
+            this.words[this.words.length - 1] = bitsFrom(0, (this.count - 1) & 31);
         }
     }
 

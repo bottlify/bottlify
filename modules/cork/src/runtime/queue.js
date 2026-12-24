@@ -81,6 +81,7 @@ export function createQueue(state){
         }
         const b = bucketOf(hotness);
         noteWay(eip, 'queued');
+        rt.madeLog?.asked(eip);
         queue.set(key, eip);
         buckets[b].set(key, eip);
         heatOf.set(key, b);

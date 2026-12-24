@@ -52,7 +52,7 @@ import { canonicalAttribName } from './arb-program.js';
 import { stageStruct, CLIP_REMAP, samplerBinding } from './arb-wgsl.js';
 import { membersLayout, typeLayout } from './glsl-layout.js';
 import { IMAGE_FORMATS } from './glsl-storage.js';
-import { BUFFER_ROW } from './objects.js';
+import { BUFFER_ROW, swizzledTexel } from './objects.js';
 
 /**
  * @typedef {import('./glsl-types.js').GlslType} GlslType
@@ -325,20 +325,6 @@ export function blockDeclaration(program, index){
     return `@group(0) @binding(${GLSL_BLOCK_BINDING + index}) var<uniform> glb${index}:`
         + ` array<vec4u, ${size / 16}>;`;
 }
-
-/**
- * A vector's components remapped by a swizzle code (`objects.js`
- * swizzleCode): each a component of `value`, which is a name read as many
- * times as the code says, or a constant.
- *
- * @param {string} value @param {string} code @param {string} scalar
- * @returns {string}
- */
-export function swizzledTexel(value, code, scalar){
-    return `vec4<${scalar}>(${[...code].map(letter=>(letter === '0' ? `${scalar}(0)`
-        : letter === '1' ? `${scalar}(1)` : `${value}.${letter}`)).join(', ')})`;
-}
-
 
 /**
  * The WGSL texture a sampler of a type reads: a 1D texture is a 2D one a

@@ -1436,6 +1436,9 @@ const BLOCK_LIMIT = REGION_BLOCKS + PREDICTED_ROOM.blocks;
 const INSTRUCTION_LIMIT = REGION_BYTES + PREDICTED_ROOM.bytes;
 const BUCKET = 0, LINK = 1, BLOCK = 2, FLAGS = 3, STRIDE = 4;
 const HELD = 1, PROMISED = 2, FELL = 4;
+/** What `goesOn` notes of a block: of the entry's own function, its ways looked at, on a way back
+ * to the entry, with a way on that waits. */
+const OWN = 8, SEEN = 16, BACK = 32, LEAVES = 64;
 
 class Starts {
     rows = NO_ROWS;
@@ -1547,11 +1550,14 @@ class FormScratch {
     marks = NO_MARKS;
     spans = EMPTY;
     sorted = NO_ROWS;
+    /** The ways out of the entry's function that are no blocks (`goesOn`). @type {number[]} */
+    ends = [];
 
     reset(){
         this.work.reset();
         this.seen.reset();
         this.far.reset();
+        this.ends.length = 0;
         this.starts = this.spans = EMPTY;
         this.sorted = NO_ROWS;
         this.marks = NO_MARKS;
@@ -2333,58 +2339,123 @@ function newForming(){
             return false;
         }
         judged = true;
-        /** The entry's function, callees left out, and of it what leads back to the entry. */
-        const own = new Set([first]);
-        for (const start of own)
-        {
-            const block = blockAt(start);
-            if (block)
-            {
-                waysOn(block, WAY).forEach(way=>own.add(way));
-            }
-        }
-        /** @type {Set<number>} */
-        const loop = new Set();
-        for (let grown = -1; grown < loop.size;)
-        {
-            grown = loop.size;
-            for (const block of blocks)
-            {
-                if (own.has(block.start)
-                    && waysOn(block, WAY).some(way=>way === first || loop.has(way)))
-                {
-                    loop.add(block.start);
-                }
-            }
-        }
-        if (!loop.has(first))
+        // The entry's function, callees left out: its blocks by a mark, the ways out of it that
+        // are no blocks by their addresses. Marks, as a set of each was a tenth of forming's
+        // garbage.
+        const { ends } = scratch;
+        ends.length = 0;
+        const { rows } = starts;
+        const rowOf = (/** @type {Block} */ block)=>starts.find(block.start) + FLAGS;
+        const own = blockAt(first);
+        if (own === undefined)
         {
             return false;
         }
-        for (const start of own)
+        rows[rowOf(own)] |= OWN;
+        for (let grown = true; grown;)
         {
-            if (!loop.has(start) && ran(start))
+            grown = false;
+            for (let k = 0; k < blocks.length; k++)
+            {
+                const row = rowOf(blocks[k]);
+                if ((rows[row] & (OWN | SEEN)) !== OWN)
+                {
+                    continue;
+                }
+                rows[row] |= SEEN;
+                grown = true;
+                const ways = waysOn(blocks[k], WAY);
+                for (let i = 0; i < ways.length; i++)
+                {
+                    const at = starts.find(ways[i]);
+                    if (at !== 0 && rows[at + BLOCK] !== 0)
+                    {
+                        rows[at + FLAGS] |= OWN;
+                    }
+                    else if (!ends.includes(ways[i]))
+                    {
+                        ends.push(ways[i]);
+                    }
+                }
+            }
+        }
+        // Of it, what leads back to the entry.
+        for (let grown = true; grown;)
+        {
+            grown = false;
+            for (let k = 0; k < blocks.length; k++)
+            {
+                const row = rowOf(blocks[k]);
+                if ((rows[row] & (OWN | BACK)) !== OWN)
+                {
+                    continue;
+                }
+                const ways = waysOn(blocks[k], WAY);
+                let back = false;
+                for (let i = 0; i < ways.length && !back; i++)
+                {
+                    const at = starts.find(ways[i]);
+                    back = ways[i] === first || at !== 0 && (rows[at + FLAGS] & BACK) !== 0;
+                }
+                rows[row] |= back ? BACK : 0;
+                grown ||= back;
+            }
+        }
+        if ((rows[rowOf(own)] & BACK) === 0)
+        {
+            return false;
+        }
+        for (let k = 0; k < ends.length; k++)
+        {
+            if (ran(ends[k]))
             {
                 return false;
             }
         }
-        const leaving = blocks.filter(block=>own.has(block.start) && block.exit.table === undefined
-            && waysOn(block, WAY).some(way=>waiting.includes(way)));
-        if (leaving.length === 0)
+        for (let k = 0; k < blocks.length; k++)
+        {
+            if ((rows[rowOf(blocks[k])] & (OWN | BACK)) === OWN && ran(blocks[k].start))
+            {
+                return false;
+            }
+        }
+        let leaving = 0;
+        for (let k = 0; k < blocks.length; k++)
+        {
+            const row = rowOf(blocks[k]);
+            if ((rows[row] & OWN) === 0 || blocks[k].exit.table !== undefined)
+            {
+                continue;
+            }
+            const ways = waysOn(blocks[k], WAY);
+            let waits = false;
+            for (let i = 0; i < ways.length && !waits; i++)
+            {
+                waits = waiting.includes(ways[i]);
+            }
+            rows[row] |= waits ? LEAVES : 0;
+            leaving += waits ? 1 : 0;
+        }
+        if (leaving === 0)
         {
             return false;
         }
         open = late = true;
         depth = 0;
         inPredicted = false;
-        for (const block of leaving)
+        for (let k = 0; k < blocks.length; k++)
         {
-            for (const way of waysOn(block, WAY))
+            if ((rows[rowOf(blocks[k])] & LEAVES) === 0)
             {
-                const at = waiting.indexOf(way);
+                continue;
+            }
+            const ways = waysOn(blocks[k], WAY);
+            for (let i = 0; i < ways.length; i++)
+            {
+                const at = waiting.indexOf(ways[i]);
                 at >= 0 && waiting.splice(at, 1);
             }
-            follow(block.exit);
+            follow(blocks[k].exit);
         }
         return true;
     };
@@ -2765,16 +2836,23 @@ function newForming(){
         spanCount = mergeSpans(scratch.spans, spanCount);
         /** @type {{ start: number, bytes: Uint8Array }[]} */
         const sources = new Array(spanCount / 2);
+        let length = 0;
+        for (let k = 0; k < spanCount; k += 2)
+        {
+            length += scratch.spans[k + 1] - scratch.spans[k];
+        }
+        // One buffer for all of them: each of its own was an allocation outside the heap too.
+        const all = new Uint8Array(length);
+        let at = 0;
         for (let k = 0; k < sources.length; k++)
         {
             const start = scratch.spans[2 * k];
-            const end = scratch.spans[2 * k + 1];
-            const copy = new Uint8Array(end - start);
-            for (let i = 0; i < copy.length; i++)
+            const from = at;
+            for (let address = start; address < scratch.spans[2 * k + 1]; address++)
             {
-                copy[i] = source(start + i);
+                all[at++] = source(address);
             }
-            sources[k] = { start, bytes: copy };
+            sources[k] = { start, bytes: all.subarray(from, at) };
         }
         return sources;
     };
@@ -2865,7 +2943,7 @@ function newForming(){
             scratch.starts = f64Room(INSTRUCTION_LIMIT);
             scratch.marks = markTable(INSTRUCTION_LIMIT);
         }
-        stopped = stops?.length ? [...new Set(stops)].sort(ascending) : undefined;
+        stopped = stops?.length ? unionOf(stops, NO_TARGETS, NO_TARGETS) : undefined;
         ran = hasRun;
         waiting.length = shut.length = 0;
         judged = open = false;
@@ -3262,7 +3340,7 @@ function newForming(){
         // The hash reads the code again, through `read`: its spans are the region's too.
         const hash = hashBlocks(read, ordered, tables, usedHelpers);
         const stopsKept = waiting.length + shut.length === 0 ? stopped
-            : [...new Set([...stopped ?? [], ...waiting, ...shut])].sort(ascending);
+            : unionOf(stopped ?? NO_TARGETS, waiting, shut);
         const kept = borrowed ? NOTHING_KEPT : keptOf(ordered, usedHelpers, tables);
         return {
             entry,
@@ -3307,8 +3385,47 @@ function newForming(){
     return { run, release };
 }
 
-/** @param {number} a @param {number} b */
-const ascending = (a, b)=>a - b;
+/**
+ * The numbers of three lists, each once and in order: the first as it is where it alone has any
+ * and is in order already.
+ * @param {number[]} a @param {number[]} b @param {number[]} c @returns {number[]}
+ */
+function unionOf(a, b, c){
+    let ordered = b.length + c.length === 0;
+    for (let k = 1; k < a.length && ordered; k++)
+    {
+        ordered = a[k - 1] < a[k];
+    }
+    if (ordered)
+    {
+        return a;
+    }
+    /** @type {number[]} */
+    const all = [];
+    for (const list of [a, b, c])
+    {
+        for (let k = 0; k < list.length; k++)
+        {
+            // From the end: the lists come in order for the most part.
+            let at = all.length;
+            while (at > 0 && all[at - 1] > list[k])
+            {
+                at--;
+            }
+            if (at > 0 && all[at - 1] === list[k])
+            {
+                continue;
+            }
+            all.push(list[k]);
+            for (let i = all.length - 1; i > at; i--)
+            {
+                all[i] = all[i - 1];
+            }
+            all[at] = list[k];
+        }
+    }
+    return all;
+}
 
 /**
  * Reads of code, tables and probes can repeat without adding a single byte

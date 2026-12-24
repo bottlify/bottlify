@@ -849,6 +849,9 @@ export function inRun(layout, { at, bytes }){
 export const flatLayout = layout=>(layout.runBase === undefined ? layout
     : { ...layout, ramBase: layout.runBase, ramSize: /** @type {number} */ (layout.runSize) });
 
+/** Every frame found where flat code looks, none with a closed page. */
+const FLAT = Object.freeze({ flat: true, closed: false });
+
 /** Whether every page of frame `frame` is closed to flat code.
  * @param {Uint8Array} flags @param {number} frame */
 function shutWhole(flags, frame){
@@ -882,19 +885,20 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     let closed = false;
     if (layout.runBase !== undefined)
     {
+        const { runBase } = layout;
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
         const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
         // Past 4 GiB flat code leaves by the address, whatever lies there.
         const flagged = Math.min(last, LOW_SPACE / 0x10000);
         for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
-            const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
+            const found = frame < runFrames && entryDelta(table, frame) === runBase;
             if (!found && !shutWhole(flags, frame))
             {
                 return { flat: false, closed, at: frame };
             }
         }
-        return { flat: true, closed };
+        return FLAT;
     }
     const ramFrames = Math.ceil(layout.ramSize / 0x10000);
     for (let frame = Math.max(0, from); frame < last; frame++)

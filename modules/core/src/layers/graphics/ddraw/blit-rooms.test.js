@@ -37,7 +37,7 @@ const MEMORY = 1 << 18;
  *
  * @type {import('../../cache/scratch.js').Scratch}
  */
-const FRESH = { bytes: length=>new Uint8Array(length), release: ()=>{} };
+const FRESH = { bytes: length=>new Uint8Array(length), release: ()=>{}, shown: ()=>{} };
 
 /** @param {number} seed */
 const random = seed=>{

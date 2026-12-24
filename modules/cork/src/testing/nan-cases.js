@@ -21,6 +21,8 @@ const DOUBLES = [0x7ff8000000000000n, 0xfff8000000000000n, 0xffffffffffffffffn,
 const QUIET = 1n << 51n;
 const FRACTION = QUIET * 2n - 1n;
 const ONE_AND_HALF = 0x3ff8000000000000n;
+const INFINITY = 0x7ff0000000000000n;
+const INDEFINITE = 0xfff8000000000000n;
 
 /** @param {number} single @returns {bigint} */
 const widened = single=>BigInt(single >>> 31) << 63n | 0x7ff8000000000000n
@@ -68,7 +70,7 @@ export function x87Cases(){
                 left: [quiet, quiet] });
         }
         for (const [name, code] of /** @type {[string, number][]} */ ([['fpatan', 0xf3],
-            ['fyl2x', 0xf1], ['fyl2xp1', 0xf9]]))
+            ['fyl2x', 0xf1], ['fyl2xp1', 0xf9], ['fscale', 0xfd]]))
         {
             for (const st of [[nan, ONE_AND_HALF], [ONE_AND_HALF, nan]])
             {
@@ -90,11 +92,18 @@ export function x87Cases(){
         cases.push({ name: `fadd qword of ${hex(nan)}`, code: [0xdc, 0x05, ...absolute],
             st: [ONE_AND_HALF], memory: { at: 0, size: 8, bits: nan }, left: [quiet] });
     }
+    // Of an infinity they are invalid, and the indefinite.
+    for (const [name, code] of /** @type {[string, number][]} */ ([['fsin', 0xfe],
+        ['fcos', 0xff], ['fsincos', 0xfb], ['fptan', 0xf2]]))
+    {
+        cases.push({ name: `${name} of infinity`, code: [0xd9, code], st: [INFINITY],
+            left: code < 0xfe ? [INDEFINITE, INDEFINITE] : [INDEFINITE] });
+    }
     // An empty register is stored as the indefinite.
     cases.push({ name: 'fstp dword of nothing', code: [0xd9, 0x1d, ...absolute], st: [],
         stored: { at: 0, size: 4, bits: 0xffc00000n } });
     cases.push({ name: 'fstp qword of nothing', code: [0xdd, 0x1d, ...absolute], st: [],
-        stored: { at: 0, size: 8, bits: 0xfff8000000000000n } });
+        stored: { at: 0, size: 8, bits: INDEFINITE } });
     for (const nan of SINGLES)
     {
         cases.push({ name: `fadd dword of ${hex(nan)}`, code: [0xd8, 0x05, ...absolute],

@@ -799,12 +799,6 @@ static inline double byPrecision(double v, u32 control)
     return f.d;
 }
 
-/* A NaN made from operands that were none carries the sign the processor's has. */
-static inline double hostNaN(double v, double a, double c)
-{
-    return isNaN(v) && !isNaN(a) && !isNaN(c) ? fromBits(bitsOf(v) | SIGN64) : v;
-}
-
 /* fprem (nearest 0) and fprem1 of a finite a by a nonzero c that is not a NaN:
  * the exact remainder, and in *bits C2 for a partial reduction or else the
  * quotient's low three bits in C0, C3 and C1 -- the model's `remainder` and
@@ -878,15 +872,11 @@ static double remainderOf(double a, double c, u32 nearest, u32 *bits)
     return __builtin_copysign((double)ma * pow2(k) * pow2(e - k), a);
 }
 
-/* The host's log2 and log1p of a negative NaN are signalling NaNs, which the call
- * back from JavaScript quiets on some engines: quieted here whatever the engine. */
-static inline double quietNaN(double v) { return isNaN(v) ? fromBits(bitsOf(v) | 1ull << 51) : v; }
-
-/* Two NaN operands give the x87's choice, as the model's twoNaN: a quiet one over
+/* The NaN operand's NaN, and of two the x87's choice, as the model's nanOf: a quiet one over
  * a signalling one, then the larger significand, then the positive, quieted. */
-static inline double twoNaN(double v, double a, double c)
+static inline double nanOf(double a, double c)
 {
-    if (!isNaN(a) || !isNaN(c)) return v;
+    if (!isNaN(a) || !isNaN(c)) return fromBits(bitsOf(isNaN(a) ? a : c) | 1ull << 51);
     u64 ba = bitsOf(a), bc = bitsOf(c), fa = ba & 0xfffffffffffffull, fc = bc & 0xfffffffffffffull, pick;
     if (signalling(a) != signalling(c)) pick = signalling(a) ? bc : ba;
     else if (fa != fc) pick = fa > fc ? ba : bc;
@@ -894,9 +884,17 @@ static inline double twoNaN(double v, double a, double c)
     return fromBits(pick | 1ull << 51);
 }
 
-/* The NaN an operation of a NaN operand answers with: by its bits, for a call into the host
- * carries none of them (`nan-bits.js`). */
-static inline double nanOf(double a, double c) { return twoNaN(quietNaN(isNaN(a) ? a : c), a, c); }
+/* An operation's result, given its operands (one twice where it has one). Where it is a NaN:
+ * the NaN operand's, by its bits, for a call into the host carries none of them
+ * (`nan-bits.js`), a signalling one raising IE; or the indefinite and IE where neither is one,
+ * the invalid operation's (the model's answerNaN). */
+static inline double answer(double r, double a, double c, u32 *status)
+{
+    if (!isNaN(r)) return r;
+    u32 operand = isNaN(a) || isNaN(c);
+    if (precise && (!operand || signalling(a) || signalling(c))) *status |= S_IE;
+    return operand ? nanOf(a, c) : fromBits(INDEFINITE_BITS);
+}
 
 /* Rounding by the control word's RC, nearest ties to even as the model computes it. */
 static double roundBy(double v, u32 control)
@@ -1045,13 +1043,10 @@ static inline double arith(u32 kind, double a0, double c0, u32 t1, u32 control, 
     case 4: case 5: r = a - c; break;
     default: r = a / c; break;
     }
-    r = twoNaN(hostNaN(byPrecision(r, control), a0, c0), a0, c0);
     if (t1) return fromBits(INDEFINITE_BITS);
-    if (!precise) return r;
-    if (kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf()) *status |= S_ZE;
-    /* A NaN made of operands that were not, or a register that held a signalling one. */
-    if (isNaN(r) && ((!isNaN(a0) && !isNaN(c0)) || signalling(a0) || signalling(c0))) *status |= S_IE;
-    return r;
+    if (precise && kind >= 6 && c == 0 && a != 0 && __builtin_fabs(a) < __builtin_inf())
+        *status |= S_ZE;
+    return answer(byPrecision(r, control), a0, c0, status);
 }
 
 static inline double loadF32(ga at, u32 *status)
@@ -1558,42 +1553,31 @@ static u32 x87(const u8 *p)
         }
         case 0xf0:
         {
-            double v = isNaN(ST(0)) ? quietNaN(ST(0))
-                : hostExpm1(ST(0) * fromBits(0x3fe62e42fefa39efull));
-            SET_ST(0, OR_INDEFINITE(v, GUARD(1, 0)));
+            double v = ST(0);
+            t1 = GUARD(1, 0);
+            v = answer(hostExpm1(v * fromBits(0x3fe62e42fefa39efull)), v, v, &status);
+            SET_ST(0, OR_INDEFINITE(v, t1));
             break;
         }
         case 0xf1: case 0xf9:
         {
-            double r;
+            double x = ST(0), y = ST(1);
             t1 = GUARD(3, 0);
-            if (modrm == 0xf1)
-            {
-                if (precise && ST(0) == 0 && __builtin_fabs(ST(1)) < __builtin_inf() && ST(1) != 0
-                    && !t1) status |= S_ZE;
-                if (precise && ST(0) < 0) status |= S_IE;
-                /* A negative argument's logarithm is the indefinite, not the host's NaN,
-                 * and a NaN's is itself: the host's logarithm keeps no NaN's bits. */
-                double log = isNaN(ST(0)) ? ST(0)
-                    : ST(0) < 0 ? fromBits(INDEFINITE_BITS) : quietNaN(hostLog2(ST(0)));
-                r = twoNaN(ST(1) * log, ST(1), log);
-            }
-            else
-            {
-                if (precise && ST(0) < -1) status |= S_IE;
-                double log = isNaN(ST(0)) ? ST(0) : ST(0) < -1 ? fromBits(INDEFINITE_BITS)
-                    : quietNaN(hostLog1p(ST(0))) / fromBits(0x3fe62e42fefa39efull);
-                r = twoNaN(ST(1) * log, ST(1), log);
-            }
-            SET_ST(1, OR_INDEFINITE(r, t1));
+            if (precise && modrm == 0xf1 && x == 0 && __builtin_fabs(y) < __builtin_inf() && y != 0
+                && !t1) status |= S_ZE;
+            /* Out of the logarithm's domain the host's is a NaN of no operand's: invalid. */
+            double log = modrm == 0xf1 ? hostLog2(x) : hostLog1p(x) / fromBits(0x3fe62e42fefa39efull);
+            y = answer(y * log, y, x, &status);
+            SET_ST(1, OR_INDEFINITE(y, t1));
             POP_ST();
             break;
         }
         case 0xf3:
         {
-            double r = isNaN(ST(1)) || isNaN(ST(0)) ? nanOf(ST(1), ST(0))
-                : hostAtan2(ST(1), ST(0));
-            SET_ST(1, OR_INDEFINITE(r, GUARD(3, 0)));
+            double x = ST(0), y = ST(1);
+            t1 = GUARD(3, 0);
+            y = answer(hostAtan2(y, x), y, x, &status);
+            SET_ST(1, OR_INDEFINITE(y, t1));
             POP_ST();
             break;
         }
@@ -1618,9 +1602,10 @@ static u32 x87(const u8 *p)
                 }
                 else SET_ST(0, modrm == 0xfe ? hostSin(v) : hostCos(v));
             }
-            else if (isNaN(v) || t1)
+            else if (!(__builtin_fabs(v) < __builtin_inf()) || t1)
             {
-                v = OR_INDEFINITE(quietNaN(v), t1);
+                /* A NaN itself; of an infinity there is none, and that is invalid. */
+                v = OR_INDEFINITE(answer(v - v, v, v, &status), t1);
                 SET_ST(0, v);
                 if (pushes) PUSH_ST(v);
             }
@@ -1634,8 +1619,9 @@ static u32 x87(const u8 *p)
             /* An infinity is its own significand with an exponent of +inf, a NaN both. */
             if (isNaN(v) || __builtin_fabs(v) == __builtin_inf())
             {
-                SET_ST(0, OR_INDEFINITE(isNaN(v) ? original : __builtin_inf(), t1));
-                PUSH_ST(OR_INDEFINITE(original, t1));
+                original = t1 ? fromBits(INDEFINITE_BITS) : answer(v, v, v, &status);
+                SET_ST(0, isNaN(original) ? original : __builtin_inf());
+                PUSH_ST(original);
                 break;
             }
             if (v == 0)
@@ -1668,18 +1654,10 @@ static u32 x87(const u8 *p)
             double a = ST(0), c = ST(1);
             if (isNaN(a) || isNaN(c) || __builtin_fabs(a) == __builtin_inf() || c == 0 || t1)
             {
-                /* No reduction: C1 and C2 cleared, C0 and C3 as they were. A NaN operand
-                 * goes on quiet (of two, the x87's choice), raising IE only if it
-                 * signals; anything else is the indefinite and IE. */
+                /* No reduction, and no number: C1 and C2 cleared, C0 and C3 as they were. */
                 status &= ~(S_C1 | S_C2);
-                if (!t1 && (isNaN(a) || isNaN(c)))
-                {
-                    if (precise && (signalling(a) || signalling(c))) status |= S_IE;
-                    SET_ST(0, twoNaN(quietNaN(isNaN(a) ? a : c), a, c));
-                    break;
-                }
-                if (precise) status |= S_IE;
-                SET_ST(0, fromBits(INDEFINITE_BITS));
+                a = answer(fromBits(INDEFINITE_BITS), a, c, &status);
+                SET_ST(0, OR_INDEFINITE(a, t1));
                 break;
             }
             u32 bits;
@@ -1699,27 +1677,36 @@ static u32 x87(const u8 *p)
         {
             t1 = GUARD(1, 0);
             double a = ST(0);
-            if (precise && a < 0 && !t1) status |= S_IE;
-            SET_ST(0, OR_INDEFINITE(byPrecision(hostNaN(__builtin_sqrt(a), a, a), control), t1));
+            a = answer(byPrecision(__builtin_sqrt(a), control), a, a, &status);
+            SET_ST(0, OR_INDEFINITE(a, t1));
             break;
         }
         case 0xfc:
         {
-            double v = quietNaN(roundBy(ST(0), control));
-            SET_ST(0, OR_INDEFINITE(v, GUARD(1, 0)));
+            double v = ST(0);
+            t1 = GUARD(1, 0);
+            v = answer(roundBy(v, control), v, v, &status);
+            SET_ST(0, OR_INDEFINITE(v, t1));
             break;
         }
         case 0xfd:
         {
             t1 = GUARD(3, 0);
-            double count = __builtin_trunc(ST(1)), v = ST(0);
-            count = isNaN(count) ? 0 : clampF(count, -2100, 2100);
-            for (u32 pass = 0; pass < 2; pass++)
+            double power = ST(1), v = ST(0);
+            if (__builtin_fabs(power) < __builtin_inf())
             {
-                double k = clampF(count, -1022, 1023);
-                v *= pow2((i32)k);
-                count -= k;
+                double count = clampF(__builtin_trunc(power), -2100, 2100);
+                for (u32 pass = 0; pass < 2; pass++)
+                {
+                    double k = clampF(count, -1022, 1023);
+                    v *= pow2((i32)k);
+                    count -= k;
+                }
             }
+            /* By an infinity or by zero, as 2 to the power is: 0 and an infinity the other way
+             * are invalid. */
+            else v *= power < 0 ? 0 : power;
+            v = answer(v, ST(0), power, &status);
             SET_ST(0, OR_INDEFINITE(v, t1));
             break;
         }

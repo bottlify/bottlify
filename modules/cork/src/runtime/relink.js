@@ -451,7 +451,7 @@ export function createRelink(state){
             }
             if (!relinkGathered())
             {
-                return false;
+                return lightenStep(store);
             }
             // Not while the program is still reaching new code: every region is
             // emitted and compiled a second time, and runs in the engine's baseline
@@ -474,16 +474,28 @@ export function createRelink(state){
                 }
                 claimed = true;
             }
+            if (store !== null && !settings.relinkUnrun)
+            {
+                const unentered = [...regions].filter(({ linked, entry })=>!linked
+                    && !rt.entered.ever(entry) && !rt.cameTo.has(entry));
+                rt.letGoUnrun(unentered);
+                counts.unrunLetGo += unentered.length;
+            }
             // A single visit during load should not pin code to a busy loop.
             const waiting = [...regions].filter(record=>!record.linked);
             foldHeat(waiting, false);
             const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
             const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
+            const each = Math.min(settings.relinkCold, settings.relinkRegions);
+            // What ran lately apart from what did not: a module goes whole or stays, and one
+            // region entered now and then kept a load's code with it.
+            const lately = (/** @type {RegionRecord} */ { entry })=>rt.entered.lately(entry);
             /** @param {(record: RegionRecord) => boolean} left */
             const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
-                ...chunksOf(byModule(cold.filter(left)),
-                    Math.min(settings.relinkCold, settings.relinkRegions))];
+                ...chunksOf(byModule(cold.filter(record=>left(record) && lately(record))), each),
+                ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
+                    each)];
             waveBegins(hot, cold);
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;
@@ -707,6 +719,49 @@ export function createRelink(state){
         counts.merged += chunk.length;
         mergedAt = rt.corkRetired;
         mergeWait = Math.max(MERGE_EVERY, chunk.length * MERGE_PER_REGION);
+        return relinkChunk(chunk, store);
+    };
+
+    /** The fewest dead functions gathered modules are built again for. */
+    const DEAD_LEAST = 16;
+    /** Translated instructions between two looks for them, and what was retired at the last. */
+    const DEAD_EVERY = 1 << 26;
+    let deadAt = 0;
+    /**
+     * The regions of gathered modules with many functions no region has any more, gathered into
+     * one without them: each module is built again only for as much as was let go of in it.
+     * With one executor: several run one module, and what one built anew would be held beside it.
+     *
+     * @param {any} store @returns {boolean} whether a chunk was taken this call
+     */
+    const lightenStep = store=>{
+        if (!(settings.deadShare > 0) || codeShared !== null
+            || rt.corkRetired - deadAt < DEAD_EVERY || !translatorReady() || !relinkQuiet())
+        {
+            return false;
+        }
+        deadAt = rt.corkRetired;
+        /** @type {RegionRecord[]} */
+        const chunk = [];
+        let dead = 0;
+        for (const { functions, records } of rt.heldModules.values())
+        {
+            const gone = functions - records.size;
+            if (gone < settings.deadShare * functions || chunk.length + records.size
+                > settings.relinkRegions || ![...records].every(record=>record.linked))
+            {
+                continue;
+            }
+            chunk.push(...records);
+            dead += gone;
+        }
+        if (dead < DEAD_LEAST)
+        {
+            return false;
+        }
+        counts.lightened.steps++;
+        counts.lightened.regions += chunk.length;
+        counts.lightened.dead += dead;
         return relinkChunk(chunk, store);
     };
 
