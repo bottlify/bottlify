@@ -21,7 +21,7 @@ const MASKS = [undefined, 1, 2, 3, 4, 6];
  * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number }} how  `ends`:
  *     threads end; `timed`: quanta are host time, as in a run, not instructions alone
  * @returns {{ picks: string[], did: Record<string, number>, sched: any }}  whose slice each was,
- *     where, and how many could run at it; and how often each thing was done
+ *     where, how many could run at it, and each stop; and how often each thing was done
  */
 export function runProgram(schedule, draw, { executors, ends, timed, turns = 400 }){
     const below = (/** @type {number} */ n)=>Math.floor(draw() * n);
@@ -118,13 +118,31 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
             make();
         }
     };
+    /** Told of each call into the host, as the scheduler asked to be (`beforeTrap`). */
+    let crossing = /** @type {(() => void) | null} */ (null);
+    const slice = { stopped: false };
+    const noteCrossing = (/** @type {() => void} */ told)=>{
+        crossing = told;
+    };
+    const stop = ()=>{
+        slice.stopped = true;
+        picks.push('stopped');
+    };
     /** @type {any} */
-    const cpu = { ...oneExecutorCpu, captureContext: ()=>({ saved: true }), restoreContext(){},
+    const cpu = { ...oneExecutorCpu, beforeTrap: noteCrossing, stop,
+        captureContext: ()=>({ saved: true }), restoreContext(){},
         newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
         processors: ()=>executors,
         runSlice: (/** @type {number} */ asked)=>{
             const self = sched.current();
             picks.push(`e0 ${self.name} of ${sched.readyCount()} ${sched.threadReady()}`);
+            slice.stopped = false;
+            // Calls into the host, some long: the scheduler ends the slice at one of them.
+            for (let calls = below(3) * 200; calls > 0 && !slice.stopped; calls--)
+            {
+                wall += 1 / 512;
+                crossing?.();
+            }
             wall += 0.125 * (1 + below(16));
             for (let acts = below(4); acts > 0 && sched.current() === self; acts--)
             {
@@ -135,8 +153,8 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
         ...executors > 1 && { executors: ()=>remotes, executorBell: ()=>bell,
             onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() } };
     const sched = schedule({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        starvation: 40, wall: ()=>wall, now: ()=>wall, readyChanged(){},
-        ...timed && { turnMs: 0.25, quantumMs: 3, leadMs: 5, boostMs: 20 },
+        starvation: 12, wall: ()=>wall, now: ()=>wall, readyChanged(){},
+        ...timed && { turnMs: 0.25, quantumMs: 3, leadMs: 5, boostMs: 4 },
         skipTo: (/** @type {number} */ deadline)=>{
             const skipped = Math.max(0, deadline - wall);
             wall += skipped;

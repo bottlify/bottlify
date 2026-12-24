@@ -49,6 +49,7 @@ export function createWalkedQueue(hadOf){
         ready: ()=>threads.filter(isReady).length,
         standing: ()=>threads.filter(thread=>thread.state === ThreadState.READY).length,
         isReady,
+        isAway: thread=>thread.state !== ThreadState.TERMINATED && isAway(thread),
         takesPart,
         level: thread=>absolutePriority(thread.priority),
         named: id=>live().find(thread=>thread.id === id) ?? null,

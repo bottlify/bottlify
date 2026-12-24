@@ -1084,7 +1084,7 @@ export function createScheduler(options){
         {
             return RAISED;
         }
-        return (raised === null || !isReady(raised) || thread.takesTurn)
+        return (raised === null || queue.isAway(raised) || thread.takesTurn)
             && at - threadFields.numbers(thread)[READY_SINCE] >= starvation
             ? STARVED : queue.level(thread);
     };
@@ -2578,7 +2578,7 @@ export function createScheduler(options){
      * @param {any} next
      */
     const goesOn = next=>{
-        if (next.state !== ThreadState.RUNNING || !takesPart(next)
+        if (next.state !== ThreadState.RUNNING || queue.isAway(next)
             || wall() - times[BEGAN] >= turnFor || hostAnswering())
         {
             return false;

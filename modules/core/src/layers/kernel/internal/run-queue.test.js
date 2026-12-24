@@ -31,8 +31,9 @@ for (const executors of [1, 2, 3])
         test(`a queue kept answers as one walked, executors: ${executors}, quanta ${
             timed ? 'of host time' : 'of instructions'}`, ()=>{
             /** What the programs came to: a gate is of what they reached. @type {Record<string, number>} */
-            const reached = { elsewhere: 0, boosts: 0, late: 0, continued: 0, end: 0, mask: 0,
-                resume: 0, host: 0, make: 0 };
+            const reached = { elsewhere: 0, stopped: 0, boosts: 0, late: 0, continued: 0,
+                end: 0, mask: 0, resume: 0, host: 0, make: 0,
+                ...timed && { used: 0, waited: 0, replaced: 0 } };
             for (let seed = 1; seed <= SEEDS; seed++)
             {
                 const how = { executors, timed, ends: seed % 2 === 0 };
@@ -47,7 +48,12 @@ for (const executors of [1, 2, 3])
                 const [report, before] = [kept, walked].map(({ sched })=>sched.diagnostics());
                 assert.deepEqual(report, before, `seed ${seed}: the report`);
                 reached.elsewhere += kept.picks.filter(pick=>/^e[12]/.test(pick)).length;
+                reached.stopped += kept.picks.filter(pick=>pick === 'stopped').length;
                 reached.boosts += report.boosts;
+                for (const end of timed ? ['used', 'waited', 'replaced'] : [])
+                {
+                    reached[end] += report.raises[end];
+                }
                 for (const what of ['late', 'continued'])
                 {
                     reached[what] += report.hostTurns[what];
