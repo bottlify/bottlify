@@ -720,7 +720,6 @@
    "engine": {
     "sites": {
      "account modules/core/src/layers/kernel/internal/threads.js": 0.04,
-     "foldName modules/core/src/system/text.js": 68.8,
      "foldPhysical modules/core/src/layers/cpu/internal/cork-host.js": 81.2,
      "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0381,
      "read modules/core/src/layers/filesystem/internal/page-file.js": 80.4,
