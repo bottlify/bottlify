@@ -5454,10 +5454,15 @@ export function createCorkHost(config){
             {
                 return true;
             }
-            const answer = frames.pin(start, endFrame - start);
+            const [asked, bytes] = [start, endFrame - start];
+            const pin = ()=>frames.pin(asked, bytes);
+            // Its frames may be out: brought back, with room made for them, as an access has them.
+            const first = pin();
+            const answer = first === 'later' ? roomFor(bytes / 0x10000, pin) : first;
             if (answer !== 'ok')
             {
-                lose(`the range at 0x${low.toString(16)} could not be pinned (${answer})`);
+                lose(`the range at 0x${low.toString(16)} could not be pinned (${
+                    typeof answer === 'string' ? answer : answer.refused})`);
                 return false;
             }
             // Keep disjoint intervals with one pin per frame. Pin the new

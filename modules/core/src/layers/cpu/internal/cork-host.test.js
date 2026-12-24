@@ -2136,6 +2136,37 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
 });
 
+test('a stack put out before it is named is brought back and pinned, in a RAM with no page free',
+    async()=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM } });
+        const pageFile = testPageFile();
+        /** @type {string[]} */
+        const losses = [];
+        const h = spaceHost({ pageFile, run,
+            onLoss: (/** @type {string} */ detail)=>losses.push(detail) });
+        assert.equal(h.back(0x40000000, 0x40020000), true);
+        h.writePhysical(0x40000000, Uint8Array.of(1, 2, 3, 4));
+        // Frames that can go for the stack, and nothing free.
+        assert.equal(h.back(0x41000000, 0x41080000), true);
+        for (let at = 0x41000000; at < 0x41080000; at += 0x10000)
+        {
+            h.writePhysical(at, Uint8Array.of(9));
+        }
+        const frames = h.frames();
+        assert.equal(frames.evictNow(0x40000000, 0x20000), 2);
+        frames.settle();
+        while (run.pages.take() !== null)
+        {
+            // The rest is another's.
+        }
+        // Asked as a call of the program asks: in its section, which its own put-outs wait for.
+        assert.equal(h.viewStands(h.readPhysical(0x41000000, 4), 0x41000000), true);
+        assert.equal(h.pinRange(0x40000000, 0x40020000), true, losses.join('; '));
+        assert.equal(frames.figures().pinsNow, 2);
+        assert.deepEqual([...h.readPhysical(0x40000000, 4)], [1, 2, 3, 4]);
+        assert.deepEqual(losses, []);
+    });
+
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
 // given twice, whichever process or executor asks, and a process gone gives back every
