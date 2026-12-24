@@ -16,10 +16,18 @@ import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
-/** The modules whose lazy imports happen while a program runs or waits to. */
-const IMPORTERS = ['layers/index.js', 'layers/win32/library-code.js',
-    'layers/graphics/api-code.js',
-    'layers/graphics/remote/apis.js'];
+/**
+ * The modules whose lazy imports happen while a program runs or waits to, each with the
+ * module that asks it for one: a thread that has the first alone never does.
+ *
+ * @type {Readonly<Record<string, string>>}
+ */
+const IMPORTERS = {
+    'layers/index.js': 'layers/index.js',
+    'layers/win32/library-code.js': 'layers/win32/library-code.js',
+    'layers/graphics/api-code.js': 'layers/graphics/module.js',
+    'layers/graphics/remote/apis.js': 'layers/graphics/remote/apis.js',
+};
 
 /** What stands for an import's files until the chunks have their names. */
 const PLACE = /["'`]@chunks-behind:([^"'`]+)@["'`]/g;
@@ -31,7 +39,7 @@ const slashed = path=>path.split(sep).join('/');
 
 /** @returns {import('esbuild').Plugin} */
 export function importsAhead(){
-    const wanted = new Set(IMPORTERS);
+    const wanted = new Set(Object.keys(IMPORTERS));
     return { name: 'imports-ahead', setup(build){
         build.onLoad({ filter: /\.js$/, namespace: 'file' }, async({ path })=>{
             const importer = slashed(relative(SRC, path));
@@ -83,16 +91,21 @@ export function chunksBehind({ outputs }){
         .map(one=>`./${posix.basename(one)}`);
     /** @type {ReturnType<typeof chunksBehind>} */
     const behind = new Map();
-    for (const importer of IMPORTERS)
-    {
+    /** The chunk a module is in. @param {string} module */
+    const holderOf = module=>{
         const holder = written.find(output=>Object.keys(outputs[output].inputs)
-            .some(input=>slashed(input).endsWith(`src/${importer}`)));
+            .some(input=>slashed(input).endsWith(`src/${module}`)));
         if (holder === undefined)
         {
-            throw new Error(`imports ahead: no chunk has ${importer}`);
+            throw new Error(`imports ahead: no chunk has ${module}`);
         }
+        return holder;
+    };
+    for (const [importer, asker] of Object.entries(IMPORTERS))
+    {
+        const [holder, asking] = [holderOf(importer), holderOf(asker)];
         const starts = written.filter(output=>outputs[output].entryPoint)
-            .map(closure).filter(all=>all.has(holder));
+            .map(closure).filter(all=>all.has(holder) && all.has(asking));
         const here = new Set([...starts[0]].filter(one=>starts.every(all=>all.has(one))));
         const own = behind.get(holder) ?? new Map();
         behind.set(holder, own);
