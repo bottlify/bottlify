@@ -664,7 +664,8 @@ export function createGraphicsModule(){
                     divergence: config?.divergence,
                     lost: lose,
                     failed: message=>config?.divergence?.('graphics',
-                        `the graphics worker stopped playing a device's calls: ${message}`),
+                        `the graphics worker stopped playing a device's calls: ${message}`,
+                        'loss'),
                 })
                 : null;
             state.remote = remote;

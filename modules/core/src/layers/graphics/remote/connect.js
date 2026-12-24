@@ -248,11 +248,13 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
 
 /**
  * This thread's side of the run's link to its graphics worker, and what it answers there,
- * filled by the connections on this thread (`join`).
+ * filled by the connections on this thread (`join`). `said`: where what is lost on it goes, the
+ * console until the run has a journal; `over` once the run ends, whose link's end is no loss.
  *
  * @typedef {{ link: import('@bottlify/cellar').Link,
  *     listen?: (listener: Connection) => () => void,
- *     handlers: Record<string, Record<string, (...args: any[]) => unknown>> }} WorkerLink
+ *     handlers: Record<string, Record<string, (...args: any[]) => unknown>>,
+ *     said?: (detail: string) => void, over?: boolean }} WorkerLink
  */
 
 /**
@@ -267,13 +269,23 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
 export async function attachGraphicsWorker(run, worker, said = console.error, timeoutMs = 10000){
     /** @type {WorkerLink['handlers']} */
     const handlers = {};
-    const side = linkSide({ handlers, lost: said });
+    const attached = /** @type {WorkerLink} */ ({ handlers, said });
+    /** @param {string} detail */
+    const lost = detail=>attached.said?.(detail);
+    const side = linkSide({ handlers, lost });
     const link = side.open((await run.attach(worker, { link: WORKER_LINK_SHAPE, timeoutMs,
         handlers: side.handlers, calls: { onTellFailure: (/** @type {unknown} */ e,
-            /** @type {string} */ target, /** @type {string} */ method)=>said(toldFailure(e,
+            /** @type {string} */ target, /** @type {string} */ method)=>lost(toldFailure(e,
             target, method)) } })).link);
-    link.serve().catch(e=>said(`the graphics worker's link stopped: ${errorText(e)}`));
-    return { link, handlers };
+    attached.link = link;
+    link.serve().then(()=>{
+        if (!attached.over)
+        {
+            lost('the graphics worker\'s link ended while the run goes on: nothing it draws or'
+                + ' shows is seen from here on');
+        }
+    }, e=>lost(`the graphics worker's link stopped: ${errorText(e)}`));
+    return attached;
 }
 
 /**
