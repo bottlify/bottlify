@@ -862,9 +862,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     {
                         drawing = await leaveRun(run, worker);
                     }
-                    else
+                    else if (worker && run)
                     {
-                        worker?.terminate();
+                        // By the run: this side's end of their link goes with it.
+                        await run.end(worker);
                     }
                 }
                 finally
