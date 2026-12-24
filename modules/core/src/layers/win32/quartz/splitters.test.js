@@ -10,7 +10,8 @@ import { audioSubtype, createParsers, parseAvi, parseWave, videoSubtype } from '
 import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, createFilterBase,
 } from './filter.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { IID_IMEDIA_SEEKING } from './interfaces.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 /** @param {string} id @param {Uint8Array} body */
 const chunk = (id, body)=>{
@@ -288,4 +289,83 @@ test('the splitter reads into the allocator sample and never delivers a partial 
     assert.equal(pulls.length, 2, 'never write past the allocator capacity');
     assert.equal(releases, 3);
     assert.equal(delivered, 1);
+});
+
+testAtWidths('AVI seeking converts at the stream rate and keeps requested limits', async width=>{
+    const bitmap = bytes(40, view=>{
+        view.setUint32(0, 40, true);
+        view.setUint16(14, 24, true);
+    });
+    const hdrl = list('hdrl', [list('strl', [strh('vids', 1, 25, 16), chunk('strf', bitmap)])]);
+    const file = concat([text('RIFF'), new Uint8Array(4), text('AVI '), hdrl,
+        list('movi', [chunk('00db', new Uint8Array(16))])]);
+    const guest = guestOver(new Uint8Array(0x4000), width);
+    const [readerAt, table, time, frame, sample, other, start, stop] =
+        [0x100, 0x200, 0x300, 0x310, 0x320, 0x330, 0x340, 0x350];
+    guest.setPtr(readerAt, table);
+    for (const slot of [0, 7, 8])
+    {
+        guest.setPtr(table + slot * width, slot);
+    }
+    /** @type {import('./filter.js').FilterHost} */
+    const host = {
+        guest, currentThread: ()=>null, publish: ()=>0, createInstance: ()=>0,
+        allocate: ()=>0x800, free: ()=>{},
+        callGuest: async(slot, args)=>{
+            if (slot === 0)
+            {
+                guest.setPtr(args[2], readerAt);
+            }
+            else if (slot === 8)
+            {
+                guest.set64(args[1], file.length);
+            }
+            else
+            {
+                const offset = Number(args[1]);
+                guest.setBytes(args[args.length - 1], file.subarray(offset,
+                    offset + args[args.length - 2]));
+            }
+            return 0;
+        },
+    };
+    const base = createFilterBase(host);
+    const parsers = createParsers(base, host);
+    const define = parsers.get('{1B544C20-FD0B-11CE-8C63-00AA0044B51E}');
+    assert.ok(define);
+    const filter = /** @type {any} */ (define().state);
+    const input = filter.pins[0];
+    assert.equal(await input.spec.connected(input, null, readerAt), 0);
+    const output = filter.pins[0].object;
+    const methods = output.interfaceFor(IID_IMEDIA_SEEKING).methods;
+    /** @param {string} name @param {number[]} args */
+    const seek = async(name, ...args)=>await methods.find((/** @type {any} */ entry)=>
+        entry.name === name).invoke(output, args) >>> 0;
+    guest.setGuid(time, '{7B785574-8C82-11CF-BC0C-00AA00AC74F6}');
+    guest.setGuid(frame, '{7B785570-8C82-11CF-BC0C-00AA00AC74F6}');
+    guest.setGuid(sample, '{7B785572-8C82-11CF-BC0C-00AA00AC74F6}');
+    assert.equal(await seek('GetCapabilities', start), 0);
+    assert.equal(guest.u32(start), 0x37);
+    guest.set32(start, 0);
+    assert.equal(await seek('CheckCapabilities', start), 0x80004005);
+    assert.equal(await seek('GetPreroll', start), 0x80004001);
+    assert.equal(await seek('SetTimeFormat', other), 0x80070057);
+    assert.equal(await seek('ConvertTimeFormat', start, time, 1, 0x200000, time), 0);
+    assert.equal(guest.i64(start), 0x20000000000001n);
+    assert.equal(await seek('SetTimeFormat', frame), 0);
+    assert.equal(await seek('ConvertTimeFormat', start, 0, 799999, 0, time), 0);
+    assert.equal(guest.i64(start), 1n);
+    assert.equal(await seek('ConvertTimeFormat', start, time, 2, 0, sample), 0);
+    assert.equal(guest.i64(start), 800000n);
+    assert.equal(await seek('ConvertTimeFormat', start, frame, 2, 0, sample), 0x80070057);
+    assert.equal(guest.i64(start), 800000n);
+    guest.set64(start, 3);
+    guest.set64(stop, 2);
+    assert.equal(await seek('SetPositions', start, 1, stop, 3), 0);
+    assert.equal(await seek('SetTimeFormat', time), 0);
+    assert.equal(await seek('GetPositions', start, stop), 0);
+    assert.equal(guest.i64(start), 1200000n);
+    assert.equal(guest.i64(stop), 2000000n);
+    assert.equal(await seek('GetDuration', stop), 0);
+    assert.equal(guest.i64(stop), 400000n);
 });

@@ -54,16 +54,13 @@ const PIN_DISCONNECT = 5;
 const READER = { SyncRead: 7, Length: 8 };
 const EMPTY_BYTES = new Uint8Array(0);
 
-const TIME_FORMAT_NONE = GUID_NULL;
+const TIME_FORMAT_FRAME = '{7B785570-8C82-11CF-BC0C-00AA00AC74F6}';
 const TIME_FORMAT_MEDIA_TIME = '{7B785574-8C82-11CF-BC0C-00AA00AC74F6}';
 const TIME_FORMAT_SAMPLE = '{7B785572-8C82-11CF-BC0C-00AA00AC74F6}';
 
-/**
- * AM_SEEKING_SEEKING_CAPABILITIES a parser's pins have: absolute, either way,
- * the stop position, the duration and segments - not the current position,
- * which a parser upstream of the renderers does not know.
- */
-const CAPABILITIES = 0x01 | 0x02 | 0x04 | 0x10 | 0x20 | 0x80;
+// The renderer knows the playback position. A parser knows the seek limits.
+const CAPABILITIES = 0x01 | 0x02 | 0x04 | 0x10 | 0x20;
+const AM_SEEKING_CAN_DO_SEGMENTS = 0x80;
 /** AM_SEEKING_SEEKING_FLAGS: how a position is given, and what is asked back. */
 const AM_SEEKING_POSITIONING_BITS = 0x3;
 const AM_SEEKING_NO_POSITIONING = 0;
@@ -90,6 +87,7 @@ const WAVE_SAMPLE_FRACTION = 4;
  * @typedef {Object} ParsedStream
  * @property {string} name      Its output pin's name, as Windows names it.
  * @property {import('./filter.js').MediaType} type
+ * @property {ReturnType<typeof streamClock>} clock
  * @property {number} largest   The largest packet, which the allocator is asked to hold.
  */
 
@@ -110,9 +108,52 @@ const WAVE_SAMPLE_FRACTION = 4;
  * @property {ParsedStream[]} streams
  * @property {Packet[]} packets  Every stream's, in the order they lie in the file.
  * @property {number} duration   REFERENCE_TIME.
- * @property {Record<string, number>} [units]  The time formats beside media
- *           time its seeking speaks, by GUID: REFERENCE_TIME a unit of each.
  */
+
+/**
+ * Each pin measures the same seek limits in its own units. A video sample
+ * is one frame. AVI video pins offer frame numbers alongside media time.
+ * @param {string} unit @param {number} rate @param {number} scale @param {number} capabilities
+ */
+function streamClock(unit, rate, scale, capabilities){
+    const ticks = BigInt(scale) * BigInt(UNITS);
+    const count = BigInt(rate);
+    return {
+        capabilities,
+        format: TIME_FORMAT_MEDIA_TIME,
+        /** @param {string} format */
+        supports: format=>format === TIME_FORMAT_MEDIA_TIME || format === unit && rate > 0,
+        /** @param {bigint} value @param {string} from @param {string} into */
+        convert(value, from, into){
+            if (from === into)
+            {
+                return value;
+            }
+            if (rate > 0 && from === TIME_FORMAT_MEDIA_TIME
+                && (into === unit || into === TIME_FORMAT_SAMPLE))
+            {
+                return value * count / ticks;
+            }
+            if (rate > 0 && into === TIME_FORMAT_MEDIA_TIME
+                && (from === unit || from === TIME_FORMAT_SAMPLE))
+            {
+                return value * ticks / count;
+            }
+            return undefined;
+        },
+        /** @param {number} value */
+        outward(value){
+            // A rounded packet timestamp still names its original frame.
+            return this.format === TIME_FORMAT_MEDIA_TIME ? value
+                : Math.round(value * rate / (scale * UNITS));
+        },
+        /** @param {number} value */
+        inward(value){
+            return this.format === TIME_FORMAT_MEDIA_TIME ? value
+                : Math.round(value * scale * UNITS / rate);
+        },
+    };
+}
 
 /** @param {Uint8Array} bytes @param {number} at */
 const fourcc = (bytes, at)=>String.fromCharCode(...bytes.subarray(at, at + 4));
@@ -257,9 +298,10 @@ export async function parseWave(read, size){
             stop: Math.round((done + length) * UNITS / perSecond), sync: true });
     }
     const rate = view.getUint32(4, true);
-    return { streams: [{ name: 'output', type, largest: step }], packets,
-        duration: Math.round(dataLength * UNITS / perSecond),
-        units: rate > 0 ? { [TIME_FORMAT_SAMPLE]: UNITS / rate } : {} };
+    const clock = streamClock(TIME_FORMAT_SAMPLE, rate, 1,
+        CAPABILITIES | AM_SEEKING_CAN_DO_SEGMENTS);
+    return { streams: [{ name: 'output', type, largest: step, clock }], packets,
+        duration: Math.round(dataLength * UNITS / perSecond) };
 }
 
 /**
@@ -423,12 +465,14 @@ export async function parseAvi(read, size){
             const frameTime = header.scale * UNITS / header.rate;
             streamOf.push(streams.length);
             streams.push({ name, type: videoType(header.format, frameTime, 0, header.suggested),
+                clock: streamClock(TIME_FORMAT_FRAME, header.rate, header.scale, CAPABILITIES),
                 largest: header.suggested });
         }
         else if (header.kind === 'auds' && header.format.length >= 16)
         {
             streamOf.push(streams.length);
-            streams.push({ name, type: audioType(header.format), largest: header.suggested });
+            streams.push({ name, type: audioType(header.format), largest: header.suggested,
+                clock: streamClock(TIME_FORMAT_SAMPLE, header.rate, header.scale, CAPABILITIES) });
         }
         else
         {
@@ -559,7 +603,6 @@ export function createParsers(base, host){
      * @property {number} current   Where streaming starts, REFERENCE_TIME.
      * @property {number} stop      Where it ends.
      * @property {number} rate
-     * @property {string} format    The time format the seeking interface speaks.
      */
 
     /** @param {import('./filter.js').Filter} filter @returns {ParserState} */
@@ -667,7 +710,7 @@ export function createParsers(base, host){
             {
                 return;
             }
-            if (index < startAt[packet.stream] || packet.start >= to)
+            if (from >= file.duration || index < startAt[packet.stream] || packet.start >= to)
             {
                 continue;
             }
@@ -693,22 +736,6 @@ export function createParsers(base, host){
             await base.deliverEndOfStream(pin);
         }
     };
-
-    /**
-     * REFERENCE_TIME a unit of a time format is, for a filter's file; undefined
-     * for a format it does not speak. TIME_FORMAT_NONE is media time.
-     *
-     * @param {import('./filter.js').Filter} filter @param {string} format
-     */
-    const unitOf = (filter, format)=>(
-        format === TIME_FORMAT_MEDIA_TIME || format === TIME_FORMAT_NONE
-            ? 1 : stateOf(filter).file?.units?.[format]);
-    /** A position in the filter's format, from media time. @param {import('./filter.js').Filter} filter @param {number} ticks */
-    const outward = (filter, ticks)=>Math.round(
-        ticks / (unitOf(filter, stateOf(filter).format) ?? 1));
-    /** Media time, from a position in the filter's format. @param {import('./filter.js').Filter} filter @param {number} value */
-    const inward = (filter, value)=>Math.round(
-        value * (unitOf(filter, stateOf(filter).format) ?? 1));
 
     /**
      * Streaming started again from the filter's position: stopped, the
@@ -739,19 +766,17 @@ export function createParsers(base, host){
     };
 
     /**
-     * IMediaSeeking on a parser's output pins: the file's one position, stop,
-     * duration and rate, in media time, as the documentation has it.
-     *
      * @param {import('./filter.js').Filter} filter
+     * @param {ReturnType<typeof streamClock>} clock
      * @returns {Record<string, (pin: any, args: number[]) => number | Promise<number>>}
      */
-    const seeking = filter=>({
+    const seeking = (filter, clock)=>({
         GetCapabilities: (pin, [out])=>{
             if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, CAPABILITIES);
+            guest.set32(out, clock.capabilities);
             return S_OK;
         },
         CheckCapabilities: (pin, [caps])=>{
@@ -760,9 +785,9 @@ export function createParsers(base, host){
                 return E_POINTER;
             }
             const asked = guest.u32(caps);
-            const have = asked & CAPABILITIES;
+            const have = asked & clock.capabilities;
             guest.set32(caps, have);
-            if (have === asked)
+            if (have && have === asked)
             {
                 return S_OK;
             }
@@ -774,7 +799,7 @@ export function createParsers(base, host){
                 return E_POINTER;
             }
             const asked = guest.guid(format);
-            return asked !== TIME_FORMAT_NONE && unitOf(filter, asked) !== undefined
+            return clock.supports(asked)
                 ? S_OK : S_FALSE;
         },
         QueryPreferredFormat: (pin, [out])=>{
@@ -790,7 +815,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            guest.setGuid(out, stateOf(filter).format);
+            guest.setGuid(out, clock.format);
             return S_OK;
         },
         IsUsingTimeFormat: (pin, [format])=>{
@@ -798,7 +823,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            return guest.guid(format) === stateOf(filter).format ? S_OK : S_FALSE;
+            return guest.guid(format) === clock.format ? S_OK : S_FALSE;
         },
         SetTimeFormat: (pin, [format])=>{
             if (format === 0)
@@ -806,11 +831,11 @@ export function createParsers(base, host){
                 return E_POINTER;
             }
             const asked = guest.guid(format);
-            if (unitOf(filter, asked) === undefined)
+            if (!clock.supports(asked))
             {
                 return E_INVALIDARG;
             }
-            stateOf(filter).format = asked === TIME_FORMAT_NONE ? TIME_FORMAT_MEDIA_TIME : asked;
+            clock.format = asked;
             return S_OK;
         },
         GetDuration: (pin, [out])=>{
@@ -818,7 +843,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            guest.set64(out, Math.trunc(outward(filter, stateOf(filter).file?.duration ?? 0)));
+            guest.set64(out, Math.trunc(clock.outward(stateOf(filter).file?.duration ?? 0)));
             return S_OK;
         },
         GetStopPosition: (pin, [out])=>{
@@ -826,7 +851,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            guest.set64(out, Math.trunc(outward(filter, stateOf(filter).stop)));
+            guest.set64(out, Math.trunc(clock.outward(stateOf(filter).stop)));
             return S_OK;
         },
         GetCurrentPosition: (pin, [out])=>{
@@ -834,7 +859,7 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            guest.set64(out, Math.trunc(outward(filter, stateOf(filter).current)));
+            guest.set64(out, Math.trunc(clock.outward(stateOf(filter).current)));
             return S_OK;
         },
         ConvertTimeFormat: (pin, [target, targetFormat, low, high, sourceFormat])=>{
@@ -842,36 +867,20 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            const using = stateOf(filter).format;
+            const using = clock.format;
             const into = targetFormat === 0 ? using : guest.guid(targetFormat);
             const from = sourceFormat === 0 ? using : guest.guid(sourceFormat);
-            const intoUnit = unitOf(filter, into);
-            const fromUnit = unitOf(filter, from);
-            if (intoUnit === undefined || fromUnit === undefined)
+            const value = (BigInt(high | 0) << 32n) | BigInt(low >>> 0);
+            const converted = clock.convert(value, from, into);
+            if (converted === undefined)
             {
                 return E_INVALIDARG;
             }
-            const value = (low >>> 0) + (high | 0) * 0x1_0000_0000;
-            guest.set64(target, Math.trunc(into === from ? value
-                : Math.round(value * fromUnit / intoUnit)));
+            guest.set64(target, converted);
             return S_OK;
         },
         SetPositions: async(pin, [current, currentFlags, stop, stopFlags])=>{
             const state = stateOf(filter);
-            const duration = state.file?.duration ?? 0;
-            /** @param {number} at @param {number} flags @param {number} now */
-            const position = (at, flags, now)=>{
-                switch (flags & AM_SEEKING_POSITIONING_BITS)
-                {
-                    case AM_SEEKING_ABSOLUTE:
-                        return inward(filter, Number(guest.i64(at)));
-                    case AM_SEEKING_RELATIVE:
-                    case AM_SEEKING_INCREMENTAL:
-                        return now + inward(filter, Number(guest.i64(at)));
-                    default:
-                        return now;
-                }
-            };
             const moving = (currentFlags & AM_SEEKING_POSITIONING_BITS)
                 !== AM_SEEKING_NO_POSITIONING;
             const stopping = (stopFlags & AM_SEEKING_POSITIONING_BITS)
@@ -880,16 +889,30 @@ export function createParsers(base, host){
             {
                 return E_POINTER;
             }
-            state.current = Math.max(0, Math.min(duration, position(current, currentFlags,
-                state.current)));
-            state.stop = Math.max(0, Math.min(duration, position(stop, stopFlags, state.stop)));
+            if ((currentFlags & AM_SEEKING_POSITIONING_BITS) === AM_SEEKING_INCREMENTAL)
+            {
+                return E_INVALIDARG;
+            }
+            if (moving)
+            {
+                const mode = currentFlags & AM_SEEKING_POSITIONING_BITS;
+                const origin = mode === AM_SEEKING_RELATIVE ? state.current : 0;
+                state.current = origin + clock.inward(Number(guest.i64(current)));
+            }
+            if (stopping)
+            {
+                const mode = stopFlags & AM_SEEKING_POSITIONING_BITS;
+                const origin = mode === AM_SEEKING_ABSOLUTE ? 0
+                    : mode === AM_SEEKING_RELATIVE ? state.stop : state.current;
+                state.stop = origin + clock.inward(Number(guest.i64(stop)));
+            }
             if ((currentFlags & AM_SEEKING_RETURN_TIME) !== 0 && current !== 0)
             {
-                guest.set64(current, Math.trunc(outward(filter, state.current)));
+                guest.set64(current, Math.trunc(clock.outward(state.current)));
             }
             if ((stopFlags & AM_SEEKING_RETURN_TIME) !== 0 && stop !== 0)
             {
-                guest.set64(stop, Math.trunc(outward(filter, state.stop)));
+                guest.set64(stop, Math.trunc(clock.outward(state.stop)));
             }
             if (moving)
             {
@@ -901,11 +924,11 @@ export function createParsers(base, host){
             const state = stateOf(filter);
             if (current !== 0)
             {
-                guest.set64(current, Math.trunc(outward(filter, state.current)));
+                guest.set64(current, Math.trunc(clock.outward(state.current)));
             }
             if (stop !== 0)
             {
-                guest.set64(stop, Math.trunc(outward(filter, state.stop)));
+                guest.set64(stop, Math.trunc(clock.outward(state.stop)));
             }
             return S_OK;
         },
@@ -917,7 +940,7 @@ export function createParsers(base, host){
             if (latest !== 0)
             {
                 guest.set64(latest,
-                    Math.trunc(outward(filter, stateOf(filter).file?.duration ?? 0)));
+                    Math.trunc(clock.outward(stateOf(filter).file?.duration ?? 0)));
             }
             return S_OK;
         },
@@ -943,14 +966,7 @@ export function createParsers(base, host){
             guest.setBytes(out, new Uint8Array(view.buffer));
             return S_OK;
         },
-        GetPreroll: (pin, [out])=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            guest.set64(out, 0);
-            return S_OK;
-        },
+        GetPreroll: ()=>E_NOTIMPL,
     });
 
     /** @param {number} low @param {number} high a double's two words */
@@ -994,22 +1010,18 @@ export function createParsers(base, host){
             Invoke: ()=>E_NOTIMPL,
             get_Duration: (pin, [out])=>give(out, (stateOf(filter).file?.duration ?? 0) / UNITS),
             put_CurrentPosition: async(pin, [low, high])=>{
-                const state = stateOf(filter);
-                state.current = Math.max(0, Math.min(state.file?.duration ?? 0,
-                    Math.round(doubleOf(low, high) * UNITS)));
+                stateOf(filter).current = Math.round(doubleOf(low, high) * UNITS);
                 await restart(filter);
                 return S_OK;
             },
             get_CurrentPosition: (pin, [out])=>give(out, stateOf(filter).current / UNITS),
             get_StopTime: (pin, [out])=>give(out, stateOf(filter).stop / UNITS),
             put_StopTime: (pin, [low, high])=>{
-                const state = stateOf(filter);
-                state.stop = Math.max(0, Math.min(state.file?.duration ?? 0,
-                    Math.round(doubleOf(low, high) * UNITS)));
+                stateOf(filter).stop = Math.round(doubleOf(low, high) * UNITS);
                 return S_OK;
             },
-            get_PrerollTime: (pin, [out])=>give(out, 0),
-            put_PrerollTime: ()=>S_OK,
+            get_PrerollTime: ()=>E_NOTIMPL,
+            put_PrerollTime: ()=>E_NOTIMPL,
             put_Rate: (pin, [low, high])=>{
                 const rate = doubleOf(low, high);
                 if (!(rate > 0))
@@ -1041,7 +1053,8 @@ export function createParsers(base, host){
             && type.format.length === parsed.type.format.length
             && type.format.every((byte, at)=>byte === parsed.type.format[at]),
         allocator: { buffers: BUFFERS, size: Math.max(1, parsed.largest), align: 1, prefix: 0 },
-        interfaces: [describe(IID_IMEDIA_SEEKING, IMEDIA_SEEKING_SLOTS, seeking(filter)),
+        interfaces: [
+            describe(IID_IMEDIA_SEEKING, IMEDIA_SEEKING_SLOTS, seeking(filter, parsed.clock)),
             describe(IID_IMEDIA_POSITION, IMEDIA_POSITION_SLOTS, position(filter))],
     });
 
@@ -1068,7 +1081,7 @@ export function createParsers(base, host){
     const define = spec=>base.defineFilter({
         clsid: spec.clsid,
         state: ()=>({ reader: 0, file: null, streaming: false, loop: null, current: 0, stop: 0,
-            rate: 1, format: TIME_FORMAT_MEDIA_TIME }),
+            rate: 1 }),
         pins: ()=>[{
             name: 'input pin',
             direction: 'input',
