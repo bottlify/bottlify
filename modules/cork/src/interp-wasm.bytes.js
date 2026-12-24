@@ -11,7 +11,7 @@
 export const SOURCE_SHA256 = '6a930d2984b9d22793cf2f5e81500bcc6f576d7a696ea6318d68875355ff1b3a';
 
 /** The compiler that built it. */
-export const COMPILER = 'Ubuntu clang version 19.1.1 (1ubuntu1~24.04.2)';
+export const COMPILER = 'Debian clang version 19.1.7 (3+b1)';
 
 /** The module, base64. */
 export const MODULE_BASE64 = [
@@ -1341,7 +1341,7 @@ export const MODULE_BASE64 = [
     'Z3Vlc3Q2NCgIZjgwVG9GNjQpCnNldEd1ZXN0NjQqCHdyaXRlRjgwKwdyb3VuZEJ5LApzZXRHdWVzdDE2LQVndWFy',
     'ZC4GdHdvTmFOLwtyZW1haW5kZXJPZjALYnlQcmVjaXNpb24xC2NvbXBhcmVCaXRzMgtwYWNrZWRTaGlmdDMJcGFj',
     'a2VkSW50NAdieU14Y3NyBy8DAA9fX3N0YWNrX3BvaW50ZXIBDV9fbWVtb3J5X2Jhc2UCDF9fdGFibGVfYmFzZQkI',
-    'AQAFLmRhdGEAQAlwcm9kdWNlcnMBDHByb2Nlc3NlZC1ieQEMVWJ1bnR1IGNsYW5nGTE5LjEuMSAoMXVidW50dTF+',
-    'MjQuMDQuMikAVg90YXJnZXRfZmVhdHVyZXMFKwtidWxrLW1lbW9yeSsKbXVsdGl2YWx1ZSsPbXV0YWJsZS1nbG9i',
-    'YWxzKw9yZWZlcmVuY2UtdHlwZXMrCHNpZ24tZXh0',
+    'AQAFLmRhdGEANAlwcm9kdWNlcnMBDHByb2Nlc3NlZC1ieQEMRGViaWFuIGNsYW5nDTE5LjEuNyAoMytiMSkAVg90',
+    'YXJnZXRfZmVhdHVyZXMFKwtidWxrLW1lbW9yeSsKbXVsdGl2YWx1ZSsPbXV0YWJsZS1nbG9iYWxzKw9yZWZlcmVu',
+    'Y2UtdHlwZXMrCHNpZ24tZXh0',
 ].join('');
