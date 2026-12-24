@@ -71,3 +71,30 @@ test('the screen composed is the background and each window over it, whatever on
     }
     assert.ok(filled > 100, 'a window that fills the screen was met often');
 });
+
+test('surfaces made before and after the memory grew are composed by words once more', t=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 4, shared: true });
+    let next = 64;
+    const made = { views: 0 };
+    const windows = [{ hwnd: 1, rect: { left: 2, top: 1, right: 9, bottom: 7 }, shown: true,
+        shape: [{ left: 2, top: 1, right: 9, bottom: 7 }] }];
+    const screen = createScreen({ size: ()=>({ width: WIDTH, height: HEIGHT }),
+        allocate: bytes=>(next += bytes) - bytes,
+        memory: { ...pixelMemory().memory, contiguous(at, length){
+            made.views++;
+            return new Uint8Array(memory.buffer, at, length);
+        } },
+        windows: ()=>windows });
+    screen.background();
+    const window = /** @type {any} */ (screen.windowSurface(1, windows[0].rect)).surface;
+    memory.grow(1);
+    const rows = t.mock.method(Object.getPrototypeOf(Uint8Array.prototype), 'set');
+    window.write(0, 0, 0x123456);
+    const shown = /** @type {any} */ (screen.compose()).surface;
+    assert.equal(shown.read(2, 1), 0x123456, 'what was drawn through the view of before');
+    assert.equal(rows.mock.callCount(), 0, 'no view a row');
+    const { views } = made;
+    screen.invalidate();
+    screen.compose();
+    assert.equal(made.views, views, 'and none taken again');
+});

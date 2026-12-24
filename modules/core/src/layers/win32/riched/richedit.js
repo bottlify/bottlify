@@ -528,9 +528,9 @@ export function createRichEditControls(host, toolkit){
      * @param {any} record
      * @param {{ hwnd: number, message: number, wParam: number, lParam: number }} message
      * @param {unknown} thread
-     * @param {boolean} wide  whether the class is a Unicode one, which its text answers are in
+     * @param {import('../common/text.js').Text} text  the class's, which its text answers are in
      */
-    const answer = (record, message, thread, wide)=>{
+    const answer = (record, message, thread, text)=>{
         const state = stateOf(record);
         // Painted in its own background, not one its parent is asked for.
         state.richBackground ??= host.sysColor(COLOR_WINDOW);
@@ -581,7 +581,7 @@ export function createRichEditControls(host, toolkit){
                 const slice = record.title.slice(Math.max(0, from), to < 0 ? undefined : to);
                 if (target !== 0)
                 {
-                    guest.setText(target, slice, wide);
+                    text.write(target, slice);
                 }
                 return slice.length;
             }
@@ -632,6 +632,7 @@ export function createRichEditControls(host, toolkit){
     return RICHEDIT_CLASSES.map((name, index)=>({
         name, atom: RICHEDIT_ATOM + index,
         /** @param {any} record @param {any} message @param {unknown} [thread] */
-        procedure: (record, message, thread)=>answer(record, message, thread, name.endsWith('W')),
+        procedure: (record, message, thread)=>answer(record, message, thread,
+            name.endsWith('W') ? guest.W : guest.A),
     }));
 }

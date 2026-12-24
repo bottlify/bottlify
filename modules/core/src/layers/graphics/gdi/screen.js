@@ -83,6 +83,23 @@ export function createScreen(options){
         }
         return held;
     };
+    /**
+     * Two surfaces seen through the one buffer the memory has now: grown between
+     * the two, it has another over the same bytes, and their rows would go view
+     * by view for good. One in frames apart has no view.
+     *
+     * @param {HeldSurface} one @param {HeldSurface} other
+     */
+    const seenAlike = (one, other)=>{
+        if (one.surface.bytes.buffer !== other.surface.bytes.buffer && one.surface.words
+            && other.surface.words)
+        {
+            for (const held of [one, other])
+            {
+                held.surface = viewOfBuffer(held.buffer, held.pitch, held.width, held.height);
+            }
+        }
+    };
     /** @param {HeldSurface | null} held @returns {HeldSurface | null} it at the display's size */
     const displaySized = held=>{
         const size = options.size();
@@ -101,21 +118,12 @@ export function createScreen(options){
      * @param {number} width @param {number} height
      */
     const copyRows = (from, fromX, fromY, to, toX, toY, width, height)=>{
-        fresh(from);
-        fresh(to);
-        if (from.surface.words && to.surface.words
-            && from.surface.bytes.buffer !== to.surface.bytes.buffer)
-        {
-            // A memory that grew between them hands out another buffer of the same bytes: both
-            // are viewed through its one now.
-            from.surface = viewOfBuffer(from.buffer, from.pitch, from.width, from.height);
-            to.surface = viewOfBuffer(to.buffer, to.pitch, to.width, to.height);
-        }
+        seenAlike(fresh(from), fresh(to));
         const one = from.surface;
         const other = to.surface;
         const source = one.bytes;
         const target = other.bytes;
-        if (!one.words || !other.words || source.buffer !== target.buffer)
+        if (!one.words || !other.words)
         {
             // One of them in frames apart.
             if (row.length < width)

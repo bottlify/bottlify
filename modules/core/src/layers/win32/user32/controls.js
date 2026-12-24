@@ -3292,7 +3292,7 @@ export function createControlProcedures(host){
             }
             case LB_GETTEXTLEN: {
                 const item = items[message.wParam | 0];
-                return item ? (strings ? item.text.length : guest.pointerSize) : LB_ERR;
+                return item ? (strings ? guest.A.length(item.text) : guest.pointerSize) : LB_ERR;
             }
             case LB_GETITEMDATA: {
                 const item = items[message.wParam | 0];

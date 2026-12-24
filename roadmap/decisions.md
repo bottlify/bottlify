@@ -843,11 +843,12 @@ the run's end, so those fault warm or cold, and a page the program closes itself
 PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
-A read off `esp` is compared with nothing, as a push or a store through it is not (A285). With
-`esp` itself led into the null range it finds zeros, where the table stops the process; past the
-run's end the process stops both ways. A page of the stack below its guard page, not given yet,
-reads as zero by the table, flat and interpreted alike, where Windows raises an access violation.
-`closed-reads.itest.js` holds each case by the table, flat and interpreted. *2026-12-23.*
+A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
+itself is held to the run where it is moved there, so led into the null range or past the run's
+end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
+alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
+table, flat and interpreted. *2026-12-23, 2026-12-24.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
