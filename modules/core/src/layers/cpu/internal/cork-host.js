@@ -760,15 +760,26 @@ export function createCorkHost(config){
                 throw Object.assign(new Error(`cpu: the machine's memory has no room for a`
                     + ` process's tables (${slotBytes} bytes)`), { code: 'MACHINE_MEMORY' });
             }
-            // Counted, and still no run: the pages have none free in a row, or the host
-            // would not grow the memory to it.
-            const run = spacePages.takeRun(slotBytes / 65536);
-            if (run === null)
+            // Counted, and none in a row free: the cold frames of the run's spaces and the
+            // cache's bodies leave for it, as for any room.
+            const length = slotBytes / 65536;
+            let run;
+            try
             {
+                run = /** @type {any} */ (spacePages.withRoom(length,
+                    askRoom, ()=>`no ${length} pages in a row`,
+                    ()=>/** @type {NonNullable<typeof spacePages>} */ (spacePages)
+                        .takeRun(length) ?? 'later',
+                    spacesHere.get(spacePages.memory) ?? new Set()));
+            }
+            catch (e){
                 machineBudget.give(slotBytes);
+                if (/** @type {any} */ (e)?.name !== 'RoomRefused')
+                {
+                    throw e;
+                }
                 throw Object.assign(new Error(`cpu: no run of ${slotBytes} bytes for a process's`
-                    + ' tables: the run pages have none in a row, or the host would not grow'
-                    + ' its memory'), { code: 'MACHINE_MEMORY' });
+                    + ` tables: ${/** @type {Error} */ (e).message}`), { code: 'MACHINE_MEMORY' });
             }
             stateAt = run.page * 65536;
             // Placed: the frames keep their head in it, and never take it for a frame.

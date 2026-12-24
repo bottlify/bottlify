@@ -4132,6 +4132,9 @@ async function startApp(options, onFailure){
     if (runCache)
     {
         onFailure(()=>runCache.close());
+        // Where its processes run in workers this thread has no frames, and places memory all
+        // the same: a link to the next one, while those that hold the RAM may sleep.
+        await run.givesRoom(runCache.pageFile);
     }
 
     // The pieces of the run's writable layers are the run's, as its volume is:
