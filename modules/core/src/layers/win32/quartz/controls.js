@@ -187,12 +187,11 @@ export function audioFormat(host, type, audio){
  * The mixer's ring outlives that call, so fill its reservation directly.
  * @param {import('./filter.js').FilterHost} host
  * @param {import('./filter.js').Pin} pin @param {number} sample
- * @param {Playback} state
+ * @param {Playback} state @param {any} thread
  */
-export async function playSample(host, pin, sample, state){
+export async function playSample(host, pin, sample, state, thread){
     const { guest } = host;
     const { audio, generation, pointer, self } = state;
-    const thread = host.currentThread();
     self[0] = sample;
     const bytes = await host.callGuest(guest.method(sample, GET_ACTUAL_DATA_LENGTH), self,
         thread) | 0;

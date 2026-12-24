@@ -262,6 +262,8 @@ sequenceDiagram
   Pause freezes stream time, so resuming advances the start by the pause duration.
   IMediaFilter::Run can supply its own nonzero origin instead.
   A graph without a clock passes zero.
+  An audio renderer calls the sample on the thread that entered Receive
+  or ReceiveMultiple, even after waiting for Run or an earlier sample.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects
   allocation only. For 32-bit RGB it offers ARGB32 first, then RGB32.
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own

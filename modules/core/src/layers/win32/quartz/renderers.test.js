@@ -468,3 +468,46 @@ test('flushing the frame held by a paused video renderer leaves it waiting for a
     assert.equal(await m.invoke(input.object, IID_IPIN, 'EndFlush'), 0);
     assert.equal(await m.invoke(video, IID_IBASE_FILTER, 'GetState', [0, out]), 0x40237);
 });
+
+testAtWidths('Run wakes held audio on the thread that delivered each sample', async width=>{
+    const guest = guestOver(new Uint8Array(4096), width);
+    let current = 'first';
+    /** @type {string[]} */
+    const calls = [];
+    const make = renderersOver({
+        guest, currentThread: ()=>current,
+        /** @param {number} slot @param {number[]} args @param {string} thread */
+        callGuest(slot, args, thread){
+            calls.push([slot, args[0], thread].join(' '));
+            return slot === 9 ? 1 : 0;
+        },
+    }).get(CLSID_DSOUND_RENDER);
+    assert.ok(make);
+    const object = createComObject(CLSID_DSOUND_RENDER, make());
+    const input = object.state.pins[0];
+    /** @param {string} name */
+    const method = name=>input.object.interfaceFor(IID_IMEM_INPUT_PIN).methods
+        .find((/** @type {any} */ item)=>item.name === name);
+    const run = object.interfaceFor(IID_IBASE_FILTER)?.methods.find(m=>m.name === 'Run');
+    assert.ok(run?.invoke);
+    guest.setPtr(64, 256);
+    guest.setPtr(80, 256);
+    guest.setPtr(96, 256);
+    guest.setPtr(128, 80);
+    guest.setPtr(128 + width, 96);
+    guest.setPtr(256 + 9 * width, 9);
+    guest.setPtr(256 + 11 * width, 11);
+    object.state.state = 1;
+    const first = method('Receive').invoke(input.object, [64]);
+    await new Promise(done=>setImmediate(done));
+    assert.equal(object.state.state2.held.length, 1);
+    current = 'second';
+    const second = method('ReceiveMultiple').invoke(input.object, [128, 2, 160]);
+    current = 'graph';
+    assert.equal(await run.invoke(object, [0, 0]), 0);
+    assert.deepEqual(await Promise.all([first, second]), [0, 0]);
+    assert.equal(guest.u32(160), 2);
+    assert.deepEqual(calls, ['9 64 first', '11 64 first', '9 80 second', '11 80 second',
+        '9 96 second', '11 96 second']);
+    object.release();
+});
