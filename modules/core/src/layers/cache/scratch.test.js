@@ -453,3 +453,30 @@ test('a scratch far larger than its use of late is let go of as frames are shown
         assert.equal(play(2 * SETTLE_FRAMES, ()=>4096), 4096, 'then of the small ones\' size');
         assert.equal(rooms.figures().grows, grows + 1);
     });
+
+test('zeros are asked of the cache, which clears only what was used before: a new room is written'
+    + ' by nobody, and one taken again is cleared here', ()=>{
+    /** @type {(boolean | undefined)[]} */
+    const asked = [];
+    // What a room asked zero holds is the cache's word: nothing here may write it.
+    const scratches = createScratches((key, length, options)=>{
+        asked.push(options?.zero);
+        return { bytes: new Uint8Array(new SharedArrayBuffer(length)).fill(9), release(){} };
+    });
+    const untouched = (/** @type {Uint8Array} */ bytes)=>bytes.every(byte=>byte === 9);
+    const clean = (/** @type {Uint8Array} */ bytes)=>bytes.every(byte=>byte === 0);
+    const ring = scratches.scratch('ring');
+    assert.ok(untouched(ring.bytes(5000, true)));
+    assert.ok(clean(ring.bytes(4000, true)), 'the same room, asked clean again');
+    ring.bytes(9000);
+    const first = scratches.hold('level', 5000);
+    assert.ok(untouched(first.bytes));
+    first.refit?.(6000);
+    assert.ok(untouched(first.bytes.subarray(0, 6000)));
+    assert.deepEqual(asked, [true, undefined, true, true]);
+    first.release();
+    // The last let go of is spare: had again, and cleared.
+    assert.ok(clean(scratches.hold('level', 6000).bytes));
+    scratches.hold('whole', 100, true);
+    assert.deepEqual(asked.slice(4), [undefined]);
+});

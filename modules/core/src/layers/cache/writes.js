@@ -31,7 +31,7 @@ export function cacheWrites(reader, flags){
     };
     /**
      * @param {string} body @param {number} length @param {boolean} held
-     * @param {{ urgent?: boolean }} [options]
+     * @param {{ urgent?: boolean, zero?: boolean }} [options]
      * @returns {Uint8Array | null | false}  null for no room, false for a name being written here
      */
     const reserve = (body, length, held, options)=>{
@@ -137,7 +137,7 @@ export function cacheWrites(reader, flags){
             const view = reserve(body, length, false);
             return view ? { view, done: completion(body, false) } : view;
         },
-        /** @param {string} body @param {number} length @param {{ urgent?: boolean }} [options] */
+        /** @param {string} body @param {number} length @param {{ urgent?: boolean, zero?: boolean }} [options] */
         hold(body, length, options){
             const bytes = reserve(body, length, true, options);
             return bytes ? { bytes, release: completion(body, true) } : null;

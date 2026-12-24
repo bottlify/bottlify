@@ -453,7 +453,7 @@ export function createUniformPool(options){
                 outgrown.push(ring);
                 ring = null;
             }
-            staging = room.bytes(size).fill(0);
+            staging = room.bytes(size, true);
             const buffer = options.device.createBuffer({
                 label: `uniforms#${counts.created++}`, size, usage: options.usage,
             });

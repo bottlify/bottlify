@@ -333,7 +333,7 @@ export function createDynamicBuffer(options){
             {
                 throw new TypeError(`"${label}" is handed no room in the run cache for its bytes`);
             }
-            shadow = options.room.bytes(capacity).fill(0);
+            shadow = options.room.bytes(capacity, true);
         }
         return shadow;
     };
