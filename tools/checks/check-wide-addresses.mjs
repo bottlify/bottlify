@@ -137,13 +137,20 @@ function argumentBytes(){
 }
 
 /**
+ * The machine whose programs find every library and function there is: the newest Windows, and
+ * the card whose driver brings a library. Held to all others by check-signatures.test.js.
+ */
+export const WIDEST = Object.freeze({ windows: 'win10', videoCard: { profile: 'sm5' } });
+
+/**
  * A win32 layer of a 64-bit process over one window at `base`, made of the
  * modules loaded for that base: made again once the two have parted.
  *
  * @param {number} base
- * @param {{ bits?: 32 | 64, root?: string }} [of]  a 32-bit process's, or another checkout's layer
+ * @param {{ bits?: 32 | 64, root?: string, machine?: Record<string, any> }} [of]  a 32-bit
+ *     process's, another checkout's layer, another machine's settings
  */
-export async function layerAt(base, { bits = 64, root = ROOT } = {}){
+export async function layerAt(base, { bits = 64, root = ROOT, machine = WIDEST } = {}){
     const query = `?at=${base}`;
     /** @param {string} path */
     const load = path=>import(`${pathToFileURL(join(root, 'modules/core/src/layers', path)).href}${
@@ -246,6 +253,7 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
         fpu: standIn('fpu'),
         modules: { find: ()=>null, byBase: ()=>null, imagePath: ()=>'C:\\app.exe',
             versionInfo: ()=>null },
+        ...machine,
     }), /** @type {any} */ (host));
     return {
         base,
@@ -257,7 +265,10 @@ export async function layerAt(base, { bits = 64, root = ROOT } = {}){
             const made = await module.create({ pointerSize: bits / 8, bits }, { ...host,
                 /** @param {string} wanted */
                 requireApi: wanted=>(wanted === 'win32' ? api : host.requireApi(wanted)) });
-            return made.libraries();
+            const libraries = made.libraries();
+            // A library whose code comes with the program that loads it is read once it is here.
+            await Promise.all(Object.keys(libraries).map(library=>made.bring?.(library)));
+            return libraries;
         },
         dispose: async()=>{
             await win32Module.dispose();
