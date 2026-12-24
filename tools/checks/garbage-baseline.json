@@ -370,7 +370,6 @@
      "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 31.6,
      "lookAsync cellar/src/bell.js": 12.4,
      "note modules/core/src/layers/graphics/webgpu/ledger.js": 5.46,
-     "recordingOf modules/core/src/layers/graphics/opengl/gpu.js": 252,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 5.72,
      "serve modules/core/src/layers/graphics/remote/ring.js": 791,
      "sleepOver cellar/src/bell.js": 2.89,

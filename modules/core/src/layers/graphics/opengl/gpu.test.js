@@ -2433,6 +2433,36 @@ test('what waits behind a pipeline being compiled is counted, in recordings and 
         assert.deepEqual(waiting(), { recordings: 0, bytes: 0, most: 2, mostBytes: two.bytes });
     });
 
+test('a recording replayed is the next frame\'s, and those waiting together are apart', async()=>{
+    const r = rig();
+    const { context, renderer } = r;
+    /** @type {any[]} */
+    const sent = [];
+    const { beginFrame } = r.backend;
+    r.backend.beginFrame = (/** @type {any} */ recording)=>{
+        sent.push(recording);
+        return beginFrame(recording);
+    };
+    programRig(r);
+    const frame = ()=>{
+        context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+        renderer.present(context);
+    };
+    // The first compiles the pipeline, the second waits behind it.
+    frame();
+    frame();
+    await renderer.settled();
+    assert.equal(sent.length, 2);
+    assert.notEqual(sent[0], sent[1]);
+    const made = new Set(sent);
+    for (let i = 0; i < 20; i++)
+    {
+        frame();
+    }
+    assert.equal(sent.length, 22);
+    assert.ok(sent.every(recording=>made.has(recording)), 'no other was made');
+});
+
 test('seeded draws preserve every bound byte across queued swaps', async()=>{
     const r = rig();
     programRig(r);

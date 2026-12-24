@@ -670,8 +670,8 @@ class CommandList {
     }
 }
 
-/** What a replayed recording holds once its list went to the next: it takes no command. */
-const NO_COMMANDS = Object.freeze(new CommandList());
+/** The context of a recording kept for the next. */
+const NO_CONTEXT = Object.freeze({});
 
 /**
  * @typedef {Object} DrawRequest
@@ -3326,22 +3326,29 @@ export function createGpuRenderer(services){
         recording.drawn--;
         releaseBindings(recording.draws[recording.drawn]);
     };
-    /** Draw commands of recordings replayed, for the next recordings to fill. @type {any[][]} */
-    const spareDraws = [];
+    /** Recordings replayed, their lists and draw commands with them, for the next to fill.
+     * @type {Recording[]} */
+    const spareRecordings = [];
     /** Copies of replayed recordings, for the next copies to fill. @type {any[]} */
     const spareCopies = [];
     /** The pipeline that copies into each format. @type {Map<string, Promise<any>>} */
     const copyPipelines = new Map();
-    /** Their lists of commands and of pipelines, emptied, for the same.
-     * @type {CommandList[]} */
-    const spareCommands = [];
     /**
-     * A replayed recording's draw commands, for a later one: nothing reads them after
-     * its replay, and a recording made meanwhile fills its own.
+     * The recording most recently presented. A probe is two read-backs a
+     * replay waits for, and a replay that has fallen behind the recording
+     * must not queue more waiting per frame than the guest -- so probes run
+     * only while the frame being replayed is still the newest one, which is
+     * also the frame whose dump the report reads.
+     */
+    /** @type {Recording | null} */
+    let newest = null;
+    /**
+     * A replayed recording, for a later one: nothing reads it after its replay, and one made
+     * meanwhile fills its own. One whose replay failed is not kept, as `failed` may come late.
      *
      * @param {Recording} recording
      */
-    const freeDraws = recording=>{
+    const freeRecording = recording=>{
         for (let k = 0; recording.copies > 0 && k < recording.commands.length; k++)
         {
             const command = recording.commands.items[k];
@@ -3353,18 +3360,19 @@ export function createGpuRenderer(services){
             }
         }
         recording.commands.clear();
-        spareCommands.push(recording.commands);
-        recording.commands = NO_COMMANDS;
         recording.pipelines.clear();
-        spareCommands.push(recording.pipelines);
-        recording.pipelines = NO_COMMANDS;
         for (let k = 0; k < recording.drawn; k++)
         {
             releaseBindings(recording.draws[k]);
         }
-        spareDraws.push(recording.draws);
-        recording.draws = NO_ITEMS;
-        recording.drawn = 0;
+        // A context gone is not held for the next, nor is the next taken for the one presented.
+        recording.context = NO_CONTEXT;
+        recording.replayed = null;
+        if (newest === recording)
+        {
+            newest = null;
+        }
+        spareRecordings.push(recording);
     };
 
     /** @param {object} context */
@@ -3372,29 +3380,35 @@ export function createGpuRenderer(services){
         let recording = openOf(context);
         if (!recording)
         {
-            recording = {
-                context,
-                commands: spareCommands.pop() ?? new CommandList(),
-                draws: spareDraws.pop() ?? [], drawn: 0,
-                pipelines: spareCommands.pop() ?? new CommandList(),
-                id: nextFrame++, previous: pending, dump: NO_ITEMS,
-                // The locked ranges this frame copied, by epoch, slot base and stride.
-                locked: null,
-                dumped: dumpDraws ? new Set() : NOTHING_DUMPED,
-                checked: 0,
-                drawCount: 0, clears: 0, copies: 0, refused: 0, skipped: 0, cutDraws: 0,
-                /** @type {(() => void) | null} told once its replay has run */
-                replayed: null,
-                /** What draws on a condition here were conditional on. */
-                conditions: NO_ITEMS,
-                ending: null,
-                texels: NO_ITEMS,
-                uniforms: backend.recordUniforms(),
-                bytes: 0,
-                held: -1,
-                cut: backend.openRecording(),
-                aside: backend.frames.aside,
-            };
+            recording = spareRecordings.pop() ?? /** @type {Recording} */ (
+                /** @type {unknown} */ ({ commands: new CommandList(), draws: [],
+                    pipelines: new CommandList() }));
+            recording.context = context;
+            recording.drawn = 0;
+            recording.id = nextFrame++;
+            recording.previous = pending;
+            recording.dump = NO_ITEMS;
+            // The locked ranges this frame copied, by epoch, slot base and stride.
+            recording.locked = null;
+            recording.dumped = dumpDraws ? new Set() : NOTHING_DUMPED;
+            recording.checked = 0;
+            recording.drawCount = 0;
+            recording.clears = 0;
+            recording.copies = 0;
+            recording.refused = 0;
+            recording.skipped = 0;
+            recording.cutDraws = 0;
+            /** Told once its replay has run. */
+            recording.replayed = null;
+            /** What draws on a condition here were conditional on. */
+            recording.conditions = NO_ITEMS;
+            recording.ending = null;
+            recording.texels = NO_ITEMS;
+            recording.uniforms = backend.recordUniforms();
+            recording.bytes = 0;
+            recording.held = -1;
+            recording.cut = backend.openRecording();
+            recording.aside = backend.frames.aside;
             pending = recording;
             unflushed++;
             recordings.push(recording);
@@ -7441,15 +7455,6 @@ export function createGpuRenderer(services){
             + ` generateMipmap=${p(GL.GENERATE_MIPMAP)}`
             + ` complete=${isTextureComplete(texture)}`;
     };
-    /**
-     * The recording most recently presented. A probe is two read-backs a
-     * replay waits for, and a replay that has fallen behind the recording
-     * must not queue more waiting per frame than the guest -- so probes run
-     * only while the frame being replayed is still the newest one, which is
-     * also the frame whose dump the report reads.
-     */
-    /** @type {Recording | null} */
-    let newest = null;
     /** @type {string[]} */
     const failures = [];
     /**
@@ -7985,7 +7990,7 @@ export function createGpuRenderer(services){
         {
             return readResults(recording, probes, checks, tessellatedDraws, roomRead, copied);
         }
-        freeDraws(recording);
+        freeRecording(recording);
         return copied?.();
     };
 
@@ -8024,7 +8029,7 @@ export function createGpuRenderer(services){
                 asked: asked[k], words: new Uint32Array(bytes.buffer, bytes.byteOffset, 2) }))))
                 .catch(()=>{});
         }
-        freeDraws(recording);
+        freeRecording(recording);
         return copied ? copied() : null;
     };
 
