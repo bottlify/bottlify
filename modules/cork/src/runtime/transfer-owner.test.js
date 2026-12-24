@@ -210,7 +210,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
                 { ...placed, relinkAfter: 3 })[0];
-            const target = 112044;
+            const target = 4181;
             assert.equal(slotOf(target), slotOf(0));
             await translate(0, [0xb8, ...le(1), 0xf4]);
             await translate(target, [0xb8, ...le(2), 0xf4]);

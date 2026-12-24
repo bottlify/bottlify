@@ -111,7 +111,8 @@ test('each executor tells its runtime of an image by one word, gone with the ima
     };
     const first = host({ run, cacheSpace, warmBody: ()=>false,
         cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
-    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt() });
+    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt(),
+        cacheIndex: ()=>({ memory: run.memory, root: 64 }) });
     /** @type {any[]} */
     const [here, there] = [[], []];
     first.cork().imageMapped = (/** @type {any} */ told)=>here.push(told);
@@ -126,8 +127,8 @@ test('each executor tells its runtime of an image by one word, gone with the ima
     map(true);
     const [one, seen] = [here[0], there[0]];
     assert.deepEqual([one.from, one.end, one.place], [base, base + layout.size, place]);
-    assert.deepEqual([seen.from, seen.end, seen.place, seen.maps],
-        [base, base + layout.size, undefined, undefined], 'only the process\'s reaches the cache');
+    assert.deepEqual([seen.from, seen.end, seen.place, seen.bring],
+        [base, base + layout.size, place, undefined], 'only the process\'s has it scanned');
     assert.ok(opened.some(([name, options])=>name === 'code-maps' && options.disk === 'kept'));
     Atomics.store(seen.words, seen.at, 1);
     assert.equal(Atomics.load(one.words, one.at), 1, 'one word for both');

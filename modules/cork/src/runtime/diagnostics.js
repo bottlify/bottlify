@@ -223,6 +223,10 @@ export function createDiagnostics(state){
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
+        // By the maps of the images' functions (`by-function.js`): the starts formed first; the
+        // hot blocks a map does not know, those at another x87 top, and those whose start has
+        // not run; the stops given regions, and to how many.
+        byFunction: { starts: 0, unknown: 0, otherTop: 0, notRun: 0, stops: 0, stopped: 0 },
         unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
@@ -696,6 +700,7 @@ export function createDiagnostics(state){
             // The function table's length: what the regions' indices span.
             tableSize: table ? table.length : 0,
             entries: table ? entries.hashed() : entries.count(),
+            ...table ? { entryLooks: entries.looks() } : {},
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
@@ -834,6 +839,7 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
+            byFunction: { ...counts.byFunction },
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
@@ -859,6 +865,8 @@ export function createDiagnostics(state){
             imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
+            // Batches back and not yet published, regions whose large function is compiled now.
+            publishing: rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,
@@ -911,7 +919,8 @@ export function createDiagnostics(state){
                 heldDigests: heldDigests(rt.heldModules.values(), rt.keyOfInstance,
                     record=>rt.facts.spans(record.facts)) } : {},
             ...spanned ? { ...heldWeight(rt.heldModules.values(),
-                record=>rt.facts.spans(record.facts)), entered: rt.entered.report() } : {},
+                record=>rt.facts.spans(record.facts)),
+            entered: rt.entered.report(rt.madeLog?.causeOf) } : {},
             batchModulesHeld: rt.batchInstances.live(),
             sharedHeld: rt.sharedModules?.stats() ?? null,
             // Regions taken as a runtime sharing the store formed them, and
@@ -942,8 +951,11 @@ export function createDiagnostics(state){
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...rt.madeLog ? { madeLog: rt.madeLog.report() } : {},
             ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
-                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance) } : {},
+                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {
+                    fnOf: ({ slots })=>(slots.length > 0 ? entries.fnOf(slots[0]) : undefined),
+                    ageOf: ({ entry })=>rt.entered.ageOf(entry) }) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
             new Map((blocks || []).map(([start, count])=>[start, count])),

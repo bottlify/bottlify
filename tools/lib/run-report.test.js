@@ -6,12 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkAlive,
-    describeRelinkTook,
-    describeRelinkWave,
-    describeRelinked, describeClosing, describeOpening, describeShare, describeTaken,
+import {
+    describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinkAlive,
+    describeRelinkTook, describeRelinkWave, describeRelinked, describeClosing, describeOpening,
+    describeShare, describeTaken, describeCauses,
     describeLinks,
-    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice, describeMappings,
+    describeCodeDrops, describeCodeMarks, describeFootprint, describeHeldTwice,
+    describeMade, describeMappings,
     describeModuleLives, describeNoRoom, describePageFile, describeProcesses, describeReturns,
     describeRunCache, describeSpoiled, describeStart, describeStoreModules, describeStoresOnCode,
     describeTabMemory,
@@ -308,6 +309,23 @@ test('what two executors hold alike is told by module and by region', ()=>{
         + ' 2 regions again, 4.0 MB of 13.0');
     assert.match(describeHeldTwice([first]), /not measured/);
     assert.match(describeHeldTwice([first, {}]), /not measured/);
+});
+
+test('what a run went on making is a line a minute, and what each reason met more than once', ()=>{
+    assert.deepEqual(describeMade({ minutes: { 0: { new: { regions: 3, guest: 2048, stored: 1 },
+        relinked: { regions: 2, guest: 0, stored: 0 } }, 4: { calls: { regions: 1, guest: 1024,
+        stored: 0 } } }, again: { new: [], calls: [['401000', 5], ['402000', 2]] } }),
+    ['minute 0: new 3 (2 KB of code), 1 of them stored; relinked 2',
+        'minute 4: calls 1 (1 KB of code)', 'most often calls: 401000 x5, 402000 x2']);
+});
+
+test('the held regions are told by why they were made, those never entered first', ()=>{
+    assert.deepEqual(describeCauses({ byCause: {
+        'new, asked for': { regions: 9, bytes: 4 << 20, never: 1, neverBytes: 1 << 19 },
+        'new, taken along': { regions: 5, bytes: 3 << 20, never: 4, neverBytes: 2 << 20 } } }),
+    ['new, taken along: 5 held, 3.0 MiB; never entered 4, 2.0 MiB',
+        'new, asked for: 9 held, 4.0 MiB; never entered 1, 0.5 MiB']);
+    assert.deepEqual(describeCauses({}), ['not measured']);
 });
 
 test('the regions brought back are told by how long they were gone', ()=>{

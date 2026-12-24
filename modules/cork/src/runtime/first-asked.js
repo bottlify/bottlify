@@ -120,6 +120,8 @@ export function createFirstAsked(state){
             ram: relinkPages(bufferNow(ramOf), layout, []),
             around: { buffer: memory.buffer,
                 held: settings.translateOnce === false ? null : tables(),
+                images: settings.functionStops === true ? rt.imageScans.told() : [],
+                stopBytes: settings.functionStopBytes,
                 switchOnce: settings.switchOnce === true,
                 seen: rt.seen === null ? null : rt.seenPlace,
                 stacks: !rt.loose || (emitLayout.codeBase ?? 0) !== 0 ? null
@@ -156,6 +158,8 @@ export function createFirstAsked(state){
         let made = known;
         counts.onceStops += stops.held;
         counts.unrunStops += stops.unrun;
+        counts.byFunction.stops += stops.byMap.stops;
+        counts.byFunction.stopped += stops.byMap.stopped;
         firsts.forEach((first, at)=>{
             const { entry, entryTop } = first;
             const result = 'none' in first ? null : batch.results[made++];

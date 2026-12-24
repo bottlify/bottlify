@@ -21,6 +21,7 @@ import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.j
 import { addFirstCalls, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { formOf } from './held-rows.js';
 import { PageFlag } from './pages.js';
 import { packRegion } from './cache.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
@@ -402,9 +403,15 @@ export function createPublish(state, onPublished){
         }
         // It stands: what is asked for again from here on is asked anew.
         cameOf(keyOf(eip, one.entryTop));
+        const returned = goneRegions.cameBack(record, one.came);
+        rt.madeLog?.published({ entry: eip, entryTop: record.anyTop ? ANY_TOP : one.entryTop,
+            hash: region.hash, form: formOf(record), again: one.replaces !== undefined,
+            copying: one.copying, calls: (one.sites ?? []).length > 0, returned,
+            guest: rt.facts.spans(record.facts).reduce((sum, [from, to])=>sum + to - from, 0),
+            stored: one.came !== undefined });
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
-        if (goneRegions.cameBack(record, one.came) && record.held !== undefined)
+        if (returned && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
@@ -780,6 +787,7 @@ export function createPublish(state, onPublished){
         record.linked = true;
         record.moduleKey = key;
         counts.relinked++;
+        rt.madeLog?.relinked(record.entry, 0);
         // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
         if (store === null && key !== undefined)
         {

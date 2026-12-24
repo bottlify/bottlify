@@ -40,6 +40,7 @@ import { baseState, join } from './state.js';
 import { seedRecords } from './cache.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntered } from './entered.js';
+import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
 import { createQueue } from './queue.js';
 import { createRegions } from './regions.js';
@@ -50,6 +51,7 @@ import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
 import { createFirstAsked } from './first-asked.js';
+import { createByFunction } from './by-function.js';
 import { createForming } from './forming.js';
 
 // The translation worker's file, which a host opens for a pool of its own.
@@ -134,6 +136,7 @@ export function createCorkRuntime(env){
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
+    join(rt, { madeLog: settings.madeLog ? createMadeLog(rt.nowMs) : null });
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
         spansOf: record=>rt.facts.spans(record.facts),
@@ -164,6 +167,7 @@ export function createCorkRuntime(env){
         openTranslator();
     }
     join(rt, createFirstAsked(rt));
+    join(rt, createByFunction(rt));
     const { translateNow } = join(rt, createForming(rt));
 
     /**

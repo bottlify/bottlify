@@ -17,7 +17,8 @@ import { CODE_MAP_VERSION, isCodeMap, packCodeMap } from './code-map.js';
 /** @typedef {import('@bottlify/cellar').Reader} Reader */
 /** The maps' names in the run's cache, kept for the next run (`cacheSpace`).
  * @typedef {{ look: (key: string) => 'hot' | 'cold' | null,
- *     put: (key: string, map: Uint8Array) => boolean }} CodeMaps */
+ *     put: (key: string, map: Uint8Array) => boolean,
+ *     with: <T>(key: string, read: (map: Uint8Array) => T) => T | undefined }} CodeMaps */
 
 /** The space of the run's cache the maps lie in. */
 export const CODE_MAPS = 'code-maps';
@@ -92,7 +93,7 @@ export function isFiles(changed, address){
  * the same bytes. `words` at `at` is the image's word, shared by the process's threads and 0 as
  * it is mapped; `make` answers null for no code.
  *
- * @param {CodeMaps} maps @param {BodiesPlace} place
+ * @param {Pick<CodeMaps, 'look' | 'put'>} maps @param {BodiesPlace} place
  * @param {(place: BodiesPlace) => Promise<Uint8Array | null>} make
  * @param {Int32Array} words @param {number} at @returns {Promise<boolean>}
  */

@@ -400,7 +400,8 @@ export function createForming(state){
         const batchSize = settings.batchRegions;
         const wanted = Math.min(ceiling, queue.size < 2 * batchSize
             ? queue.size : Math.max(batchSize, queue.size >> 2));
-        forming = { batch: hottest(wanted), next: 0, formed: [], covered: new Set(), ceiling,
+        forming = { batch: rt.withStarts(hottest(wanted), settings.maxBatchRegions),
+            next: 0, formed: [], covered: new Set(), ceiling,
             takenAt: performance.now(),
             forTranslator: freeTranslator() !== null || holding() && loading,
             firsts: rt.asksFirst() ? [] : null };

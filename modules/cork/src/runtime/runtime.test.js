@@ -3462,24 +3462,33 @@ for (const callReturn of [true, false])
     });
 }
 
-test('a slice whose budget is spent at a ret ends at the return address, none waiting', async()=>{
-    // L: call F; jmp L. F: inc eax; ret. F is entered by itself, its return address L + 5.
-    const m = machine({ leafCalls: false });
-    m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0xeb, 0xf9]);
-    m.write(0x1100, [0x40, 0xc3]);
-    m.write(0x80000, le32(CODE + 5));
-    for (const at of [CODE, 0x1100])
-    {
-        m.runtime.noteHot(at);
-        await m.runtime.translatePending();
-    }
-    for (const budget of [1, 2])
-    {
-        m.setReg(4, 0x80000);
-        assert.equal(m.runtime.run(m.runtime.entryOf(0x1100), budget).retired, 2);
-        assert.equal(new DataView(m.memory.buffer).getUint32(m.layout.eip, true), CODE + 5);
-    }
-});
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a slice whose budget is spent at a ret ends where that goes, none waiting, ${
+        bits}-bit`, async()=>{
+        // L: call F; jmp L. F: add eax, 1; ret. F is entered by itself, returning to L + 5.
+        const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const bytes = new Uint8Array(memory.buffer, layout.ramBase);
+        const view = new DataView(memory.buffer);
+        const runtime = createCorkRuntime({ memory, layout, config: { leafCalls: false },
+            read: address=>bytes[address], imports: { trap: ()=>0, rdtsc: ()=>0 } });
+        bytes.set([0xe8, 0xfb, 0, 0, 0, 0xeb, 0xf9], CODE);
+        bytes.set([0x83, 0xc0, 0x01, 0xc3], 0x1100);
+        bytes.set(le32(CODE + 5), 0x80000);
+        for (const at of [CODE, 0x1100])
+        {
+            runtime.noteHot(at);
+            await runtime.translatePending();
+        }
+        for (const budget of [1, 2])
+        {
+            view.setUint32(layout.regs + 4 * (bits / 8), 0x80000, true);
+            assert.equal(runtime.run(runtime.entryOf(0x1100), budget).retired, 2);
+            assert.equal(view.getUint32(layout.eip, true), CODE + 5);
+        }
+    });
+}
 
 test('a block whose stored region cannot be formed here gets one of its own', async()=>{
     // H: dec ecx; jz OUT; B: test dl, 1; jnz C; inc ebx; jmp H; OUT: hlt. C: add ebx, 5;

@@ -79,9 +79,8 @@ import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeClosing, describeHeldTwice, describeLinks, describeModuleLives, describeOpening,
     describePageFile, describeProcesses, describeRelinkAlive, describeRelinkTook,
-    describeRelinkWave,
-    describeRelinked,
-    describeReturns, describeRunCache, describeShare, describeStoreModules, describeTaken,
+    describeRelinkWave, describeRelinked, describeReturns, describeRunCache, describeShare,
+    describeStoreModules, describeTaken, describeCauses, describeMade,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
     describeTabMemory, describeWriteWatch,
@@ -996,7 +995,9 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
+    say(`  cork: ${cork.regions} regions, ${cork.entries} entries`
+        + (cork.entryLooks ? ` (${cork.entryLooks.mean.toFixed(2)} slots looked at for one,`
+            + ` ${cork.entryLooks.most} at the most)` : '') + `, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
@@ -1051,6 +1052,11 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.madeLog)
+    {
+        describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
+        describeCauses(cork.entered ?? {}).forEach(line=>say(`    why held, ${line}`));
+    }
     if (cork.entered)
     {
         // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
