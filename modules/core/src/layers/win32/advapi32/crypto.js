@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { writeRecords } from '../../../system/records.js';
+import { writeRandom } from '../common/random.js';
 /**
  * The advapi32 surface over a CryptoAPI provider: hashing, keys and random.
  *
@@ -322,9 +322,6 @@ export function createCryptoFunctions(host){
      */
     const cipherInPlace = (stream, data, length)=>guest.writeInto(data, length,
         chunk=>stream.transform(chunk, chunk), true);
-
-    /** @param {Uint8Array} chunk */
-    const drawRandom = chunk=>void crypto.getRandomValues(chunk);
 
     /**
      * Fills a caller buffer, honouring the size-query convention: a NULL
@@ -1615,7 +1612,7 @@ export function createCryptoFunctions(host){
                     host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
-                writeRecords(guest, buffer, len, drawRandom);
+                writeRandom(guest, wholeAddress(buffer), len);
                 return 1;
             },
         },
@@ -1635,7 +1632,7 @@ export function createCryptoFunctions(host){
                 }
                 // Drawn as it is written: a length the buffer does not have
                 // faults where it ends, nothing drawn for the rest.
-                writeRecords(guest, buffer, len, drawRandom);
+                writeRandom(guest, wholeAddress(buffer), len);
                 return 1;
             },
         },

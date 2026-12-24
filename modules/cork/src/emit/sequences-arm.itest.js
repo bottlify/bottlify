@@ -20,5 +20,8 @@
 import { testSequences } from '../testing/sequences-judge.js';
 import { features } from '../wasm/features.js';
 
-testSequences(1, 4, { ...features(), defaultNaNNegative: false }, { exactNaN: true });
-testSequences(2, 4, { ...features(), armHost: true });
+for (const half of [0, 4])
+{
+    testSequences(1 + half, 8, { ...features(), defaultNaNNegative: false }, { exactNaN: true });
+    testSequences(2 + half, 8, { ...features(), armHost: true });
+}

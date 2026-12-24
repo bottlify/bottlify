@@ -51,13 +51,18 @@ const pick = (next, from)=>from[Math.floor(next() * from.length)];
 function slotOf(next, kind){
     if (kind === 'address')
     {
-        const at = pick(next, [0, 1, 2, 3, 4, 5, 6, 7]);
-        return { low: at === 0 ? 0 : at === 1 ? Math.floor(next() * 0x10000)
-            : LOW + DATA + Math.floor(next() * 0x40) * 0x10, high: 0 };
+        const at = pick(next, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        return { low: at === 0 ? 0 : at === 8 ? 0xffffffff
+            : at === 1 ? Math.floor(next() * 0x10000)
+                : LOW + DATA + Math.floor(next() * 0x40) * 0x10, high: 0 };
     }
     const low = pick(next, [0, 1, 2, 4, 8, 16, 255, 0x8001, 0xffff, 0x80000000, 0xffffffff,
         Math.floor(next() * 0x400), Math.floor(next() * 2 ** 32)]);
-    return { low, high: kind === 'size' ? 0 : kind === 'number' ? (low | 0) < 0 ? 0xffffffff : 0
+    if (kind === 'number')
+    {
+        return { low, high: (low | 0) < 0 ? 0xffffffff : 0 };
+    }
+    return { low, high: kind === 'size' ? pick(next, [0, 0, 0, 1, 0xffffffff])
         : pick(next, [0, 1, 0xffffffff, Math.floor(next() * 2 ** 32)]) };
 }
 
@@ -74,7 +79,7 @@ async function sideOf(root, bits){
     const { ORIGINAL_EXPORT } = await load('layers/win32/msvcrt/invalid-parameter.js');
     const make = ()=>layerAt(LOW, { bits, root });
     let layer = await make();
-    /** @param {any} layer @param {string} library @param {string} name */
+    /** @param {string} library @param {string} name */
     const specOf = (library, name)=>{
         const entry = layer.libraries[library]?.[name];
         return entry?.[ORIGINAL_EXPORT] ?? entry;

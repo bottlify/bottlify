@@ -27,7 +27,7 @@ for (let i = 0; i < voices; i++)
         bytes: 64 << 10 });
     if (voice)
     {
-        voice.write(0, new Uint8Array(64 << 10).fill(0x10));
+        voice.writeMade(0, 64 << 10, (_from, bytes, into, at)=>into.fill(0x10, at, at + bytes));
         voice.play(true);
         const { engine } = views.slots[voice.slot];
         placed.push({ at: views.arenaStart + wordsOf(engine).look()[BASE], slot: voice.slot });

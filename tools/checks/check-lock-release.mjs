@@ -38,6 +38,8 @@ import {
     reallocLongCode,
 } from '../../modules/core/src/layers/win32/kernel32/guest-heap-long.js';
 import { sectionCode, srwCode } from '../../modules/core/src/layers/win32/kernel32/lock-code.js';
+import { EVENT_TAG, MIRROR, MUTEX_TAG }
+    from '../../modules/core/src/layers/kernel/internal/event-mirror.js';
 import { eventStateCode, releaseMutexCode, waitOneCode }
     from '../../modules/core/src/layers/win32/kernel32/wait-one.js';
 import {
@@ -47,10 +49,14 @@ import {
 } from '../../modules/core/src/layers/win32/kernel32/interlocked.js';
 import { queryPerformanceCounterCode, sleepCode }
     from '../../modules/core/src/layers/win32/kernel32/process.js';
+import { SLIST_LONG } from '../../modules/core/src/layers/win32/kernel32/slist-long.js';
 import { executeOnceCode, sleepCsCode, sleepSrwCode }
     from '../../modules/core/src/layers/win32/kernel32/slimsync.js';
 
 const AT = 0x20000;
+/** The words the kernel keeps for its handles, as the routines are made with. */
+const HANDLE_WORDS = { clear: MIRROR.CLEAR, set: MIRROR.SET, invalid: MIRROR.INVALID,
+    mutexTag: MUTEX_TAG, eventTag: EVENT_TAG };
 const TRAP = 0x105000;
 /** A heap's routines' placement: where the directory and the class map lie. */
 const PLACED = { dirBase: 0x400000, dirSpan: 0x1000000, directory: 0x30000, classMap: 0x31000 };
@@ -119,9 +125,10 @@ const routines = [
     ['GlobalAlloc', globalAllocCode(AT, TRAP, 0x500000, 0x21000)],
     ['GlobalFree', globalFreeCode(AT, TRAP, 0x500000, 0x22000)],
     ...locks(false),
-    ['WaitForSingleObject', waitOneCode(AT, TRAP, 0x50000, 1, 2)],
-    ['ReleaseMutex', releaseMutexCode(AT, TRAP, 0x50000, 2)],
-    ['SetEvent', eventStateCode(AT, TRAP, 0x50000, 2)],
+    ['WaitForSingleObject', waitOneCode(AT, TRAP, 0x50000, HANDLE_WORDS, TRAP + 8)],
+    ['ReleaseMutex', releaseMutexCode(AT, TRAP, 0x50000, HANDLE_WORDS)],
+    ['SetEvent', eventStateCode(AT, TRAP, 0x50000, HANDLE_WORDS, true)],
+    ['ResetEvent', eventStateCode(AT, TRAP, 0x50000, HANDLE_WORDS, false)],
     ['InterlockedCompareExchange', COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', DECREMENT_CODE],
     ['InterlockedExchangeAdd', EXCHANGE_ADD_CODE],
@@ -150,6 +157,7 @@ const longRoutines = [
     ['GlobalAlloc', globalAllocLongCode(PLACED, 0x500000).code],
     ['GlobalFree', globalFreeLongCode(PLACED, 0x500000).code],
     ...locks(true),
+    ...Object.entries(SLIST_LONG),
     ['InterlockedCompareExchange', LONG_COMPARE_EXCHANGE_CODE],
     ['InterlockedDecrement', LONG_DECREMENT_CODE],
     ['InterlockedExchangeAdd', LONG_EXCHANGE_ADD_CODE],

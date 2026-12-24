@@ -83,7 +83,8 @@ for (const base of [0x90100000, 0x140100000])
         put(base + 0x400, 'one');
         put(base + 0x440, ' and two');
         call(`??0${STRING}QEAA@PEBD@Z`, [self, base + 0x400]);
-        assert.equal(shapeOf(table[name], { name }).returns, 'pointer', 'RAX takes the answer zero-extended');
+        assert.equal(shapeOf(table[name], { name }).returns, 'pointer',
+            'RAX takes the answer zero-extended');
         assert.equal(call(name, [self, base + 0x440]), self);
     });
 }

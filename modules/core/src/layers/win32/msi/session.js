@@ -528,9 +528,10 @@ export function createSession(options){
 
     /**
      * MsiSetTargetPath: the directory moves, and every directory under it
-     * follows from its parent whatever its own property says; the rest stay.
-     * Before costing there is nothing resolved to move, and the property is
-     * what costing will read.
+     * follows from its parent whatever its own property says; the rest stay,
+     * and all of them do where the path is the one it has. Before costing
+     * there is nothing resolved to move, and the property is what costing
+     * will read.
      *
      * @param {string} key @param {string} path @returns {boolean} whether it is a directory
      */
@@ -541,8 +542,13 @@ export function createSession(options){
             setProperty(key, path);
             return Boolean(folder);
         }
-        folder.target = normalize(path);
-        setProperty(key, folder.target);
+        const target = normalize(path);
+        setProperty(key, target);
+        if (target === folder.target)
+        {
+            return true;
+        }
+        folder.target = target;
         /** @param {string} parent */
         const follow = parent=>{
             for (const child of folders.values())

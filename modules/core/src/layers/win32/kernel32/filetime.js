@@ -902,7 +902,7 @@ export function createFileTimeFunctions(host){
 
         /**
          * Refused as Windows refuses a process without SE_SYSTEMTIME_NAME
-         * enabled, which no program here has: ERROR_PRIVILEGE_NOT_HELD. The
+         * enabled, whether it enabled it or not: ERROR_PRIVILEGE_NOT_HELD. The
          * clock is what every timestamp and elapsed time in the run is taken
          * against, and there is no user whose wall clock this would be.
          */

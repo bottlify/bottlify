@@ -33,7 +33,8 @@ import { STATUS } from '../ntdll/status.js';
 import { probedNatives } from '../ntdll/probe.js';
 import { readObjectAttributes } from '../kernel32/object-attributes.js';
 import { USER_NAME } from './tokens.js';
-import { createNamedSecurityFunctions } from './named-security.js';
+import { readSecurityAttributes } from '../common/security-attributes.js';
+import { KEY_SECURITY, createNamedSecurityFunctions } from './named-security.js';
 import { createSecurityFunctions } from './security.js';
 import { createLsaFunctions } from './lsa.js';
 import { isTextUnicode } from './text.js';
@@ -367,6 +368,9 @@ export function createRegistryFunctions(host){
      */
     const keyOf = handle=>hive.root(handle >>> 0) ?? handles.get(handle >>> 0) ?? null;
 
+    // Named by a path or a key's name, an object's security needs the volume
+    // and the hive this library already holds.
+    const namedSecurity = createNamedSecurityFunctions({ ...host, keyOf });
 
     /** The consumer line's answer to a security call: FALSE, and it says why. */
     const notImplemented = ()=>{
@@ -836,9 +840,11 @@ export function createRegistryFunctions(host){
      * @param {number} result @param {number} disposition @param {string} [keyClass]
      * @param {number} [missing]  the answer to no handle to fill: RegCreateKeyEx's
      *     ERROR_BADKEY, the older call's ERROR_INVALID_PARAMETER
+     * @param {number} [sam]
+     * @param {number} [attributes]  SECURITY_ATTRIBUTES, a new key's descriptor
      */
     const createKey = (key, subKey, result, disposition, keyClass = '',
-        missing = ERROR_INVALID_PARAMETER, sam = 0)=>
+        missing = ERROR_INVALID_PARAMETER, sam = 0, attributes = 0)=>
     {
         if (result === 0)
         {
@@ -853,6 +859,12 @@ export function createRegistryFunctions(host){
         // The REGSAM's KEY_WOW64_* names the view on a 64-bit Windows
         // (`wow64-registry.js`); the run's own hive takes no fourth argument.
         const made = hive.create(key, subKey, keyClass, sam);
+        const secured = made.created
+            ? readSecurityAttributes(guest, wholeAddress(attributes)) : null;
+        if (secured)
+        {
+            namedSecurity[KEY_SECURITY].record(made.key, secured.descriptor);
+        }
         guest.set32(result, allocate(made.key));
         writeDwordIf(disposition,
             made.created ? REG_CREATED_NEW_KEY : REG_OPENED_EXISTING_KEY);
@@ -861,9 +873,9 @@ export function createRegistryFunctions(host){
     const createKeyEx = {
         sig: 'LONG RegCreateKeyExA(HKEY, LPCSTR, DWORD, LPSTR lpClass, DWORD, REGSAM, '
             + 'LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD lpdwDisposition)',
-        handler: onKey((key, [, subKey, , keyClass, , sam, , result, disposition])=>
+        handler: onKey((key, [, subKey, , keyClass, , sam, attributes, result, disposition])=>
             createKey(key, readText(subKey), result, disposition,
-                readText(keyClass) ?? '', ERROR_BADKEY, sam)),
+                readText(keyClass) ?? '', ERROR_BADKEY, sam, attributes)),
     };
 
     /**
@@ -1927,9 +1939,9 @@ export function createRegistryFunctions(host){
         RegCreateKeyExW: {
             sig: 'LONG RegCreateKeyExW(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, '
                 + 'LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD)',
-            handler: onKey((key, [, subKey, , keyClass, , sam, , result, disposition])=>
-                createKey(key, readWideText(subKey), result, disposition,
-                    readWideText(keyClass) ?? '', ERROR_BADKEY, sam)),
+            handler: onKey((key, [, subKey, , keyClass, , sam, attributes, result,
+                disposition])=>createKey(key, readWideText(subKey), result, disposition,
+                readWideText(keyClass) ?? '', ERROR_BADKEY, sam, attributes)),
         },
 
         /**
@@ -2562,9 +2574,7 @@ export function createRegistryFunctions(host){
             },
         },
 
-        // Named by a path or a key's name, an object's security needs the
-        // volume and the hive this library already holds.
-        ...createNamedSecurityFunctions(host),
+        ...namedSecurity,
         // The descriptor and SDDL calls hand out LocalAlloc blocks.
         ...host.allocate ? createSecurityFunctions({ ...host, allocate: host.allocate,
             setLastError: host.setLastError ?? (()=>{}) }) : {},

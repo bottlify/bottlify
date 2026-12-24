@@ -19,7 +19,8 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { createReadStream, existsSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -46,15 +47,76 @@ export function startNativeHeap(cdp, sessionId, interval = INTERVAL){
  * The live samples since the start, written to `path` as they came, and sampling stopped.
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp @param {string} sessionId @param {string} path
+ * @param {Iterable<string>} [workers]  the page's workers' sessions
  * @returns {Promise<RawProfile>}
  */
-export async function fetchNativeHeap(cdp, sessionId, path){
-    // A collection first: what only garbage holds would read as live.
-    await cdp.send('HeapProfiler.collectGarbage', {}, sessionId).catch(()=>{});
+export async function fetchNativeHeap(cdp, sessionId, path, workers = []){
+    // A collection first, in every isolate: what only garbage holds would read as live.
+    // Twice, because what two of them share goes with the last one's.
+    const isolates = [sessionId, ...workers];
+    for (const one of [...isolates, ...isolates])
+    {
+        await cdp.send('HeapProfiler.collectGarbage', {}, one).catch(()=>{});
+    }
     const raw = /** @type {RawProfile} */ (await cdp.send('Memory.getSamplingProfile', {}, sessionId));
     await cdp.send('Memory.stopSampling', {}, sessionId).catch(()=>{});
     writeFileSync(path, JSON.stringify(raw));
     return raw;
+}
+
+/**
+ * A frame's address: Linux writes ` <unknown>` after one its own symbols do not name.
+ *
+ * @param {string} a
+ */
+const addressOf = a=>BigInt(a.split(' ')[0]);
+
+/**
+ * The symbols of a module, and the name they give it: under its own name and number, or,
+ * on Linux, by the build number their second line has (`INFO CODE_ID`) - a module there is
+ * numbered by that and an age digit, and the program's own is named by its command line.
+ *
+ * @param {NativeModule} module @param {string | null} dir
+ * @returns {{ file: string | null, name: string }}
+ */
+function symbolsOf({ name, uuid }, dir){
+    const own = dir ? join(dir, name, uuid, `${name}.sym`) : '';
+    if (!dir || !existsSync(dir) || existsSync(own))
+    {
+        return { file: own && existsSync(own) ? own : null, name };
+    }
+    for (const lib of foldersIn(dir))
+    {
+        for (const number of foldersIn(join(dir, lib)))
+        {
+            const file = join(dir, lib, number, `${lib}.sym`);
+            const build = existsSync(file)
+                ? /^INFO CODE_ID (\w+)/m.exec(head(file))?.[1] : undefined;
+            if (build !== undefined && uuid.slice(0, -1) === build)
+            {
+                return { file, name: lib };
+            }
+        }
+    }
+    return { file: null, name };
+}
+
+/** The folders in one, whatever files lie beside them. @param {string} dir */
+const foldersIn = dir=>readdirSync(dir, { withFileTypes: true })
+    .filter(entry=>entry.isDirectory()).map(entry=>entry.name);
+
+/** A file's first bytes, as text. @param {string} file */
+function head(file){
+    const fd = openSync(file, 'r');
+    try
+    {
+        const bytes = Buffer.alloc(512);
+        return bytes.toString('latin1', 0, readSync(fd, bytes, 0, bytes.length, 0));
+    }
+    finally
+    {
+        closeSync(fd);
+    }
 }
 
 /** A return address is looked up one byte back, inside its call. @param {string} a @param {number} i */
@@ -77,7 +139,7 @@ export async function nameNativeHeap(raw, symbolsDir){
     for (const sample of samples)
     {
         sample.stack.forEach((a, i)=>{
-            const addr = BigInt(a);
+            const addr = addressOf(a);
             const m = mods.find(one=>addr >= one.base && addr < one.end);
             if (!m)
             {
@@ -93,13 +155,13 @@ export async function nameNativeHeap(raw, symbolsDir){
     }
     for (const [m, offsets] of wanted)
     {
-        const sym = symbolsDir ? join(symbolsDir, m.name, m.uuid, `${m.name}.sym`) : '';
+        const { file, name } = symbolsOf(m, symbolsDir);
         const unique = [...new Set(offsets.values())];
-        const found = sym && existsSync(sym) ? await breakpad(sym, unique)
+        const found = file !== null ? await breakpad(file, unique)
             : atos(m.name, m.base, unique);
         for (const [key, off] of offsets)
         {
-            names.set(key, `${found.get(off) ?? `0x${off.toString(16)}`} (${m.name})`);
+            names.set(key, `${found.get(off) ?? `0x${off.toString(16)}`} (${name})`);
         }
     }
     const named = samples.map(s=>({ size: s.size, total: s.total,

@@ -4,30 +4,25 @@
  * See LICENSE for details
  */
 
+import { SLIST_LONG } from './slist-long.js';
+import { guestException } from '../common/raise.js';
+import { STATUS } from '../ntdll/status.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /**
  * Interlocked singly linked lists: a LIFO of entries the program owns, each
- * an SLIST_ENTRY whose first word is the next one's address, under an
- * SLIST_HEADER of three fields on a 32-bit system -- the first entry, the
- * depth as a WORD and a WORD sequence that moves with every change.
- *
- * On Windows each operation is one `lock cmpxchg8b` on the header. Here each
- * is one host call, and the header moves by one compare-and-swap of its
- * eight bytes (`compareExchangeU64`): a thread on another executor -- one of
- * these on the same list, or a program's own compare-exchange -- changing it
- * meanwhile makes the call look again. The header is kept as Windows keeps
- * it, so a program that reads it or pushes with its own compare-exchange
- * finds the same words.
+ * starting with the next one's address, under an SLIST_HEADER whose sequence
+ * moves with every change. The header is Windows' own and changes by one
+ * compare-and-swap (`compareExchangeU64`), so another executor's change, or a
+ * program's own `lock cmpxchg8b`, makes the call look again. A 64-bit process's
+ * calls are guest code (`slist-long.js`), and these handlers the reference.
  */
 
 /** SLIST_HEADER on a 32-bit system. */
-const HEADER = Object.freeze({
-    NEXT: 0,
-    DEPTH: 4,
-    SEQUENCE: 6,
-    SIZE: 8,
-});
+const HEADER = struct([['NEXT', 'u32'], ['DEPTH', 'u16'], ['SEQUENCE', 'u16']]).at(4);
+/** SLIST_HEADER (x64): COUNTS the depth in 16 bits and the sequence in 48, NEXT over 4 spare. */
+const HEADER_64 = struct([['COUNTS', 'u64'], ['NEXT', 'u64']]).at(8);
 
 /**
  * @typedef {Object} SListHost
@@ -35,6 +30,7 @@ const HEADER = Object.freeze({
  * @property {(address: number, expected: bigint, value: bigint) => bigint} [compareExchangeU64]
  *           A quadword swapped only if it holds `expected`, indivisible against
  *           the guest's threads on the process's other executors; answers what it held.
+ * @property {number} [pointerSize]  8 in a 64-bit process; absent, 4.
  * @property {(bytes: number) => number} allocate
  * @property {(bytes: number) => number} [allocateCode]
  *           Guest memory the processor executes, for the fastcall push.
@@ -56,6 +52,10 @@ const FAST_PUSH_LENGTH = 9;
  */
 export function createSListFunctions(host){
     const { guest } = host;
+    const long = host.pointerSize === 8;
+
+    /** A name's x86-64, for a 64-bit process. @param {keyof typeof SLIST_LONG} name */
+    const inGuest = name=>({ long: ()=>SLIST_LONG[name], leaf: true });
 
     /** The header's fields, out of its quadword read once. @param {bigint} quad */
     const fieldsOf = quad=>({
@@ -65,13 +65,28 @@ export function createSListFunctions(host){
     });
 
     /** @param {number} header */
-    const readHeader = header=>fieldsOf(guest.u64(header));
+    const readHeader = header=>{
+        if (!long)
+        {
+            return fieldsOf(guest.u64(header));
+        }
+        const counts = guest.u64(header + HEADER_64.COUNTS);
+        return { next: Number(guest.u64(header + HEADER_64.NEXT) & ~15n),
+            depth: Number(counts & 0xffffn), sequence: Number(counts >> 16n) };
+    };
 
     /**
      * @param {number} header @param {number} next @param {number} depth
      * @param {number} sequence
      */
     const writeHeader = (header, next, depth, sequence)=>{
+        if (long)
+        {
+            guest.set64(header + HEADER_64.COUNTS, BigInt.asUintN(64,
+                (BigInt(sequence) << 16n) + BigInt(depth)));
+            guest.set64(header + HEADER_64.NEXT, BigInt(next));
+            return;
+        }
         const bytes = new Uint8Array(HEADER.SIZE);
         const view = new DataView(bytes.buffer);
         view.setUint32(HEADER.NEXT, next >>> 0, true);
@@ -93,14 +108,14 @@ export function createSListFunctions(host){
     const change = (header, step)=>{
         for (;;)
         {
-            const was = guest.u64(header);
-            const { header: next, answer } = step(fieldsOf(was));
+            const was = long ? 0n : guest.u64(header);
+            const { header: next, answer } = step(long ? readHeader(header) : fieldsOf(was));
             if (next === undefined)
             {
                 return answer;
             }
             const [first, depth, sequence] = next;
-            if (host.compareExchangeU64 === undefined)
+            if (long || host.compareExchangeU64 === undefined)
             {
                 writeHeader(header, first, depth, sequence);
                 return answer;
@@ -121,8 +136,9 @@ export function createSListFunctions(host){
      * @param {number} header @param {number} first @param {number} last @param {number} count
      */
     const pushList = (header, first, last, count)=>change(header, now=>{
-        guest.set32(last, now.next);
-        return { header: [first, now.depth + count, now.sequence + 1], answer: now.next };
+        guest.setPtr(last, now.next);
+        return { header: [first, now.depth + (count & 0xffff), now.sequence + 1],
+            answer: now.next };
     });
 
     /** Where the fastcall push's code was placed, once. */
@@ -170,19 +186,25 @@ export function createSListFunctions(host){
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>{
-                guest.fill(wholeAddress(header), 0, HEADER.SIZE);
+                if (long && (wholeAddress(header) & 15) !== 0)
+                {
+                    throw guestException(STATUS.DATATYPE_MISALIGNMENT);
+                }
+                guest.fill(wholeAddress(header), 0, long ? HEADER_64.SIZE : HEADER.SIZE);
                 return 0;
             },
         },
 
         QueryDepthSList: {
             sig: 'USHORT QueryDepthSList(PSLIST_HEADER ListHead)',
+            ...inGuest('QueryDepthSList'),
             /** @param {number[]} args */
             handler: ([header])=>readHeader(wholeAddress(header)).depth,
         },
 
         InterlockedPushEntrySList: {
             sig: 'PSLIST_ENTRY InterlockedPushEntrySList(PSLIST_HEADER, PSLIST_ENTRY)',
+            ...inGuest('InterlockedPushEntrySList'),
             /** @param {number[]} args */
             handler: ([header, entry])=>pushList(wholeAddress(header), wholeAddress(entry),
                 wholeAddress(entry), 1),
@@ -192,6 +214,7 @@ export function createSListFunctions(host){
                 RtlInterlockedPushListSListEx: {
                     sig: 'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '
                         + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
+                    ...inGuest('RtlInterlockedPushListSListEx'),
                     /** @param {number[]} args */
                     handler: ([header, first, last, count])=>
                         pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
@@ -202,10 +225,11 @@ export function createSListFunctions(host){
 
         InterlockedPopEntrySList: {
             sig: 'PSLIST_ENTRY InterlockedPopEntrySList(PSLIST_HEADER)',
+            ...inGuest('InterlockedPopEntrySList'),
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header), now=>(now.next === 0
                 ? { answer: 0 }
-                : { header: [guest.u32(now.next), now.depth - 1, now.sequence + 1],
+                : { header: [guest.ptr(now.next), now.depth - 1, now.sequence + 1],
                     answer: now.next })),
         },
 
@@ -216,6 +240,7 @@ export function createSListFunctions(host){
          */
         InterlockedFlushSList: {
             sig: 'PSLIST_ENTRY InterlockedFlushSList(PSLIST_HEADER)',
+            ...inGuest('InterlockedFlushSList'),
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header),
                 now=>(now.next === 0 ? { answer: 0 } : {

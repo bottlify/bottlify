@@ -10,7 +10,7 @@
         "ieframe.dll": 1,
         "libcef.dll": 11,
         "msvcrt.dll": 26,
-        "ntdll.dll": 3,
+        "ntdll.dll": 1,
         "shdocvw.dll": 1,
         "steamclient64.dll": 5,
         "ucrtbase.dll": 42
@@ -23,11 +23,11 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2885,
-        "forwarded": 23,
-        "lowDword": 6,
-        "pointerArg": 29,
-        "wholeAddress": 3580,
-        "| 0": 743
+        ">>> 0": 2814,
+        "forwarded": 19,
+        "lowDword": 5,
+        "pointerArg": 27,
+        "wholeAddress": 3515,
+        "| 0": 705
     }
 }

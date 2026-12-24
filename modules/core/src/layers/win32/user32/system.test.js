@@ -16,8 +16,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANY_WINDOW, WM_TIMER, createMessageQueue } from './messages.js';
 import {
-    DEVMODEA, DEVMODEW, DISPLAY_DEVICEA, DISPLAY_DEVICEW, DM_BITSPERPEL, DM_DISPLAYFREQUENCY,
-    DM_PELSHEIGHT, DM_PELSWIDTH, PAINTSTRUCT, RECT,
+    DEVMODE, DISPLAY_DEVICE, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
+    PAINTSTRUCT, RECT,
 } from './structs.js';
 import { createWindowFunctions } from './windows.js';
 import { createInputRouter } from '../../input/router.js';
@@ -28,6 +28,9 @@ import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+
+const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
+const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -204,6 +207,7 @@ function fakeContexts(){
  *        The bitmap a packed DIB in guest memory is made into.
  * @param {(width: number, height: number, depth: number, pixels: Uint8Array) => number}
  *     [options.bitmapFromBits]  The bitmap made of an icon's plane.
+ * @param {Record<string, (...args: any[]) => any>} [options.gdi]  Any other of GDI's calls.
  * @param {4 | 8} [options.pointerSize]
  * @param {any} [options.files]  The volume, for an image loaded from a file.
  * @param {(bytes: number) => number} [options.allocate]
@@ -219,7 +223,7 @@ function setup(
     { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
-        processExists, registry, memorySize, pointerSize, bitmapFromBits } = {})
+        processExists, registry, memorySize, pointerSize, bitmapFromBits, gdi } = {})
 {
     screen ??= { ...SCREEN, displayWidth: SCREEN.width, displayHeight: SCREEN.height };
     const memory = fakeMemory(memorySize, pointerSize);
@@ -262,6 +266,7 @@ function setup(
         moduleBase,
         bitmapFromDib,
         bitmapFromBits,
+        ...gdi,
         files,
         allocate,
         release,
@@ -1445,6 +1450,29 @@ test('a bitmap resource is made from its packed DIB, past the header and its col
     assert.equal(fns.LoadBitmapA.handler([HINSTANCE, 999]), 0, 'and one it does not carry is null');
 });
 
+test('LoadImage with LR_CREATEDIBSECTION loads the DIB as a section, at the size asked for', ()=>{
+    /** @type {any[][]} */
+    const calls = [];
+    const { memory, fns } = setup({
+        findResource: ()=>({ rva: 0x100 }), moduleBase: ()=>0x8000,
+        bitmapFromDib: ()=>assert.fail('a device bitmap has lost the colours'),
+        gdi: {
+            sectionFromDib: (info, bits)=>calls.push(['section', info, bits]) && 0x7001,
+            bitmapSize: ()=>({ width: 16, height: 8 }),
+            copyBitmap: (...args)=>calls.push(['copy', ...args]) && 0x7002,
+            deleteObject: handle=>calls.push(['delete', handle]),
+        },
+    });
+    memory.putU32s(0x8100, [40, 16, 8, 8 << 16 | 1]);
+    const [IMAGE_BITMAP, SECTION] = [0, 0x2000];
+    const made = ['section', 0x8100, 0x8100 + 40 + 256 * 4];
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 0, SECTION]), 0x7001);
+    assert.equal(fns.LoadImageA.handler([HINSTANCE, 101, IMAGE_BITMAP, 16, 0, SECTION]), 0x7001);
+    assert.deepEqual(calls.splice(0), [made, made], 'its own size');
+    assert.equal(fns.LoadImageW.handler([HINSTANCE, 101, IMAGE_BITMAP, 0, 4, SECTION]), 0x7002);
+    assert.deepEqual(calls, [made, ['copy', 0x7001, 16, 4, SECTION], ['delete', 0x7001]]);
+});
+
 /**
  * `readInto` over a node that is its file's bytes, a piece at a time, later.
  *
@@ -2334,14 +2362,15 @@ test('resource string outputs terminate at the caller limit in both encodings', 
     }
 });
 
-test('the wallpaper output respects odd byte limits without writing past them', ()=>{
+test('the wallpaper is cut to a room in characters, terminated, and nothing written past it', ()=>{
     const { memory, fns } = setup();
     memory.writeMemory(TEXT_BUFFER, Uint8Array.of(0xac, 0x20, 0x34, 0x12, 0, 0));
     const spi = fns.SystemParametersInfoW;
     assert.equal(spi.handler([0x14, 0, TEXT_BUFFER, 0]), 1);
     memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
-    assert.equal(spi.handler([0x73, 3, OUT_BUFFER, 0]), 1);
-    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0xac, 0x20, 0x34, 0xcc]);
+    assert.equal(spi.handler([0x73, 2, OUT_BUFFER, 0]), 1);
+    assert.deepEqual([...memory.readMemory(OUT_BUFFER, 5)], [0xac, 0x20, 0, 0, 0xcc]);
+    memory.bytes.fill(0xcc, OUT_BUFFER, OUT_BUFFER + 8);
     assert.equal(fns.SystemParametersInfoA.handler([0x73, 8, OUT_BUFFER, 0]), 1);
     assert.deepEqual([...memory.readMemory(OUT_BUFFER, 4)], [0x80, 0x3f, 0, 0xcc]);
 });

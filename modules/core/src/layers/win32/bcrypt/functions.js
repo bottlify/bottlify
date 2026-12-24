@@ -18,7 +18,7 @@
  * before it falls back to its own code.
  */
 
-import { writeRecords } from '../../../system/records.js';
+import { writeRandom } from '../common/random.js';
 import { visitRecords } from '../../../system/byte-source.js';
 import { aesScheduleBytes, createAes } from '../crypto/aes.js';
 import { createMd4, createMd5, createSha1, createSha256, feedDigest } from '../crypto/digest.js';
@@ -97,17 +97,6 @@ const MAX_NAME = 64;
  * @typedef {Object} BcryptHost
  * @property {import('../common/guest.js').Guest} guest
  */
-
-/**
- * The guest's buffer filled from the host's cryptographic generator, a chunk
- * at a time as it is drawn: a count the buffer does not have faults at its
- * first chunk, as Windows' fill faults at the first byte not there, before
- * gigabytes are drawn for nowhere.
- *
- * @param {BcryptHost} host @param {number} buffer @param {number} count
- */
-const fillRandom = (host, buffer, count)=>writeRecords(host.guest, buffer, count,
-    chunk=>void crypto.getRandomValues(chunk));
 
 /**
  * A complete batch, with source and destination allowed to coincide.
@@ -999,7 +988,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_SUCCESS;
                 }
-                fillRandom(host, buffer, count >>> 0);
+                writeRandom(host.guest, buffer, count >>> 0);
                 return STATUS_SUCCESS;
             },
         },
@@ -1019,7 +1008,7 @@ export function createBcryptPrimitivesFunctions(host){
             sig: 'BOOL ProcessPrng(PBYTE pbData, SIZE_T cbData)',
             /** @param {number[]} args */
             handler: ([buffer, count])=>{
-                fillRandom(host, buffer, count >>> 0);
+                writeRandom(host.guest, buffer, count >>> 0);
                 return 1;
             },
         },

@@ -51,6 +51,7 @@ export const D3DXSHADER = Object.freeze({
  * @property {Uint8Array | null} constantTable   The CTAB block, from its header.
  * @property {string} messages   Every error and warning, one to a line; empty for none.
  * @property {boolean} ok
+ * @property {boolean} [brokeOff]  a fault ended it: no answer about the source, only of this once
  * @property {Pick<import('./hlsl-ir.js').IrProgram, 'inputs' | 'outputs' | 'constants'>
  *     & { profile: import('./hlsl-ir.js').Profile } | null} info
  *           What the program reads and writes and where the registers were put, for a tool that
@@ -99,7 +100,7 @@ export async function compileShader(source, options){
     }
     catch (e){
         // A fault in the compiler is a compile that failed, not a program that stopped.
-        return { tokens: null, constantTable: null, info: null, ok: false,
+        return { tokens: null, constantTable: null, info: null, ok: false, brokeOff: true,
             messages: `error X0000: internal compiler error: ${
                 /** @type {Error} */ (e)?.stack ?? e}\n` };
     }

@@ -301,11 +301,13 @@ const MAP_FLAGS = MAP_FOLDCZONE | MAP_PRECOMPOSED | MAP_COMPOSITE | MAP_FOLDDIGI
 
 /** What MAP_EXPAND_LIGATURES makes of each ligature Windows expands. */
 const LIGATURES = new Map(Object.entries({
-    'Æ': 'AE', 'Þ': 'TH', 'ß': 'ss', 'æ': 'ae', 'þ': 'th', 'Ĳ': 'IJ', 'ĳ': 'ij', 'Œ': 'OE',
-    'œ': 'oe', 'Ǆ': 'DŽ', 'ǅ': 'Dž', 'ǆ': 'dž', 'Ǉ': 'LJ', 'ǈ': 'Lj', 'ǉ': 'lj', 'Ǌ': 'NJ',
-    'ǋ': 'Nj', 'ǌ': 'nj', 'Ǣ': 'ĀĒ', 'ǣ': 'āē', 'Ǳ': 'DZ', 'ǲ': 'Dz', 'ǳ': 'dz', 'Ǽ': 'ÁÉ',
-    'ǽ': 'áé', 'װ': 'וו', 'ױ': 'וי', 'ײ': 'יי', 'ﬀ': 'ff', 'ﬁ': 'fi', 'ﬂ': 'fl', 'ﬃ': 'ffi',
-    'ﬄ': 'ffl', 'ﬅ': 'ſt', 'ﬆ': 'st',
+    'Æ': 'AE', 'Þ': 'TH', 'ß': 'ss', 'æ': 'ae', 'þ': 'th', '\u0132': 'IJ', '\u0133': 'ij',
+    '\u0152': 'OE', '\u0153': 'oe', '\u01c4': 'D\u017d', '\u01c5': 'D\u017e', '\u01c6': 'd\u017e',
+    '\u01c7': 'LJ', '\u01c8': 'Lj', '\u01c9': 'lj', '\u01ca': 'NJ', '\u01cb': 'Nj', '\u01cc': 'nj',
+    '\u01e2': '\u0100\u0112', '\u01e3': '\u0101\u0113', '\u01f1': 'DZ', '\u01f2': 'Dz',
+    '\u01f3': 'dz', '\u01fc': 'ÁÉ', '\u01fd': 'áé', '\u05f0': '\u05d5\u05d5',
+    '\u05f1': '\u05d5\u05d9', '\u05f2': '\u05d9\u05d9', '\ufb00': 'ff', '\ufb01': 'fi',
+    '\ufb02': 'fl', '\ufb03': 'ffi', '\ufb04': 'ffl', '\ufb05': '\u017ft', '\ufb06': 'st',
 }));
 
 /**

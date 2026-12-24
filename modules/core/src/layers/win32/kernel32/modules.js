@@ -38,6 +38,7 @@ const SEPARATOR = String.fromCharCode(92);
 /** ERROR_MOD_NOT_FOUND, ERROR_PROC_NOT_FOUND. */
 const ERROR_MOD_NOT_FOUND = 126;
 const ERROR_PROC_NOT_FOUND = 127;
+const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_INVALID_PARAMETER = 87;
 
 /** LoadLibraryEx's LOAD_LIBRARY_SEARCH_* flags: where a library is looked for instead. */
@@ -152,6 +153,8 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  * @property {(name: string | null) => ModuleRecord | null} find
  *           A module by name; null asks for the running program's own image.
  * @property {(base: number) => ModuleRecord | null} byBase
+ * @property {(path: string) => string | null} [pathThere]  A path in full, null
+ *           for one that names nothing on the volume.
  * @property {(code: number) => void} setLastError
  * @property {() => string} imagePath  The path the running program was loaded from.
  * @property {(name: string) => string | null} [libraryHome]  The folder a library this
@@ -691,14 +694,20 @@ export function createModuleFunctions(host){
             handler: ([path])=>{
                 const directory = wholeAddress(path) === 0 ? ''
                     : guest.wstr(wholeAddress(path), MAX_NAME * 2);
-                if (!/^([a-z]:\\|\\\\)/i.test(directory))
+                if (!/^([a-z]:)?\\/i.test(directory))
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
+                const found = host.pathThere ? host.pathThere(directory) : directory;
+                if (found === null)
+                {
+                    host.setLastError(ERROR_FILE_NOT_FOUND);
+                    return 0;
+                }
                 const cookie = nextCookie;
                 nextCookie += 4;
-                userDirectories.set(cookie, directory);
+                userDirectories.set(cookie, found);
                 return cookie;
             },
         },

@@ -1250,6 +1250,13 @@ test('GetModuleHandleEx takes a reference unless told not to, and finds a module
         assert.equal(held.length, 1, 'and no reference taken');
         assert.equal(fns.GetModuleHandleExW.handler([4 | 1, IMAGE_BASE + 4, OUT]), 1);
         assert.deepEqual(held[1], [IMAGE_BASE, true], 'pinned');
+        for (const flags of [8, 3])
+        {
+            host.view.setUint32(OUT, 0xdeadbeef, true);
+            assert.equal(fns.GetModuleHandleExA.handler([flags, 0, OUT]), 0);
+            assert.equal(fns.GetLastError.handler(), 87, `flags ${flags}`);
+            assert.equal(host.view.getUint32(OUT, true), 0, 'and says no module');
+        }
         assert.equal(fns.GetModuleHandleExA.handler([4, 0x123, OUT]), 0, 'an address in no module');
         assert.equal(host.view.getUint32(OUT, true), 0);
         assert.equal(fns.GetLastError.handler(), ERROR_MOD_NOT_FOUND);
@@ -1268,6 +1275,18 @@ test('the unbiased interrupt time is the uptime in 100-nanosecond units', ()=>{
     fns.QueryUnbiasedInterruptTimePrecise.handler([0x408]);
     assert.equal(u64(0x408), 15_000_000n);
 });
+
+test('the unbiased interrupt time moves by the shared page\'s milliseconds, its Precise form finer',
+    ()=>{
+        // Wine's ntdll time.c reads the page's InterruptTime between two of these calls: it is
+        // never behind the first, as it was by the fraction the page does not carry.
+        const { host, u64 } = setup();
+        const fns = createProcessFunctions({ ...host, timeNow: ()=>1012.75 });
+        assert.equal(fns.QueryUnbiasedInterruptTime.handler([0x400]), 1);
+        assert.equal(u64(0x400), 10_120_000n);
+        fns.QueryUnbiasedInterruptTimePrecise.handler([0x400]);
+        assert.equal(u64(0x400), 10_127_500n);
+    });
 
 test('the power status is a desktop on mains power, with no battery', ()=>{
     const { host, fns } = setup();

@@ -514,7 +514,8 @@ const KIND_TYPES = [
         // A time_t is a pointer's width: 32 bits in the 32-bit C runtime, 64 in the 64-bit one.
         'OAHWND', 'OAEVENT', 'SHANDLE_PTR', 'time_t']],
     // Those the host makes up, whether a header calls them a HANDLE, a void * or a UINT_PTR.
-    ['handle', ['HANDLE', 'BCRYPT_ALG_HANDLE', 'BCRYPT_HANDLE', 'BCRYPT_HASH_HANDLE',
+    ['handle', ['HANDLE', 'AUTHZ_AUDIT_EVENT_HANDLE', 'AUTHZ_CLIENT_CONTEXT_HANDLE',
+        'AUTHZ_RESOURCE_MANAGER_HANDLE', 'BCRYPT_ALG_HANDLE', 'BCRYPT_HANDLE', 'BCRYPT_HASH_HANDLE',
         'BCRYPT_KEY_HANDLE', 'BCRYPT_SECRET_HANDLE', 'CO_MTA_USAGE_COOKIE', 'DLL_DIRECTORY_COOKIE',
         'DPI_AWARENESS_CONTEXT', 'LSA_HANDLE', 'SAFER_LEVEL_HANDLE', 'SC_HANDLE', 'SC_LOCK',
         'SERVICE_STATUS_HANDLE', 'SOCKET', 'SQLHANDLE', 'SQLHDBC', 'SQLHENV', 'SQLHSTMT',
@@ -843,7 +844,8 @@ export const signatureIn = (spec, form)=>spec.sig ?? (form?.name?.startsWith('?'
  * Whether a spec says what its arguments are, by a signature or field by field, and not only
  * how many bytes they fill.
  *
- * @param {{ sig?: string, argBytes?: number }} spec @param {{ thiscall?: boolean, name?: string }} [form]
+ * @param {{ sig?: string, argBytes?: number }} spec
+ * @param {{ thiscall?: boolean, name?: string }} [form]
  */
 export const isDeclared = (spec, form)=>signatureIn(spec, form) !== undefined
     || SHAPE_FIELDS.some(field=>field !== 'argBytes' && field in spec);

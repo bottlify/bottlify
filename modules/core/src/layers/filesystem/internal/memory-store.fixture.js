@@ -14,8 +14,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
-import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
-import { fillFrom } from './page-file.js';
+import { PIECE_SIZE, SMALLEST_PIECE, readFromInto, zeroes } from './memory-store.js';
 
 /** @typedef {import('./memory-store.js').WritableStore} WritableStore */
 /** @typedef {import('./memory-store.js').FileContents} FileContents */
@@ -237,7 +236,8 @@ export function createMemoryStore(seed = {}){
         entries.set(path, made);
     }
 
-    return {
+    /** @type {WritableStore} */
+    const store = {
         list(){
             return [...entries.entries()].map(([path, entry])=>({
                 path,
@@ -306,15 +306,21 @@ export function createMemoryStore(seed = {}){
             entry.size = Math.max(entry.size, offset + bytes.length);
         },
 
-        /** @param {string} path @param {number} length @param {(put: Put) => void} read */
-        append(path, length, read){
-            const entry = file(path);
-            intoPieces(entry);
-            const within = entry.size % PIECE_SIZE;
-            const piece = pieceFor(entry, Math.floor(entry.size / PIECE_SIZE), within + length);
-            fillFrom(piece.subarray(within, within + length), read);
-            entry.size += length;
+        /**
+         * The reference: the source's file copied whole, so that every answer after is what
+         * a copy would give. A miss leaves no file.
+         *
+         * @param {string} path @param {import('./memory-store.js').SourceStore} source
+         * @param {string} at @param {number} size
+         */
+        over(path, source, at, size){
+            const bytes = new Uint8Array(size);
+            readFromInto(source, at, 0, size, (part, to)=>bytes.set(part, to));
+            /** @type {NonNullable<WritableStore['adopt']>} */ (store.adopt)(path, bytes);
         },
+
+        /** The copy is whole already. */
+        bringIn(){},
 
         /** @param {string} path @param {number} size */
         truncate(path, size){
@@ -447,4 +453,5 @@ export function createMemoryStore(seed = {}){
             entries.set(path, { ...fileOf(null), directory: true });
         },
     };
+    return store;
 }

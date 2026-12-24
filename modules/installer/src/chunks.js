@@ -27,7 +27,8 @@
  *     paged?: { read: (offset: number, length: number) => Uint8Array } }} [contents]
  * @property {Uint8Array} bytes
  * @property {() => Promise<Uint8Array>} [read]  A file not read yet: its bytes when asked,
- *     as a session kept in the origin's file system hands them out (`load({ lazy })`).
+ *     as a file part of which is its bundle's still is handed out, or a session kept in
+ *     the origin's file system (`load({ lazy })`).
  */
 
 /**
@@ -114,6 +115,10 @@ export function chunkedFile(path, size, pieces, pieceSize){
  */
 export function atPath(file, path){
     const contents = file.contents;
+    if (file.read && !file.pieces)
+    {
+        return /** @type {ChunkedFile} */ ({ path, size: file.size, read: file.read });
+    }
     if (contents?.paged)
     {
         // Keep the snapshot alive. The legacy pieces getter materialises every
@@ -127,10 +132,6 @@ export function atPath(file, path){
             bytes: { get: ()=>file.bytes },
             pieces: { enumerable: true, get: ()=>(pieces ??= contents.pieces) },
         });
-    }
-    if (file.read && !file.pieces && !contents)
-    {
-        return /** @type {ChunkedFile} */ ({ path, size: file.size, read: file.read });
     }
     return file.pieces || contents
         ? chunkedFile(path, sizeOf(file), piecesOf(file), file.pieceSize ?? contents?.pieceSize)

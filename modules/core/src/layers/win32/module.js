@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { openedRights } from './kernel32/access.js';
+import { compileSpace } from './d3dx9/compile-cache.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
@@ -21,7 +23,8 @@ import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
 import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
-import { CLOSE_HANDLE, createFileFunctions, withSystemLibraries } from './kernel32/files.js';
+import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
+    from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
 import { loadGuestCode } from '../../system/guest-code.js';
 import { createLazyLibraries } from './lazy-libraries.js';
@@ -41,7 +44,7 @@ import {
     defaultEnvironment, machineArchitecture, sessionEnvironment,
 } from './kernel32/environment.js';
 import { createThreadPool } from './kernel32/pool.js';
-import { DEBUG_ATTACH, DEBUG_BREAK, serveCall } from './kernel32/cross-process.js';
+import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
 import { reportedVersion, windowsVersion } from './kernel32/versions.js';
@@ -61,7 +64,7 @@ import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
 import { createCrtSeh } from './msvcrt/seh.js';
-import { createCxxExceptions, UNIVERSAL_EH } from './msvcrt/eh.js';
+import { createCxxExceptions, TRANSLATOR_OF, UNIVERSAL_EH } from './msvcrt/eh.js';
 import { createCxxExceptions64 } from './msvcrt/eh64.js';
 import { createApcs } from './kernel32/apc.js';
 import { createResourceFunctions } from './kernel32/resources.js';
@@ -87,10 +90,10 @@ import { createWindowFunctions } from './user32/windows.js';
 import { createWindowDirectory } from './user32/directory.js';
 import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
-import { RECORD_SECURITY } from './advapi32/named-security.js';
+import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, USER_SID_TEXT, RECORD_OBJECT_SECURITY, accountNamed, createTokenFunctions,
-    isTokenMember,
+    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY,
+    accountNamed, createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -168,6 +171,7 @@ import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { partsOf, signed } from '../../system/signature.js';
+import { paired } from './common/text.js';
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte
@@ -1271,7 +1275,8 @@ export function createWin32Module(){
                 filesOnly,
                 ()=>systemLibraryNames(),
                 { homeOf: libraryHome, programs: systemProgramFiles, wow64: machine64,
-                    borrow: name=>clientImage(name) ? null
+                    bring: name=>modules.bringSystemImage?.(name) ?? null,
+                    borrow: name=>clientImage(name) || modules.bringSystemImage?.(name) ? null
                         : modules.borrowSystemImage?.(name) ?? null,
                     sizeOf: name=>clientImage(name)?.length
                         ?? modules.systemImageSize?.(name) ?? null,
@@ -2566,6 +2571,27 @@ export function createWin32Module(){
                 },
             });
 
+            /**
+             * A file's whole path, as the file calls resolve its name; with `search`, a
+             * bare one is first looked for where OpenFile looks. A name no path can be
+             * made of names no file.
+             *
+             * @param {string} name @param {boolean} search
+             */
+            const locateFile = (name, search)=>{
+                try
+                {
+                    const found = search && !/[\\/:]/.test(name)
+                        ? searchDirectories(modules.imagePath(), filesystem.currentDirectory())
+                            .map(directory=>`${directory.replace(/\\$/, '')}\\${name}`)
+                            .find(path=>volume.stat(path)?.exists) : undefined;
+                    return filesystem.resolve(found ?? name).path || name;
+                }
+                catch (e){
+                    void e;
+                    return name;
+                }
+            };
             // Built here rather than with the other tables because two things need
             // it: the library a program links against, and whoever drives the
             // machine, which has to move the play cursor from outside a guest call.
@@ -2574,6 +2600,14 @@ export function createWin32Module(){
                 guest,
                 allocate: bytes=>heap.allocate(bytes),
                 free: address=>heap.free(address),
+                readFile: name=>readIntoHeap(volume, { heap, guest }, locateFile(name, true)),
+                resource: (module, name, type)=>{
+                    const entry = modules.findResource?.(module, type, name) ?? null;
+                    return entry && { at: (modules.moduleBase?.(module) ?? module) + entry.rva,
+                        size: entry.size };
+                },
+                postMessage: (hwnd, message, wParam, lParam)=>
+                    queue.post({ hwnd, message, wParam, lParam }),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>arrived('quartz.dll', ()=>quartz.film()),
@@ -2642,6 +2676,13 @@ export function createWin32Module(){
             const registerNames = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'eip'];
             /** The handler of the dispatch's own frame: ExceptionContinueSearch. */
             let dispatcherFrameTrap = 0;
+            // Read when a fault asks: kernel32's table is built after this.
+            const guardPages = {
+                touch: (/** @type {number} */ address)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.touch(address)),
+                commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
+            };
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2662,13 +2703,7 @@ export function createWin32Module(){
                 currentThread: ()=>kernel.currentThread(),
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
-                // Read when a fault asks: kernel32's table is built after this.
-                guardPages: {
-                    touch: address=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.touch(address)),
-                    commitGuard: page=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.commitGuard(page)),
-                },
+                guardPages,
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
@@ -2741,6 +2776,8 @@ export function createWin32Module(){
                         long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
+                    teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                    guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
                     controlWord: config?.fpu?.controlWord,
                     setControlWord: config?.fpu?.setControlWord,
@@ -2777,6 +2814,8 @@ export function createWin32Module(){
                     raise: what=>dispatcher.raise(what),
                     dispatcherContextAt: address=>dispatcher.dispatcherContextAt(address),
                     currentThread: ()=>kernel.currentThread(),
+                    translatorOf: thread=>/** @type {any} */ (libraries['msvcrt.dll'])[
+                        TRANSLATOR_OF](thread),
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     abort: why=>abortProcess(why),
                     park: ()=>bridge.park(),
@@ -3806,8 +3845,8 @@ export function createWin32Module(){
             const d3dxHost = { guest,
                 divergence: config?.divergence, vtables: comVtables, heap,
                 shaderCompiled: config?.shaderCompiled,
-                // Compiles done, for every process of the run to answer again.
-                compiles: host.requireApi('cache').space('d3dx-compiles'),
+                // Compiles done, for every process of this run and the next to answer again.
+                compiles: compileSpace(/** @type {any} */ (host.requireApi('cache'))),
                 // Images decoded, read in place at the next create of the same file.
                 images: host.requireApi('cache').space('d3dx-images'),
                 // The font engine GDI draws with, for D3DX's font.
@@ -4214,6 +4253,8 @@ export function createWin32Module(){
                     }),
                     ...createMappingFunctions({
                         guest, run: config?.run,
+                        globalPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                            PRIVILEGE_STATE]('SeCreateGlobalPrivilege'),
                         // A child's views, unmapped where the child runs.
                         processTarget,
                         askChild,
@@ -4287,6 +4328,8 @@ export function createWin32Module(){
                             /** @param {any} node */
                             size: node=>volume.standInSize?.(node)
                                 ?? filesystem.size(node),
+                            /** @param {any} node @param {number} size */
+                            grow: (node, size)=>volume.truncateOrFetch(node, size),
                             /** @param {any} node */
                             retain: node=>volume.retain(node),
                             /** @param {any} node */
@@ -4484,6 +4527,11 @@ export function createWin32Module(){
                         byBase: base=>modules.byBase(base),
                         setLastError: setError,
                         imagePath: ()=>modules.imagePath(),
+                        pathThere: path=>{
+                            // A drive in the device namespace is the drive.
+                            const dos = path.replace(/^\\\\[.?]\\(?=[a-z]:\\)/i, '');
+                            return volume.stat(dos)?.exists ? filesystem.resolve(dos).path : null;
+                        },
                         libraryHome,
                         list: ()=>modules.list?.() ?? [],
                         nativePath: nativePathOf,
@@ -4545,6 +4593,9 @@ export function createWin32Module(){
                         recordFileSecurity: (path, sd)=>/** @type {any} */ (
                             libraries['ADVAPI32.dll'])?.[RECORD_SECURITY]?.(
                             filesystem.resolve(path).path, sd),
+                        windows: windows.major,
+                        linkPrivilege: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                            PRIVILEGE_STATE]('SeCreateSymbolicLinkPrivilege'),
                         drives: ()=>filesystem.drives(),
                         volume: (/** @type {string} */ letter)=>filesystem.volume(letter) ?? null,
                         systemLibraries: systemLibraryNames,
@@ -4675,7 +4726,7 @@ export function createWin32Module(){
                         // CreateFileMapping take, and a descriptor closes its
                         // handle through the same CloseHandle a program calls.
                         handles: {
-                            open: file=>handles.open('file', file),
+                            open: file=>handles.open('file', file, openedRights(file)),
                             file: handle=>{
                                 try
                                 {
@@ -4849,6 +4900,7 @@ export function createWin32Module(){
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         callerThread: ()=>bridge.callerThread(),
                         divergence: config?.divergence,
+                        locate: locateFile,
                     }),
                 }),
 
@@ -5112,6 +5164,11 @@ export function createWin32Module(){
                         // ones WinVerifyTrust judges a signature by.
                         // CryptQueryObject's files.
                         files: volume,
+                        fullPath: path=>filesystem.resolve(path).path,
+                        pathOfHandle: handle=>(kernel.handles.typeOf(handle) === 'file'
+                            ? kernel.handles.resolve(handle, 'file').path ?? null : null),
+                        callerThread: ()=>bridge.callerThread(),
+                        setLastErrorFor: setErrorOn,
                         trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
                             (typeof root === 'string'
@@ -5328,6 +5385,10 @@ export function createWin32Module(){
                 }),
 
                 // The AVIFile library with no file handlers registered.
+                'authz.dll': ({ createAuthzFunctions })=>createAuthzFunctions({ guest,
+                    setLastError: setError, divergence: config?.divergence,
+                    rights: ()=>/** @type {any} */ (libraries['ADVAPI32.dll'])[
+                        DESCRIPTOR_RIGHTS] }),
                 'AVIFIL32.dll': ({ createAvifilFunctions })=>createAvifilFunctions({ guest }),
 
                 // The DMOs' registry, kept under the classes root where Windows
@@ -5789,12 +5850,11 @@ export function createWin32Module(){
                     const registered = ([handle])=>((handle >>> 0) === 0
                         ? (setError(ERROR_INVALID_HANDLE), 0) : 1);
                     return {
-                        AvSetMmThreadCharacteristicsA: { handler: register,
-                            sig: 'HANDLE AvSetMmThreadCharacteristicsA(LPCSTR TaskName, '
-                                + 'LPDWORD TaskIndex)' },
-                        AvSetMmThreadCharacteristicsW: { handler: register,
-                            sig: 'HANDLE AvSetMmThreadCharacteristicsW(LPCWSTR TaskName, '
-                                + 'LPDWORD TaskIndex)' },
+                        ...paired(guest, {
+                            AvSetMmThreadCharacteristics: { text: true, handler: register,
+                                sig: 'HANDLE AvSetMmThreadCharacteristics(LPCTSTR TaskName, '
+                                    + 'LPDWORD TaskIndex)' },
+                        }),
                         AvRevertMmThreadCharacteristics: { handler: registered,
                             sig: 'BOOL AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)' },
                         AvSetMmThreadPriority: { handler: registered,
@@ -6060,6 +6120,7 @@ export function createWin32Module(){
                     moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
                     // Where LoadImage reads a bitmap a program names by its file.
                     files: volume,
+                    sectionFromDib: gdi.sectionFromDib,
                     // A bitmap resource made a bitmap for the display: CreateDIBitmap
                     // on a screen context, as LoadBitmap and LoadImage make one.
                     /** @param {number} info @param {number} bits */
@@ -6312,6 +6373,7 @@ export function createWin32Module(){
                     }),
                     ...createTokenFunctions({
                         guest,
+                        windows: windows.major,
                         // Impersonation is the thread's, not the process's.
                         currentThread: ()=>kernel.currentThread(),
                         // A pipe's client is the pipes' to know.
@@ -6322,6 +6384,8 @@ export function createWin32Module(){
                         /** @param {number} handle @param {number} wanted */
                         serviceSecurity: (handle, wanted)=>/** @type {any} */ (
                             libraries['ADVAPI32.dll'])[SERVICE_SECURITY]?.(handle, wanted) ?? null,
+                        keySecurity: ()=>/** @type {any} */ (
+                            libraries['ADVAPI32.dll'])[KEY_SECURITY],
                         setLastError: setError,
                         handles,
                         allocate: bytes=>heap.allocate(bytes),
@@ -7085,9 +7149,9 @@ export function createWin32Module(){
                 }),
                 openDebugObject: (/** @type {any} */ object)=>
                     kernel.handles.open('debug-object', object),
-                // The program's path, and as the object manager names it.
-                imagePath: ()=>{
-                    const win32 = modules.imagePath();
+                // The program's path or a child's, and as the object manager names it.
+                imagePath: (/** @type {any} */ child = null)=>{
+                    const win32 = child ? String(child.imagePath ?? '') : modules.imagePath();
                     return { win32, native: nativePathOf(win32) ?? win32 };
                 },
                 divergence: config?.divergence,
@@ -7110,6 +7174,9 @@ export function createWin32Module(){
                 {
                     libraries['ntdll.dll'][name] = /** @type {any} */ (seh64.table)[name];
                 }
+                // kernel32 exports it at 64 bits alone, in every Windows that has them.
+                libraries['KERNEL32.dll'].RtlCompareMemory =
+                    libraries['ntdll.dll'].RtlCompareMemory;
                 // The growable tables are ntdll's alone, from Windows 8 on: a
                 // JIT that finds none installs a callback range instead.
                 const growable = ['RtlAddGrowableFunctionTable', 'RtlGrowFunctionTable',
@@ -7695,6 +7762,7 @@ export function createWin32Module(){
                         [DEBUG_BREAK]: { handler: breakIn },
                         .../** @type {any} */ (libraries['KERNEL32.dll'])?.[VIRTUAL_MEMORY]
                             ?.served }),
+                    modules: ()=>loadedModules(modules.list?.() ?? []),
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>{
                         allocator.free(address);

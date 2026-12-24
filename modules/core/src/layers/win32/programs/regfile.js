@@ -21,9 +21,13 @@
  *   "Path"=hex(2):25,00,...                 any type by number, as bytes
  *   "Gone"=-                                the value removed
  *
- * A line ending in a backslash goes on on the next; a line opening with `;`
- * is a comment. A value before any key, or a key whose root is not one of
- * the registry's, is skipped, as regedit skips it.
+ * Hex data goes on on the next line where a comma and a backslash end this one,
+ * past blank lines and `;` comments. A `;` comment may also follow a value; what
+ * no value is written as is skipped to its line's end, and so are a value before
+ * any key and a key under no root of the registry's.
+ *
+ * `REGEDIT` alone opens the Windows 3.1 form: `HKEY_CLASSES_ROOT\key = text`, a key's
+ * default value a line.
  */
 
 import { decodeAnsi } from '../kernel32/locale.js';
@@ -45,7 +49,8 @@ const REG_BINARY = 3;
 const REG_DWORD = 4;
 const REG_MULTI_SZ = 7;
 
-/** The first line of each kind of file, and the width of its strings. */
+/** The first line of each kind of file; any other opening with VERSION_3 is read as that. */
+const VERSION_3 = 'REGEDIT';
 const VERSION_4 = 'REGEDIT4';
 const VERSION_5 = 'Windows Registry Editor Version 5.00';
 
@@ -57,7 +62,7 @@ const VERSION_5 = 'Windows Registry Editor Version 5.00';
 
 /**
  * A quoted string's text and where it ends, its escapes undone; null for one
- * that does not close.
+ * that does not close or holds `\0`, a null no string has.
  *
  * @param {string} line @param {number} at  Just past the opening quote.
  * @returns {{ text: string, end: number } | null}
@@ -67,6 +72,10 @@ function quoted(line, at){
     for (let index = at; index < line.length; index++)
     {
         const char = line[index];
+        if (char === '\\' && line[index + 1] === '0')
+        {
+            return null;
+        }
         if (char === '\\' && index + 1 < line.length)
         {
             text += line[++index];
@@ -83,49 +92,117 @@ function quoted(line, at){
     return null;
 }
 
+/** What may stand after a value: nothing, or a comment. */
+const REST = /^\s*(?:;.*)?$/;
+/** Hex data on one line: bytes with a comma after each, the last without one, the rest. */
+const HEX_LINE = /^\s*((?:[0-9a-f]{1,2}\s*,\s*)*)([0-9a-f]{1,2})?\s*(.*)$/i;
+/** The end of a line whose data go on. */
+const CONTINUED = /^\\\s*(?:;.*)?$/;
+
+/**
+ * The bytes of hex data, read over as many lines as they go on for; null where
+ * something else stands among them, its line taken with them, a key's too: so
+ * Windows reads one (Wine's reg import tests, Wine54a and Wine55h).
+ *
+ * @param {string} text  The first line's, past the colon.
+ * @param {() => string | undefined} nextLine
+ * @returns {number[] | null}
+ */
+function hexData(text, nextLine){
+    /** @type {number[]} */
+    const bytes = [];
+    for (let line = text, first = true; ; first = false)
+    {
+        const [, listed, last = '', rest] = /** @type {RegExpExecArray} */ (HEX_LINE.exec(line));
+        const from = bytes.length;
+        for (const [pair] of `${listed}${last}`.matchAll(/[0-9a-f]+/gi))
+        {
+            bytes.push(parseInt(pair, 16));
+        }
+        if (bytes.length === from && !first)
+        {
+            return null;
+        }
+        if (REST.test(rest))
+        {
+            return bytes;
+        }
+        if (last !== '' || !CONTINUED.test(rest))
+        {
+            return null;
+        }
+        let next = nextLine();
+        while (next !== undefined && REST.test(next))
+        {
+            next = nextLine();
+        }
+        if (next === undefined)
+        {
+            return bytes;
+        }
+        line = next;
+    }
+}
+
 /**
  * A value's type and bytes from what follows its `=`, or undefined for text
  * no value is written as. A string is stored in the registry's width (UTF-16);
- * hex(n) data are the bytes as written.
+ * hex(n) data are the bytes as written, an expandable or a multiple string's
+ * terminated.
  *
  * @param {string} text @param {boolean} ansi  In a REGEDIT4 file.
+ * @param {() => string | undefined} nextLine
  * @returns {{ type: number, data: Uint8Array | null } | undefined}
  */
-function valueOf(text, ansi){
-    if (text === '-')
+function valueOf(text, ansi, nextLine){
+    if (text.startsWith('-'))
     {
-        return { type: REG_NONE, data: null };
+        return REST.test(text.slice(1)) ? { type: REG_NONE, data: null } : undefined;
     }
     if (text.startsWith('"'))
     {
         const string = quoted(text, 1);
-        return string && text.slice(string.end).trim() === ''
+        return string && REST.test(text.slice(string.end))
             ? { type: REG_SZ, data: utf16z(string.text) } : undefined;
     }
-    const dword = /^dword:([0-9a-f]{1,8})$/i.exec(text);
+    const dword = /^dword:\s*([0-9a-f]{1,8})(.*)$/i.exec(text);
     if (dword)
     {
         const data = new Uint8Array(4);
         new DataView(data.buffer).setUint32(0, parseInt(dword[1], 16), true);
-        return { type: REG_DWORD, data };
+        return REST.test(dword[2]) ? { type: REG_DWORD, data } : undefined;
     }
-    const hex = /^hex(?:\(([0-9a-f]+)\))?:([0-9a-f,\s]*)$/i.exec(text);
-    if (hex)
+    const hex = /^hex(?:\(([0-9a-f]{1,8})\))?:(.*)$/i.exec(text);
+    const data = hex && hexData(hex[2], nextLine);
+    if (!hex || !data)
     {
-        const pairs = hex[2].split(',').map(pair=>pair.trim()).filter(pair=>pair !== '');
-        if (!pairs.every(pair=>/^[0-9a-f]{1,2}$/i.test(pair)))
-        {
-            return undefined;
-        }
-        const type = hex[1] === undefined ? REG_BINARY : parseInt(hex[1], 16);
-        const data = Uint8Array.from(pairs, pair=>parseInt(pair, 16));
-        // A REGEDIT4 file spells a string type's bytes in the ANSI code page;
-        // the registry keeps them as UTF-16, as regedit stores them.
-        return ansi && (type === REG_SZ || type === REG_EXPAND_SZ || type === REG_MULTI_SZ)
-            ? { type, data: utf16(decodeAnsi(data)) } : { type, data };
+        return undefined;
     }
-    return undefined;
+    const type = hex[1] === undefined ? REG_BINARY : parseInt(hex[1], 16);
+    // A REGEDIT4 file spells a string type's bytes in the ANSI code page;
+    // the registry keeps them as UTF-16, as regedit stores them.
+    const narrow = ansi && (type === REG_SZ || type === REG_EXPAND_SZ || type === REG_MULTI_SZ);
+    const terminator = narrow ? [0] : [0, 0];
+    if ((type === REG_EXPAND_SZ || type === REG_MULTI_SZ) && data.length > 0
+        && data.slice(-terminator.length).some(byte=>byte !== 0))
+    {
+        data.push(...terminator);
+    }
+    const bytes = Uint8Array.from(data);
+    return { type, data: narrow ? utf16(decodeAnsi(bytes)) : bytes };
 }
+
+/**
+ * A Windows 3.1 file's lines: a key of HKEY_CLASSES_ROOT up to the first blank,
+ * and its default value past an equals sign and one space, or past the blanks.
+ *
+ * @param {string[]} lines @returns {RegEntry[]}
+ */
+const entriesOfOldFile = lines=>lines.flatMap(line=>{
+    const read = /^HKEY_CLASSES_ROOT\\([^ \t]+)[ \t]*(?:= ?)?(.*)$/.exec(line);
+    return read ? [{ kind: 'key', root: ROOTS.HKCR, path: read[1], remove: false },
+        { kind: 'value', name: '', type: REG_SZ, data: utf16z(read[2]) }] : [];
+});
 
 /**
  * What a registration file holds, or why it is not one: its version line
@@ -136,31 +213,28 @@ function valueOf(text, ansi){
  */
 export function parseRegFile(text){
     const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
-    const first = (lines.shift() ?? '').trim();
+    const first = lines[0].trim();
     if (first !== VERSION_4 && first !== VERSION_5)
     {
-        return { error: 'not a registration file' };
+        return first.startsWith(VERSION_3) ? { entries: entriesOfOldFile(lines.slice(1)) }
+            : { error: 'not a registration file' };
     }
     /** @type {RegEntry[]} */
     const entries = [];
     let inKey = false;
-    for (let index = 0; index < lines.length; index++)
+    let at = 1;
+    const nextLine = ()=>lines[at++];
+    for (let whole = nextLine(); whole !== undefined; whole = nextLine())
     {
-        let line = lines[index].trim();
-        // A value written over several lines, each but the last ending in a
-        // backslash.
-        while (line.endsWith('\\') && index + 1 < lines.length && !line.startsWith('['))
-        {
-            line = line.slice(0, -1) + lines[++index].trim();
-        }
-        if (line === '' || line.startsWith(';'))
-        {
-            continue;
-        }
+        const line = whole.trim();
         if (line.startsWith('['))
         {
             const close = line.lastIndexOf(']');
-            const body = line.slice(1, close < 0 ? line.length : close);
+            if (close < 0)
+            {
+                continue;
+            }
+            const body = line.slice(1, close);
             const remove = body.startsWith('-');
             const name = remove ? body.slice(1) : body;
             const cut = name.indexOf('\\');
@@ -204,7 +278,7 @@ export function parseRegFile(text){
         {
             continue;
         }
-        const value = valueOf(rest.slice(1).trim(), first === VERSION_4);
+        const value = valueOf(rest.slice(1).trim(), first === VERSION_4, nextLine);
         if (value)
         {
             entries.push({ kind: 'value', name, ...value });
@@ -224,9 +298,10 @@ const ERROR_FILE_NOT_FOUND = 2;
  *
  * @param {import('./msiexec.js').ProgramContext} context
  * @param {RegEntry[]} entries
+ * @param {number} [view]  KEY_WOW64_32KEY or KEY_WOW64_64KEY, 0 for the program's own.
  * @returns {Promise<number>}  ERROR_SUCCESS, or the first error a call answered
  */
-export async function importRegEntries(context, entries){
+export async function importRegEntries(context, entries, view = 0){
     /** @param {string} name @param {number[]} args */
     const advapi = (name, args)=>context.call('ADVAPI32.dll', name, args);
     let key = 0;
@@ -245,6 +320,27 @@ export async function importRegEntries(context, entries){
             key = 0;
         }
     };
+    /** @param {number} root @param {string} path */
+    const removeTree = async(root, path)=>{
+        if (view === 0)
+        {
+            return await advapi('RegDeleteTreeW', [root, context.wide(path)]);
+        }
+        // RegDeleteTree looks in the caller's own view: what is under the key goes
+        // through a handle in the other, and the key itself by RegDeleteKeyEx.
+        const out = context.block(4);
+        const opened = await advapi('RegOpenKeyExW', [root, context.wide(path), 0,
+            KEY_ALL_ACCESS | view, out]);
+        if (opened !== ERROR_SUCCESS)
+        {
+            return opened;
+        }
+        const held = new DataView(context.read(out, 4).buffer).getUint32(0, true);
+        const emptied = await advapi('RegDeleteTreeW', [held, 0]);
+        await advapi('RegCloseKey', [held]);
+        return emptied !== ERROR_SUCCESS ? emptied
+            : await advapi('RegDeleteKeyExW', [root, context.wide(path), view, 0]);
+    };
     for (const entry of entries)
     {
         if (entry.kind === 'key')
@@ -252,15 +348,14 @@ export async function importRegEntries(context, entries){
             await close();
             if (entry.remove)
             {
-                const removed = await advapi('RegDeleteTreeW', [entry.root,
-                    context.wide(entry.path)]);
+                const removed = await removeTree(entry.root, entry.path);
                 // A key that was never there is already as the file asks.
                 note(removed === ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : removed);
                 continue;
             }
             const out = context.block(4);
             const code = await advapi('RegCreateKeyExW', [entry.root, context.wide(entry.path),
-                0, 0, 0, KEY_ALL_ACCESS, 0, out, 0]);
+                0, 0, 0, KEY_ALL_ACCESS | view, 0, out, 0]);
             note(code);
             key = code === ERROR_SUCCESS
                 ? new DataView(context.read(out, 4).buffer).getUint32(0, true) : 0;

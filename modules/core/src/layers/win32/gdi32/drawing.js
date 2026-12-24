@@ -69,7 +69,11 @@ import {
     paletteEntryToPixel,
     readBitmapInfoHeader,
     readPoints,
+    isDashed,
 } from './structs.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /**
  * iUsage of the DIB functions: a colour table of RGBQUADs, or of WORD
@@ -750,6 +754,17 @@ export function createDrawingFunctions(
             ? mappedView(dc, interfaces) : interfaces;
     };
 
+    /**
+     * A region's rectangles on the device, each by its two corners.
+     *
+     * @param {number} handle @param {import('./rects.js').Rect[]} area
+     */
+    const regionPieces = (handle, area)=>area.map(piece=>{
+        const [a, b] = [{ x: piece.left, y: piece.top }, { x: piece.right, y: piece.bottom }]
+            .map(corner=>toDevice(dcOf(handle), corner));
+        return orderedRect(a.x, a.y, b.x, b.y);
+    });
+
     /** Whether text drawn into a path has been reported. */
     let textInPathSaid = false;
 
@@ -803,9 +818,12 @@ export function createDrawingFunctions(
                 pathMoved(path);
                 return previous;
             },
-            lineTo: (hdc, x, y)=>{
-                pathLineTo(path, device(dc.position), device(at(x, y)));
-                dc.position = at(x, y);
+            strokeTo: (hdc, points)=>{
+                for (const { x, y } of points)
+                {
+                    pathLineTo(path, device(dc.position), device(at(x, y)));
+                    dc.position = at(x, y);
+                }
                 return true;
             },
             bezierTo: (hdc, first, second, end)=>{
@@ -919,12 +937,16 @@ export function createDrawingFunctions(
     const mappedView = (dc, interfaces)=>{
         /** @param {number} x @param {number} y */
         const point = (x, y)=>toDevice(dc, { x: x | 0, y: y | 0 });
+        // A mirrored layout maps an edge onto the pixel it begins, so that a rectangle's
+        // pixels, mirrored, are one column on from its mapped edges; a region's are not
+        // moved (`regionPieces`; Wine's dib.c "rtl").
+        const mirrored = (dc.layout & 1) !== 0 ? 1 : 0;
         /** @param {{ left: number, top: number, right: number, bottom: number }} rect */
         const area = rect=>{
             const a = point(rect.left, rect.top);
             const b = point(rect.right, rect.bottom);
-            return { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
-                right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+            return { left: Math.min(a.x, b.x) + mirrored, top: Math.min(a.y, b.y),
+                right: Math.max(a.x, b.x) + mirrored, bottom: Math.max(a.y, b.y) };
         };
         // A width and height are the far corner's distance, sign and all: a
         // negative extent is a mirrored stretch, which a mapping can make.
@@ -996,8 +1018,9 @@ export function createDrawingFunctions(
                     maskX, maskY, rop);
             },
             patBlt: (hdc, x, y, width, height, rop)=>{
-                const [dx, dy, dw, dh] = box(x, y, width, height);
-                return interfaces.patBlt(hdc, dx, dy, dw, dh, rop);
+                const { left, top, right, bottom } = area({ left: x | 0, top: y | 0,
+                    right: (x | 0) + (width | 0), bottom: (y | 0) + (height | 0) });
+                return interfaces.patBlt(hdc, left, top, right - left, bottom - top, rop);
             },
             floodFill: (hdc, x, y, color, type)=>{
                 const at = point(x, y);
@@ -1032,10 +1055,8 @@ export function createDrawingFunctions(
                 dc.position = { x: x | 0, y: y | 0 };
                 return previous;
             },
-            lineTo: (hdc, x, y)=>through(()=>{
-                const at = point(x, y);
-                return interfaces.lineTo(hdc, at.x, at.y);
-            }),
+            strokeTo: (hdc, points)=>through(()=>interfaces.strokeTo(hdc,
+                points.map((/** @type {{ x: number, y: number }} */ at)=>point(at.x, at.y)))),
             textOutA: (hdc, x, y, text)=>through(()=>{
                 const at = point(x, y);
                 return interfaces.textOutA(hdc, at.x, at.y, text);
@@ -1076,13 +1097,14 @@ export function createDrawingFunctions(
      * @param {number} usage  What the colour table holds.
      * @param {any} dc  Whose palette a palette-relative table indexes.
      * @param {number} [lines]  How many rows the bits hold: all of them by default.
-     * @param {boolean} [lazy]  The bits and the colour table read when the drawing
-     *     first asks for them, for a caller that hands the DIB on and is done with it
-     *     before it returns: a picture the clip leaves out is never read.
+     * @param {number} [into]  The bitmap it is drawn into.
      * @returns {{ header: import('./structs.js').BitmapInfoHeaderFields, bits: Uint8Array,
-     *             colors: number[], masks: number[] } | null}
+     *     rows?: (row: number, from: number, length: number, into: Uint8Array,
+     *         at: number) => void, colors: number[], masks: number[] } | null}
+     *     Its bits and colours read as the drawing asks for them, before the call
+     *     returns: a picture the clip leaves out never is.
      */
-    const readDib = (info, bits, usage, dc, lines, lazy = false)=>{
+    const readDib = (info, bits, usage, dc, lines, into = dc?.bitmap)=>{
         const header = readBitmapInfoHeader(guest, info);
         const masked = header.compression === BI_BITFIELDS
             && (header.bitCount === 16 || header.bitCount === 32);
@@ -1110,12 +1132,25 @@ export function createDrawingFunctions(
         const readColors = ()=>(header.bitCount <= 8
             ? readColorTable(info + header.size, count, usage, dc, colorEntryBytes(header))
             : []);
-        // A copy: the bits are kept by the bitmap or read after the call goes on.
-        const readBits = ()=>guest.snapshot(bits, rle ? header.sizeImage : stride * rows);
-        if (!lazy)
-        {
-            return { header, bits: readBits(), colors: readColors(), masks };
-        }
+        const length = rle ? header.sizeImage : stride * rows;
+        const readBits = ()=>guest.snapshot(bits, length);
+        let checked = false;
+        // Read where they lie, all of them known to be there before the first is
+        // drawn. Not into a DIB section: its bits are the guest's own, and may be these.
+        /**
+         * @param {number} row @param {number} from @param {number} run
+         * @param {Uint8Array} target @param {number} at
+         */
+        const readRow = (row, from, run, target, at)=>{
+            if (!checked)
+            {
+                verifyGuestRange(guest, bits, length);
+                checked = true;
+            }
+            guest.snapshot(bits + row * stride + from, run, target, at);
+        };
+        const byRows = rle || (objects.get(into)?.attributes?.section >>> 0) !== 0
+            ? {} : { rows: readRow };
         /** @type {Uint8Array | null} */
         let read = null;
         /** @type {number[] | null} */
@@ -1123,6 +1158,7 @@ export function createDrawingFunctions(
         return {
             header,
             masks,
+            ...byRows,
             get bits(){
                 const bytes = read ?? readBits();
                 read = bytes;
@@ -1156,14 +1192,15 @@ export function createDrawingFunctions(
         const shape = objects.get(bitmap)?.attributes;
         const monochrome = shape?.bitCount === 1 && (shape.section >>> 0) === 0;
         const image = usage === DIB_PAL_INDICES && !monochrome ? null
-            : readDib(info, bits, usage, dc, lines);
+            : readDib(info, bits, usage, dc, lines, bitmap);
         if (!image || image.masks.some(mask=>mask === 0))
         {
             return 0;
         }
         if (usage === DIB_PAL_INDICES)
         {
-            image.colors = image.colors.map((_, index)=>((index & 1) === 0 ? 0 : 0xffffff));
+            Object.defineProperty(image, 'colors', { value: image.colors.map(
+                (_, index)=>((index & 1) === 0 ? 0 : 0xffffff)) });
         }
         const header = image.header;
         const answer = lend(bitmap, target=>bound(target, false)?.setDIBitsToDevice(target, {
@@ -1495,7 +1532,7 @@ export function createDrawingFunctions(
     const arcIntoPath = (interfaces, handle, arc, joined)=>{
         if (joined)
         {
-            interfaces.lineTo(handle >>> 0, arc.start.x, arc.start.y);
+            interfaces.strokeTo(handle >>> 0, [arc.start]);
         }
         else
         {
@@ -1537,7 +1574,7 @@ export function createDrawingFunctions(
             arcIntoPath(interfaces, handle, directedArcCurves(dc, box), false);
             if (pie)
             {
-                interfaces.lineTo(handle >>> 0, centre.x, centre.y);
+                interfaces.strokeTo(handle >>> 0, [centre]);
             }
             pathClose(dc.path);
             interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -1547,34 +1584,59 @@ export function createDrawingFunctions(
         return interfaces.polygon(handle >>> 0, pie ? [centre, ...points] : points) ? 1 : 0;
     };
 
+    /** @typedef {{ x: number, y: number }} Place */
     /**
-     * Lines from the current position through each point, which leaves the
-     * position at the last of them: how the -To calls draw.
+     * One stroke from the current position, which it leaves at its end: lines, and cubic
+     * curves that a path keeps as curves and a drawing makes of lines. The lines of a stroke
+     * reach the device together, so that a dashed pen's dashes run on from one to the next.
      *
-     * @param {any} interfaces @param {number} handle @param {{ x: number, y: number }[]} points
+     * @param {any} interfaces @param {number} handle @param {Place} from  The current position.
      */
-    const lineThrough = (interfaces, handle, points)=>{
-        for (const point of points)
-        {
-            interfaces.lineTo(handle >>> 0, point.x, point.y);
-        }
+    const stroke = (interfaces, handle, from)=>{
+        /** @type {Place[]} */
+        let run = [];
+        const end = ()=>{
+            if (run.length > 0)
+            {
+                interfaces.strokeTo(handle >>> 0, run);
+                run = [];
+            }
+        };
+        return {
+            /** @param {Place} point */
+            line(point){
+                run.push(point);
+                from = point;
+            },
+            /** @param {Place} first @param {Place} second @param {Place} last */
+            curve(first, second, last){
+                if (interfaces.bezierTo)
+                {
+                    end();
+                    interfaces.bezierTo(handle >>> 0, first, second, last);
+                }
+                else
+                {
+                    run.push(...bezierPoints(from, first, second, last).slice(1));
+                }
+                from = last;
+            },
+            end,
+        };
     };
 
     /**
-     * A cubic curve from the current position, which is `from`: kept as a
-     * curve by a path, drawn as the lines it is made of otherwise.
+     * Cubic curves from the current position, three points each.
      *
-     * @param {any} interfaces @param {number} handle @param {{ x: number, y: number }} from
-     * @param {{ x: number, y: number }} first @param {{ x: number, y: number }} second
-     * @param {{ x: number, y: number }} end
+     * @param {any} interfaces @param {number} handle @param {Place} from @param {Place[]} through
      */
-    const curveTo = (interfaces, handle, from, first, second, end)=>{
-        if (interfaces.bezierTo)
+    const curvesThrough = (interfaces, handle, from, through)=>{
+        const drawn = stroke(interfaces, handle, from);
+        for (let at = 0; at + 2 < through.length; at += 3)
         {
-            interfaces.bezierTo(handle >>> 0, first, second, end);
-            return;
+            drawn.curve(through[at], through[at + 1], through[at + 2]);
         }
-        lineThrough(interfaces, handle, bezierPoints(from, first, second, end).slice(1));
+        drawn.end();
     };
 
     /**
@@ -1628,7 +1690,7 @@ export function createDrawingFunctions(
             for (const { points, closed } of figures)
             {
                 interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                lineThrough(interfaces, handle, closed ? [...points.slice(1), points[0]]
+                interfaces.strokeTo(handle >>> 0, closed ? [...points.slice(1), points[0]]
                     : points.slice(1));
             }
             dc.position = back;
@@ -1720,7 +1782,7 @@ export function createDrawingFunctions(
 
     let batchLimit = DEFAULT_BATCH_LIMIT;
 
-    const functions = {
+    const functions = paired(guest, {
         BitBlt: {
             sig: 'BOOL BitBlt(HDC hdc, int x, int y, int cx, int cy, HDC hdcSrc, int x1, int y1, '
                 + 'DWORD rop)',
@@ -1963,6 +2025,11 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const interfaces = bound(handle);
+                if (interfaces && (dcOf(handle)?.boundSurface?.bitCount ?? 32) <= 8)
+                {
+                    host.divergence?.('GdiGradientFill',
+                        'at eight bits and fewer a gradient is not dithered');
+                }
                 return interfaces && interfaces.gradientFill(handle >>> 0, used, shapes, mode >>> 0)
                     ? 1 : 0;
             },
@@ -1984,8 +2051,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest),
-                    undefined, true);
+                const image = readDib(wholeAddress(info), bits >>> 0, usage >>> 0, dcOf(dest));
                 if (!image)
                 {
                     return 0;
@@ -2092,26 +2158,25 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, x, y])=>{
                 const interfaces = bound(handle);
-                return interfaces ? (interfaces.lineTo(handle >>> 0, x | 0, y | 0), 1) : 0;
+                return interfaces ? (interfaces.strokeTo(handle >>> 0,
+                    [{ x: x | 0, y: y | 0 }]), 1) : 0;
             },
         },
 
         /**
-         * Answers with the colour actually set, which is not always the one
-         * asked for -- and with CLR_INVALID, not zero, when nothing was set,
-         * because zero is black and a program cannot tell the two apart.
+         * Answers with the colour asked for as the bitmap has it, whatever the
+         * raster operation makes of the pixel -- and with CLR_INVALID, not zero,
+         * when nothing was set, because zero is black and a program cannot tell
+         * the two apart.
          */
         SetPixel: {
             sig: 'COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color])=>{
                 const interfaces = bound(handle);
-                if (!interfaces)
-                {
-                    return 0xffffffff;
-                }
-                interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0);
-                return interfaces.getPixel(handle >>> 0, x | 0, y | 0) >>> 0;
+                return interfaces
+                    ? interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0) >>> 0
+                    : 0xffffffff;
             },
         },
 
@@ -2141,29 +2206,13 @@ export function createDrawingFunctions(
          * The count is authoritative and the string need not be terminated:
          * a program draws a piece of a longer buffer by passing the buffer
          * and the length of the piece, and reading to a terminator would
-         * read past the piece -- or off the end of what is mapped. The bytes
-         * are the characters they are in the ANSI page, as every ANSI string
-         * is read.
+         * read past the piece -- or off the end of what is mapped.
          */
-        TextOutA: {
-            sig: 'BOOL TextOutA(HDC hdc, int x, int y, LPCSTR lpString, int c)',
-            /** @param {number[]} args */
-            handler: ([handle, x, y, string, count])=>
-                extTextOut([handle, x, y, 0, 0, string, count, 0], false),
-        },
-
-        /**
-         * The count is characters, not bytes, and it is authoritative here for
-         * the same reason it is in the narrow twin: the string need not be
-         * terminated. Twice the bytes are read and the pair assembled into code
-         * units, which is the whole of the difference -- the glyphs come out of
-         * the same engine, so the two entry points cannot draw differently.
-         */
-        TextOutW: {
-            sig: 'BOOL TextOutW(HDC hdc, int x, int y, LPCWSTR lpString, int c)',
-            /** @param {number[]} args */
-            handler: ([handle, x, y, string, count])=>
-                extTextOut([handle, x, y, 0, 0, string, count, 0], true),
+        TextOut: {
+            text: true,
+            sig: 'BOOL TextOut(HDC hdc, int x, int y, LPCTSTR lpString, int c)',
+            handler: ([handle, x, y, string, count], text)=>
+                extTextOut([handle, x, y, 0, 0, string, count, 0], text),
         },
 
         /**
@@ -2202,10 +2251,7 @@ export function createDrawingFunctions(
                 }
                 const points = directedArc(dcOf(handle), box);
                 const back = interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                for (const point of points.slice(1))
-                {
-                    interfaces.lineTo(handle >>> 0, point.x, point.y);
-                }
+                interfaces.strokeTo(handle >>> 0, points.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -2254,10 +2300,7 @@ export function createDrawingFunctions(
                 }
                 const through = pointsAt(wholeAddress(points), count | 0);
                 const back = interfaces.moveToEx(handle >>> 0, through[0].x, through[0].y);
-                for (const point of through.slice(1))
-                {
-                    interfaces.lineTo(handle >>> 0, point.x, point.y);
-                }
+                interfaces.strokeTo(handle >>> 0, through.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -2276,7 +2319,7 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                lineThrough(interfaces, handle, pointsAt(wholeAddress(points), count >>> 0));
+                interfaces.strokeTo(handle >>> 0, pointsAt(wholeAddress(points), count >>> 0));
                 return 1;
             },
         },
@@ -2301,7 +2344,7 @@ export function createDrawingFunctions(
                     arcIntoPath(interfaces, handle, directedArcCurves(dcOf(handle), box), true);
                     return 1;
                 }
-                lineThrough(interfaces, handle, directedArc(dcOf(handle), box));
+                interfaces.strokeTo(handle >>> 0, directedArc(dcOf(handle), box));
                 return 1;
             },
         },
@@ -2323,14 +2366,8 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const through = pointsAt(wholeAddress(points), count >>> 0);
-                let from = { ...dc.position };
-                for (let at = 0; at < through.length; at += 3)
-                {
-                    curveTo(interfaces, handle, from, through[at], through[at + 1],
-                        through[at + 2]);
-                    from = through[at + 2];
-                }
+                curvesThrough(interfaces, handle, { ...dc.position },
+                    pointsAt(wholeAddress(points), count >>> 0));
                 return 1;
             },
         },
@@ -2370,28 +2407,33 @@ export function createDrawingFunctions(
                 const began = { ...dc.position };
                 const path = dc.path?.open ? dc.path : null;
                 const restart = path?.pending ? path.restart : null;
-                let current = began;
                 let figure = began;
+                let drawn = stroke(interfaces, handle, began);
+                /** @param {Place} to */
+                const moved = to=>{
+                    drawn.end();
+                    interfaces.moveToEx(handle >>> 0, to.x, to.y);
+                    drawn = stroke(interfaces, handle, to);
+                };
                 for (let at = 0; at < total; at++)
                 {
                     const point = through[at];
                     const type = guest.u8(types + at);
                     if (type === PT_MOVETO)
                     {
-                        interfaces.moveToEx(handle >>> 0, point.x, point.y);
-                        current = figure = point;
+                        moved(point);
+                        figure = point;
                         continue;
                     }
                     if ((type & ~PT_CLOSEFIGURE) === PT_LINETO)
                     {
-                        interfaces.lineTo(handle >>> 0, point.x, point.y);
+                        drawn.line(point);
                     }
                     else if (type === PT_BEZIERTO && at + 2 < total
                         && guest.u8(types + at + 1) === PT_BEZIERTO
                         && (guest.u8(types + at + 2) & ~PT_CLOSEFIGURE) === PT_BEZIERTO)
                     {
-                        curveTo(interfaces, handle, current, point, through[at + 1],
-                            through[at + 2]);
+                        drawn.curve(point, through[at + 1], through[at + 2]);
                         at += 2;
                     }
                     else
@@ -2399,27 +2441,28 @@ export function createDrawingFunctions(
                         // Back to where the call began, and a path's next
                         // figure from there - or from where a closed figure
                         // began, if one was what the call started after.
-                        interfaces.moveToEx(handle >>> 0, began.x, began.y);
+                        moved(began);
                         if (path && restart)
                         {
                             path.restart = restart;
                         }
                         return 0;
                     }
-                    current = through[at];
                     if ((guest.u8(types + at) & PT_CLOSEFIGURE) !== 0)
                     {
                         if (path)
                         {
+                            drawn.end();
                             pathClose(path);
                         }
                         else
                         {
-                            interfaces.lineTo(handle >>> 0, figure.x, figure.y);
-                            interfaces.moveToEx(handle >>> 0, current.x, current.y);
+                            drawn.line(figure);
+                            moved(through[at]);
                         }
                     }
                 }
+                drawn.end();
                 return 1;
             },
         },
@@ -2482,7 +2525,7 @@ export function createDrawingFunctions(
                 for (const run of runs)
                 {
                     interfaces.moveToEx(handle >>> 0, run[0].x, run[0].y);
-                    lineThrough(interfaces, handle, run.slice(1));
+                    interfaces.strokeTo(handle >>> 0, run.slice(1));
                 }
                 interfaces.moveToEx(handle >>> 0, back.x, back.y);
                 return 1;
@@ -2509,11 +2552,7 @@ export function createDrawingFunctions(
                 }
                 const through = pointsAt(wholeAddress(points), total);
                 const back = interfaces.moveToEx(handle >>> 0, through[0].x, through[0].y);
-                for (let at = 1; at + 2 < through.length; at += 3)
-                {
-                    curveTo(interfaces, handle, through[at - 1], through[at], through[at + 1],
-                        through[at + 2]);
-                }
+                curvesThrough(interfaces, handle, through[0], through.slice(1));
                 if (back)
                 {
                     interfaces.moveToEx(handle >>> 0, back.x, back.y);
@@ -2557,7 +2596,7 @@ export function createDrawingFunctions(
                 // them for each turn a sweep asks for.
                 const steps = Math.min(Math.max(1, Math.ceil(Math.abs(turn) * r / 2)),
                     Math.ceil(Math.abs(turn) / (2 * Math.PI) + 1) * 4096);
-                lineThrough(interfaces, handle, Array.from({ length: steps + 1 }, (_, index)=>{
+                interfaces.strokeTo(handle >>> 0, Array.from({ length: steps + 1 }, (_, index)=>{
                     const angle = from + turn * index / steps;
                     return { x: Math.round((x | 0) + r * Math.cos(angle)),
                         y: Math.round((y | 0) - r * Math.sin(angle)) };
@@ -2914,6 +2953,11 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, left, top, right, bottom])=>{
                 const interfaces = bound(handle);
+                const pen = objects.get(dcOf(handle)?.pen ?? 0)?.attributes;
+                if (interfaces && pen && (pen.width | 0) <= 1 && isDashed(pen.style))
+                {
+                    host.divergence?.('Ellipse', 'a dashed pen outlines an ellipse whole');
+                }
                 return interfaces && interfaces.ellipse(handle >>> 0,
                     left | 0, top | 0, right | 0, bottom | 0) ? 1 : 0;
             },
@@ -2968,19 +3012,11 @@ export function createDrawingFunctions(
          * positioned. Ignoring it draws the same glyphs in the wrong places,
          * which looks like a font problem and is not one.
          */
-        ExtTextOutA: {
-            sig: 'BOOL ExtTextOutA(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
-                + 'LPCSTR lpString, UINT c, const INT *lpDx)',
-            /** @param {number[]} args */
-            handler: args=>extTextOut(args, false),
-        },
-
-        /** The same call over UTF-16 code units, drawn by the same engine. */
-        ExtTextOutW: {
-            sig: 'BOOL ExtTextOutW(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
-                + 'LPCWSTR lpString, UINT c, const INT *lpDx)',
-            /** @param {number[]} args */
-            handler: args=>extTextOut(args, true),
+        ExtTextOut: {
+            text: true,
+            sig: 'BOOL ExtTextOut(HDC hdc, int x, int y, UINT options, const RECT *lprect, '
+                + 'LPCTSTR lpString, UINT c, const INT *lpDx)',
+            handler: (args, text)=>extTextOut(args, text),
         },
 
         /**
@@ -3326,12 +3362,12 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region, brush])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || !interfaces || objects.get(brush)?.type !== 'brush')
                 {
                     return 0;
                 }
-                for (const piece of area)
+                for (const piece of regionPieces(handle, area))
                 {
                     interfaces.fillRect(handle >>> 0, piece, brush >>> 0);
                 }
@@ -3358,12 +3394,12 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || !interfaces)
                 {
                     return 0;
                 }
-                for (const piece of area)
+                for (const piece of regionPieces(handle, area))
                 {
                     interfaces.invertRect(handle >>> 0, piece);
                 }
@@ -3386,7 +3422,7 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region, brush, width, height])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || objects.get(brush)?.type !== 'brush' || !interfaces)
                 {
                     return 0;
@@ -3398,7 +3434,8 @@ export function createDrawingFunctions(
                 const inner = [[across, 0], [-across, 0], [0, down], [0, -down]]
                     .reduce((kept, [dx, dy])=>combineAreas(kept, offsetArea(area, dx, dy),
                         RGN_AND) ?? [], area);
-                for (const piece of combineAreas(area, inner, RGN_DIFF) ?? [])
+                for (const piece of regionPieces(handle,
+                    combineAreas(area, inner, RGN_DIFF) ?? []))
                 {
                     interfaces.fillRect(handle >>> 0, piece, brush >>> 0);
                 }
@@ -4047,16 +4084,10 @@ export function createDrawingFunctions(
          * program sizes its own before asking again. The two differ only in
          * a font's face name.
          */
-        GetObjectA: {
-            sig: 'int GetObjectA(HGDIOBJ h, int c, LPVOID pv)',
-            /** @param {number[]} args */
-            handler: args=>getObject(args, false),
-        },
-
-        GetObjectW: {
-            sig: 'int GetObjectW(HGDIOBJ h, int c, LPVOID pv)',
-            /** @param {number[]} args */
-            handler: args=>getObject(args, true),
+        GetObject: {
+            text: true,
+            sig: 'int GetObject(HGDIOBJ h, int c, LPVOID pv)',
+            handler: (args, text)=>getObject(args, text),
         },
 
         /**
@@ -4783,16 +4814,16 @@ export function createDrawingFunctions(
                 return services.swapBuffers?.(handle >>> 0) ?? 0;
             },
         },
-    };
+    });
 
     /**
      * @param {number[]} args  The object, the room the caller has, its buffer.
-     * @param {boolean} wide
+     * @param {Text} text
      */
-    const getObject = ([handle, size, out], wide)=>{
+    const getObject = ([handle, size, out], text)=>{
         const record = objects.get(handle);
         const shape = record
-            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, wide,
+            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, text,
                 guest.pointerSize === 8)
             : null;
         if (!shape)
@@ -4821,9 +4852,9 @@ export function createDrawingFunctions(
      * UTF-16 code units, `c` of them either way and unterminated, and lpDx one
      * advance per character, which is how justified text is positioned.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} form
      */
-    const extTextOut = ([handle, x, y, options, rect, string, count, dx], wide)=>{
+    const extTextOut = ([handle, x, y, options, rect, string, count, dx], form)=>{
         // The count is a UINT, and one past INT_MAX -- the -1 a caller used
         // to "terminated" passes -- is refused rather than read as a length.
         if ((count | 0) < 0)
@@ -4836,8 +4867,7 @@ export function createDrawingFunctions(
             return 0;
         }
         const length = count >>> 0;
-        const text = (string >>> 0) === 0 || length === 0 ? ''
-            : guest.text(wholeAddress(string), wide, wide ? length * 2 : length, true);
+        const text = (string >>> 0) === 0 ? '' : form.counted(wholeAddress(string), length);
         // Advances the program gave are its own; without them the DC's
         // character spacing and justification decide.
         const advances = (dx >>> 0) === 0 || length === 0
@@ -4918,12 +4948,12 @@ export function createDrawingFunctions(
  * @param {number} room  What the caller has space for. A DIB section is a
  *        DIBSECTION to a caller with room for one and a BITMAP to any other,
  *        a null buffer's question included.
- * @param {boolean} wide  GetObjectW: a font's face name is UTF-16.
+ * @param {Text} text  What a font's face name is written in.
  * @param {boolean} [long]  For a 64-bit process, whose BITMAP, DIBSECTION,
  *        LOGBRUSH and EXTLOGPEN have their pointer-sized fields eight bytes wide.
  * @returns {Uint8Array | null}
  */
-function describeObject(record, room, wide, long = false){
+function describeObject(record, room, text, long = false){
     const attributes = record.attributes ?? {};
     switch (record.type){
         // LOGPEN: style, POINT width, colour.
@@ -4967,7 +4997,7 @@ function describeObject(record, room, wide, long = false){
             return describeBitmap(attributes,
                 room >= (long ? DIBSECTION64 : DIBSECTION).SIZE, long);
         case 'font':
-            return logFontBytes(attributes, wide);
+            return logFontBytes(attributes, text);
         // A palette is the WORD count of its entries.
         case 'palette':
             return new Uint8Array([attributes.entries.length & 0xff,

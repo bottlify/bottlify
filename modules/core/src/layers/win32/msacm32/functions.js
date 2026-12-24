@@ -25,6 +25,7 @@ import {
 } from './codecs.js';
 import { struct } from '../../../system/layout.js';
 import { namesOf, partsOf } from '../../../system/signature.js';
+import { paired } from '../common/text.js';
 
 const MMSYSERR_NOERROR = 0;
 const MMSYSERR_INVALHANDLE = 5;
@@ -829,19 +830,6 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         sig=>namesOf(partsOf(sig).name).map(name=>[name,
             { sig, handler: ()=>MMSYSERR_NOTSUPPORTED }])));
 
-    /**
-     * A call in both spellings, its body told whether the structure's strings are wide.
-     *
-     * @param {string} sig  the family's @param {(args: number[], wide: boolean) => any} body
-     */
-    const both = (sig, body)=>{
-        const { name } = partsOf(sig);
-        return {
-            [`${name}A`]: { sig, handler: (/** @type {number[]} */ args)=>body(args, false) },
-            [`${name}W`]: { sig, handler: (/** @type {number[]} */ args)=>body(args, true) },
-        };
-    };
-
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const functions = {
         acmGetVersion: { sig: 'DWORD acmGetVersion(void)', handler: ()=>ACM_VERSION },
@@ -1312,17 +1300,38 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             handler: ([handle])=>(streams.has(handle >>> 0)
                 ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
         },
-        ...both('MMRESULT acmDriverDetails(HACMDRIVERID hadid, LPACMDRIVERDETAILSA padd, '
-            + 'DWORD fdwDetails)', driverDetails),
-        ...both('MMRESULT acmFormatEnum(HACMDRIVER had, LPACMFORMATDETAILSA pafd, '
-            + 'ACMFORMATENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)', formatEnum),
-        ...both('MMRESULT acmFormatTagEnum(HACMDRIVER had, LPACMFORMATTAGDETAILSA paftd, '
-            + 'ACMFORMATTAGENUMCBA fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
-        formatTagEnum),
-        ...both('MMRESULT acmFormatTagDetails(HACMDRIVER had, LPACMFORMATTAGDETAILSA paftd, '
-            + 'DWORD fdwDetails)', formatTagDetails),
-        ...both('MMRESULT acmFormatDetails(HACMDRIVER had, LPACMFORMATDETAILSA pafd, '
-            + 'DWORD fdwDetails)', formatDetails),
+        ...paired(guest, {
+            acmDriverDetails: {
+                text: true,
+                sig: 'MMRESULT acmDriverDetails(HACMDRIVERID hadid, LPACMDRIVERDETAILSA/W padd, '
+                    + 'DWORD fdwDetails)',
+                handler: (args, text)=>driverDetails(args, text.wide),
+            },
+            acmFormatEnum: {
+                text: true,
+                sig: 'MMRESULT acmFormatEnum(HACMDRIVER had, LPACMFORMATDETAILSA/W pafd, '
+                    + 'ACMFORMATENUMCBA/W fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+                handler: (args, text)=>formatEnum(args, text.wide),
+            },
+            acmFormatTagEnum: {
+                text: true,
+                sig: 'MMRESULT acmFormatTagEnum(HACMDRIVER had, LPACMFORMATTAGDETAILSA/W paftd, '
+                    + 'ACMFORMATTAGENUMCBA/W fnCallback, DWORD_PTR dwInstance, DWORD fdwEnum)',
+                handler: (args, text)=>formatTagEnum(args, text.wide),
+            },
+            acmFormatTagDetails: {
+                text: true,
+                sig: 'MMRESULT acmFormatTagDetails(HACMDRIVER had, '
+                    + 'LPACMFORMATTAGDETAILSA/W paftd, DWORD fdwDetails)',
+                handler: (args, text)=>formatTagDetails(args, text.wide),
+            },
+            acmFormatDetails: {
+                text: true,
+                sig: 'MMRESULT acmFormatDetails(HACMDRIVER had, LPACMFORMATDETAILSA/W pafd, '
+                    + 'DWORD fdwDetails)',
+                handler: (args, text)=>formatDetails(args, text.wide),
+            },
+        }),
     };
     return functions;
 }

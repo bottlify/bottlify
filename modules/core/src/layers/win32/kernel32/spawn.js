@@ -41,7 +41,8 @@ import { childThread } from './cross-process.js';
 import { createProcessMemory } from './process-memory.js';
 import { debuggeeFor } from './debug-events.js';
 import { grantedAccess } from './access.js';
-import { createProcessTarget } from './process-target.js';
+import { createProcessTarget, PROCESS_CREATE_PROCESS, PROCESS_QUERY_LIMITED_INFORMATION }
+    from './process-target.js';
 import { INTERACTIVE_SESSION } from './teb.js';
 import { dropUnclaimed } from './pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
@@ -61,7 +62,7 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_BAD_LENGTH = 24;
 const ERROR_NOT_SUPPORTED = 50;
 const ERROR_GEN_FAILURE = 31;
-const ERROR_OBJECT_NAME_EXISTS = 5010;
+const ERROR_OBJECT_NAME_EXISTS = 698;
 /** QueryFullProcessImageName's one flag: the path in the object manager's terms. */
 const PROCESS_NAME_NATIVE = 1;
 /** CreateProcess's flag saying the environment block is UTF-16. */
@@ -122,6 +123,8 @@ export function writeThroughProtection(memory, address, source, length = 0, move
 const attributeListLayout = struct([['MASK', 'u32'], ['ROOM', 'u32'], ['COUNT', 'u32'],
     [null, 'u32'], ['UNKNOWN', 'ptr']]);
 const attributeLayout = struct([['ATTRIBUTE', 'ptr'], ['LENGTH', 'ptr'], ['VALUE', 'ptr']]);
+/** The attribute that names the process a child is made as a child of. */
+const PROC_THREAD_ATTRIBUTE_PARENT_PROCESS = 0x20000;
 /** The attribute that names the handles a child inherits, and none else. */
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x20002;
 /** The jobs a child is made in besides those it inherits (Windows 10 on). */
@@ -152,9 +155,6 @@ const ATTRIBUTE_SIZES = new Map([
 const CREATE_SUSPENDED = 0x00000004;
 /** A child that asks to leave the jobs its parent is in, where they allow it. */
 const CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
-
-/** The pseudo-handle for the running process; -1 on every Windows. */
-const CURRENT_PROCESS = 0xffffffff;
 
 /**
  * WinExec answers above 31 on success, and with an error code below it on
@@ -529,18 +529,6 @@ export function createSpawnFunctions(host){
     const LIST = attributeListLayout.at(width);
     const ENTRY = attributeLayout.at(width);
 
-    /** @param {number} handle @returns {any} */
-    const processOf = handle=>{
-        try
-        {
-            return kernel.handles.resolve(handle >>> 0, 'process');
-        }
-        catch (e){
-            void e;
-            return null;
-        }
-    };
-
     /** The process a handle names, if it carries the right asked. */
     const processTarget = createProcessTarget({ kernel,
         processId: ()=>(host.processId ?? 0x1000) >>> 0 });
@@ -593,12 +581,20 @@ export function createSpawnFunctions(host){
     };
 
     /**
-     * The image a process handle names: this process's, or a child's.
+     * The image a process handle names, this process's or a child's, for either
+     * query right; null with the last error set.
      *
      * @param {number} handle @returns {string | null}
      */
-    const imagePathOf = handle=>((handle >>> 0) === CURRENT_PROCESS ? host.imagePath()
-        : processOf(handle)?.imagePath ?? null);
+    const imagePathOf = handle=>{
+        const target = processTarget(handle, PROCESS_QUERY_LIMITED_INFORMATION);
+        if ('error' in target)
+        {
+            host.setLastError(target.error);
+            return null;
+        }
+        return 'here' in target ? host.imagePath() : target.child.imagePath;
+    };
 
     /**
      * GetProcessImageFileName in either width.
@@ -613,7 +609,6 @@ export function createSpawnFunctions(host){
             const named = imagePathOf(handle);
             if (named === null)
             {
-                host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
             const path = host.nativePath?.(named) ?? null;
@@ -651,7 +646,6 @@ export function createSpawnFunctions(host){
             const named = imagePathOf(handle);
             if (named === null)
             {
-                host.setLastError(ERROR_INVALID_HANDLE);
                 return 0;
             }
             if ((flags >>> 0) & ~PROCESS_NAME_NATIVE)
@@ -799,7 +793,7 @@ export function createSpawnFunctions(host){
 
     /**
      * The handles a STARTUPINFOEX's attribute list gives an attribute of
-     * handles (a handle list, a job list), null where it names none.
+     * handles (a parent, a handle list, a job list), null where it names none.
      *
      * @param {number} startup @param {number} flags @param {number} attribute
      * @returns {number[] | null}
@@ -892,9 +886,26 @@ export function createSpawnFunctions(host){
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
         }
+        // The parent its list names in this process's place: a process handle
+        // with PROCESS_CREATE_PROCESS.
+        const parentNamed = attributeHandles(wholeAddress(startup), flags,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS);
+        const parent = parentNamed ? processTarget(parentNamed[0] ?? 0, PROCESS_CREATE_PROCESS)
+            : null;
+        if (parent && 'error' in parent)
+        {
+            host.setLastError(parent.error);
+            return 0;
+        }
+        const otherParent = parent && 'child' in parent ? parent.child : null;
+        if (otherParent && inherit)
+        {
+            host.divergence?.('CreateProcess',
+                'a child of another process than its creator inherits none of its handles');
+        }
         const standard = standardOf(wholeAddress(startup), inherit, flags >>> 0);
         // Console duplicates are only handed on when inheritance is off.
-        const inheritedHandles = inherit && host.inheritedHandles
+        const inheritedHandles = otherParent && inherit ? [] : inherit && host.inheritedHandles
             ? host.inheritedHandles(handleList(wholeAddress(startup), flags)) : standard.duplicates;
         const made = record(named ?? '', line, flags, directory, {
             ...standard.standardHandles ? { standardHandles: standard.standardHandles } : {},
@@ -906,8 +917,8 @@ export function createSpawnFunctions(host){
                 address=>(wide ? guest.wstr(address, WHOLE_NAME * 2)
                     : guest.cstr(address, WHOLE_NAME)),
                 host.startup?.()?.desktop ?? null),
-            // The process that started it, which its own snapshot names.
-            parentId: (host.processId ?? 0) >>> 0,
+            // Its parent, which its own snapshot names.
+            parentId: (otherParent ? otherParent.id : host.processId ?? 0) >>> 0,
             // The block asked for, or this process's variables as they are now.
             environment: (environment >>> 0) === 0 ? host.environment?.() ?? null
                 : environmentBlock(environment >>> 0, (flags & CREATE_UNICODE_ENVIRONMENT) !== 0),

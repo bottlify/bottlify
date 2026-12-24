@@ -151,7 +151,7 @@ const ALLOCATOR = { Commit: 5, Decommit: 6, GetBuffer: 7 };
 /** IMediaSample's. */
 const SAMPLE = {
     GetPointer: 3, GetSize: 4, SetTime: 6, SetSyncPoint: 8, SetPreroll: 10,
-    SetActualDataLength: 12, SetDiscontinuity: 16, SetMediaTime: 18,
+    SetActualDataLength: 12, GetMediaType: 13, SetDiscontinuity: 16, SetMediaTime: 18,
 };
 /** IMemInputPin::Receive's, and IPin's that travel downstream. */
 const RECEIVE = 6;
@@ -164,6 +164,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {(address: number, length: number) => number | Promise<number>} [write]
  *           Fill the allocator's sample directly. Only S_OK delivers it.
  * @property {number} [length]  Required capacity for a direct write.
+ * @property {(type: MediaType) => number | Promise<number>} [retype]  Told the type the
+ *           allocator gave the sample, where the peer changes the connection's on the way: it
+ *           is the pin's from then on, `length` read after, and a failure is the delivery's.
  * @property {Uint8Array} [data]  bytes the filter made
  * @property {{ at: number, length: number }} [held]  or bytes in guest memory, a block
  *           the filter holds until the delivery is done, copied from there guest to guest
@@ -426,6 +429,23 @@ export function createFilterBase(host){
             {
                 return E_UNEXPECTED;
             }
+            if (sample.retype)
+            {
+                guest.setPtr(scratch, 0);
+                const given = await invoke(media, SAMPLE.GetMediaType, [scratch]);
+                const type = given === S_OK ? guest.ptr(scratch) : 0;
+                if (type)
+                {
+                    const changed = readMediaType(type);
+                    deleteMediaType(type);
+                    const taken = await sample.retype(changed);
+                    if (failed(taken))
+                    {
+                        return taken;
+                    }
+                    pin.type = changed;
+                }
+            }
             guest.setPtr(scratch + 4, 0);
             const pointer = await invoke(media, SAMPLE.GetPointer, [scratch + 4]);
             if (failed(pointer))
@@ -460,11 +480,8 @@ export function createFilterBase(host){
             {
                 guest.setBytes(buffer, sample.data.subarray(0, size));
             }
-            const set = await invoke(media, SAMPLE.SetActualDataLength, [size]);
-            if (failed(set))
-            {
-                return set;
-            }
+            // Its answer is nobody's: a sample of the peer's own may refuse, and is delivered.
+            await invoke(media, SAMPLE.SetActualDataLength, [size]);
             if (sample.start !== undefined)
             {
                 guest.set64(scratch + 8, Math.trunc(sample.start));

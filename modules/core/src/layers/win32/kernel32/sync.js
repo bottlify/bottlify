@@ -314,7 +314,7 @@ export function createSyncFunctions(host){
             ? INTERLOCKED[/** @type {keyof typeof INTERLOCKED} */ (name)]
             : INTERLOCKED_64[/** @type {keyof typeof INTERLOCKED_64} */ (name)];
         const { long } = spec;
-        return { sig, guest: ()=>interlockedAt(name), long: ()=>long };
+        return { sig, guest: ()=>interlockedAt(name), long: ()=>long, leaf: true };
     };
 
     /**
@@ -897,7 +897,7 @@ export function createSyncFunctions(host){
             threadTimes: (handle, at)=>{
                 const thread = threadOf(handle);
                 writeTimes([at, at + 8, at + 16, at + 24],
-                    (thread?.exitCode ?? null) !== null, thread?.cpuMs ?? 0);
+                    (thread?.exitCode ?? null) !== null, thread ? kernel.threadCpuMs(thread) : 0);
             },
         }),
 
@@ -1099,7 +1099,7 @@ export function createSyncFunctions(host){
                     return 0;
                 }
                 return writeTimes([creation, exit, kernelTime, userTime],
-                    (thread.exitCode ?? null) !== null, thread.cpuMs ?? 0);
+                    (thread.exitCode ?? null) !== null, kernel.threadCpuMs(thread));
             },
         },
 

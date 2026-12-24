@@ -34,7 +34,7 @@ function setup({ room = true } = {}){
     const released = [];
     /** @type {number[]} */
     const exits = [];
-    const thread = { stackTop: 0x00130000, stackLimit: 0x00030000 };
+    const thread = { stackBase: 0x00130000, stackLimit: 0x00030000 };
     const fns = createFiberFunctions({
         readU32: address=>words.get(address >>> 0) ?? 0,
         writeU32: (address, value)=>words.set(address >>> 0, value >>> 0),
@@ -95,7 +95,7 @@ test('a switch keeps where the caller resumes and takes up the other fiber, thre
     assert.equal(word(TEB_AT + TEB.EXCEPTION_LIST), 0xffffffff, 'a fresh fiber has no handlers');
     assert.equal(word(TEB_AT + TEB.STACK_BASE), 0x00510000);
     assert.equal(word(TEB_AT + TEB.STACK_LIMIT), 0x00500000);
-    assert.deepEqual(thread, { stackTop: 0x00510000, stackLimit: 0x00500000 });
+    assert.deepEqual(thread, { stackBase: 0x00510000, stackLimit: 0x00500000 });
 
     fns.SwitchToFiber.handler([home], { restingStack: 0x0050fff0, hostReturn: 0x00402040 });
     assert.deepEqual(set.at(-1),
@@ -103,7 +103,7 @@ test('a switch keeps where the caller resumes and takes up the other fiber, thre
         'home resumes after its call, on the stack as the call left it');
     assert.equal(word(TEB_AT + TEB.EXCEPTION_LIST), 0x0012ff00, 'with its own handler chain');
     assert.equal(word(TEB_AT + TEB.STACK_BASE), 0x00130000);
-    assert.deepEqual(thread, { stackTop: 0x00130000, stackLimit: 0x00030000 });
+    assert.deepEqual(thread, { stackBase: 0x00130000, stackLimit: 0x00030000 });
 
     fns.SwitchToFiber.handler([fiber], { restingStack: 0x0011fff8, hostReturn: 0x00401234 });
     assert.equal(set.at(-1)?.eip, 0x00402040, 'and the fiber where it left off');

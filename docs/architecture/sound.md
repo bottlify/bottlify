@@ -42,6 +42,10 @@ flowchart TB
   table once per opening and keeps the resampler state of each surviving table. A busy writer
   can leave a block silent. The processor never waits. A process withdrawing its table first
   removes it from the directory and defers release until the current block ends.
+- **A block is mixed in two steps** (`output/mix.js`): a slot's frames are decoded and folded to
+  stereo into one room of doubles, a loop for each width of sample, and another loop interpolates
+  them into the block. A slot's position and gains lie in its row of doubles. So a block makes no
+  object, and its loops are warmed on the audio thread before the first is due (`warmMixer`).
 - **DirectMusic** parses segment descriptors while the guest owns them. Each download holds one
   range of PCM per named wave. Cellar places small ranges in spans and large ones in pages.
   PCM from a borrowed file is retained once. MPEG decodes directly into its final range.
@@ -105,8 +109,9 @@ flowchart TB
   thread up to that long (a busy frame, 40 ms at worst under a virtual machine) does not reach the
   speaker, whatever queue the program keeps. `played()`, which films are timed by, stays what was
   heard.
-- **waveOut** is one track per device. `waveOutWrite` copies the block at once, and `WOM_DONE`
-  arrives when the adapter has taken it.
+- **waveOut** is one track per device. A track holds 64 KB: `waveOutWrite` copies what it has room
+  for at once and the rest as it drains, read where the program's block lies (`winmm/player.js`,
+  which PlaySound's and MCI's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the
@@ -125,5 +130,7 @@ flowchart TB
   [`core/limits.md`](../core/limits/README.md#sound).
 
 Where to look in the code: [`core/src/layers/audio/`](../../modules/core/src/layers/audio/): `output/mixer.js`, `output/mix.js`,
-`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut is
-[`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js).
+`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut and PlaySound are
+[`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js),
+MCI [`mci.js`](../../modules/core/src/layers/win32/winmm/mci.js) with its wave device in
+[`mci-wave.js`](../../modules/core/src/layers/win32/winmm/mci-wave.js).
