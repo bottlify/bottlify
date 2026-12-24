@@ -38,9 +38,9 @@ const wait = (/** @type {number} */ ms)=>new Promise(done=>setTimeout(done, ms))
 
 /** @typedef {{ heap: number, buffers: number, source: number }} Held  in MiB, the source in MB */
 
-/** With which SwiftShader shows a canvas and still maps buffers, in the headless shell. */
+/** With which SwiftShader shows a canvas and still maps buffers: `frame-shown-where-drawn.md`. */
 const SHOWN_THERE = ['--enable-features=Vulkan', '--use-vulkan=swiftshader',
-    '--use-angle=swiftshader', '--disable-vulkan-surface'];
+    '--use-angle=swiftshader'];
 
 /** Runs in the page. @param {number} concurrency @param {string} graphicsWorker */
 async function start(concurrency, graphicsWorker){
