@@ -2043,6 +2043,19 @@ export function createRecording(options){
         : answerOf(method.apply(target, args.map(arg=>unwrap(arg)))));
 
     /**
+     * Tells a target whose pixels were asked for that they did not come. Apart from `methodOf`:
+     * a closure over the target there had every call recorded make a scope for it.
+     *
+     * @param {any} target @returns {(played: PlayedAnswer) => void}
+     */
+    const lostUnlessTaken = target=>({ answer })=>{
+        if (answer !== 0)
+        {
+            target.pixelsLost();
+        }
+    };
+
+    /**
      * A method of the device's objects as the caller calls it on a proxy: made on
      * the object, recorded and sent. One for every object that has the method: made for
      * each, the closures were kilobytes a surface, and a program has them by the ten thousand.
@@ -2545,12 +2558,7 @@ export function createRecording(options){
                 return S_FALSE;
             }
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
-                ask(name, target.pixelsLost ? ({ answer })=>{
-                    if (answer !== 0)
-                    {
-                        target.pixelsLost();
-                    }
-                } : undefined));
+                ask(name, target.pixelsLost ? lostUnlessTaken(target) : undefined));
             return reply instanceof Promise ? tookLater(reply, args.slice())
                 : took(args, reply);
         };
