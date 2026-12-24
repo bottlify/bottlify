@@ -330,6 +330,35 @@ export function describeMappings(told){
 }
 
 /**
+ * How much of its slices' time a process ran while another thread was ready to compute as well,
+ * which is the most an executor more could take off it; then what each thread stood ready, ran
+ * and retired. One that spins without a call stands ready and retires as if it computed: the
+ * scheduler cannot tell it, and its instructions a ms are for the reader to compare.
+ *
+ * @param {{ ms: number[], most: number, mostOver: number, mostAt: number,
+ *     threads: Record<string, number[]> } | null | undefined} together
+ *     The scheduler's `parallel`, with its `threadTimes`.
+ * @returns {string[]}
+ */
+export function describeTogether(together){
+    const all = (together?.ms ?? []).reduce((sum, ms)=>sum + ms, 0);
+    if (!together || all === 0)
+    {
+        return ['two threads ready to compute at once: not measured'];
+    }
+    const two = all - together.ms[0];
+    const threads = Object.entries(together.threads).filter(([, [instructions]])=>instructions > 0)
+        .sort(([, left], [, right])=>right[1] - left[1]).slice(0, 6);
+    return [`two threads ready to compute at once: ${(two / 1000).toFixed(1)} s of ${
+        (all / 1000).toFixed(1)} s of slices (${(100 * two / all).toFixed(1)} %), at most ${
+        (100 * together.most).toFixed(1)} % of ${together.mostOver} seconds together, ${
+        together.mostAt} s into the run`,
+    ...threads.map(([name, [instructions, ran, ready]])=>`  ${name}: stood ready ${
+        (ready / 1000).toFixed(1)} s, ran ${(ran / 1000).toFixed(1)} s, retired ${
+        (instructions / 1e6).toFixed(0)} M`)];
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
