@@ -140,6 +140,21 @@ function wideOuts(list){
 }
 
 /**
+ * Where the spec is that `signed` is given by name, or by a call of the function of this file
+ * that makes it: `signed('...', readText(true))`.
+ *
+ * @param {string} text @param {string} given  what follows the signature
+ * @returns {{ from: number, to: number } | null}
+ */
+function makerOf(text, given){
+    const name = /^\s*,\s*([\w$]+)\s*[(),]/.exec(given)?.[1].replace(/[$]/g, '\\$&');
+    const made = name && new RegExp(String.raw`\bconst ${name}\s*=|\bfunction ${name}\s*\(`)
+        .exec(text);
+    const open = made ? text.indexOf('{', made.index) : -1;
+    return made && open >= 0 ? { from: made.index, to: blockEnd(text, open) } : null;
+}
+
+/**
  * Each signature of a file with its name, its parameters, and where the spec it is of goes.
  *
  * @param {string} text
@@ -171,8 +186,13 @@ function signatures(text){
         const open = called ? from + 'signed'.length : text.lastIndexOf('{', from);
         if (parts && open >= 0)
         {
-            found.push({ name: parts[1], list: parts[2], from,
-                to: blockEnd(text, open, called ? '()' : '{}') });
+            const to = blockEnd(text, open, called ? '()' : '{}');
+            found.push({ name: parts[1], list: parts[2], from, to });
+            const made = called ? makerOf(text, text.slice(from + match[0].length, to)) : null;
+            if (made)
+            {
+                found.push({ name: parts[1], list: parts[2], ...made });
+            }
         }
     }
     return found;

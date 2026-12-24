@@ -1619,7 +1619,7 @@ export function createRegistryFunctions(host){
         {
             return ERROR_INVALID_HANDLE;
         }
-        guest.set32(result, handle);
+        guest.setPtr(result, handle);
         return ERROR_SUCCESS;
     };
 
@@ -1909,7 +1909,7 @@ export function createRegistryFunctions(host){
             importTree(key, tree);
             const handle = allocate(key);
             appKeys.set(handle, path);
-            guest.set32(out, handle);
+            guest.setPtr(out, handle);
             return ERROR_SUCCESS;
         };
         const tree = readHive(path);
@@ -2218,7 +2218,7 @@ export function createRegistryFunctions(host){
                 {
                     guest.set32(sid + 8 + at * 4, rest[at]);
                 }
-                guest.set32(out, sid);
+                guest.setPtr(out, sid);
                 return 1;
             },
         },

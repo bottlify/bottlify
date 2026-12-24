@@ -548,14 +548,14 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_NO_MEMORY);
                 }
-                guest.set32(handle, handle);
+                guest.setPtr(handle, handle);
             }
             else
             {
                 handle = next;
                 next += 4;
             }
-            guest.set32(out, handle);
+            guest.setPtr(out, handle);
             handles.set(handle, object);
             prov?.children.add(handle);
             published = true;

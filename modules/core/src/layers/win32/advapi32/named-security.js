@@ -529,7 +529,7 @@ export function createNamedSecurityFunctions(host){
             {
                 if ((out >>> 0) !== 0)
                 {
-                    guest.set32(out, offset === 0 ? 0 : block + offset);
+                    guest.setPtr(out, offset === 0 ? 0 : block + offset);
                 }
             }
             if ((descriptor >>> 0) !== 0)

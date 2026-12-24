@@ -615,7 +615,7 @@
   "src/layers/win32/advapi32/cred.js": {
    "block into block (.set)": 5,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 7,
    "guest read use": 1,
    "host -> guest (writeMemory)": 5
   },

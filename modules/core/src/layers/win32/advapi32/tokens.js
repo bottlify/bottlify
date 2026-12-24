@@ -960,7 +960,7 @@ export function createTokenFunctions(host){
             const memory = encodeText(text, wide);
             const block = host.allocate(memory.length);
             guest.setBytes(block, memory);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1429,7 +1429,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(sid.length);
             guest.setBytes(block, sid);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             host.setLastError(ERROR_SUCCESS);
             return 1;
         },
@@ -1456,7 +1456,7 @@ export function createTokenFunctions(host){
             }
             const block = host.allocate(descriptor.length);
             guest.setBytes(block, descriptor);
-            guest.set32(out, block);
+            guest.setPtr(out, block);
             if ((size >>> 0) !== 0)
             {
                 guest.set32(size, descriptor.length);

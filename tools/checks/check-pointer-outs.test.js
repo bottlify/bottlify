@@ -100,3 +100,21 @@ test('a helper of the file that writes a dword is a write, one that writes a poi
     ].join('\n');
     assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['GetPath', 12]]);
 });
+
+test('a spec made by a function of the file is read there, under the signature it is given', ()=>{
+    const code = [
+        'const toText = wide=>({',
+        '    argBytes: 8,',
+        '    handler: ([sid, out])=>{',
+        '        guest.set32(out, textOf(sid, wide));',
+        '        return 1;',
+        '    },',
+        '});',
+        'const closes = { handler: ([key, size])=>guest.set32(size, 4) };',
+        'const table = {',
+        '    ToTextA: signed(\'BOOL ToTextA(PSID Sid, LPSTR *Text)\', toText(false)),',
+        '    CloseIt: signed(\'BOOL CloseIt(HKEY Key, PDWORD Size)\', closes),',
+        '};',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['ToTextA', 4]]);
+});
