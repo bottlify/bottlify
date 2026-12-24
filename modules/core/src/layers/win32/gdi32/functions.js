@@ -35,27 +35,9 @@ import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeAnsi, encodeAnsi } from '../kernel
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
-    BITMAP,
-    BITMAPINFOHEADER,
-    LF_FACESIZE,
-    LOGFONTA,
-    LOGFONTW_SIZE,
-    colorEntryBytes,
-    ddbStride,
-    dibStride,
-    isDibHeaderSize,
-    logFontBytes,
-    readBitmapInfoHeader,
-    readLogBrush,
-    readLogFont,
-    readLogFontW,
-    readLogPalette,
-    readLogPen,
-    paletteEntryToPixel,
-    writePoint,
-    writeSize,
-    writeTextMetrics,
-    writeTextMetricsW,
+    BITMAP, BITMAPINFOHEADER, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride, dibStride,
+    isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont, readLogPalette,
+    readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
@@ -2721,7 +2703,7 @@ export function createGdiFunctions(host){
             return 0;
         }
         const request = asked !== undefined ? asked : (logfont >>> 0) === 0 ? null
-            : (wide ? readLogFontW : readLogFont)(guest, logfont >>> 0);
+            : readLogFont(guest, logfont >>> 0, wide ? guest.W : guest.A);
         const charSet = request ? request.charSet : DEFAULT_CHARSET;
         const named = request && request.faceName !== '' ? knownFace(request.faceName) : null;
         const faces = charSet !== DEFAULT_CHARSET && charSet !== ANSI_CHARSET ? []
@@ -2738,7 +2720,7 @@ export function createGdiFunctions(host){
         // Read before the first await: after it the processor is whoever's
         // the scheduler chose.
         const thread = host.callerThread?.();
-        const logSize = wide ? LOGFONTW_SIZE : LOGFONTA.SIZE;
+        const logSize = LOGFONT.sizeOf(4, wide ? 2 : 1);
         const unit = wide ? 2 : 1;
         const enumSize = logSize + (LF_FULLFACESIZE + 2 * LF_FACESIZE) * unit;
         const metricSize = wide ? NEWTEXTMETRICEXW_SIZE : NEWTEXTMETRICEXA_SIZE;
@@ -2758,14 +2740,15 @@ export function createGdiFunctions(host){
                     const metrics = metricsOf(font);
                     const bytes = new Uint8Array(enumSize);
                     bytes.set(logFontBytes({ ...font, height: metrics.height,
-                        width: metrics.aveCharWidth, weight: metrics.weight }, wide));
+                        width: metrics.aveCharWidth, weight: metrics.weight },
+                    wide ? guest.W : guest.A));
                     putText(bytes, logSize, face.substitute ?? face.name, wide);
                     putText(bytes, logSize + LF_FULLFACESIZE * unit, 'Regular', wide);
                     putText(bytes, logSize + (LF_FULLFACESIZE + LF_FACESIZE) * unit, 'Western',
                         wide);
                     guest.setBytes(block, bytes);
                     guest.fill(block + enumSize, 0, metricSize);
-                    (wide ? writeTextMetricsW : writeTextMetrics)(guest, block + enumSize, metrics);
+                    writeTextMetrics(guest, block + enumSize, metrics, wide ? guest.W : guest.A);
                     answer = (await call(proc,
                         [block, block + enumSize, strike ? RASTER_FONTTYPE : ENUMERATED_FONTTYPE,
                             /** @type {number} */ (lParam)], thread)) | 0;
@@ -3534,7 +3517,7 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([logfont])=>(wholeAddress(logfont) === 0
                 ? 0
-                : objects.create('font', readLogFont(guest, logfont))),
+                : objects.create('font', readLogFont(guest, logfont, guest.A))),
         },
 
         /**
@@ -3559,7 +3542,7 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([logfont])=>(wholeAddress(logfont) === 0
                 ? 0
-                : objects.create('font', readLogFontW(guest, logfont))),
+                : objects.create('font', readLogFont(guest, logfont, guest.W))),
         },
 
         /** CreateFontA with the face name wide. */
@@ -4991,7 +4974,7 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                writeTextMetricsW(guest, out, currentMetrics(dc));
+                writeTextMetrics(guest, out, currentMetrics(dc), guest.W);
                 return 1;
             },
         },
@@ -5029,7 +5012,7 @@ export function createGdiFunctions(host){
                 const metrics = currentMetrics(dc);
                 if (wholeAddress(out) !== 0)
                 {
-                    writeTextMetricsW(guest, wholeAddress(out), metrics);
+                    writeTextMetrics(guest, wholeAddress(out), metrics, guest.W);
                 }
                 if (wholeAddress(height) !== 0)
                 {
@@ -5332,7 +5315,7 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                writeTextMetrics(guest, out, currentMetrics(dc));
+                writeTextMetrics(guest, out, currentMetrics(dc), guest.A);
                 return 1;
             },
         },

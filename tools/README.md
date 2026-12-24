@@ -105,7 +105,7 @@ machine's data. Run `node tools/run/ui-layout.mjs [card regex] (launcher running
 run -> 1
 ```
 
-From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1`. Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).
+From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1`. Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).
 
 ### What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?
 
@@ -1207,6 +1207,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-frame-writes.mjs`](checks/check-frame-writes.mjs) - Every write of the frame table is told to the runtime (flat addressing holds) (`npm run check:boundaries`)
 - [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
 - [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
+- [`checks/check-text-pairs.mjs`](checks/check-text-pairs.mjs) - no A function and its W twin are written apart past the baseline (`node tools/checks/check-text-pairs.mjs [--write] [--list [library]]`)
 - [`checks/check-control-structs.mjs`](checks/check-control-structs.mjs) - no common control reads a structure in guest memory by a number past the baseline (`node tools/checks/check-control-structs.mjs [--list]`)
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
 - [`checks/check-bundle-characters.mjs`](checks/check-bundle-characters.mjs) - Every built Core JavaScript file fits in Latin-1, including regular expressions (`npm run build && node tools/checks/check-bundle-characters.mjs`)
@@ -1307,7 +1308,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)
-- [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds]`)
+- [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/beside-program.mjs`](fixtures/beside-program.mjs) - A program whose main thread calls the host and sleeps, frame after frame, beside threads of its priority that only compute, and prints when each frame and each thread ended (`node tools/fixtures/beside-program.mjs OUT.exe [CALLS] [WAIT] [EQUALS] [TURNS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is

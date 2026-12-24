@@ -25,6 +25,7 @@ import {
 import { videoSubtype } from './splitters.js';
 
 const S_OK = 0x00000000;
+const S_FALSE = 0x00000001;
 const E_FAIL = 0x80004005 | 0;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
 const VFW_E_NOT_CONNECTED = 0x80040209 | 0;
@@ -130,6 +131,18 @@ export function createTransforms(base, host, icm, passThru){
         && type.format.length >= BITMAP_AT + BITMAP_BYTES;
 
     /**
+     * The bytes of a frame of this type: a type given on the way may leave lSampleSize zero.
+     *
+     * @param {import('./filter.js').MediaType} type
+     */
+    const frameBytes = type=>{
+        const view = viewOf(bitmapOf(type));
+        return type.sampleSize || view.getUint32(20, true) || viewOf(rgbHeader(
+            view.getInt32(4, true), view.getInt32(8, true), view.getUint16(14, true)))
+            .getUint32(20, true);
+    };
+
+    /**
      * Whether a codec decompresses frames of this input, to this output where
      * one is given; the codec found is closed.
      *
@@ -218,8 +231,14 @@ export function createTransforms(base, host, icm, passThru){
         return answer === ICERR_OK;
     };
 
+    /** Begins the decompression into the output's header. @param {DecompressorState} state */
+    const beginInto = async state=>{
+        state.begun = await icm.send(state.hic, ICM.BEGIN, state.input, state.output) === ICERR_OK;
+        return state.begun ? S_OK : E_FAIL;
+    };
+
     /**
-     * Ends a decompression begun, and frees the output's header.
+     * Ends a decompression begun.
      *
      * @param {DecompressorState} state
      */
@@ -256,23 +275,36 @@ export function createTransforms(base, host, icm, passThru){
         const start = Number(guest.i64(scratch + 4));
         const stop = Number(guest.i64(scratch + 12));
         host.free(scratch);
-        // The input's header says how much this frame is: biSizeImage.
-        guest.set32(state.input + 20, length >>> 0);
-        const size = out.type.sampleSize;
-        const bits = host.allocate(Math.max(1, size));
-        const answer = await icm.decompress(state.hic, sync ? 0 : ICDECOMPRESS_NOTKEYFRAME,
-            state.input, data, state.output, bits) | 0;
-        if (answer !== ICERR_OK)
-        {
-            // A frame the codec could not make is dropped, as Windows' does.
-            host.free(bits);
-            return S_OK;
-        }
         const times = timed === S_OK ? { start, stop }
             : timed === VFW_S_NO_STOP_TIME ? { start } : {};
-        // The frame goes downstream from the block the codec wrote, held until then.
-        return base.deliver(out, { held: { at: bits, length: size }, ...times, sync: true }, true)
-            .finally(()=>host.free(bits));
+        // A frame the codec could not make is dropped, as Windows' does.
+        let dropped = false;
+        /** @type {import('./filter.js').Outgoing} */
+        const outgoing = { length: frameBytes(out.type),
+            write: async bits=>{
+                // The input's header says how much this frame is (biSizeImage), for its call
+                // alone: the codec is asked and begun with the connection's own.
+                const own = guest.u32(state.input + 20);
+                guest.set32(state.input + 20, length >>> 0);
+                dropped = (await icm.decompress(state.hic, sync ? 0 : ICDECOMPRESS_NOTKEYFRAME,
+                    state.input, data, state.output, bits) | 0) !== ICERR_OK;
+                guest.set32(state.input + 20, own);
+                return dropped ? S_FALSE : S_OK;
+            },
+            retype: async type=>{
+                if (!isVideo(type) || !await query(pin.filter, type))
+                {
+                    return VFW_E_TYPE_NOT_ACCEPTED;
+                }
+                await end(state);
+                host.free(state.output);
+                state.output = lend(bitmapOf(type).slice());
+                outgoing.length = frameBytes(type);
+                return await beginInto(state);
+            },
+            ...times, sync: true };
+        const answer = await base.deliver(out, outgoing, true);
+        return dropped ? S_OK : answer;
     };
 
     const define = base.defineFilter({
@@ -372,14 +404,9 @@ export function createTransforms(base, host, icm, passThru){
             if (from === STATE_STOPPED && to !== STATE_STOPPED && state.hic !== 0
                 && state.output !== 0 && !state.begun)
             {
-                const answer = await icm.send(state.hic, ICM.BEGIN, state.input, state.output) | 0;
-                if (answer !== ICERR_OK)
-                {
-                    return E_FAIL;
-                }
-                state.begun = true;
+                return await beginInto(state);
             }
-            else if (to === STATE_STOPPED)
+            if (to === STATE_STOPPED)
             {
                 await end(state);
             }

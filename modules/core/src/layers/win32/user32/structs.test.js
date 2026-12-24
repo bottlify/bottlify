@@ -8,30 +8,15 @@ import { test } from 'node:test';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import {
-    DEVMODEA,
-    DEVMODEW,
-    DISPLAY_DEVICEA,
-    DISPLAY_DEVICEW,
-    MONITORINFO,
-    MONITORINFOEXA_SIZE,
-    MSG,
-    RECT,
-    WINDOWINFO,
-    WINDOWPLACEMENT,
-    WNDCLASSA,
-    WNDCLASSEXA,
-    readMessage,
-    readWindowClass,
-    userLayouts,
-    writeActivation,
-    writeFields,
-    writeMessage,
-    writeMouseHook,
-    writeRect,
-    writeWindowClass,
+    DEVMODE, DISPLAY_DEVICE, MONITORINFO, MONITORINFOEX, MSG, RECT, WINDOWINFO, WINDOWPLACEMENT,
+    WNDCLASSA, WNDCLASSEXA, readMessage, readWindowClass, userLayouts, writeActivation,
+    writeFields, writeMessage, writeMouseHook, writeRect, writeWindowClass,
 } from './structs.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { createPort } from '../../../system/port.js';
+
+const [DEVMODEA, DEVMODEW] = [DEVMODE.at(4, 1), DEVMODE.at(4, 2)];
+const [DISPLAY_DEVICEA, DISPLAY_DEVICEW] = [DISPLAY_DEVICE.at(4, 1), DISPLAY_DEVICE.at(4, 2)];
 
 /** A port over a test's bytes, the bytes beside it. */
 function fakeMemory(size = 0x200){
@@ -300,7 +285,7 @@ test('every structure has the SDK\'s size and offsets at both widths', ()=>{
         }
     }
     assert.equal(MONITORINFO.SIZE, 40);
-    assert.equal(MONITORINFOEXA_SIZE, 72);
+    assert.deepEqual([MONITORINFOEX.sizeOf(4, 1), MONITORINFOEX.sizeOf(4, 2)], [72, 104]);
     assert.equal(DISPLAY_DEVICEA.StateFlags, 164);
     assert.equal(DISPLAY_DEVICEA.SIZE, 424);
     assert.equal(DISPLAY_DEVICEW.StateFlags, 324);

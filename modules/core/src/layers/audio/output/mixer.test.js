@@ -13,8 +13,9 @@ import { createMixer } from './mixer.js';
 import {
     DROP_TO, STATE, GENERATION, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, resampleInto, FRESH,
     STREAM, BASE,
-    STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, playedTable, wordsOf, writerOf,
+    STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, playedTable, writerOf,
 } from './mix.js';
+import { copyOf } from '../../../system/seqlock-copy.js';
 
 /** Sixteen-bit stereo at the output's own rate: no conversion in the way. */
 const DIRECT = { sampleRate: 48000, channels: 2, bitsPerSample: 16 };
@@ -36,7 +37,7 @@ const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
     const parts = tableViews(mixer.table).slots[slot];
     const device = playedTable(mixer.table);
     return {
-        engine: wordsOf(parts.engine),
+        engine: copyOf(parts.engine),
         ring: parts.ring,
         pcm: parts.pcm,
         device: writerOf(parts.device),
