@@ -874,10 +874,22 @@ export function createOpengl(services){
         const context = current();
         if (context)
         {
+            const own = rings.get(context);
+            const before = own ? context.errorFlag : 0;
+            const calls = ringCalls;
             drainFor(context);
+            if (own)
+            {
+                doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
+            }
         }
     };
-    /** `drain` for a context current on any thread. @param {any} context */
+    /**
+     * `drain` for a context current on any thread. What the routines doubt is not settled: the
+     * thread may stand inside one, its doubt raised and its call not written yet.
+     *
+     * @param {any} context
+     */
     const drainFor = context=>{
         // One context current is every call's case: walking the map makes an iterator a call.
         if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
@@ -890,14 +902,7 @@ export function createOpengl(services){
                 }
             }
         }
-        const own = rings.get(context);
-        const before = own ? context.errorFlag : 0;
-        const calls = ringCalls;
-        readRing(own);
-        if (own && context === current())
-        {
-            doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
-        }
+        readRing(rings.get(context));
     };
     /**
      * Empties what the routines proved for the calling thread's context and those that share

@@ -52,7 +52,7 @@ const seeded = seed=>()=>{
  */
 async function side(remote){
     const shared = await sharedGuest({ ramBytes: 0x80000 });
-    const gpu = createFakeDevice({ quiet: true });
+    const gpu = createFakeDevice({ quiet: true, occlusionSamples: ()=>7 });
     const backend = createBackend({ scratches: testScratch, device: gpu.device,
         queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {string[]} */
@@ -93,14 +93,17 @@ async function side(remote){
         remote: !remote ? undefined : (factory, services)=>{
             const rings = { calls: createRingMemory({ capacity: CALLS_BYTES, align: 8 }),
                 replies: createRingMemory({ capacity: REPLIES_BYTES, align: 8 }) };
+            /** @type {ReturnType<typeof createReceiver> | null} */
+            let receiver = null;
             const played = playedOpengl(factory, { ...services,
+                occlusionCounted: ()=>receiver?.counted(),
                 borrower: /** @type {any} */ (shared).borrower,
                 writeBack: shared.raw.setBytes });
-            const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
+            receiver = createReceiver({ played: /** @type {any} */ (played), rings });
             const sender = createSender({ rings, lending: shared.lent });
             ends.push(()=>{
                 sender.close();
-                receiver.close();
+                receiver?.close();
             });
             /** @param {string} name @param {number} length @param {boolean} [whole] */
             const holds = (name, length, whole)=>{
@@ -544,6 +547,41 @@ test('a buffer bound where a shader or transform feedback writes is asked for ea
                 await on.gl('glGetBufferSubDataARB', GL.ARRAY_BUFFER, 0, 64, OUT);
                 assert.equal(fetches(on), asked);
             }
+        }
+        finally
+        {
+            on.end();
+        }
+    }
+});
+
+test('a count written into a buffer whose bytes are not here is there when asked for', async()=>{
+    for (const late of [false, true])
+    {
+        const on = await side(true);
+        try
+        {
+            await begin(on);
+            await on.gl('glGenQueriesARB', 1, NAMES);
+            const [query] = on.read(NAMES, 1);
+            await on.gl('glBeginQueryARB', GL.SAMPLES_PASSED, query);
+            await on.gl('glBegin', GL.TRIANGLES);
+            for (const [x, y] of [[0, 0], [1, 0], [0, 1]])
+            {
+                await on.gl('glVertex2i', x, y);
+            }
+            await on.gl('glEnd');
+            await on.gl('glEndQueryARB', GL.SAMPLES_PASSED);
+            // Defined by another target first, or bound where results go from the start.
+            await on.gl('glBindBufferARB', late ? GL.ARRAY_BUFFER : GL.QUERY_BUFFER, 1);
+            await on.gl('glBufferDataARB', late ? GL.ARRAY_BUFFER : GL.QUERY_BUFFER, 12, 0,
+                GL.STATIC_DRAW);
+            await on.gl('glBindBufferARB', GL.QUERY_BUFFER, 1);
+            await on.gl('glGetQueryObjectuivARB', query, GL.QUERY_RESULT, 4);
+            await on.gl('glGetBufferSubDataARB', GL.QUERY_BUFFER, 0, 12, OUT);
+            assert.equal(await on.gl('glGetError'), GL.NO_ERROR);
+            assert.deepEqual(on.read(OUT, 12), [0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0], `${late}`);
+            assert.deepEqual(on.said, []);
         }
         finally
         {

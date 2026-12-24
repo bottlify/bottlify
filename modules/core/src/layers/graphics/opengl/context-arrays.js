@@ -2689,6 +2689,11 @@ export function installArrayCalls(context, kernel){
                 group.buffers.define(name, createBufferObject(name));
                 group.used = true;
             }
+            if (target === GL.QUERY_BUFFER && name !== 0)
+            {
+                // Made to be read by the program: its answers are written on both sides.
+                group.buffers.objects.get(name).asked = true;
+            }
             setValue(query, name);
         },
 

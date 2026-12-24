@@ -2209,3 +2209,20 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     assert.deepEqual(doubts.errors, { asked: 3, sure: 2 });
     assert.equal(doubts.runs.doubtful, 1);
 });
+
+test('a ring played while its thread stands inside a routine settles no doubt', ()=>{
+    const processor = machine();
+    const { ring } = pair(processor);
+    const settled = ()=>/** @type {any} */ (ring.opengl.diagnostics().doubts).runs.doubtful;
+    ring.gl('glGetError');
+    const before = settled();
+    // As the routine leaves it that has raised its doubt and not written its call.
+    const slot = GL_COMMANDS.commandSlot('glEnable');
+    const [block] = new Uint32Array(processor.host.readPhysical(TEBS[0] + TEB_GL_CONTEXT, 4)
+        .slice().buffer);
+    processor.host.writePhysical(block + GL_DOUBT.CALL, new Uint8Array(u32(slot)));
+    ring.opengl.drainRings(0);
+    assert.equal(settled(), before);
+    ring.gl('glGetError');
+    assert.equal(settled(), before + 1);
+});
