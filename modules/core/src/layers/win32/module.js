@@ -510,8 +510,8 @@ export function createWin32Module(){
             const memory = host.requireApi('memory');
             // VirtualQuery's page protections are available once kernel32 is built.
             /** @type {import('./kernel32/process-memory.js').PageState} */
-            const pageState = address=>/** @type {any} */ (libraries['KERNEL32.dll'])[
-                PAGE_STATE](address);
+            const pageState = (address, until)=>/** @type {any} */ (libraries['KERNEL32.dll'])[
+                PAGE_STATE](address, until);
             const guest = createGuest(/** @type {import('./common/guest.js').GuestMemory} */ (
                 /** @type {unknown} */ (memory)), pointerSize,
             (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
@@ -4559,6 +4559,7 @@ export function createWin32Module(){
                     // one that knows about files answers for all of them.
                     ...createFileFunctions({
                         guest,
+                        pageState,
                         heap,
                         pointerSize,
                         divergence: config?.divergence,

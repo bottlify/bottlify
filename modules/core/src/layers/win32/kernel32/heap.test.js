@@ -12,7 +12,7 @@ import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
-    GUARD_PAGES, IMAGE_MAPPED, PROCESS_ALLOCATE, RELEASE_PART, TABLES, arenaRegion,
+    GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES, arenaRegion,
     createAddressIndex, createHeapAllocator, createHeapFunctions,
 } from './heap.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -2356,6 +2356,12 @@ test('VirtualQuery of a copy-on-write view looks at the writes of the run it ans
     assert.ok(looked <= 2 * 10 + 1, `${looked} pages looked at for a run of ten`);
     assert.deepEqual(query((written + 1) * PAGE_SIZE), [(PAGES - 11) * PAGE_SIZE, 0x08],
         'the rest of the view, still copy-on-write');
+    // Who asks of a buffer is told to its end, and no page past it is looked at.
+    looked = 0;
+    const from = (written + 1) * PAGE_SIZE;
+    assert.deepEqual(/** @type {any} */ (fns)[PAGE_STATE](from, from + 2 * PAGE_SIZE),
+        { state: 0x1000, protect: 0x08, end: from + 2 * PAGE_SIZE });
+    assert.ok(looked <= 3, `${looked} pages looked at for a buffer of two`);
 });
 
 test('an image\'s view answers its sections and takes any protection, writes as copies', ()=>{

@@ -1970,10 +1970,10 @@ export function createHeapFunctions(host){
      *
      * @template T
      * @param {NonNullable<ReturnType<typeof imageAt>>} image @param {number} page
-     * @param {RegionAnswer<T>} answer @param {number} out
+     * @param {RegionAnswer<T>} answer @param {number} out @param {number} [until]
      * @returns {T}
      */
-    const imageAnswer = (image, page, answer, out = 0)=>{
+    const imageAnswer = (image, page, answer, out = 0, until = Infinity)=>{
         if (!image.kept)
         {
             const run = imageRun(image, page);
@@ -1987,7 +1987,7 @@ export function createHeapFunctions(host){
         takeImageCopies(image, page, taken);
         const protect = imagePageProtection(image, page);
         const copying = copyOnWrite(protect);
-        const end = image.base + image.layout.size;
+        const end = Math.min(image.base + image.layout.size, until);
         let to = page + PAGE_SIZE;
         while (to < end)
         {
@@ -2331,14 +2331,15 @@ export function createHeapFunctions(host){
 
     /**
      * VirtualQuery's MEMORY_BASIC_INFORMATION for an address below the top of
-     * the user's space, as its seven fields in order.
+     * the user's space, as its seven fields in order. A run walked page by page (a view's, an
+     * image's) is told no further than `until`: who asks of a few bytes walks no whole view.
      *
      * @template T
      * @param {number} at
-     * @param {RegionAnswer<T>} answer @param {number} out
+     * @param {RegionAnswer<T>} answer @param {number} out @param {number} [until]
      * @returns {T}
      */
-    const regionAnswer = (at, answer, out = 0)=>{
+    const regionAnswer = (at, answer, out = 0, until = Infinity)=>{
         // Not masked: a 64-bit process's address runs past 32 bits.
         const page = at - at % PAGE_SIZE;
         const arenaEnd = host.arena.base + host.arena.size;
@@ -2353,7 +2354,7 @@ export function createHeapFunctions(host){
             // Each page has the protection the view, or an image's section,
             // was mapped with until VirtualProtect gives it another; a run is
             // the pages that share one, as Windows answers a view.
-            const end = roundUp(view.base + view.length, PAGE_SIZE);
+            const end = Math.min(roundUp(view.base + view.length, PAGE_SIZE), until);
             // The writes found are taken only where they can change the
             // answer: through a copy-on-write run, in doubling steps ahead of
             // it (twice its pages at most), and at a copy-on-write page that
@@ -2391,7 +2392,7 @@ export function createHeapFunctions(host){
         const image = imageAt(page);
         if (image)
         {
-            return imageAnswer(image, page, answer, out);
+            return imageAnswer(image, page, answer, out, until);
         }
         if (inArena)
         {
@@ -4825,7 +4826,8 @@ export function createHeapFunctions(host){
          * @returns {{ state: number, protect: number, end: number }}  `end`: where
          *          the run of pages with this answer stops
          */
-        [PAGE_STATE]: address=>regionAnswer(address, pageState),
+        /** @param {number} address @param {number} [until] */
+        [PAGE_STATE]: (address, until)=>regionAnswer(address, pageState, 0, until),
         VirtualAllocEx: {
             wholeSizes: true,
             sig: 'LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD)',
