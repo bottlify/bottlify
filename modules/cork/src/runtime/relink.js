@@ -383,12 +383,20 @@ export function createRelink(state){
     /** The relink under way as it began (`relinkWave`), null with none. @type {{ from: number,
      *     regions: number, modules: number, mixed: number } | null} */
     let wave = null;
+    /** The wasm of the modules compiled here and not collected yet, and as the relink began. */
+    const aliveNow = ()=>{
+        const lives = rt.moduleLives();
+        return lives === null ? 0 : lives.bytes - lives.bytesCollected;
+    };
+    let aliveFrom = 0;
     /** A relink begins: what is held, how many old modules its regions leave, and how many of
      * those have hot and cold both. @param {RegionRecord[]} hot @param {RegionRecord[]} cold */
     const waveBegins = (hot, cold)=>{
         const hotIn = new Set(hot.map(record=>record.held));
         const coldIn = new Set(cold.map(record=>record.held));
         rt.heldMost = rt.heldBytes;
+        aliveFrom = aliveNow();
+        rt.aliveMost = { bytes: aliveFrom, held: rt.heldBytes };
         wave = { from: rt.heldBytes, regions: hot.length + cold.length,
             modules: new Set([...hotIn, ...coldIn]).size,
             mixed: [...hotIn].filter(module=>coldIn.has(module)).length };
@@ -417,6 +425,12 @@ export function createRelink(state){
         if (rt.heldMost - wave.from >= most - from)
         {
             Object.assign(counts.relinkWave, wave, { most: rt.heldMost, after: rt.heldBytes });
+        }
+        const { from: was, most: top } = counts.relinkAlive;
+        const { bytes, held } = rt.aliveMost;
+        if (bytes - aliveFrom >= top - was)
+        {
+            counts.relinkAlive = { from: aliveFrom, most: bytes, held, after: aliveNow() };
         }
         wave = null;
     };

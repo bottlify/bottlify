@@ -114,6 +114,8 @@ export function createModules(state){
     let heldBytes = 0;
     /** The most of them since it was last set (a relink's wave, `relinkStep`). */
     let heldMost = 0;
+    /** The most wasm of compiled modules not collected at once, and what was held then. */
+    let aliveMost = { bytes: 0, held: 0 };
     /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`): what
      * a sum over executors counts again where another holds them too. */
     let takenBytes = 0;
@@ -592,6 +594,11 @@ export function createModules(state){
                 lives.functions += functions;
                 lives.bytes += bytes;
                 whenCollected(compiled, countCollected, lives, { functions, bytes });
+                const alive = lives.bytes - lives.bytesCollected;
+                if (alive > aliveMost.bytes)
+                {
+                    aliveMost = { bytes: alive, held: heldBytes };
+                }
             }
             /** @type {WebAssembly.Instance} */
             const instance = new WebAssembly.Instance(compiled, {
@@ -676,6 +683,8 @@ export function createModules(state){
         get heldBytes(){ return heldBytes; },
         get heldMost(){ return heldMost; },
         set heldMost(value){ heldMost = value; },
+        get aliveMost(){ return aliveMost; },
+        set aliveMost(value){ aliveMost = value; },
         get takenBytes(){ return takenBytes; },
         /** An instance of a module read from the store or another runtime.
          * @param {WebAssembly.Instance} instance */
