@@ -35,9 +35,9 @@ import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
-    BITMAP, BITMAPINFOHEADER, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride, dibStride,
-    isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont, readLogPalette,
-    readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
+    BITMAP, BITMAPINFOHEADER, GCP_RESULTS, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride,
+    dibStride, isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont,
+    readLogPalette, readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
@@ -1368,14 +1368,15 @@ export function createGdiFunctions(host){
      * @param {number[]} args @param {Text} text
      */
     const icmProfile = ([handle, sizeAt, out], text)=>{
-        if (!dcOf(handle) || (sizeAt >>> 0) === 0)
+        const at = wholeAddress(sizeAt);
+        if (!dcOf(handle) || at === 0)
         {
             return 0;
         }
         const name = 'C:\\WINDOWS\\system32\\spool\\drivers\\color\\sRGB Color Space Profile.icm';
-        const room = guest.u32(sizeAt >>> 0);
-        guest.set32s(sizeAt >>> 0, [name.length + 1]);
-        if ((out >>> 0) === 0 || room <= name.length)
+        const room = guest.u32(at);
+        guest.set32s(at, [name.length + 1]);
+        if (wholeAddress(out) === 0 || room <= name.length)
         {
             host.setLastError?.(ERROR_INSUFFICIENT_BUFFER);
             return 0;
@@ -1396,7 +1397,8 @@ export function createGdiFunctions(host){
      */
     const writeWidths = (handle, first, last, out, stride, record, text)=>{
         const dc = dcOf(handle);
-        if (!dc || (out >>> 0) === 0 || last < first)
+        const at = wholeAddress(out);
+        if (!dc || at === 0 || last < first)
         {
             return 0;
         }
@@ -1410,14 +1412,14 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
-        if (host.canWrite && !host.canWrite(out >>> 0, (last - first + 1) * stride))
+        if (host.canWrite && !host.canWrite(at, (last - first + 1) * stride))
         {
             host.setLastError?.(ERROR_NOACCESS);
             return 0;
         }
         for (let code = first; code <= last; code++)
         {
-            guest.set32s((out >>> 0) + (code - first) * stride,
+            guest.set32s(at + (code - first) * stride,
                 record(widthOf(dc, text.char(code))));
         }
         return 1;
@@ -1426,18 +1428,22 @@ export function createGdiFunctions(host){
     /** GetCharacterPlacement in either width. @param {number[]} args @param {Text} form */
     const characterPlacement = ([handle, string, count, maxExtent, results, flags], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) <= 0 || (string >>> 0) === 0)
+        if (!dc || (count | 0) <= 0 || wholeAddress(string) === 0)
         {
             return 0;
         }
         const text = form.counted(wholeAddress(string), count | 0);
         const advances = Array.from(text, character=>widthOf(dc, character));
         const width = advances.reduce((sum, advance)=>sum + advance, 0);
-        if ((results >>> 0) !== 0)
+        const into = wholeAddress(results);
+        if (into !== 0)
         {
-            const [, outString, order, dx, caret, kind, glyphs, room] =
-                Array.from({ length: 8 }, (_, index)=>guest.u32((results >>> 0) + index * 4));
-            const placed = Math.min(text.length, room >>> 0 || text.length);
+            const record = GCP_RESULTS.at(guest.pointerSize);
+            const [outString, order, dx, caret, kind, glyphs] = [record.lpOutString,
+                record.lpOrder, record.lpDx, record.lpCaretPos, record.lpClass, record.lpGlyphs]
+                .map(at=>guest.ptr(into + at));
+            const room = guest.u32(into + record.nGlyphs);
+            const placed = Math.min(text.length, room || text.length);
             /** @param {number} at @param {number[]} values @param {number} size */
             const put = (at, values, size)=>{
                 if (at === 0)
@@ -1480,7 +1486,7 @@ export function createGdiFunctions(host){
                 fit = advances.findIndex(advance=>(sum += advance) > (maxExtent | 0));
                 fit = fit < 0 ? placed : fit;
             }
-            guest.set32s((results >>> 0) + 28, [placed, fit]);
+            guest.set32s(into + record.nGlyphs, [placed, fit]);
         }
         return (width & 0xffff | currentMetrics(dc).height << 16) >>> 0;
     };
@@ -1529,7 +1535,7 @@ export function createGdiFunctions(host){
      */
     const textExtentEx = ([handle, string, count, maxExtent, fit, dx, size], form)=>{
         const dc = dcOf(handle);
-        if (!dc || (count | 0) < 0 || ((string >>> 0) === 0 && (count | 0) !== 0))
+        if (!dc || (count | 0) < 0 || (wholeAddress(string) === 0 && (count | 0) !== 0))
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
@@ -1537,18 +1543,19 @@ export function createGdiFunctions(host){
         const text = form.counted(wholeAddress(string), count | 0);
         const extents = Array.from(text, (one, index)=>new Array(form.length(one))
             .fill(extentOf(dc, text.slice(0, index + 1)))).flat();
-        if ((fit >>> 0) !== 0)
+        if (wholeAddress(fit) !== 0)
         {
             const limit = maxExtent | 0;
-            guest.set32s(fit >>> 0, [extents.filter(extent=>extent <= limit).length]);
+            guest.set32s(wholeAddress(fit), [extents.filter(extent=>extent <= limit).length]);
         }
-        if ((dx >>> 0) !== 0 && extents.length > 0)
+        if (wholeAddress(dx) !== 0 && extents.length > 0)
         {
-            guest.set32s(dx >>> 0, extents);
+            guest.set32s(wholeAddress(dx), extents);
         }
-        if ((size >>> 0) !== 0)
+        if (wholeAddress(size) !== 0)
         {
-            writeSize(guest, size, { cx: extents.at(-1) ?? 0, cy: currentMetrics(dc).height });
+            writeSize(guest, wholeAddress(size),
+                { cx: extents.at(-1) ?? 0, cy: currentMetrics(dc).height });
         }
         return 1;
     };
@@ -1561,17 +1568,18 @@ export function createGdiFunctions(host){
      */
     const glyphWidths = ([handle, first, count, glyphs, out], stride, record)=>{
         const dc = dcOf(handle);
-        if (!dc || (out >>> 0) === 0)
+        const at = wholeAddress(out);
+        if (!dc || at === 0)
         {
             return 0;
         }
         // A copy: the widths are written while the glyphs are read, and may overlap them.
-        const list = (glyphs >>> 0) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
+        const list = wholeAddress(glyphs) === 0 ? null : guest.snapshot(wholeAddress(glyphs),
             (count >>> 0) * 2);
         for (let index = 0; index < (count >>> 0); index++)
         {
             const glyph = list ? list[index * 2] | list[index * 2 + 1] << 8 : (first >>> 0) + index;
-            guest.set32s((out >>> 0) + index * stride,
+            guest.set32s(at + index * stride,
                 record(widthOf(dc, String.fromCharCode(glyph))));
         }
         return 1;
@@ -2664,8 +2672,8 @@ export function createGdiFunctions(host){
         {
             return 0;
         }
-        const request = asked !== undefined ? asked : (logfont >>> 0) === 0 ? null
-            : readLogFont(guest, logfont >>> 0, text);
+        const request = asked !== undefined ? asked : wholeAddress(logfont) === 0 ? null
+            : readLogFont(guest, wholeAddress(logfont), text);
         const charSet = request ? request.charSet : DEFAULT_CHARSET;
         const named = request && request.faceName !== '' ? knownFace(request.faceName) : null;
         const faces = charSet !== DEFAULT_CHARSET && charSet !== ANSI_CHARSET ? []

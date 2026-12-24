@@ -41,7 +41,7 @@ export function createDropFunctions(host){
     /** @param {string} name @param {number[]} args */
     const kernel32 = async(name, args)=>{
         const target = host.library?.('KERNEL32.dll')?.[name];
-        return target ? /** @type {number} */ (await target.handler(args)) >>> 0 : 0;
+        return target ? wholeAddress(/** @type {number} */ (await target.handler(args))) : 0;
     };
 
     /**
@@ -110,7 +110,7 @@ export function createDropFunctions(host){
         {
             return 0;
         }
-        return (buffer >>> 0) === 0 || (room >>> 0) === 0 ? text.length(path)
+        return wholeAddress(buffer) === 0 || (room >>> 0) === 0 ? text.length(path)
             : text.write(buffer, path, room >>> 0);
     };
 

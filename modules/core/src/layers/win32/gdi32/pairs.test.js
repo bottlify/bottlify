@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { testHold } from '../../cache/testing.fixture.js';
 import { bothWidths, gatePairs, sideOf } from '../common/text.fixture.js';
 import { createGdiFunctions } from './functions.js';
-import { LOGFONT, TEXTMETRIC, logFontBytes } from './structs.js';
+import { GCP_RESULTS, LOGFONT, TEXTMETRIC, logFontBytes } from './structs.js';
 
 const HWND = 0x10010;
 const FACE = 'Courier New';
@@ -20,7 +20,7 @@ const LF_FULLFACESIZE = 64;
 /**
  * gdi32 at one width, with a display that keeps what is drawn on it.
  *
- * @param {{ wide: boolean }} at
+ * @param {{ wide: boolean, base?: number, pointerSize?: 4 | 8 }} at
  */
 const side = at=>sideOf({ ...at, make: guest=>{
     let heap = 0x60000;
@@ -96,7 +96,7 @@ const described = (s, font)=>{
     const at = s.buffer(128);
     assert.equal(s.call('GetObject', font, 0, 0), SIZE);
     assert.equal(s.call('GetObject', font, SIZE, at), SIZE);
-    assert.equal(s.bytes[at + SIZE], 0xcd, 'nothing past the structure');
+    assert.equal(s.guest.u8(at + SIZE), 0xcd, 'nothing past the structure');
     return [s.text.read(at + lfFaceName, 32), s.guest.i32(at + lfHeight),
         s.guest.i32(at + lfWeight)];
 };
@@ -213,7 +213,7 @@ const CASES = {
         const layout = TEXTMETRIC.at(4, s.text.unit);
         const at = s.buffer(80);
         const answer = s.call('GetTextMetrics', s.hdc, at);
-        assert.equal(s.bytes[at + layout.SIZE], 0xcd);
+        assert.equal(s.guest.u8(at + layout.SIZE), 0xcd);
         return [answer, ...['tmHeight', 'tmAveCharWidth', 'tmWeight'].map(name=>
             s.guest.i32(at + layout[name])), ...['tmItalic', 'tmPitchAndFamily', 'tmCharSet']
             .map(name=>s.guest.u8(at + layout[name]))];
@@ -268,7 +268,9 @@ const CASES = {
         const text = pageText(s, raw);
         const count = s.text.length(text);
         const out = s.buffer(count + 1);
-        const results = s.dwords([36, out, 0, 0, 0, 0, 0, count, 0]);
+        const results = s.record(GCP_RESULTS.at(s.guest.pointerSize),
+            { lStructSize: GCP_RESULTS.sizeOf(s.guest.pointerSize), lpOutString: out,
+                nGlyphs: count });
         const answer = s.call('GetCharacterPlacement', s.hdc, s.put(text), count, 0, results, 0);
         assert.equal(s.text.counted(out, count), text);
         return answer;

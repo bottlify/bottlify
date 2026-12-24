@@ -16,6 +16,7 @@ import { WIN32_FIND_DATA } from '../common/find-data.js';
 import { createShellFunctions } from './functions.js';
 import { registerInternetShortcutClass } from './internet-shortcut.js';
 import { registerShellLinkClasses } from './shelllink.js';
+import { SHELLEXECUTEINFO, fileOperationAt } from './structs.js';
 
 const CSIDL_PROGRAM_FILES = 0x26;
 const FOLDER = 'C:\\Program Files';
@@ -24,7 +25,7 @@ const FOLDER = 'C:\\Program Files';
  * shell32 at one width, over a volume that holds the files a test names (`held`) and tells
  * `seen` every other path it is asked for.
  *
- * @param {{ wide: boolean, pointerSize?: 4 | 8 }} at
+ * @param {{ wide: boolean, base?: number, pointerSize?: 4 | 8 }} at
  */
 const side = at=>sideOf({ ...at, make: guest=>{
     let heap = 0x60000;
@@ -131,8 +132,8 @@ const pathList = (s, paths)=>{
 /** @type {Record<string, (s: Side, text: string) => any>} */
 const CASES = {
     ShellExecute: byPath('ShellExecute', path=>[0, 0, path, 0, 0, 1]),
-    ShellExecuteEx: byPath('ShellExecuteEx', (path, s)=>[s.dwords([60, 0, 0, 0, path, 0, 0, 1,
-        0, 0, 0, 0, 0, 0, 0])]),
+    ShellExecuteEx: byPath('ShellExecuteEx', (path, s)=>[s.record(
+        SHELLEXECUTEINFO.at(s.guest.pointerSize), { lpFile: path, nShow: 1 })]),
     FindExecutable: (s, raw)=>{
         const path = `C:\\${named(s, raw)}.exe`;
         s.held.add(path);
@@ -170,7 +171,7 @@ const CASES = {
         const at = s.buffer(600);
         assert.equal(s.call('SHGetDataFromIDList', 0, list, 1, at, layout.SIZE), 0);
         assert.equal(s.text.read(at + layout.cFileName), `${named(s, raw)}.txt`);
-        assert.equal(s.bytes[at + layout.SIZE], 0xcd);
+        assert.equal(s.guest.u8(at + layout.SIZE), 0xcd);
         return [s.guest.u32(at + layout.nFileSizeLow), s.guest.u32(at + layout.dwFileAttributes),
             s.call('SHGetDataFromIDList', 0, list, 1, at, layout.SIZE - 1)];
     },
@@ -196,8 +197,9 @@ const CASES = {
         const names = [`C:\\${named(s, raw)}.a`, `C:\\${named(s, raw)}.b`];
         names.forEach(name=>s.held.add(name));
         const FO_DELETE = 3;
-        const answer = await s.call('SHFileOperation', s.dwords([0, FO_DELETE,
-            pathList(s, names), 0, 0x414, 0, 0, 0]));
+        const answer = await s.call('SHFileOperation', s.record(
+            fileOperationAt(s.guest.pointerSize), { wFunc: FO_DELETE, pFrom: pathList(s, names),
+                fFlags: 0x414 }));
         names.forEach(name=>asked(s, name));
         return answer;
     },

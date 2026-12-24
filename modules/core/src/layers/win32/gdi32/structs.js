@@ -114,6 +114,11 @@ const TEXTMETRIC_LONGS = all(['tmHeight', 'tmAscent', 'tmDescent', 'tmInternalLe
 const TEXTMETRIC_BYTES = /** @type {Declared[]} */ (['tmItalic', 'tmUnderlined', 'tmStruckOut',
     'tmPitchAndFamily', 'tmCharSet'].map(name=>[name, 'u8']));
 
+/** GCP_RESULTS in either spelling: what GetCharacterPlacement fills, each array where one is given. */
+export const GCP_RESULTS = struct([['lStructSize', 'u32'], ['lpOutString', 'ptr'],
+    ['lpOrder', 'ptr'], ['lpDx', 'ptr'], ['lpCaretPos', 'ptr'], ['lpClass', 'ptr'],
+    ['lpGlyphs', 'ptr'], ['nGlyphs', 'u32'], ['nMaxFit', 'i32']]);
+
 /** TEXTMETRIC: eleven LONGs, four characters, five bytes, padded to a LONG. */
 export const TEXTMETRIC = struct([...TEXTMETRIC_LONGS, .../** @type {Declared[]} */ (
     ['tmFirstChar', 'tmLastChar', 'tmDefaultChar', 'tmBreakChar'].map(name=>[name, 'tchar'])),
