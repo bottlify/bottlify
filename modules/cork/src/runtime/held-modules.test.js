@@ -313,6 +313,70 @@ for (const [seed, mode] of CEILING_RUNS)
     });
 }
 
+/**
+ * Two functions of a module each, both run in one window and `used` alone in the next, then a
+ * third, `late`, with room for two: which are held then. `used` was made first, so where the
+ * marks do not tell them apart it is the one to go.
+ *
+ * @param {(bound: number) => Record<string, unknown>} boundOf  the bound, as a setting
+ * @param {number} bound
+ */
+async function thirdOverRoomForTwo(boundOf, bound){
+    let clock = 0;
+    const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, coldMs: 0,
+        enteredMs: 1000, store: memoryTranslationStore(), bundleId: 'test', ...boundOf(bound) },
+    ()=>clock);
+    const [used, left, late] = [0x2000, 0x3000, 0x4000];
+    const make = async(/** @type {number} */ at)=>{
+        m.write(at, [0xb8, ...le32(at), 0xf4]);
+        m.runtime.noteHot(at, 0, 64);
+        await until(m, ()=>m.runtime.entryOf(at) >= 0);
+    };
+    const run = (/** @type {number} */ at)=>m.runtime.run(m.runtime.entryOf(at), 10);
+    await make(used);
+    await make(left);
+    const two = diagnostics(m).heldBytes;
+    for (const entries of [[used, left], [used]])
+    {
+        entries.forEach(run);
+        clock += 1000;
+        await m.runtime.translatePending();
+    }
+    run(used);
+    await make(late);
+    const held = [used, left].map(at=>m.runtime.entryOf(at) >= 0);
+    const { evictions } = diagnostics(m);
+    await m.runtime.flush();
+    return { held, evictions, two };
+}
+
+/** @type {[string, (bound: number) => Record<string, unknown>][]} */
+const BOUNDS = [['cacheBytes', bound=>({ cacheBytes: bound })], ['charge', bound=>{
+    let taken = 0;
+    return { charge: {
+        take: (/** @type {number} */ bytes)=>{
+            const fits = bound === 0 || taken + bytes <= bound;
+            taken += fits ? bytes : 0;
+            return fits;
+        },
+        overdraw: ()=>assert.fail('one module let go is room enough'),
+        give: (/** @type {number} */ bytes)=>{
+            taken -= bytes;
+        },
+    } };
+}]];
+for (const [name, boundOf] of BOUNDS)
+{
+    test(`where memory is short the module not entered for the longest goes first, with no age`
+        + ` (\`coldMs\` 0) to read the marks for; with no bound none goes (${name})`, async()=>{
+        const free = await thirdOverRoomForTwo(boundOf, 0);
+        assert.deepEqual([free.held, free.evictions], [[true, true], 0]);
+        const short = await thirdOverRoomForTwo(boundOf, free.two);
+        assert.deepEqual(short.held, [true, false], 'the one that goes on running is held');
+        assert.equal(short.evictions, 1);
+    });
+}
+
 test('a program run under a host\'s bound (`charge`) a few modules high runs as it does without'
     + ' one, never holds past it, and gives back all it took', async()=>{
     const free = await ceilingRun(61, { cacheBytes: 0 });
