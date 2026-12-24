@@ -90,3 +90,23 @@ test('a draw\'s record used again holds nothing of the frame before, and says th
             again.reads.all()], [null, null, null, null, []]);
         assert.notEqual(records.take(), record, 'and is one draw\'s at a time');
     });
+
+test('no more records are kept than the larger of the last two frames had draws', ()=>{
+    const records = new DrawRecords();
+    /** A frame of so many draws; how many of its records were used before. @param {number} draws */
+    const frame = draws=>{
+        const taken = Array.from({ length: draws }, ()=>records.take());
+        const known = taken.filter(record=>seen.has(record)).length;
+        taken.forEach(record=>seen.add(record));
+        records.give(taken);
+        return known;
+    };
+    /** @type {Set<DrawRecord>} */
+    const seen = new Set();
+    assert.equal(frame(5000), 0);
+    assert.equal(frame(300), 300);
+    assert.equal(frame(300), 300, 'the frame before had more, and they are let go of now');
+    assert.equal(frame(5000), 300);
+    assert.equal(frame(300), 300);
+    assert.equal(frame(5000), 5000, 'two sizes in turn keep the larger');
+});
