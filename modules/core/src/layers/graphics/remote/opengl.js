@@ -26,7 +26,10 @@ const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 're
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
     'glGetCompressedTexImageARB',
     // And a buffer object's bytes, which this side keeps only once asked for them.
-    'bufferStore']);
+    'bufferStore',
+    // What the engine's context leaves out of a ring's runs (`PASSED`).
+    'glGetProgramEnvParameterfvARB', 'glGetProgramLocalParameterfvARB', 'getUniform',
+    'getnUniform']);
 
 /**
  * What a call reads the program's memory for, as the channel counts it

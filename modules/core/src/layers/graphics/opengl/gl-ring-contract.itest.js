@@ -33,7 +33,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { GL_BLOCK, GL_DOUBT, GL_NAMES } from '../seam/block.js';
+import { GL_BLOCK, GL_DOUBT } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { GL_COMMANDS } from './commands.js';
 import { PROOFS } from './proofs.js';
@@ -2267,6 +2267,29 @@ test('names a routine bound are handed out by no glGen, and are again once delet
     }
 });
 
+test('a name whose bind was refused is handed out as one nobody bound', ()=>{
+    const words = (/** @type {any} */ answer)=>[...new Uint32Array(Uint8Array.from(answer[1])
+        .buffer)];
+    // A target there is not; then a core context, which binds no name glGen* did not give.
+    const refused = sequence([step('glBindBufferARB', BAD, 1),
+        { host: 'glGenBuffersARB', args: [1, 'out'], out: 4 }]);
+    assert.deepEqual(refused.wrong, []);
+    assert.deepEqual(words(refused.answers[0]), [1]);
+    for (const [bind, target, gen] of /** @type {[string, number, string][]} */ ([
+        ['glBindBuffer', GL.ARRAY_BUFFER, 'glGenBuffers'],
+        ['glBindTexture', GL.TEXTURE_2D, 'glGenTextures']]))
+    {
+        const core = sequence([
+            { host: 'wglCreateContextAttribsARB', args: [HDC, 0, 'data'], keep: 'core',
+                data: [0x2091, 3, 0x2092, 2, 0x9126, 1, 0] },
+            { host: 'wglMakeCurrent', args: [HDC, 'core'] },
+            step(bind, target, 1),
+            { host: gen, args: [1, 'out'], out: 4 }]);
+        assert.deepEqual(core.wrong.filter(line=>!line.startsWith('step 0')), [], bind);
+        assert.deepEqual(words(core.answers.at(-1)), [1], bind);
+    }
+});
+
 test('a matrix stack is in no doubt until it is full or empty, each its own', ()=>{
     const saves = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
         step('glPushMatrix'));
@@ -2307,26 +2330,4 @@ test('a ring played while its thread stands inside a routine settles no doubt', 
     assert.equal(settled(), before);
     ring.gl('glGetError');
     assert.equal(settled(), before + 1);
-});
-
-test('a name is marked in the block as its routine binds it, before the ring is played', ()=>{
-    const processor = machine();
-    pair(processor);
-    const byte = (/** @type {number} */ at)=>processor.host.readPhysical(at, 1)[0];
-    const [block] = new Uint32Array(processor.host.readPhysical(TEBS[0] + TEB_GL_CONTEXT, 4)
-        .slice().buffer);
-    for (const [bind, target, { at, most }] of /** @type {const} */ ([
-        ['glBindTexture', GL.TEXTURE_2D, GL_NAMES.TEXTURES],
-        ['glBindBufferARB', GL.ARRAY_BUFFER, GL_NAMES.BUFFERS],
-        ['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, GL_NAMES.PROGRAMS]]))
-    {
-        for (const name of [7, most - 1, most, 0xffffffff])
-        {
-            const past = byte(block + at + most);
-            assert.equal(processor.run(bind, [target, name], 0), null, 'the routine takes it');
-            assert.equal(name < most ? byte(block + at + name) : 1, 1);
-            assert.equal(byte(block + at + most), past, 'nothing is marked past the names');
-        }
-        assert.equal(byte(block + at + 8), 0);
-    }
 });
