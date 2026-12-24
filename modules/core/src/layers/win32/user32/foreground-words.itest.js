@@ -266,9 +266,18 @@ test('the word of a process whose worker died without a word is written no more'
                 }
                 return ending(worker);
             }));
-        app.run({ timeoutMs: 50_000 }).catch(()=>{});
+        /** Why the run ended, if it did before the other stood. @type {unknown} */
+        let over = null;
+        app.run({ timeoutMs: 50_000 }).then((/** @type {number} */ code)=>{
+            over ??= `the run ended with ${code}`;
+        }, (/** @type {unknown} */ e)=>{
+            over ??= e;
+        });
         while (!dead.word || Atomics.load(dead.word, 0) === 0)
         {
+            // Past the test's time too: a wait nobody ends would keep the file from ending.
+            assert.equal(over, null);
+            t.signal.throwIfAborted();
             await new Promise(resolve=>setTimeout(resolve, 10));
         }
         await dead.worker.terminate();
