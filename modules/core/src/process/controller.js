@@ -1551,7 +1551,7 @@ export function processController(deps){
             }
             jsSampler?.stop();
             filmAudio?.close();
-            return core.dispose().then(async()=>{
+            return core.dispose().finally(async()=>{
                 // The machine is gone once its store's last records are
                 // written and the file let go of.
                 if (ownsTranslationStore)
