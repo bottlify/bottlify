@@ -3139,7 +3139,8 @@ the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
-(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+(`crt.js`), about what its own loop takes; interpreted it is its own. With TF set a `rep` stops
+after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
@@ -3349,3 +3350,23 @@ name", which would be a claim about a name nobody asked; without a network it is
 DNS_ERROR_NO_DNS_SERVERS. An answer's time to live is 60 seconds, for which it is kept and
 listed: Windows keeps what the server says. The cache is a process's own, where Windows' is the
 machine's. *2026-12-24.*
+
+**A324. A thread with TF set is interpreted an instruction at a time, and a call into the host is
+no step.** The host looks at TF between runs of code and, while it is set, runs one instruction on
+the JavaScript interpreter and raises vector 1 after it (`stepOnce`, `cork-host.js`): one a round
+of a `rep`, none after a load of SS until the next instruction, none from an instruction that
+faulted. Translated code is told nothing: its `popf` alone looks, and leaves before one that sets
+TF, so a program that never sets it pays a load and a test a `popf`. A function of ours is one
+port write, where Windows has a body a program could step through: the step comes after the
+function's return, and a program that counts the instructions inside a system function counts
+fewer. *2026-12-24.*
+
+**A326. A run that names no cores has two at most, whatever the host has.** It had the host's
+processors less two, up to eight. On eight processors (Xeon at 2.2 GHz, NVIDIA L4, Chrome 159, dev
+3443f70e3), six against two: Call of Duty 4's demo in the player, two runs each, 17.0 and 17.0
+frames a second against 20.8 and 21.3 over 10 to 85 s of the level, level after it, the tab in its
+second minute 1937 and 1978 MB against 1553 and 1552; Crysis' CPU benchmark, 5.15 frames a second
+against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its second, the tab 4372 MB
+against 3543 and 3396. The program is told of two processors. One with three threads at work and
+more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
+thread waits is the general answer. *2026-12-24.*

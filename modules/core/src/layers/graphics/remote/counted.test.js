@@ -64,7 +64,7 @@ async function across(factory, recordedBy, playedBy, drawing, services,
         sender.hearCounts = give=>hearCounts(counts=>heard(counts, give));
     }
     const root = recordedBy(factory, { ...services, ...direct3D9 ? { guest: shared.guest } : {},
-        holdPages: shared.holdPages }, sender, shared.holdPages);
+        holdPages: shared.holdPages, watchWrites: null }, sender, shared.holdPages);
     return { root, sender, close: ()=>{
         sender.close();
         receiver?.close();

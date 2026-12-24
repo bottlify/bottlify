@@ -74,8 +74,8 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeRelinked, describeShare,
-    describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
+    describeRelinked, describeReturns, describeRunCache, describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeOpenings, describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory,
     describeTakenOff, describeTogether, describeWriteWatch, takenOff, describeMappings,
@@ -1020,7 +1020,7 @@ function describeCork(cork, say){
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
-        + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
+        + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
@@ -1468,6 +1468,7 @@ function describe(result, context, calls, symbols){
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
+        say(`    ${describeHeldTwice(corks)}`);
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
