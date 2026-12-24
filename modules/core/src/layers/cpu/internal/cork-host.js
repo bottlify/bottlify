@@ -2494,7 +2494,7 @@ export function createCorkHost(config){
      * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
      */
     const codePiece = (out, offset, size, at)=>{
-        if (at < held)
+        if (holds(at, size) || at < held)
         {
             out.set(ram.subarray(at, Math.min(at + size, held)), offset);
         }
@@ -3036,7 +3036,7 @@ export function createCorkHost(config){
         // RAM held, nothing, which a copy keeps as zeros.
         read: (/** @type {number} */ address)=>{
             const at = placed(address);
-            return at < held ? ram[at] : 0;
+            return holds(at, 1) ? ram[at] : 0;
         },
         readBytes: (/** @type {number} */ start, /** @type {number} */ end)=>{
             const bytes = new Uint8Array(end - start);
