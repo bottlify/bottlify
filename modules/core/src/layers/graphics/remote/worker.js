@@ -38,7 +38,7 @@
  * and to it, at `debug`, the dumps and snapshots that finish with a frame,
  * and at `display`:
  *   frame(frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
- *     waitedMs, backCount, backMs, backMaxMs, backEarly)
+ *     waitedMs, backCount, backMs, backMaxMs, backEarly, presentedAt)
  *                                    a frame read back, its bytes at `at` of the run's
  *                                    memory, held in the run's cache and read in place
  *                                    there, let go of at its showing; `at` -1 under
@@ -134,7 +134,7 @@ const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: 
 export const GRAPHICS_LINK = Object.freeze({
     methods: { display: { frame: {
         args: /** @type {('f64' | 'i32' | 'u32')[]} */ (['f64', 'i32', 'f64', 'u32', 'u32',
-            'u32', 'u32', 'i32', 'f64', 'f64', 'u32', 'f64', 'f64', 'u32']),
+            'u32', 'u32', 'i32', 'f64', 'f64', 'u32', 'f64', 'f64', 'u32', 'f64']),
         answer: /** @type {'void'} */ ('void') } } },
     onTellFailure: (/** @type {unknown} */ e, /** @type {string} */ target,
         /** @type {string} */ method)=>console.error(`graphics worker: ${
@@ -350,7 +350,7 @@ export function serveGraphics(scope, deps){
      * process presenting often keep another's frames from ever being sent.
      *
      * @typedef {{ device: any, texture: any, width: number, height: number, format: string,
-     *     frameIndex: number, fresh: boolean, waiting: number, presentedAt: number,
+     *     frameIndex: number, fresh: boolean, waiting: number, presentedAt: number, at: number,
      *     source: number | undefined }} Slot
      * @type {Map<number | undefined, Slot>}
      */
@@ -455,7 +455,7 @@ export function serveGraphics(scope, deps){
         }
     };
     /** The arguments of a frame told (`GRAPHICS_LINK`), filled anew for each. */
-    const toldFrame = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const toldFrame = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     /** The format told last: a frame of another tells its own first. */
     let toldFormat = '';
     /**
@@ -490,6 +490,7 @@ export function serveGraphics(scope, deps){
         toldFrame[11] = Math.round(back.ms * 100) / 100;
         toldFrame[12] = Math.round(back.maxMs * 100) / 100;
         toldFrame[13] = back.early;
+        toldFrame[14] = surface === null ? 0 : surface.at;
         tellDisplay('frame', toldFrame);
     };
     /** Whether the frame sent last has been shown. */
@@ -568,6 +569,7 @@ export function serveGraphics(scope, deps){
                     usage: COPY_SRC | COPY_DST }),
                 width: surface.width, height: surface.height, format: surface.format,
                 frameIndex: frame.frameIndex, fresh: false, waiting: 0, presentedAt: 0,
+                at: 0,
                 source: playing,
             };
             newest.set(playing, slot);
@@ -587,6 +589,7 @@ export function serveGraphics(scope, deps){
         slot.fresh = true;
         slot.frameIndex = frame.frameIndex;
         slot.presentedAt = sharedNow();
+        slot.at = playingAt;
         if (sending && shownAlready())
         {
             sending = false;
@@ -646,7 +649,8 @@ export function serveGraphics(scope, deps){
         const bitmap = toBitmap(device, surface);
         shownBy?.sent(serial, sharedNow(), surface.presentedAt, back);
         scope.postMessage({ type: 'frame', bitmap, frameIndex: surface.frameIndex,
-            format: surface.format, dropped, source: surface.source, serial }, [bitmap]);
+            format: surface.format, dropped, source: surface.source, serial, at: surface.at },
+        [bitmap]);
     };
 
     /**
@@ -737,8 +741,10 @@ export function serveGraphics(scope, deps){
         return adapter;
     };
 
-    /** What each root tells the thread that waits for it (`worker-watch.js`). */
-    const watches = /** @type {Set<ReturnType<typeof watchPlayed>>} */ (new Set());
+    /** What each root tells the thread that waits for it (`worker-watch.js`): an array, as every
+     * call of the device's that may hold goes over it.
+     * @type {ReturnType<typeof watchPlayed>[]} */
+    const watches = [];
     /** The call being played, or played last: one at a time, whichever root's. */
     const doing = { name: '' };
     /** @param {boolean} software */
@@ -748,8 +754,12 @@ export function serveGraphics(scope, deps){
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
-        watchDevice(device, name=>watches.forEach(watch=>watch.did(name)),
-            ()=>doing.name);
+        const unwatched = watchDevice(device, name=>{
+            for (let k = 0; k < watches.length; k++)
+            {
+                watches[k].did(name);
+            }
+        }, ()=>doing.name);
         device.lost?.then((/** @type {{ reason?: string, message?: string }} */ info)=>{
             if (info?.reason === 'destroyed')
             {
@@ -794,8 +804,12 @@ export function serveGraphics(scope, deps){
             }
         };
         device.addEventListener?.('uncapturederror', refusal);
-        // The canvas keeps the last device it was configured with, and that its listeners.
-        deaf = ()=>device.removeEventListener?.('uncapturederror', refusal);
+        // The canvas keeps the last device it was configured with, and that its listeners and
+        // whatever is on it.
+        deaf = ()=>{
+            device.removeEventListener?.('uncapturederror', refusal);
+            unwatched();
+        };
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
@@ -1048,7 +1062,7 @@ export function serveGraphics(scope, deps){
             : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
         if (watch)
         {
-            watches.add(watch);
+            watches.push(watch);
         }
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
             doing, did: (name, kind)=>watch?.did(name, kind),
@@ -1117,7 +1131,7 @@ export function serveGraphics(scope, deps){
             })));
             if (watch)
             {
-                watches.delete(watch);
+                watches.splice(watches.indexOf(watch), 1);
                 watch = null;
             }
             // The engine's lender closed before the rings did: the lending goes back to the run.

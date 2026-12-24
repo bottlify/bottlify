@@ -1880,14 +1880,19 @@ export function createHarness(canvas, how = {}){
             const named = [['program\'s side', layers.cache?.scratch?.byName],
                 ['drawing side', layers.graphics?.worker?.gpuMemory?.scratch?.byName]]
                 .flatMap(([side, byName])=>Object.entries(byName ?? {}).map(([name, one])=>
-                    [`${side}, ${name}`, one]));
+                    [`${side}, ${name}`, one.bytes]));
+            // The names above are all of the space `scratch`; the other spaces are whole.
+            const spaces = Object.entries(cache.spaces ?? {}).map(([name, one])=>[
+                name === 'scratch' ? 'scratch, nobody\'s above' : `the space ${name}`,
+                name === 'scratch' ? Math.max(0, one.placedBytes
+                    - named.reduce((sum, [, bytes])=>sum + bytes, 0)) : one.placedBytes]);
             const { cork } = layers.cpu ?? {};
             return { length: theRun.memory.buffer.byteLength, touchedPages: pages.touched,
                 freePages: pages.touchedFree, programPages: pages.held,
                 places: places.runBytes + places.small.bytes,
                 cache: { placed: cache.placedBytes, segments: cache.segmentBytes,
                     index: cache.indexBytes },
-                byName: Object.fromEntries(named.map(([name, one])=>[name, one.bytes])),
+                byName: Object.fromEntries([...named, ...spaces]),
                 wasm: cork ? { held: cork.heldBytes, adopted: cork.adoptedBytes ?? 0 } : null,
                 gpu: layers.graphics?.worker?.gpuMemory ?? null,
                 d3d10: layers.graphics?.d3d10Held ?? null };

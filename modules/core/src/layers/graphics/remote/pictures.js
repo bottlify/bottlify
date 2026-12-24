@@ -21,7 +21,8 @@ const USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, RENDER_AT
 /**
  * @typedef {(frame: { surface: any, frameIndex: number, source?: number }) => void} Present
  * @typedef {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
- *     height?: number, frameIndex: number, format: string, source?: number }} Picture
+ *     height?: number, frameIndex: number, format: string, source?: number,
+ *     at?: number }} Picture  `at`: when the program presented it, on the threads' one clock
  * @typedef {{ texture: any, view: any, width: number, height: number, format: string,
  *     destination: { texture: any }, extent: number[] }} Upload
  * @typedef {import('../webgpu/internal/compose.js').Rect} Rect

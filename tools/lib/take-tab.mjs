@@ -51,30 +51,13 @@ export async function takeTab({ cdp, sessionId, page, path }){
         {
             throw new Error(`no ${thread}`);
         }
-        /** @type {Map<number, string>} */
-        const scripts = new Map();
-        /** @param {any} parsed @param {string} [from] */
-        const named = (parsed, from)=>{
-            if (from === session)
-            {
-                scripts.set(Number(parsed.scriptId), String(parsed.url));
-            }
-        };
-        const off = cdp.on('Debugger.scriptParsed', named);
         const file = `${path}-${thread.replace(/\W+/g, '-')}.heapsnapshot`;
-        await cdp.send('Debugger.enable', {}, session, 60_000);
-        // Not left on: a function runs slower where a debugger may ask.
-        await cdp.send('Debugger.disable', {}, session);
-        off();
         if (!await heapSnapshot(cdp, session, file))
         {
             throw new Error(`the ${thread} gave no heap snapshot`);
         }
-        const { modules } = heapByModule(JSON.parse(readFileSync(file, 'utf8')), id=>{
-            const url = scripts.get(id);
-            return url ? { lines: [{ line: 0, module: new URL(url).pathname }],
-                names: new Map() } : null;
-        });
+        const { modules } = heapByModule(JSON.parse(readFileSync(file, 'utf8')), url=>(url
+            ? { lines: [{ line: 0, module: new URL(url).pathname }], names: new Map() } : null));
         heaps.push({ thread, modules });
     }
     const largest = (/** @type {string} */ name)=>processes.filter(one=>one.name.startsWith(name))
