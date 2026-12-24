@@ -742,6 +742,12 @@ export async function openRunCache(opened = {}){
         under: (/** @type {string} */ prefix)=>keeper.under(prefix),
 
         /**
+         * What the memory of each space's bodies is held for (Cellar's `inMemoryFor`): kept by
+         * a reader, or last read within 10, 30, 60 s and longer. A walk of every body.
+         */
+        heldFor: ()=>keeper.inMemoryFor(),
+
+        /**
          * The keeper's figures, with its budget and the most it held at once,
          * and by space (`spaces`): each one's bodies, their bytes, those in
          * memory and the blocks they take; and as the cache stood when it had
