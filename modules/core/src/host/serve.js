@@ -24,7 +24,6 @@ import { enginePacing } from './engine-pacing.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { journalPlaces } from './journal-places.js';
-import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { giveCanvas } from '../layers/graphics/remote/screen-there.js';
 import { leaveRun, openGraphicsWorker } from './graphics-worker.js';
