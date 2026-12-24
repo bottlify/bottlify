@@ -18,6 +18,8 @@ import { joinGraphicsClient, placeGraphicsClient } from './client-link.js';
 import { lendBackend } from './connect.js';
 import { serveGraphics as serve } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
+import { connectGraphicsWorker } from './connect.js';
+import { createDirectDraw } from '../ddraw/objects.js';
 import { liveDumpOf } from '../../../process/live-dump.js';
 import { linkedGraphics } from './worker.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring.js';
@@ -89,8 +91,8 @@ after(()=>Promise.all([...open].map(async one=>{
     }
 })));
 
-const linked = ()=>{
-    const linking = linkedGraphics(lent);
+const linked = (over = lent)=>{
+    const linking = linkedGraphics(over);
     open.add(linking);
     return linking;
 };
@@ -126,15 +128,16 @@ function rootOn(send, data){
  *
  * @param {ReturnType<typeof createFakeDevice>} [gpu]
  * @param {import('../../cache/scratch.js').Hold} [hold]
+ * @param {typeof lent} [over]  the run it serves
  */
-async function openedWorker(gpu = createFakeDevice(), hold = roomyHold){
+async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent){
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any[]} */
     const posted = [];
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    const linking = linked();
+    const linking = linked(over);
     const served = serveGraphics(scope, { hold, run: linking.run,
         handlers: linking.handlers,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
@@ -285,6 +288,91 @@ test('a linked root draws and releases its rings and lending in the run', async 
     await settle();
     assert.equal(served.roots(), 0);
     assert.deepEqual(run.figures().places, before);
+});
+
+test('Direct3D objects made and let go of one after another leave nothing of the run\'s memory'
+    + ' taken, and one with a device ends with it', async t=>{
+    // A program's RAM with its frame table, as a process in a space has them.
+    const over = await lendingOver(0x90000, 0x10000, 3);
+    const { linking, served } = await openedWorker(undefined, undefined, over);
+    const { run } = over;
+    let next = 0x50000;
+    const end = connectGraphicsWorker({ worker: /** @type {any} */ (
+        new EventTarget()), link: { ...linking.bridge, handlers: {} }, device: /** @type {any} */ (null), presentTo: ()=>{}, run,
+    sharedMemory: ()=>over.ram, framesAt: ()=>over.frames, ramInRun: ()=>true,
+    holdPages: ()=>({ lend: -1 }) });
+    t.after(async()=>{
+        await end.dispose();
+        await linking.close();
+    });
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const root = ()=>end.root('d3d9', createDirect3D9, { ...recording(),
+        guest: portOver(over.ram), allocate: (/** @type {number} */ bytes)=>{
+            const at = next;
+            next += (bytes + 0xff) & ~0xff;
+            return at;
+        } });
+    await settle();
+    const before = used();
+    for (let made = 0; made < 12; made++)
+    {
+        assert.equal(root().release(), 0);
+        await settle();
+        assert.equal(used(), before, `after ${made + 1}`);
+    }
+    // A device keeps its object: both end with the device, what it drew played first.
+    const direct3D = root();
+    /** @type {{ device?: any }} */
+    const out = {};
+    direct3D.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out);
+    direct3D.release();
+    await settle();
+    assert.equal(served.roots(), 1);
+    out.device.Clear(0, null, D3DCLEAR.TARGET, 0xff112233, 1, 0);
+    await out.device.Present();
+    assert.equal(out.device.release(), 0);
+    await settle();
+    assert.equal(served.roots(), 0);
+    assert.equal(used(), before);
+    assert.equal(end.measurements().length, 1, 'the last one let go of is still reported');
+    // Each made as the one before leaves, its rings where those were: an answer still wakes
+    // this thread.
+    for (let made = 0; made < 24; made++)
+    {
+        const again = root();
+        again.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out);
+        again.release();
+        await settle(8 + made % 6);
+        const late = new Promise(resolve=>setTimeout(resolve, 2000, 'late'));
+        assert.notEqual(await Promise.race([out.device.idle(), late]), 'late', `root ${made}`);
+        out.device.release();
+        await settle(8 + made % 4);
+    }
+    await settle();
+    assert.equal(used(), before);
+    // Two at once, as a program that makes a second one to look at before it drops the first.
+    const both = [root(), root()];
+    await settle();
+    assert.equal(both[0].release(), 0);
+    await settle();
+    assert.equal(served.roots(), 1);
+    assert.equal(both[1].release(), 0);
+    await settle();
+    assert.equal(used(), before);
+    // DirectDraw's object is what a Direct3D 7 one goes with.
+    const ddraw = createDirectDraw({});
+    end.root('d3d7', ()=>null, { ddraw, guest: portOver(over.ram) });
+    await settle();
+    assert.equal(served.roots(), 1);
+    assert.equal(ddraw.release('IDirectDraw7'), 0);
+    await settle();
+    assert.equal(served.roots(), 0);
+    assert.equal(used(), before);
+    // A call on what is gone, a report's as a rule, is answered and breaks nothing.
+    assert.doesNotThrow(()=>out.device.diagnostics());
+    assert.doesNotThrow(()=>direct3D.release());
 });
 
 test('the worker sends one frame at a time, the newest, and counts those replaced unsent',
