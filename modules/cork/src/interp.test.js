@@ -315,6 +315,41 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`what reads a closed page to write it again faults as a store, what only reads it as a`
+        + ` read, ${bits} bits`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const ram = new Uint8Array(memory.buffer, layout.ramBase, layout.ramSize);
+        createPageTable(memory, layout).markRange(0x40000, 0x2000, PageFlag.INACCESSIBLE);
+        const long = bits === 64;
+        /** @param {number[]} code @param {number} at */
+        const run = (code, at)=>{
+            ram.set([...code, 0xf4], at);
+            const state = /** @type {any} */ (long ? blockState64({ memory, layout })
+                : blockState({ memory, layout }));
+            Object.assign(state, { eip: at, rip: BigInt(at), halted: false });
+            const registers = long ? state.r : state.reg;
+            registers[4] = long ? 0x8000n : 0x8000;
+            registers[7] = long ? 0x40180n : 0x40180;
+            return ()=>/** @type {any} */ (long ? interpret64 : interpret)(state, 10);
+        };
+        for (const [what, code, write] of /** @type {[string, number[], boolean][]} */ ([
+            ['inc', [0xff, 0x07], true], ['add', [0x01, 0x07], true], ['not', [0xf7, 0x17], true],
+            ['shl', [0xd1, 0x27], true], ['shld', [0x0f, 0xa4, 0x07, 0x03], true],
+            ['xchg', [0x87, 0x07], true], ['lock xadd', [0xf0, 0x0f, 0xc1, 0x07], true],
+            ['cmpxchg', [0x0f, 0xb1, 0x07], true], ['bts', [0x0f, 0xab, 0x07], true],
+            ['mov to it', [0x89, 0x07], true], ['mov from it', [0x8b, 0x07], false],
+            ['cmp', [0x39, 0x07], false], ['test', [0x85, 0x07], false],
+            ['add from it', [0x03, 0x07], false], ['bt', [0x0f, 0xa3, 0x07], false],
+            ['push', [0xff, 0x37], false]]))
+        {
+            assert.throws(run(code, 0x1000), { address: 0x40180, write }, what);
+        }
+    });
+}
+
 test('blockState runs over cork\'s own state block', ()=>{
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
@@ -412,8 +447,8 @@ test('blockState keeps its fields fast and sees code rewritten in place', ()=>{
     // prototype's: one literal holding both fell into V8's dictionary mode.
     assert.deepEqual(Object.keys(state).sort(), ['eflags', 'eip', 'f80Halves', 'f80Values',
         'f80Words', 'faultEip', 'frameAway', 'halted', 'layout', 'memory', 'ports', 'rdtsc',
-        'reg', 'retired', 'trapped', 'view', 'wasmMemory', 'x87Exact', 'x87In', 'x87Shadow',
-        'xmmIn', 'xmmWords']);
+        'reg', 'retired', 'shadow', 'stepping', 'trapped', 'view', 'wasmMemory', 'x87Exact',
+        'x87In', 'x87Shadow', 'xmmIn', 'xmmWords']);
     for (const accessor of ['f80', 'f80bits', 'f80words', 'xmm', 'top', 'empty', 'status',
         'control', 'mxcsr', 'fsBase'])
     {
@@ -509,6 +544,20 @@ test('fxsave writes the x87 and SSE image and fxrstor reads it back', ()=>{
     assert.equal(m.state.empty & 0x80, 0, 'and the register it emptied');
     assert.equal(m.state.f80[7], 1);
     assert.equal(m.state.halted, true);
+});
+
+test('an fxsave image off sixteen bytes is a general protection fault, nothing stored', ()=>{
+    for (const code of [[0x0f, 0xae, 0x05, 0x08, 0x20, 0, 0], [0x0f, 0xae, 0x0d, 0x08, 0x20, 0, 0]])
+    {
+        const m = machine();
+        m.ram.set(code, 0x1000);
+        m.ram.fill(0x5a, 0x2000, 0x2300);
+        const { top, control } = m.state;
+        assert.throws(()=>interpret(m.state, 1), e=>e instanceof Fault && e.vector === 13
+            && e.eip === 0x1000);
+        assert.ok(m.ram.subarray(0x2000, 0x2300).every(byte=>byte === 0x5a));
+        assert.deepEqual([m.state.top, m.state.control], [top, control]);
+    }
 });
 
 test('a run of instructions sees a store into its own bytes decoded before it', ()=>{

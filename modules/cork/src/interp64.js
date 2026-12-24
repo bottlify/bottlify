@@ -21,11 +21,12 @@
 
 import { MODE_64, decodeScratch } from './decode/decoder.js';
 import { storeVector } from './ir-simd.js';
+import { TF } from './decode/table.js';
 import { eflagsOf } from './emit/flags.js';
 import { blockMemoryOf } from './interp.js';
 
 /** @typedef {import('./interp.js').BlockMemory} BlockMemory */
-import { Fault, Unsupported } from './ir.js';
+import { Fault, Unsupported, asChange } from './ir.js';
 import { evaluate64, freshX87 } from './ir64.js';
 import { LOW_SPACE, Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 
@@ -146,9 +147,9 @@ class WindowMemory {
         if (at < 0)
         {
             let value = 0n;
-            for (let offset = size - 1; offset >= 0; offset--)
+            for (let offset = 0; offset < size; offset++)
             {
-                value = value << 8n | this.read(address + BigInt(offset), 1);
+                value |= this.read(address + BigInt(offset), 1) << BigInt(offset * 8);
             }
             return value;
         }
@@ -160,12 +161,11 @@ class WindowMemory {
             {
                 return BigInt(block.read(low, size) >>> 0);
             }
-            // The last dword first: a read across into a closed page faults before
-            // the value is put together.
+            // The first dword first: a fault names the lowest byte that is not there.
             let value = 0n;
-            for (let offset = size - 4; offset >= 0; offset -= 4)
+            for (let offset = 0; offset < size; offset += 4)
             {
-                value = value << 32n | BigInt(block.read(low + offset, 4) >>> 0);
+                value |= BigInt(block.read(low + offset, 4) >>> 0) << BigInt(offset * 8);
             }
             return value;
         }
@@ -179,11 +179,8 @@ class WindowMemory {
         const at = this.place(address, size);
         if (at < 0)
         {
-            // Every byte placed, and so tested, before any of them lands.
-            for (let offset = 0; offset < size; offset++)
-            {
-                this.place(address + BigInt(offset), 1);
-            }
+            // Every page the store reaches is tested before a byte of it lands.
+            this.probeStore(address, size);
             for (let offset = 0; offset < size; offset++)
             {
                 this.write(address + BigInt(offset), 1, value >> BigInt(offset * 8) & 0xffn);
@@ -371,6 +368,8 @@ class BlockState64 {
         this.retired = 0;
         /** @type {number[]} */
         this.trapped = [];
+        this.stepping = false;
+        this.shadow = false;
         this.rdtsc = rdtsc;
         this.ports = ports;
         /** @type {number | undefined} the processor `cpuid` names */
@@ -570,21 +569,28 @@ export function interpret64(state, budget, options = {}){
                 throw new Unsupported(instruction.reason, at);
             }
             const fallthrough = at + instruction.length;
-            if (/** @type {{ atomic?: boolean }} */ (memory).atomic === true
-                && isLocked(instruction))
+            try
             {
-                evaluateLocked(instruction, state);
+                if (/** @type {{ atomic?: boolean }} */ (memory).atomic === true
+                    && isLocked(instruction))
+                {
+                    evaluateLocked(instruction, state);
+                }
+                else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
+                {
+                    state.blockMemory.held(()=>evaluate64(instruction, state));
+                }
+                else
+                {
+                    evaluate64(instruction, state);
+                }
             }
-            else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
-            {
-                state.blockMemory.held(()=>evaluate64(instruction, state));
-            }
-            else
-            {
-                evaluate64(instruction, state);
+            catch (e){
+                throw asChange(e, instruction);
             }
             jumped = Number(state.rip) !== fallthrough;
-            runStart = jumped;
+            // The host looks at TF before the next one.
+            runStart = jumped || (state.rflags & TF) !== 0;
             if (state.trapped.length > 0)
             {
                 break;

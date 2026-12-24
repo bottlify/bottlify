@@ -1454,7 +1454,11 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         seen(buffer, start, length);
         return playBatch(buffer, start, length, sentAt);
     }, run);
-    const serving = serve ? calls.serve() : Promise.resolve();
+    // What stops the reading is said to the sender, not only its ring closed.
+    const serving = serve ? calls.serve().catch(e=>{
+        fail(e);
+        throw e;
+    }) : Promise.resolve();
 
     let countsDue = false;
     return {

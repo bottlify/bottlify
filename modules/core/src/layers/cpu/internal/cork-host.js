@@ -31,7 +31,7 @@ import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    framesBytes, mapFrame,
+    framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
@@ -148,6 +148,10 @@ const FLAT_CS = 0x08;
 const INVALID_OPCODE = 6;
 /** #PF. */
 const PAGE_FAULT = 14;
+/** The debug exception: after an instruction begun with TF set. */
+const DEBUG = 1;
+/** The trap flag in EFLAGS. */
+const TF = 1 << 8;
 /** STATUS_IO_DEVICE_ERROR: what an in-page error says the read of the page failed with. */
 const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
@@ -264,18 +268,27 @@ const UNMAPPED = -(2 ** 30);
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
 
 /**
- * Hosts on this thread share one Cellar reader slot per space. A nested
- * slice can still hold a translation. Only the outer trap may relinquish
- * its slot during a transfer. Waits run outside to allow eviction.
- *
+ * Hosts on this thread share one Cellar reader slot per space; only the outer trap may
+ * relinquish it during a transfer, as a nested slice can still hold a translation. A wait
+ * runs outside every section of the thread, so that frames can go: another process's too,
+ * in whose host call this slice runs, or two threads so crossed hold the pages from each
+ * other.
+ */
+
+/**
  * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
- *     single: () => boolean, leave: () => void,
+ *     single: () => boolean, leave: () => void, aside: () => void, back: () => void,
  *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
  *     endTurn: () => void, turnHeld: () => boolean }} Section
  */
 
 /** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
 const sections = new WeakMap();
+
+/** @param {Section} one */
+const asideOf = one=>one.aside();
+/** @param {Section} one */
+const backOf = one=>one.back();
 
 /**
  * This thread's section of the quiet at `at` of `memory`, opened at its first use.
@@ -305,6 +318,8 @@ function sectionOf(memory, at, open){
             section.leave();
         }
     };
+    /** How deep the thread was in it at each `outside` under way. @type {number[]} */
+    const asides = [];
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
@@ -334,24 +349,31 @@ function sectionOf(memory, at, open){
                 quiet.leave(slot);
             }
         },
-        outside: work=>{
-            const held = depth;
-            if (held > 0)
+        aside: ()=>{
+            asides.push(depth);
+            if (depth > 0)
             {
                 depth = 0;
                 quiet.leave(slot);
             }
+        },
+        back: ()=>{
+            const held = asides.pop() ?? 0;
+            if (held > 0)
+            {
+                quiet.enter(slot);
+                depth = held;
+            }
+        },
+        outside: work=>{
+            byAt.forEach(asideOf);
             try
             {
                 return work();
             }
             finally
             {
-                if (held > 0)
-                {
-                    quiet.enter(slot);
-                    depth = held;
-                }
+                byAt.forEach(backOf);
             }
         },
         close: ()=>{
@@ -1258,11 +1280,17 @@ export function createCorkHost(config){
     /**
      * Whether a frame of the space is backed, by one look at its entry: put out by another
      * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     * A mapped entry with CHECK says why beside it, except an 8-byte one while its place
+     * changes: where the low half is the null frame's, asked again under the frames' lock.
      *
      * @param {number} frame
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
-        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK)
+        || entryWords === 2 && frames !== null && !unmappedNow(frame);
+    /** @param {number} frame */
+    const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
+        ()=>isUnmapped(frameTable(), frame, nullAt));
     /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
      * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
      * @param {number} frame */
@@ -2892,9 +2920,9 @@ export function createCorkHost(config){
         }
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
-        // past the run.
+        // past the run, and one whose thread is to be stepped from here (TF).
         const off = stackPastRun() !== 0;
-        return followRun() || off || halted || stopped ? 2 : eip() !== at ? 1 : 0;
+        return followRun() || off || halted || stopped || trapFlag() ? 2 : eip() !== at ? 1 : 0;
     };
 
     /**
@@ -3541,6 +3569,7 @@ export function createCorkHost(config){
         // and a different register file.
         shouldStop: ()=>interpreter.trapped.length > 0 || feedDue || translateDue || hooks.once
             || (!long && wasmSwitch)
+            || ((long ? interpreter.rflags : interpreter.eflags) & TF) !== 0
             || runtime.entryOf(long ? Number(interpreter.rip) : interpreter.eip, x87Top()) >= 0,
         onStep: (/** @type {number} */ at, /** @type {boolean} */ jumped)=>{
             lastStart = at;
@@ -3739,7 +3768,7 @@ export function createCorkHost(config){
                     break;
                 }
                 retired += tierFallback(at, left, false, false, true);
-                if (halted || stopped || runtime.entryOf(eip(), x87Top()) >= 0)
+                if (halted || stopped || trapFlag() || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
                 }
@@ -3849,6 +3878,34 @@ export function createCorkHost(config){
             thrown = e;
         }
         return settle(state, state.retired - before, thrown);
+    };
+
+    /** Whether TF is set: the thread then runs an instruction at a time (`stepOnce`). */
+    const trapFlag = ()=>(blockView.getUint32(inBlock.eflags, true) & TF) !== 0;
+
+    /**
+     * One instruction with TF set, and the debug exception after it, at the next: a repeated
+     * string instruction is one a round. None comes from an instruction with a fault of its own,
+     * which is raised with TF still set; none from a load of SS, whose exception waits for the
+     * instruction after it; nor from a call into the host, whose return is the next to step.
+     *
+     * @param {number} at
+     * @returns {number}  the instructions run
+     */
+    const stepOnce = at=>{
+        const crossed = trapCrossings;
+        const state = interpreter ??= openInterpreter();
+        state.stepping = true;
+        state.shadow = false;
+        const ran = interpretRange(at, 1, true);
+        state.stepping = false;
+        if (ran > 0 && !halted && !state.shadow && trapCrossings === crossed)
+        {
+            // Away as the exception is taken: a handler that wants another sets it again.
+            setEflags(blockView, inBlock, eflagsWord() & ~TF);
+            takeFault(DEBUG);
+        }
+        return ran;
     };
 
     // Only the instruction handed back belongs to the tier. With no watch the
@@ -4120,6 +4177,18 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
+            if (trapFlag())
+            {
+                const once = stepOnce(at);
+                remaining -= once;
+                ran += once;
+                jumpedIn = false;
+                if (once === 0 && eip() === at)
+                {
+                    break;
+                }
+                continue;
+            }
             const astray = stackPastRun() === 1;
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0 && astray)

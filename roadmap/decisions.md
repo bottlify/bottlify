@@ -3119,7 +3119,8 @@ the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or
 `scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
 (node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
 translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
-(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+(`crt.js`), about what its own loop takes; interpreted it is its own. With TF set a `rep` stops
+after each round instead (A324). *2026-12-23.*
 
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
@@ -3188,6 +3189,12 @@ Windows that is not a rule we could follow:
   says it is the hardware's to choose; ours is 32 with the top byte unused, which Wine's
   test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
 *2026-12-22.*
+
+**A307. A Direct3D 7 Execute refused memory half way leaves the instructions before it done.**
+Elsewhere a call takes its memory before it changes anything, so that a refusal leaves things as they
+were. An execute buffer is played as it is read, and what its next instruction needs is not known
+before: the program is answered E_OUTOFMEMORY with the draws before it on the target, as after any
+instruction that fails. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
@@ -3299,3 +3306,13 @@ name", which would be a claim about a name nobody asked; without a network it is
 DNS_ERROR_NO_DNS_SERVERS. An answer's time to live is 60 seconds, for which it is kept and
 listed: Windows keeps what the server says. The cache is a process's own, where Windows' is the
 machine's. *2026-12-24.*
+
+**A324. A thread with TF set is interpreted an instruction at a time, and a call into the host is
+no step.** The host looks at TF between runs of code and, while it is set, runs one instruction on
+the JavaScript interpreter and raises vector 1 after it (`stepOnce`, `cork-host.js`): one a round
+of a `rep`, none after a load of SS until the next instruction, none from an instruction that
+faulted. Translated code is told nothing: its `popf` alone looks, and leaves before one that sets
+TF, so a program that never sets it pays a load and a test a `popf`. A function of ours is one
+port write, where Windows has a body a program could step through: the step comes after the
+function's return, and a program that counts the instructions inside a system function counts
+fewer. *2026-12-24.*
