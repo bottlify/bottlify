@@ -843,6 +843,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [coldRelinks]  The relinks that moved the rest of their modules.
  * @property {number} [coldGivenBytes]  The wasm bytes those gave back.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
+ * @property {{ regions: number, afterSeconds: Record<string, number>,
+ *     byTime: Record<string, number> }} [returns]  Those by the seconds they were gone, up to
+ *     each, and by the time it was that they had been let go.
  * @property {string} [emitLayout]  The id of the layout translations are made for: the
  *     process's shared one on every executor of a process of several.
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,

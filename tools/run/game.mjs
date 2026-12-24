@@ -72,7 +72,8 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeRelinked,
-    describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeLinks, describeModuleLives, describeProcesses, describeReturns, describeRunCache,
+    describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
@@ -993,7 +994,7 @@ function describeCork(cork, say){
             ? 'taken: not measured' : `${mib(cork.adoptedBytes)} MB of it taken from the store`})`
         + `; quiet regions ${cork.coldRegions ?? 0} let go, the rest of their modules built anew`
         + ` ${cork.coldRelinks ?? 0} times (${mib(cork.coldGivenBytes ?? 0)} MB given back)`
-        + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
+        + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`

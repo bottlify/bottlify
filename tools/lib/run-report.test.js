@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
     describeLinks,
-    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeModuleLives, describeProcesses, describeReturns, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeTabMemory,
     describeWriteWatch, liveWriteWatch,
@@ -193,6 +193,16 @@ test('the relinked functions line says whence each came, and the batch rooms lin
     'batch rooms: 5 batches lent, 1 of'
         + ' them nothing; 9 ranges, 3.0 MiB; 0.5 MiB in arrays of their own; takes 1.3 ms, longest'
         + ' 0.50 ms');
+});
+
+test('the regions brought back are told by how long they were gone', ()=>{
+    assert.equal(describeReturns(undefined), 'not measured');
+    const none = { regions: 0, afterSeconds: { 10: 0, 30: 0, more: 0 },
+        byTime: { 1: 0, 2: 0, 3: 0, more: 0 } };
+    assert.equal(describeReturns(none), '0');
+    assert.equal(describeReturns({ regions: 7, afterSeconds: { 10: 1, 30: 4, more: 2 },
+        byTime: { 1: 5, 2: 2, 3: 0, more: 0 } }), '7 regions (gone up to 10 s 1, up to 30 s 4,'
+        + ' longer 2; for the first time 5, the second 2, the third 0, later 0)');
 });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{

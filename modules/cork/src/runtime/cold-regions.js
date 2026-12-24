@@ -13,8 +13,6 @@
  * translator, where that halves them.
  */
 
-import { keyOf } from './entries.js';
-
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
 /** A region let go and asked for again stays twice as long each time, up to this often. */
@@ -27,7 +25,7 @@ const LONGER_MOST = 5;
 export function createColdRegions(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { settings } = /** @type {import('./state.js').Base} */ (state);
-    const { counts, evict, evictedKeys, heldModules, noteEvicted, relinkChunk, relinking,
+    const { counts, evict, goneRegions, heldModules, relinkChunk, relinking,
         sharedModules, sweepHeat, translatorReady, unpublish } = rt;
     /** Whether a window ended since every module was last found with too little to give. */
     let due = false;
@@ -36,7 +34,7 @@ export function createColdRegions(state){
 
     /** @param {RegionRecord} record */
     const isCold = record=>(record.quiet ?? 0) > settings.quietWindows
-        * 2 ** Math.min(evictedKeys.get(keyOf(record.entry, record.entryTop)) ?? 0, LONGER_MOST);
+        * 2 ** Math.min(goneRegions.times(record), LONGER_MOST);
 
     /** A window of the entered marks is over: each held region has run in it or is quiet for
      * one more, and the modules with none that is not quiet long enough go. The first window
@@ -158,7 +156,7 @@ export function createColdRegions(state){
         {
             held.emptied = true;
             counts.coldRegions += cold.length;
-            noteEvicted(cold);
+            goneRegions.note(cold);
             unpublish(cold);
         }
         counts.coldRelinks++;
