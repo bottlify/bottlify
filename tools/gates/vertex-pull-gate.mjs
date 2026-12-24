@@ -24,7 +24,8 @@
  * R32G32B32A32_FLOAT, which WebGPU fetches.
  *
  * Every pixel of the two targets must hold the same bits, and every one
- * must have been drawn.
+ * must have been drawn. An 8-bit normalised format alone is held to its exact
+ * value instead (`sameTexels`), as a card's own fetch may miss that by a unit.
  *
  *   node tools/gates/vertex-pull-gate.mjs [--cases N] [--seed S] [--headed]
  *
@@ -102,7 +103,7 @@ function random(seed){
  *
  * @param {number} seed
  */
-function caseOf(seed){
+export function caseOf(seed){
     const next = random(seed * 2654435761);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -209,6 +210,42 @@ function caseOf(seed){
     };
 }
 
+/** The formats of 8-bit normalised channels. */
+const UNORM8 = new Set(['unorm8', 'unorm8x2', 'unorm8x4']);
+
+/**
+ * Whether the two arms drew the same texels: the same bits, but for 8-bit normalised channels.
+ * Direct3D wants n / 255 to half a unit in the last place there (D3D11.3 3.2.3.2, 3.2.3.5);
+ * WebGPU names no accuracy for its fetch, and a card that multiplies by a rounded 1 / 255 is
+ * one unit off for 126 of the 256 values. So each arm is within a unit of the exact value, and
+ * the vertex stage's own reading no further from it than the fetch.
+ *
+ * @param {Pick<ReturnType<typeof caseOf>, 'format' | 'size' | 'vertices' | 'instances'
+ *     | 'perInstance' | 'startVertex' | 'arms'>} scene
+ * @param {number[]} laid @param {number[]} packed  four words a texel
+ */
+export function sameTexels(scene, laid, packed){
+    if (!UNORM8.has(scene.format))
+    {
+        return laid.every((word, at)=>word === packed[at]);
+    }
+    const { bytes, stride } = scene.arms[1];
+    const exact = new Float32Array(1);
+    const bits = new Uint32Array(exact.buffer);
+    return laid.every((word, at)=>{
+        const channel = at % 4;
+        const vertex = Math.floor(at / 4) % scene.vertices;
+        const instance = Math.floor(at / 4 / scene.vertices);
+        exact[0] = channel < scene.size
+            ? bytes[(scene.perInstance ? instance : scene.startVertex + vertex) * stride
+                + channel] / 255
+            : channel === 3 ? 1 : 0;
+        const ours = Math.abs(word - bits[0]);
+        const fetched = Math.abs(packed[at] - bits[0]);
+        return fetched <= 1 && ours <= fetched;
+    });
+}
+
 /** What runs in the page: one case's two arms drawn through the engine's device. */
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
@@ -312,8 +349,8 @@ async function main(){
             kinds.everyInstance += scene.perInstance && scene.rate === 0 ? 1 : 0;
             const got = await call('pullRun', scene);
             const [laid, packed] = got.results ?? [[], []];
-            const drawn = laid.length > 0 && laid.every((/** @type {number} */ word,
-                /** @type {number} */ at)=>word === packed[at])
+            const drawn = laid.length > 0 && laid.length === packed.length
+                && sameTexels(scene, laid, packed)
                 && !laid.some((/** @type {number} */ word, /** @type {number} */ at)=>
                     word === 0xdead && packed[at] === 0xdead && at % 4 === 3);
             const fine = !got.error && got.said.length === 0 && drawn;
@@ -327,7 +364,7 @@ async function main(){
                         error: got.error })}`);
             }
         }
-        console.log(`${cases - failed} of ${cases} cases drew the same bits both ways`
+        console.log(`${cases - failed} of ${cases} cases drew the same texels both ways`
             + ` (${JSON.stringify(kinds)})`);
     });
     process.exitCode = failed === 0 ? 0 : 1;

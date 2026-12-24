@@ -916,7 +916,9 @@
    "browser": true,
    "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI)",
    "command": "npm run cdp:pull",
-   "tests": []
+   "tests": [
+    "tools/gates/vertex-pull-gate.test.js"
+   ]
   },
   {
    "path": "tools/gates/arb-frames-gate.mjs",
