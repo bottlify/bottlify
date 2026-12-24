@@ -52,7 +52,7 @@ async function held(textures, shaders, drawn, locked){
     const { graphicsThread } = await import(
         '../../modules/core/src/host/graphics-thread.fixture.js');
     const { createFakeDevice } = await import(
-        '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js');
+        '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js');
     const heaps = await sampleHeaps();
     const gpu = createFakeDevice({ workDone: true, quiet: true });
     setInterval(()=>gpu.finish(), 1);

@@ -135,18 +135,23 @@ test('a 64-bit process leaves out what is i386 alone, and says which', ()=>{
     assert.deepEqual(wide.modules.leftOutAt64, ['msvcrt.dll!_chkesp']);
 });
 
-test('a 64-bit module says where its leaves lie once it is placed, a 32-bit one nothing', ()=>{
+test('a 64-bit module says where its own code lies once it is placed, a 32-bit one that with'
+    + ' faults of its own alone', ()=>{
     for (const long of [true, false])
     {
         const { modules } = setup({ long });
+        const faults = [{ from: 0, to: 4, at: 8, args: 0, heard: 'handled' }];
+        const guarded = ()=>Object.assign(new Uint8Array(16), { faults });
         const module = modules.build('a.dll', ()=>({
             Trap: handler,
-            Leaf: { code: ()=>new Uint8Array(4), long: ()=>new Uint8Array(12), leaf: true },
-            Other: { code: ()=>new Uint8Array(4), long: ()=>new Uint8Array(12) },
+            Own: { code: ()=>new Uint8Array(4), long: ()=>new Uint8Array(12) },
+            Guarded: { code: guarded, long: guarded },
         }));
-        assert.deepEqual(module.leaves, [], 'not placed yet');
-        const at = Number(module.addressOf('Leaf'));
-        assert.deepEqual(module.leaves, long ? [[at, at + 12]] : []);
+        assert.deepEqual(module.routines, [], 'not placed yet');
+        const [own, at] = ['Own', 'Guarded'].map(name=>Number(module.addressOf(name)));
+        assert.deepEqual(module.routines, [...long
+            ? [{ from: own, to: own + 12, faults: undefined }] : [],
+        { from: at, to: at + 16, faults }]);
     }
 });
 

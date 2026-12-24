@@ -1563,6 +1563,42 @@ async function touchedMeanwhile(numbers){
     }
 }
 
+test('an executor closed on purpose leaves its process nothing to repair, one lost does',
+    { timeout: 60_000 }, async()=>{
+        const run = await createMemory({ memory: { hot: 64 << 20 } });
+        const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,
+            cork: { ...CONFIG.cork, hashSlots: 1 << 16 } };
+        const host = createCorkHost({ ...config, engine });
+        /** @type {string[]} */
+        const lost = [];
+        const options = { storeFailed: failOnStore, run, host, engineUrl: ENGINE_URL, config,
+            account: { ...testAccountCalls, lost: (/** @type {string} */ detail)=>{
+                lost.push(detail);
+            } } };
+        let repairs = 0;
+        const { identity } = run;
+        identity.identities.onGone(identity.id, ()=>{
+            repairs++;
+        });
+        try
+        {
+            const closed = await createRemoteExecutor({ ...options, index: 1 });
+            await closed.close();
+            assert.deepEqual([repairs, lost, run.figures().workers], [0, [], 0]);
+            /** @type {any} */
+            let worker = null;
+            const dying = await createRemoteExecutor({ ...options, index: 2,
+                open: async(url, name)=>(worker = await openWorker(url, name)) });
+            await worker.terminate();
+            await dying.close();
+            assert.equal(repairs, 1, 'what a worker gone held is still repaired');
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
 test('closing two executors while one holds the frames lock', { timeout: 30_000 }, async()=>{
     const run = await createMemory({ memory: { hot: 64 << 20 } });
     const config = { ...CONFIG, run, space: 2 ** 31, memorySize: 64 << 20, executors: 3,

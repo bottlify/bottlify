@@ -24,7 +24,7 @@ __declspec(dllimport) HANDLE __stdcall LoadLibraryA(const char *name);
 __declspec(dllimport) void *__stdcall GetProcAddress(HANDLE module, const char *name);
 
 /* 1 where the call faulted and the handler ran, `kept` then the nine it found. */
-int guarded(void *routine, U64 a, U64 b, U64 *kept);
+int guarded(void *routine, U64 a, U64 b, U64 *kept, U64 c, U64 d);
 
 /* The filter: every exception is taken, its code kept. */
 static DWORD raised;
@@ -43,6 +43,8 @@ __asm__(
     "movq %rsp, 0x30(%rsp)\n"
     "movq %r9, 0x28(%rsp)\n"
     "movq %rcx, %rax\nmovq %rdx, %rcx\nmovq %r8, %rdx\n"
+    "movq 0xa0(%rsp), %r8\nmovq 0xa8(%rsp), %r9\n"
+    ""
     "movq $0x1101, %rbx\nmovq $0x1102, %rsi\nmovq $0x1103, %rdi\nmovq $0x1104, %rbp\n"
     "movq $0x1105, %r12\nmovq $0x1106, %r13\nmovq $0x1107, %r14\nmovq $0x1108, %r15\n"
     ".Lcall:\ncallq *%rax\nnop\n.Lcalled:\n"
@@ -69,6 +71,8 @@ static void say(const char *text)
 
 static int failures = 0;
 static HANDLE library;
+/* The third and fourth arguments of a row's call. */
+static U64 third, fourth;
 
 /* The program's own leaf: what the others are held to. */
 __declspec(noinline) static int own(const int *from)
@@ -84,7 +88,7 @@ static void row(const char *name, const char *what, U64 a, U64 b, int code)
         0x1108, 0 };
     U64 kept[9] = { 0 };
     void *routine = library ? GetProcAddress(library, name) : (void *)own;
-    int faulted = routine ? guarded(routine, a, b, kept) : 0;
+    int faulted = routine ? guarded(routine, a, b, kept, third, fourth) : 0;
     int wrong = 0;
     for (int i = 0; faulted && i < 9; i++)
     {
@@ -98,6 +102,12 @@ static void row(const char *name, const char *what, U64 a, U64 b, int code)
     failures += !faulted || wrong || raised != (DWORD)code;
 }
 
+/* A comparator that reads through its second argument's word. */
+static int __cdecl comparing(const void *a, const void *b)
+{
+    return *(const int *)a - *(volatile int *)(U64)0x30000 + *(const int *)b;
+}
+
 /* A list the program owns, its first entry at last where no page is. */
 static __declspec(align(16)) U64 header[2];
 
@@ -107,7 +117,27 @@ void __cdecl mainCRTStartup(void)
     static __declspec(align(16)) U64 entry[2];
 
     row("the program's own", " leaf", none, 0, ACCESS);
+    static int numbers[8] = { 5, 3, 8, 1, 9, 2, 7, 4 };
+    static char text[16] = "abcdef";
+    HANDLE (__stdcall *semaphore)(void *, int, int, const char *);
+    library = LoadLibraryA("msvcrt.dll");
+    row("strlen", " of no memory", none, 0, ACCESS);
+    row("strcmp", " with no memory", (U64)text, none, ACCESS);
+    row("_stricmp", " with no memory", (U64)text, none, ACCESS);
+    third = 3;
+    row("strncpy", " into no memory", none, (U64)text, ACCESS);
+    row("memmove", " into no memory", none, (U64)text, ACCESS);
+    row("memmove", " from no memory", (U64)text, none, ACCESS);
+    row("strstr", " of no memory", (U64)text, none, ACCESS);
+    third = 4;
+    fourth = (U64)comparing;
+    row("qsort", " whose comparator faults", (U64)numbers, 8, ACCESS);
+    row("qsort", " of no memory", none, 8, ACCESS);
     library = LoadLibraryA("kernel32.dll");
+    row("EnterCriticalSection", " in no memory", none, 0, ACCESS);
+    *(void **)&semaphore = GetProcAddress(library, "CreateSemaphoreA");
+    third = none;
+    row("ReleaseSemaphore", ", its count into no memory", (U64)semaphore(0, 0, 9, 0), 1, ACCESS);
     row("InterlockedIncrement", " of no memory", none, 0, ACCESS);
     row("InterlockedCompareExchange64", " of no memory", none, 0, ACCESS);
     row("InitializeSListHead", " in no memory", none, 0, ACCESS);

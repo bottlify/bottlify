@@ -16,9 +16,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flushWrites, kernelModule } from './module.js';
 import { createMetrics } from '../log/internal/metrics.js';
-import { RoomRefused, createDoorbell, openDoorbell, openTable } from '@bottlify/cellar';
+import { RoomRefused, createDoorbell, createMemory, openDoorbell, openTable }
+    from '@bottlify/cellar';
+import { RunNames } from '../../system/object-names.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
+import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
 
 /**
  * The apis a kernel is built over, with a real log of its own.
@@ -44,6 +47,7 @@ function fakeCpu(esp = 0){
         /** @param {any} state */
         newContext: state=>({ ...state, reg32: new Int32Array(8) }),
         setContextStack: ()=>{},
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? esp : 0),
     };
@@ -399,7 +403,7 @@ test('the kernel publishes its figures as tables and keeps the object tables col
             /** @param {string} name */
             requireApi: name=>(name === 'cpu' ? { ...fakeCpu(), layout: { memorySize: 0x100000 },
                 captureContext: ()=>({}), restoreContext: ()=>{}, runSlice: ()=>100,
-                eip: ()=>0x1000, readReg32: ()=>STACK_BASE + 0x8000 }
+                eip: ()=>0x1000, ...stackByEsp, readReg32: ()=>STACK_BASE + 0x8000 }
                 : name === 'log' ? log : memory),
             provide: ()=>{},
         }));
@@ -606,6 +610,7 @@ test('a parked thread resumes on the stack it was told, however far the stub got
     const resumed = [];
     const cpu = {
         ...fakeCpu(),
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? TRAP_ESP : 0),
         captureContext: ()=>({ esp: TRAP_ESP }),
@@ -981,7 +986,7 @@ test('a gone process on this thread gives its names back, and a name another pro
     const { createKernelModule } = await import('./module.js');
     const { createNamedObjects } = await import('../win32/kernel32/named-objects.js');
     // The run's one namespace, and the process that stays.
-    const table = new Map();
+    const table = new RunNames();
     const ids = { thread: 1, process: 0x3000 };
     /** @param {any} memory */
     const machine = async memory=>{
@@ -1040,18 +1045,20 @@ test('a gone process on this thread gives its names back, and a name another pro
 });
 
 test('a process in a worker of its own finds a process of the run by id across the link: its'
-    + ' exit is a stand-in for the run\'s event, and its code is asked there', async()=>{
+    + ' exit is a stand-in for the run\'s event, and its code is asked there', async t=>{
     const { objectHandlers } = await import('../../system-objects.js');
     const { createSyncObjects } = await import('./internal/sync.js');
     const run = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
     const record = { kind: 'process', id: 0x1fb8, threadId: 0x1fb9, imagePath: 'C:\\ngen.exe',
         completed: false, exitCode: 259,
         exited: run.createEvent({ manualReset: true, signalled: false, name: 'process 8120' }) };
-    const { objects } = objectHandlers({ table: new Map(),
-        processes: new Map([[record.id, record]]), wake: ()=>Promise.resolve() });
+    const memory = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>memory.close());
+    const { objects } = objectHandlers({ table: new RunNames(memory), run: memory,
+        processes: new Map([[record.id, record]]), wake(){} });
     const kernel = /** @type {any} */ (await kernelModule.create(
         { stacks: { base: STACK_BASE, size: STACK_SIZE },
-            remoteObjects: { ...objects, onWake(){} } },
+            run: memory, remoteObjects: { ...objects, onWake(){} } },
         /** @type {any} */ ({
             /** @param {string} name */
             requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),

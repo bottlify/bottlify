@@ -176,7 +176,7 @@ export function createApcs(host){
         // The wait's return address goes back where the call's own `ret`
         // would have popped it from, and the thread resumes in the stub with
         // the stack standing on it.
-        const at = (resting >>> 0) - guest.pointerSize;
+        const at = wholeAddress(resting) - guest.pointerSize;
         guest.setPtr(at, returnTo);
         thread.parkedReturn = deliveryStub();
         thread.resumeStack = at;

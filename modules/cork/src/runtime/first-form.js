@@ -59,28 +59,27 @@ export function formFirst({ form, seen, running, note }, entryTop, seam){
 
 /**
  * What a running region is formed again for: `targets` every callee its calls are to have, by
- * the call's address, `added` those new to it, `quiet` whether a call of it is to be sampled no
- * more; `stops` and `bases` as it was formed with.
- * @typedef {{ targets: [number, number[]][], added: [number, number[]][], quiet: boolean,
+ * the call's address, `added` those new to it, `worth` whether something is gained though none
+ * of those comes in - a call sampled no more, copies of its loops' blocks; `stops` and `bases`
+ * as it was formed with.
+ * @typedef {{ targets?: [number, number[]][], added: [number, number[]][], worth: boolean,
  *     stops?: number[], bases?: [number, number][] }} Again
  */
 /**
  * The region formed so, or none where no callee new to it could be formed in - a small leaf
  * is - and nothing else is gained; and by call the callees that could not, with why.
  *
- * @param {(told: { targets: [number, number[]][], stops?: number[],
+ * @param {(told: { targets?: [number, number[]][], stops?: number[],
  *     bases?: [number, number][] }) => Region} form @param {Again} again
  * @returns {{ region: Region | null, missed: [number, number[], string][] }}
  */
-export function formAgain(form, { targets, added, quiet, stops, bases }){
+export function formAgain(form, { targets, added, worth, stops, bases }){
     const region = form({ targets, stops, bases });
     const { blocks } = region;
     const starts = new Set(blocks.map(block=>block.start));
     /** @type {[number, number[], string][]} */
     const missed = [];
-    // Formed without the profile at a quiet call, the region is worth publishing whether or
-    // not a callee was formed in.
-    let taken = quiet;
+    let taken = worth;
     for (const [site, callees] of added)
     {
         const at = blocks.find(block=>site >= block.start && site < block.end);

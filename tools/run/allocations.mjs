@@ -26,7 +26,7 @@
  * lives outside the JS heap (`tools/fixtures/allocation.mjs` reads those for
  * one function). A sampled figure is an estimate: the interval is the grain,
  * and a site under a few intervals a frame is noise. The fake GPU's own sites
- * (`fake-device.js`) are the stand-in's, not the engine's; it finishes what
+ * (`fake-device.fixture.js`) are the stand-in's, not the engine's; it finishes what
  * was submitted every millisecond, so the frame-latency bound holds the
  * program as a browser's device does.
  */
@@ -63,7 +63,7 @@ if (!(manyFrames > fewFrames))
 
 const { createApp } = await import(`${root}modules/core/src/app.js`);
 const { createFakeDevice } = await import(
-    `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.js`);
+    `${root}modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js`);
 
 /**
  * Each program, and the calls into its API it makes a frame: most go through

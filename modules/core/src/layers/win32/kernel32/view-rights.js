@@ -59,6 +59,29 @@ export function viewProtection(access){
 }
 
 /**
+ * The section rights a view of a protection needs, of its section and of the handle it is
+ * mapped through: to write SECTION_MAP_WRITE alone, whatever else its access named, anything
+ * less SECTION_MAP_READ, and to execute SECTION_MAP_EXECUTE beside.
+ *
+ * @param {number} page  PAGE_*, as `viewProtection` answers it
+ */
+export function viewNeeds(page){
+    const base = page & PAGE_MASK;
+    return (base === 0x04 || base === 0x40 ? FILE_MAP_WRITE : FILE_MAP_READ)
+        | (base >= 0x10 ? SECTION_MAP_EXECUTE : 0);
+}
+
+/**
+ * Whether a handle granted `granted` (null for every right) has what a view needs: to execute
+ * it may have been opened for FILE_MAP_EXECUTE, a right of its own (winnt.h's
+ * SECTION_MAP_EXECUTE_EXPLICIT).
+ *
+ * @param {number | null} granted @param {number} needs
+ */
+export const viewAllowed = (granted, needs)=>granted === null
+    || (needs & ~(granted | ((granted & FILE_MAP_EXECUTE) !== 0 ? SECTION_MAP_EXECUTE : 0))) === 0;
+
+/**
  * What a page protection lets the processor do, as bits: 1 reading, 2
  * writing, 4 executing. A copy-on-write page reads (its writes are its own
  * copy's); PAGE_NOACCESS does nothing.

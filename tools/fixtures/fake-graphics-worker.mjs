@@ -17,7 +17,7 @@
 
 import { parentPort, workerData } from 'node:worker_threads';
 import { joinGraphics } from '../../modules/core/src/host/graphics-service.js';
-import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const gpu = createFakeDevice();
 if (workerData?.look)

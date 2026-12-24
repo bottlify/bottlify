@@ -58,7 +58,7 @@ const { indexedBytes } = await import(inGraphics('d3d8/commands.js'));
 const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
-const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
 const { FVF } = await import(inGraphics('webgpu/internal/vertexformat.js'));
 const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));

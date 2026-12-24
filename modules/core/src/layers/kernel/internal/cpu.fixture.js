@@ -6,6 +6,7 @@
 
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import { SCHEDULER_COUNTERS, SCHEDULER_COUNTING, createScheduler } from './threads.js';
+import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
 
 /**
  * What the scheduler asks of the cpu layer past running a slice, for a test
@@ -13,6 +14,8 @@ import { SCHEDULER_COUNTERS, SCHEDULER_COUNTING, createScheduler } from './threa
  * with one executor, no worker beside it, nothing watched and no frame coming does.
  */
 export const oneExecutorCpu = Object.freeze({
+    ...stackByEsp,
+    readReg32: ()=>0,
     layout: { memorySize: 16 << 20 },
     bits: ()=>32,
     eip: ()=>0,
@@ -20,7 +23,6 @@ export const oneExecutorCpu = Object.freeze({
     processors: ()=>1,
     executors: ()=>[],
     executorBell: ()=>null,
-    wantExecutors: ()=>{},
     ranOnExecutors: ()=>{},
     wantExecutor: ()=>false,
     awaitedBy: ()=>{},
@@ -30,6 +32,8 @@ export const oneExecutorCpu = Object.freeze({
     playProcessor: ()=>{},
     noteUnbroken: ()=>{},
     noteStack: ()=>{},
+    testStacks: ()=>{},
+    backed: ()=>true,
     raiseFault: ()=>{},
     remoteFault: ()=>{},
     useGuestClock: ()=>{},

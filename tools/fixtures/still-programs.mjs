@@ -191,6 +191,31 @@ const gdiWindow = ()=>callProgram({
     },
 });
 
+/** A window GDI draws, over the picture a device has the screen with. */
+const WINDOW_OVER = {
+    program: ()=>direct3d8({
+        imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
+        variables: ['over', 'dc', 'brush'],
+        data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
+        after: p=>{
+            p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
+                WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
+            p.keep('over');
+            p.call('UpdateWindow', { of: 'over' });
+            p.call('GetDC', { of: 'over' });
+            p.keep('dc');
+            p.call('CreateSolidBrush', colorref(OVER));
+            p.keep('brush');
+            p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
+            p.call('GdiFlush');
+            stay(p);
+        },
+    }),
+    // Its corners, and the pixels just outside them.
+    samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
+        { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
+};
+
 /**
  * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
  * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's.
@@ -206,30 +231,8 @@ export const STILL = {
     ownDevice: true },
     // Its surface comes to the screen from a worker of the program's own.
     apart: { program: gdiWindow, samples: DRAWN.filter(({ rgb })=>rgb === LAST), concurrency: 2 },
-    // A window GDI draws, over the picture a device has the screen with.
-    'window-over': {
-        program: ()=>direct3d8({
-            imports: { 'USER32.dll': ['FillRect'], 'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
-            variables: ['over', 'dc', 'brush'],
-            data: { all: [0, 0, 200, 120].flatMap(word=>le(word, 4)) },
-            after: p=>{
-                p.call('CreateWindowExA', WS_EX_TOPMOST, p.at('className'), p.at('title'),
-                    WS_POPUP_VISIBLE, 100, 80, 200, 120, { of: 'window' }, 0, 0, 0);
-                p.keep('over');
-                p.call('UpdateWindow', { of: 'over' });
-                p.call('GetDC', { of: 'over' });
-                p.keep('dc');
-                p.call('CreateSolidBrush', colorref(OVER));
-                p.keep('brush');
-                p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
-                p.call('GdiFlush');
-                stay(p);
-            },
-        }),
-        // Its corners, and the pixels just outside them.
-        samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
-            { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
-    },
+    'window-over': WINDOW_OVER,
+    'window-over-apart': { ...WINDOW_OVER, concurrency: 2 },
     ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', BRIEFLY) }), samples: DRAWN,
         ends: true },
     'gl-ends': { program: ()=>openGl(BRIEFLY), samples: DRAWN, ends: true },

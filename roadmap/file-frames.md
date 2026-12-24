@@ -37,7 +37,7 @@ A view starts on 64 KiB of its file, which is a frame, so any two views meet fra
 
 The gate first: seeded stores and reads by two processes through views and handles, on one thread
 and in workers, each against one model of the file. It is there (`randomPair` in
-`tools/fixtures/random-views.mjs`, run by `file-views.itest.js`); in workers it unmaps before each
+`tools/fixtures/random-views.mjs`, run by `file-views-*.itest.js`); in workers it unmaps before each
 hand-over, all that is promised now (`apart`), and the frames make that go. Then 2 in Cellar, 1 and 3 for one process, 4,
 and the processes in workers last. `shared-views.js` (sections of the page file) can stand on the
 same frames afterwards.

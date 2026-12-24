@@ -169,7 +169,6 @@ export function createPublish(state, onPublished){
             askAgain(one);
             return 0;
         }
-        cameOf(keyOf(eip, one.entryTop));
         const cut = built.cut.length ? new Set(built.cut) : null;
         const closed = built.closed ?? [];
         const closedSet = closed.length ? new Set(closed) : null;
@@ -371,6 +370,7 @@ export function createPublish(state, onPublished){
             // write it. Asked for again, it is formed tested.
             unpublish([record]);
             counts.dropped++;
+            askAgain(one);
             counts.publishMs += clock() - publishAt;
             return 0;
         }
@@ -385,9 +385,12 @@ export function createPublish(state, onPublished){
         {
             unpublish([record]);
             counts.dropped++;
+            askAgain(one);
             counts.publishMs += clock() - publishAt;
             return 0;
         }
+        // It stands: what is asked for again from here on is asked anew.
+        cameOf(keyOf(eip, one.entryTop));
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
         const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
@@ -455,10 +458,15 @@ export function createPublish(state, onPublished){
             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
 
-    /** The keys asked for again because a copy of their bytes was wrong, and whether one that
-     * was so twice was said. @type {Set<number>} */
-    const misread = new Set();
-    let misreadSaid = false;
+    /**
+     * Whether a region's code is another by now than it was formed from. The pages' stamps say
+     * so of a write this executor was told of; of another's, while no code of this one's lay
+     * there, only the bytes do.
+     *
+     * @param {any} one
+     */
+    const writtenSince = ({ stamp: formed, region })=>formed !== stamp(region.pages)
+        || region.sources !== undefined && sourcesChanged(region.sources, 0, 0x100000000);
 
     /**
      * An emitted batch: its module instantiated once, kept under its own key
@@ -484,7 +492,7 @@ export function createPublish(state, onPublished){
         {
             const result = batch.results[i];
             const changed = !result.ok && result.message === 'changed';
-            const unwritten = changed && metas[i].stamp === stamp(metas[i].region.pages);
+            const unwritten = changed && !writtenSince(metas[i]);
             const job = unwritten ? emitJob(metas[i]) : null;
             if (job !== null)
             {
@@ -497,15 +505,6 @@ export function createPublish(state, onPublished){
                 apart.push(metas[i]);
                 apartJobs.push(job);
             }
-            else if (unwritten && !misread.has(keyOf(metas[i].region.entry, metas[i].entryTop)))
-            {
-                // Its own copy forms otherwise too, though nobody wrote the code: the copy is
-                // wrong, and another is taken.
-                const { region: { entry }, entryTop } = metas[i];
-                misread.add(keyOf(entry, entryTop));
-                counts.askedAgain++;
-                askAgain(metas[i]);
-            }
             else if (changed && !unwritten)
             {
                 // Written since it was formed: the code is another now, asked for as such.
@@ -515,12 +514,12 @@ export function createPublish(state, onPublished){
             }
             else if (!result.ok)
             {
-                if (unwritten && !misreadSaid)
+                // Nobody wrote its code, and its own copy forms another region: a record that
+                // does not say all the region was formed with.
+                if (unwritten && counts.formedOther++ === 0)
                 {
-                    misreadSaid = true;
                     settings.onLoss?.(`the code at 0x${metas[i].region.entry.toString(16)} is left`
-                        + ' to the interpreter: a copy of its bytes twice formed otherwise than'
-                        + ' the code, which nobody wrote');
+                        + ' to the interpreter: its own record forms another region');
                 }
                 refused[`emit at ${metas[i].region.entry.toString(16)}: ${result.message}`] = 1;
                 // Done with, as a region the emitter took is: left in flight,
@@ -554,22 +553,14 @@ export function createPublish(state, onPublished){
                 continue;
             }
             foldTranslation(result.region);
-            if (store !== null)
-            {
-                metas[i].moduleKey = key;
-                const storeAt = clock();
-                trace('put', metas[i]);
-                store.put(storeKey(metas[i]), packRegion({ ...result.region,
-                    module: new Uint8Array(0), moduleKey: key, options: batch.options,
-                    shape: shapeOf(metas[i]) }, cacheVersion),
-                key === undefined ? undefined : { needs: key }).catch(()=>{});
-                counts.storeMs += clock() - storeAt;
-            }
+            const keep = store === null ? undefined : { store, key, options: batch.options };
             if (waiting !== null)
             {
-                waiting.push({ one: metas[i], built: result.region, instance });
+                waiting.push({ one: metas[i], built: result.region, instance, keep });
+                continue;
             }
-            else if (instance !== null)
+            keepBuilt(metas[i], result.region, keep);
+            if (instance !== null)
             {
                 published += place(metas[i], result.region, instance);
             }
@@ -583,6 +574,40 @@ export function createPublish(state, onPublished){
             uncoverKeys(covers);
         }
         return published + here;
+    };
+
+    /**
+     * A region made here or on a worker goes to the store: with its publication, as a batch of
+     * two hundred written in one go held the engine's thread for ten milliseconds.
+     *
+     * @param {any} one @param {any} region  its translation in the module
+     * @param {Waiting['keep']} keep  where, none without a store
+     */
+    const keepBuilt = (one, region, keep)=>{
+        if (keep === undefined)
+        {
+            return;
+        }
+        const { store, key, options } = keep;
+        one.moduleKey = key;
+        const storeAt = clock();
+        trace('put', one);
+        store.put(storeKey(one), packRegion({ ...region, module: new Uint8Array(0),
+            moduleKey: key, options, shape: shapeOf(one) }, cacheVersion),
+        key === undefined ? undefined : { needs: key }).catch(()=>{});
+        counts.storeMs += clock() - storeAt;
+    };
+
+    /** The run ends: what waits to be published goes to the store before its last write. */
+    const keepWaiting = ()=>{
+        for (const { waiting, next } of toPublish)
+        {
+            for (const entry of waiting.slice(next))
+            {
+                keepBuilt(entry.one, entry.built, entry.keep);
+                entry.keep = undefined;
+            }
+        }
     };
 
     /**
@@ -887,7 +912,8 @@ export function createPublish(state, onPublished){
                 }
                 any = true;
                 const entry = batch.waiting[batch.next];
-                const { one, built, relink } = entry;
+                const { one, built, relink, keep } = entry;
+                keepBuilt(one, built, keep);
                 const instance = entry.instance
                     ?? instanceFor(batch, entry.source, built.linked === true);
                 if (instance !== null)
@@ -1058,6 +1084,7 @@ export function createPublish(state, onPublished){
         get emittedHereMs(){ return emittedHereMs; },
         set emittedHereMs(value){ emittedHereMs = value; },
         toPublish,
+        keepWaiting,
         get workerRequest(){ return workerRequest; },
         set workerRequest(value){ workerRequest = value; },
         get modulesSinceRelink(){ return modulesSinceRelink; },
