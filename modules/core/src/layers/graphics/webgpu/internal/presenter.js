@@ -312,7 +312,7 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The process of the run's foreground window, whose picture is the screen
  *        under the windows.
  * @param {{ send: (frame: { pixels: Uint8Array, width: number, height: number,
- *     bytesPerRow: number, format: string }) => void,
+ *     bytesPerRow: number, format: string, source?: number }) => void,
  *     bytes: (length: number) => Uint8Array | null,
  *     figures?: () => Record<string, number>, screen?: any }} [options.display]
  *        Where a process in a worker of its own sends a surface's picture, in
@@ -541,7 +541,7 @@ export function createPresenter(options = {}){
             counters.uploads++;
             counters.bytes += pixels.byteLength;
             display.send({ pixels, width: surface.width, height: surface.height,
-                bytesPerRow: surface.width * 4, format: FORMAT });
+                bytesPerRow: surface.width * 4, format: FORMAT, source: from.source });
             return undefined;
         }
         let using;

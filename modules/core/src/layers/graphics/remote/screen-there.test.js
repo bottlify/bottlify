@@ -19,6 +19,7 @@ import { testScratch } from '../../cache/testing.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createPresenter } from '../webgpu/internal/presenter.js';
+import { sharedNow } from './channel.js';
 import { screenHere } from './screen-here.js';
 import { displayThere, giveCanvas } from './screen-there.js';
 
@@ -103,9 +104,13 @@ async function arm(there){
             windows: ()=>reader.windows(), foreground: ()=>reader.foreground(),
             onPresentFailed: ({ message })=>losses.push(message) });
     }
-    return { gpu, losses, presenter, writeWindows,
-        /** A frame a device played, where devices are played. @param {any} frame */
-        frame: frame=>(there ? played.put(frame) : presenter.show(frame)),
+    return { gpu, losses, run, answers: played?.answers, presenter, writeWindows,
+        /**
+         * A frame a device played, where devices are played.
+         *
+         * @param {any} frame @param {number} [at]  when the program presented it
+         */
+        frame: (frame, at = sharedNow())=>(there ? played.put(frame, at) : presenter.show(frame)),
         figures: ()=>(there ? played.figures() : presenter.diagnostics()),
         close: ()=>run.close?.(),
     };
@@ -134,6 +139,9 @@ async function play(seed, there){
     const ramp = k=>({ red: Uint16Array.from({ length: 256 }, (_, i)=>(k ? 255 - i : i) * 257),
         green: Uint16Array.from({ length: 256 }, (_, i)=>(k ? i >> 1 : i) * 257),
         blue: Uint16Array.from({ length: 256 }, (_, i)=>i * (256 + k)) });
+    // A process that ended does not draw again: the next one has a number of its own.
+    const processes = [1, 2, 3];
+    let numbered = 3;
     /** @param {number} source */
     const pictureOf = source=>{
         const [width, height] = [[16, 8], [16, 8], [12, 10]][next(3)];
@@ -145,7 +153,7 @@ async function play(seed, there){
     };
     const steps = {
         surface: ()=>view.present(surface()),
-        frame: ()=>frame(pictureOf(1 + next(3))),
+        frame: ()=>frame(pictureOf(processes[next(3)])),
         // Vulkan's, whose device is this thread's.
         drawnHere: ()=>presenter.show(pictureOf(1)),
         overlay(){
@@ -167,13 +175,17 @@ async function play(seed, there){
             {
                 const left = next(8) - 2;
                 const top = next(5) - 1;
-                windows.unshift({ processId: 1 + next(3), visible: next(4) > 0,
+                windows.unshift({ processId: processes[next(3)], visible: next(4) > 0,
                     rect: { left, top, right: left + 4 + next(12), bottom: top + 3 + next(8) } });
             }
-            foreground = [null, 1, 2, 3][next(4)];
+            foreground = [null, ...processes][next(4)];
             writeWindows(windows, foreground);
         },
-        forget: ()=>presenter.forget(1 + next(3)),
+        forget(){
+            const slot = 1 + next(2);
+            presenter.forget(processes[slot]);
+            processes[slot] = ++numbered;
+        },
     };
     const often = /** @type {(keyof typeof steps)[]} */ (['surface', 'surface', 'frame', 'frame',
         'frame', 'drawnHere', 'overlay', 'overlay', 'gamma', 'windows', 'windows', 'forget']);
@@ -216,16 +228,104 @@ test('the canvas is the same with the screen on this thread and on the graphics 
     assert.ok(Object.values(met).every(count=>count > 40), JSON.stringify(met));
 });
 
+/**
+ * One frame's picture, of one value all over.
+ *
+ * @param {ReturnType<typeof createFakeDevice>} gpu @param {number} value @param {number} source
+ */
+const filled = (gpu, value, source)=>{
+    const texture = gpu.device.createTexture({ label: 'back buffer',
+        size: { width: 4, height: 2 }, format: 'bgra8unorm', usage: 0x17 });
+    texture.bytes.fill(value);
+    return { surface: { texture, width: 4, height: 2, format: 'bgra8unorm' }, frameIndex: value,
+        source };
+};
+
+/** The one value the canvas has all over. @param {ReturnType<typeof createFakeDevice>} gpu */
+const shownIn = gpu=>[...new Set(gpu.screen.getCurrentTexture().bytes)].join();
+
+/**
+ * A surface of a process as the engine's thread hands it over, of one value but for its alpha.
+ *
+ * @param {Awaited<ReturnType<typeof arm>>} at @param {number} value @param {number} source
+ * @param {number} serial @param {number} presentedAt
+ */
+const handOver = ({ run, answers }, value, source, serial, presentedAt)=>{
+    const place = run.place(32);
+    new Uint8Array(run.memory.buffer, place, 32).fill(value);
+    answers.surface(1, source, place, 32, 4, 2, 16, 'bgra8unorm', serial, presentedAt);
+};
+
+test('a process\'s frames and surfaces come by two ways, and the later presented stays', async()=>{
+    // Vulkan's pictures and a surface's are uploaded into the same texture.
+    for (const [first, second] of [['surface', 'frame'], ['frame', 'surface'],
+        ['surface', 'surface']])
+    {
+        for (const apart of [false, true])
+        {
+            const there = await arm(true);
+            /** @param {string} way @param {number} value @param {number} at */
+            const give = (way, value, at)=>(way === 'frame'
+                ? there.frame(filled(there.gpu, value, 1), at)
+                : handOver(there, value, 1, value, at));
+            // Presented second, it comes first.
+            give(second, 9, 20);
+            if (apart)
+            {
+                await Promise.resolve();
+            }
+            give(first, 5, 10);
+            await Promise.resolve();
+            assert.equal(shownIn(there.gpu), '9', `${first} before ${second}`);
+            assert.equal(there.figures().unseen, 1, 'the one before it was never seen');
+            give(first, 7, 30);
+            await Promise.resolve();
+            assert.equal(shownIn(there.gpu), '7', 'and the next is shown');
+        }
+    }
+});
+
+test('a process that ends with a frame waiting, or played late, does not come back', async()=>{
+    const there = await arm(true);
+    there.writeWindows([1, 2].map(processId=>({ processId, visible: true,
+        rect: { left: 0, top: 0, right: 4, bottom: 2 } })), 1);
+    there.frame(filled(there.gpu, 1, 1), 1);
+    await Promise.resolve();
+    there.frame(filled(there.gpu, 2, 2), 2);
+    handOver(there, 3, 2, 1, 3);
+    there.answers.forgetPicture(2);
+    await Promise.resolve();
+    there.frame(filled(there.gpu, 4, 2), 4);
+    await Promise.resolve();
+    assert.deepEqual(there.figures().layers, [1]);
+    assert.equal(shownIn(there.gpu), '1');
+    assert.deepEqual(there.gpu.errors, []);
+});
+
+test('the last picture of a process is shown though its way to hand them over ends', async()=>{
+    const there = await arm(true);
+    handOver(there, 6, 1, 1, 1);
+    there.answers.surfacesGone(1);
+    await Promise.resolve();
+    assert.equal(shownIn(there.gpu), '6');
+    assert.deepEqual(there.gpu.errors, []);
+});
+
+test('the surfaces of a second process on the engine\'s thread are its own', async()=>{
+    const there = await arm(true);
+    const ram = new Uint8Array(64).fill(8);
+    const second = there.presenter.attach({ backend: ()=>null, source: 2,
+        readMemory: (address, length)=>ram.slice(address, address + length) });
+    second.present({ buffer: 0, width: 4, height: 2, pitch: 16, bitCount: 32, palette: null });
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(there.figures().framesFrom, { 2: 1 });
+    there.presenter.forget(2);
+    assert.deepEqual(there.figures().layers, []);
+});
+
 test('of several frames of one process in a task the newest is shown, once', async()=>{
     const { gpu, frame, figures } = await arm(true);
-    for (const value of [1, 2, 3])
-    {
-        const texture = gpu.device.createTexture({ label: 'back buffer',
-            size: { width: 4, height: 2 }, format: 'bgra8unorm', usage: 0x17 });
-        texture.bytes.fill(value);
-        frame({ surface: { texture, width: 4, height: 2, format: 'bgra8unorm' }, frameIndex: value,
-            source: 1 });
-    }
+    [1, 2, 3].forEach(value=>frame(filled(gpu, value, 1), value));
     assert.equal(gpu.of('getCurrentTexture').length, 0, 'none before the task ends');
     await Promise.resolve();
     assert.equal(gpu.of('getCurrentTexture').length, 1);

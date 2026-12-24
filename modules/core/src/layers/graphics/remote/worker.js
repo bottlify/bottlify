@@ -348,6 +348,8 @@ export function serveGraphics(scope, deps){
      * @type {number | undefined}
      */
     let playing;
+    /** When the program presented that frame (`presentedAt`). */
+    let playingAt = 0;
 
     /**
      * The backend as a root of one process draws through: the one backend,
@@ -356,8 +358,9 @@ export function serveGraphics(scope, deps){
      * so the process is known by the frame and not by the call.
      *
      * @param {any} backend @param {number | undefined} source
+     * @param {() => number} presentedAt
      */
-    const drawingFor = (backend, source)=>{
+    const drawingFor = (backend, source, presentedAt)=>{
         // The backend's frame is one object, each begun in it, and so is the view of it.
         /** @type {any} */
         let begun = null;
@@ -374,6 +377,7 @@ export function serveGraphics(scope, deps){
                         value: ()=>{
                             const before = playing;
                             playing = source;
+                            playingAt = presentedAt();
                             try
                             {
                                 return frame.end();
@@ -529,7 +533,8 @@ export function serveGraphics(scope, deps){
         }
         if (screenOn.showing())
         {
-            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing });
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
+                playingAt);
             return;
         }
         const { surface } = frame;
@@ -812,7 +817,8 @@ export function serveGraphics(scope, deps){
         const latency = createFrameLatency({ queue: device.queue, lost: device.lost,
             limit: api === 'd3d7' ? 0 : frameLatency });
         // A process may end with its devices held: what they made goes with the root.
-        const backend = (source === undefined ? shared : drawingFor(shared, source)).scope();
+        const backend = (source === undefined ? shared : drawingFor(shared, source,
+            ()=>receiver?.presentedAt() ?? sharedNow())).scope();
         if (source !== undefined)
         {
             rootsOf.set(source, (rootsOf.get(source) ?? 0) + 1);
