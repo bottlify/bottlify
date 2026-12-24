@@ -16,6 +16,7 @@ import {
 import {
     audioControls, audioFormat, basicAudio, loadAudioDevice, playSample, sampleBuffer,
 } from './controls.js';
+import { videoWindow, windowControls } from './video-window.js';
 import { rendererWindows } from './overlay.js';
 import { basicVideo, connectVideo, currentImage, videoControls } from './video.js';
 import { describe, passedOn } from '../common/com-interface.js';
@@ -123,6 +124,7 @@ export function createRenderers(base, host, passThru){
     /**
      * @typedef {import('./controls.js').Playback & {
      *     primed: boolean, told: boolean, waiting: (() => void)[],
+     *     window: Record<string, number>,
      *     aborted: boolean, hwnd: number, destroyed: boolean, opening: Promise<void> | null,
      *     drawn: number, clock: number, video: ReturnType<typeof videoControls>
      * }} RendererState
@@ -168,6 +170,10 @@ export function createRenderers(base, host, passThru){
      */
     const changed = async(filter, from, to)=>{
         const state = stateOf(filter);
+        if (to !== base.STATE_STOPPED && to !== from && state.video.header)
+        {
+            await windows.show(filter);
+        }
         if (state.audio.track)
         {
             state.audio.track.paused = to === base.STATE_PAUSED;
@@ -248,6 +254,7 @@ export function createRenderers(base, host, passThru){
         ...spec.clsid === CLSID_DSOUND_RENDER ? [device] : [],
         ...spec.audio || spec.video ? [base.qualityControl] : [],
         ...passThru.seekingFaces(()=>filter.pins[0]?.peer ?? 0),
+        ...spec.video ? [videoWindow(guest, host, ()=>stateOf(filter))] : [],
         ...spec.video ? [basicVideo(guest, host, ()=>stateOf(filter).video,
             (_, [size, image])=>currentImage(host, stateOf(filter).video,
                 filter.state === base.STATE_PAUSED, size, image))] : [],
@@ -280,6 +287,7 @@ export function createRenderers(base, host, passThru){
     return new Map(RENDERERS.map(spec=>[spec.clsid, base.defineFilter({
         clsid: spec.clsid,
         state: ()=>/** @type {RendererState} */ ({ primed: false, told: false,
+            window: windowControls(),
             aborted: false, hwnd: 0, destroyed: false, opening: null,
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
             address: 0, length: 0, video: videoControls(),
@@ -304,8 +312,21 @@ export function createRenderers(base, host, passThru){
             direction: 'input',
             types: ()=>spec.audio ? [AUDIO_OFFER] : [],
             accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type, host),
-            connected: (pin, type)=>spec.video ? connectVideo(stateOf(pin.filter).video, type)
-                : S_OK,
+            connected: (pin, type)=>{
+                if (!spec.video)
+                {
+                    return S_OK;
+                }
+                const state = stateOf(pin.filter);
+                const hr = connectVideo(state.video, type);
+                if (hr !== S_OK)
+                {
+                    return hr;
+                }
+                state.window.Width = state.video.width;
+                state.window.Height = state.video.height;
+                return host.windows ? windows.connect(pin.filter) : S_OK;
+            },
             disconnected: pin=>{
                 const state = stateOf(pin.filter);
                 state.generation++;

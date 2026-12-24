@@ -16,9 +16,9 @@ import {
     IFILTER_GRAPH_SLOTS, IFILTER_MAPPER2_SLOTS,
     IGRAPH_BUILDER_SLOTS, IID_IFILTER_GRAPH,
     IID_IFILTER_MAPPER2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
-    IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IID_IVIDEO_WINDOW,
+    IID_IMEDIA_EVENT_EX, IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING,
     IMEDIA_CONTROL_SLOTS, IMEDIA_EVENT_EX_SLOTS, IMEDIA_POSITION_SLOTS,
-    IMEDIA_SEEKING_SLOTS, IVIDEO_WINDOW_SLOTS, IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS,
+    IMEDIA_SEEKING_SLOTS, IID_IMEDIA_EVENT_SINK, IMEDIA_EVENT_SINK_SLOTS,
     IID_IBASE_FILTER, VTABLE,
     IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS,
     IID_IFILTER_MAPPER3, IFILTER_MAPPER3_SLOTS, IID_IGRAPH_CONFIG, IGRAPH_CONFIG_SLOTS,
@@ -46,6 +46,7 @@ import { createFilterBase, IID_IENUM_FILTERS } from './filter.js';
 import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { dispatch } from './automation.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
+import { videoWindow, windowControls } from './video-window.js';
 import { basicVideo, videoControls } from './video.js';
 import { createRenderers } from './renderers.js';
 import { checkCapabilities, createParsers } from './splitters.js';
@@ -150,16 +151,6 @@ const SOUND_STALL_MS = 500;
 
 /** A REFERENCE_TIME is a hundred nanoseconds. */
 const TICKS_PER_SECOND = 10_000_000;
-
-/** IVideoWindow's long properties, each with a put_ and a get_ slot. */
-const WINDOW_PROPERTIES = [
-    'WindowStyle', 'WindowStyleEx', 'AutoShow', 'WindowState', 'BackgroundPalette',
-    'Visible', 'Left', 'Width', 'Top', 'Height', 'Owner', 'MessageDrain',
-    'BorderColor', 'FullScreenMode',
-];
-
-/** Those of them that are an OAHWND: a window's handle in a LONG_PTR. */
-const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
 
 /** @typedef {import('./clip.js').VideoClip} VideoClip */
 
@@ -282,17 +273,7 @@ function newGraphState(){
         failure: VFW_E_CANNOT_RENDER,
         notify: { hwnd: 0, message: 0, instance: 0, flags: 0 },
         events: [],
-        window: {
-            ...Object.fromEntries(WINDOW_PROPERTIES.map(name=>[name, 0])),
-            // A video window starts hidden, sized to the stream, and shows
-            // itself when the graph first pauses or runs; a program reads
-            // these back before it has set anything.
-            AutoShow: OATRUE,
-            Visible: OAFALSE,
-            WindowState: SW_HIDE,
-            Width: DEFAULT_VIDEO_WIDTH,
-            Height: DEFAULT_VIDEO_HEIGHT,
-        },
+        window: windowControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
         audio: audioControls(),
         video: videoControls(DEFAULT_VIDEO_WIDTH, DEFAULT_VIDEO_HEIGHT),
         clip: null,
@@ -393,20 +374,6 @@ function createQuartz(host, base){
 
     /** @param {number} seconds @returns {number} the same in REFERENCE_TIME units */
     const reference = seconds=>Math.round(seconds * TICKS_PER_SECOND);
-
-    /**
-     * Several out-parameters at once, the shape most of the getters below have.
-     * Every one is filled even if an earlier one could not be, because a caller
-     * that passed four pointers reads all four; the answer is the first failure.
-     *
-     * @param {(address: number, value: number) => number} write
-     * @param {[number, number][]} outputs  address and value, in argument order.
-     */
-    const writeEach = (write, outputs)=>outputs.reduce(
-        (result, [address, value])=>{
-            const written = write(address, value);
-            return result === S_OK ? written : result;
-        }, S_OK);
 
     /**
      * Reports a failure having zeroed the pointer it refused to fill: a program
@@ -981,7 +948,7 @@ function createQuartz(host, base){
             if (frame || sent || audio.length > 0)
             {
                 shown = {
-                    hwnd: graph.window.Owner >>> 0,
+                    hwnd: graph.window.Owner,
                     width: clip.width,
                     height: clip.height,
                     // Where the program laid the video window out in its
@@ -1016,18 +983,6 @@ function createQuartz(host, base){
         }
         return shown;
     };
-
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number>} */
-    const windowProperties = {};
-    for (const name of WINDOW_PROPERTIES)
-    {
-        windowProperties[`put_${name}`] = (graph, [value])=>{
-            graph.window[name] = lowDword(value) | 0;
-            return S_OK;
-        };
-        const answer = WINDOW_HANDLES.has(name) ? answerLongPtr : answerLong;
-        windowProperties[`get_${name}`] = (graph, [out])=>answer(out, graph.window[name]);
-    }
 
     /**
      * A seek on a graph whose source feeds the program's renderer. Back to the
@@ -1570,68 +1525,6 @@ function createQuartz(host, base){
 
         /** HRESULT GetNotifyFlags(long *lplNoNotifyFlags) */
         GetNotifyFlags: (graph, [out])=>answerLong(out, graph.notify.flags),
-    };
-
-    /** @param {FilterGraphState} graph @param {number[]} outputs */
-    const windowPosition = (graph, [left, top, width, height])=>writeEach(answerLong, [
-        [left, graph.window.Left], [top, graph.window.Top],
-        [width, graph.window.Width], [height, graph.window.Height],
-    ]);
-
-    /** @param {FilterGraphState} graph @param {number[]} outputs */
-    const videoSize = (graph, [width, height])=>writeEach(answerLong, [
-        [width, graph.video.width], [height, graph.video.height],
-    ]);
-
-    /** @type {Record<string, (graph: FilterGraphState, args: number[]) => number | Promise<number>>} */
-    const videoWindow = {
-        ...windowProperties,
-
-        /**
-         * HRESULT put_Caption(BSTR strCaption)
-         *
-         * Accepted and dropped. get_Caption is left unimplemented instead of
-         * handing the string back: the caller would own and free whatever it
-         * received, and there is no BSTR here to give it.
-         */
-        put_Caption: ()=>S_OK,
-
-        /** HRESULT SetWindowPosition(long Left, long Top, long Width, long Height) */
-        SetWindowPosition: (graph, [left, top, width, height])=>{
-            Object.assign(graph.window, {
-                Left: left | 0, Top: top | 0, Width: width | 0, Height: height | 0,
-            });
-            return S_OK;
-        },
-
-        /** HRESULT GetWindowPosition(long *pLeft, long *pTop, long *pWidth, long *pHeight) */
-        GetWindowPosition: (graph, args)=>windowPosition(graph, args),
-
-        /**
-         * HRESULT GetRestorePosition(long *pLeft, long *pTop, long *pWidth, long *pHeight)
-         *
-         * Where the window would go if it left full screen. Nothing here ever
-         * enters full screen, so that is where it already is.
-         */
-        GetRestorePosition: (graph, args)=>windowPosition(graph, args),
-
-        /** HRESULT GetMinIdealImageSize(long *pWidth, long *pHeight) */
-        GetMinIdealImageSize: (graph, args)=>videoSize(graph, args),
-
-        /** HRESULT GetMaxIdealImageSize(long *pWidth, long *pHeight) */
-        GetMaxIdealImageSize: (graph, args)=>videoSize(graph, args),
-
-        /** HRESULT SetWindowForeground(long Focus) */
-        SetWindowForeground: ()=>S_OK,
-
-        /** HRESULT NotifyOwnerMessage(OAHWND hwnd, long uMsg, LONG_PTR wParam, LONG_PTR lParam) */
-        NotifyOwnerMessage: ()=>S_OK,
-
-        /** HRESULT HideCursor(long HideCursor) */
-        HideCursor: ()=>S_OK,
-
-        /** HRESULT IsCursorHidden(long *CursorHidden) */
-        IsCursorHidden: (graph, [out])=>answerLong(out, 0),
     };
 
     /**
@@ -2229,7 +2122,7 @@ function createQuartz(host, base){
                 describe(IID_IMEDIA_CONTROL, IMEDIA_CONTROL_SLOTS, mediaControl),
                 { ...describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
                     also: [IID_IMEDIA_EVENT] },
-                describe(IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, videoWindow),
+                videoWindow(guest, host.filters, graph=>graph),
                 videoInterface,
                 basicAudio(guest, (/** @type {FilterGraphState} */ graph)=>graph.audio,
                     host.filters),
@@ -2353,7 +2246,7 @@ function createQuartz(host, base){
                 }
             },
             placement: ()=>({
-                owner: graph.window.Owner >>> 0,
+                owner: graph.window.Owner,
                 left: graph.window.Left | 0,
                 top: graph.window.Top | 0,
                 width: graph.window.Width | 0,

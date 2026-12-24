@@ -336,6 +336,10 @@ sequenceDiagram
   Stop clears the abort. The renderer destroys the window on its last release.
   GetVideoPosition uses the same rectangles as IBasicVideo. The software renderer
   has no hardware overlay key, palette, clip list or change notifications.
+  IVideoWindow uses the renderer's window for placement, visibility and
+  captions. A renderer needs a connected input before it can control the
+  window. AutoShow shows it on entering Pause or Run. The graph's built-in clip
+  uses the same placement rules, with no separate caption window.
   The Color Space Converter can infer an omitted bit depth from an RGB subtype.
   It offers ARGB32, RGB32, RGB24, masked RGB565 and RGB555, then indexed RGB8.
   It reads the palette in place. Its own RGB8 table combines ten system colors
