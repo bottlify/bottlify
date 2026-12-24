@@ -621,7 +621,11 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
-                rt.entered.step();
+                if (rt.entered.step())
+                {
+                    // Which modules ran in it, for the order they go in where memory is short.
+                    rt.readMarks();
+                }
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);

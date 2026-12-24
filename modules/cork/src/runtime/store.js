@@ -813,6 +813,8 @@ export function createStore(state){
         if (one.cached !== null)
         {
             takenHere.set(storeKey(one), one.region.entry);
+            one.came = moduleBytes instanceof Cut ? 'cut'
+                : moduleBytes === undefined ? 'instance' : 'module';
             counts.cacheHits++;
             trace('hit', one);
         }

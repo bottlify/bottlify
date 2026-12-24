@@ -848,8 +848,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
  * @property {{ regions: number, afterSeconds: Record<string, number>,
- *     byTime: Record<string, number> }} [returns]  Those by the seconds they were gone, up to
- *     each, and by the time it was that they had been let go.
+ *     byTime: Record<string, number>, from: Record<string, number> }} [returns]  Those by the
+ *     seconds they were gone, up to each, by the time it was that they had been let go, and by
+ *     what they came back in.
  * @property {string} [emitLayout]  The id of the layout translations are made for: the
  *     process's shared one on every executor of a process of several.
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,
