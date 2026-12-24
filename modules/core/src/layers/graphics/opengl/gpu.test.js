@@ -2189,7 +2189,7 @@ function programRig(r){
     r.words(0x2000, [0, 1, 2]);
 }
 
-test('a program\'s parameters reach the GPU bit for bit', async()=>{
+test('a program parameter on its way to the GPU keeps a NaN\'s bits', async()=>{
     const r = rig();
     programRig(r);
     // Signalling NaNs: patterns a JavaScript number does not carry.

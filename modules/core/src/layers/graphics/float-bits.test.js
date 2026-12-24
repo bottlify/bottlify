@@ -62,68 +62,72 @@ const APIS = {
         ['SetPixelShaderConstantF', 'GetPixelShaderConstantF']] },
 };
 
-for (const [api, { create, record, sets }] of Object.entries(APIS))
-{
-    test(`${api}: a shader's constants and a clip plane keep their bits, set, recorded, applied and`
-        + ' captured', ()=>{
-        const device = deviceOf(/** @type {any} */ (create));
-        const zeros = new Float32Array(4);
-        const plane = ()=>{
-            const out = /** @type {any} */ ({});
-            assert.equal(device.GetClipPlane(0, out), D3D_OK);
-            return bitsOf(out.plane);
-        };
-        /** @param {string} get */
-        const constant = get=>{
-            const out = /** @type {any} */ ({});
-            assert.equal(device[get](1, 1, out), D3D_OK);
-            return bitsOf(out.values);
-        };
-        const check = (/** @type {string} */ when)=>{
-            for (const [, get] of sets)
-            {
-                assert.deepEqual(constant(get), GIVEN, `${get} ${when}`);
-            }
-            assert.deepEqual(plane(), GIVEN, `the plane ${when}`);
-        };
-        const put = (/** @type {Float32Array} */ values)=>{
-            for (const [set] of sets)
-            {
-                assert.equal(device[set](1, values, 1), D3D_OK);
-            }
-            assert.equal(device.SetClipPlane(0, values), D3D_OK);
-        };
-        put(floatsOf());
-        check('set');
-        // More values than registers, as an array handed whole.
-        for (const [set, get] of sets)
+/** Set, recorded, applied and captured, over one API. @param {typeof APIS[keyof typeof APIS]} api */
+const roundTrips = ({ create, record, sets })=>{
+    const device = deviceOf(/** @type {any} */ (create));
+    const zeros = new Float32Array(4);
+    const plane = ()=>{
+        const out = /** @type {any} */ ({});
+        assert.equal(device.GetClipPlane(0, out), D3D_OK);
+        return bitsOf(out.plane);
+    };
+    /** @param {string} get */
+    const constant = get=>{
+        const out = /** @type {any} */ ({});
+        assert.equal(device[get](1, 1, out), D3D_OK);
+        return bitsOf(out.values);
+    };
+    const check = (/** @type {string} */ when)=>{
+        for (const [, get] of sets)
         {
-            device[set](1, zeros, 1);
-            device[set](1, floatsOf([...BITS, 1, 2, 3, 4]), 1);
-            assert.deepEqual(constant(get), GIVEN, 'the first of more');
+            assert.deepEqual(constant(get), GIVEN, `${get} ${when}`);
         }
-        put(zeros);
-        assert.equal(device.BeginStateBlock(), D3D_OK);
-        put(floatsOf());
-        const block = record(device);
-        block.apply();
-        check('recorded and applied');
-        put(zeros);
-        block.capture();
-        put(floatsOf());
-        block.capture();
-        put(zeros);
-        block.apply();
-        check('captured and applied');
-        // One NaN over another is a change.
-        const quiet = floatsOf([0x7fc00000, 0x7fc00000, 0x7fc00000, 0x7fc00000]);
-        put(quiet);
-        put(floatsOf());
-        check('over another NaN');
-    });
-}
+        assert.deepEqual(plane(), GIVEN, `the plane ${when}`);
+    };
+    const put = (/** @type {Float32Array} */ values)=>{
+        for (const [set] of sets)
+        {
+            assert.equal(device[set](1, values, 1), D3D_OK);
+        }
+        assert.equal(device.SetClipPlane(0, values), D3D_OK);
+    };
+    put(floatsOf());
+    check('set');
+    // More values than registers, as an array handed whole.
+    for (const [set, get] of sets)
+    {
+        device[set](1, zeros, 1);
+        device[set](1, floatsOf([...BITS, 1, 2, 3, 4]), 1);
+        assert.deepEqual(constant(get), GIVEN, 'the first of more');
+    }
+    put(zeros);
+    assert.equal(device.BeginStateBlock(), D3D_OK);
+    put(floatsOf());
+    const block = record(device);
+    block.apply();
+    check('recorded and applied');
+    put(zeros);
+    block.capture();
+    put(floatsOf());
+    block.capture();
+    put(zeros);
+    block.apply();
+    check('captured and applied');
+    // One NaN over another is a change.
+    const quiet = floatsOf([0x7fc00000, 0x7fc00000, 0x7fc00000, 0x7fc00000]);
+    put(quiet);
+    put(floatsOf());
+    check('over another NaN');
+};
 
-test('OpenGL: a built-in state uniform of floats keeps its bits', ()=>{
+// `test:jsc` takes a test by these words in its name, and runs it alone on Safari's engine.
+test('Direct3D 8: a shader constant or clip plane, a state block\'s too, keeps a NaN\'s bits', ()=>
+    roundTrips(APIS['Direct3D 8']));
+
+test('Direct3D 9: a shader constant or clip plane, a state block\'s too, keeps a NaN\'s bits', ()=>
+    roundTrips(APIS['Direct3D 9']));
+
+test('OpenGL: a built-in state uniform of floats keeps a NaN\'s bits', ()=>{
     const out = new Float32Array(8);
     packState('gl_ClipPlane', /** @type {any} */ ({ glslState: ()=>({
         clipPlanes: [floatsOf(), new Float32Array(4)] }) }), [], out, 0);
@@ -134,7 +138,7 @@ test('OpenGL: a built-in state uniform of floats keeps its bits', ()=>{
     assert.deepEqual(bitsOf(whole), bitsOf(matrix));
 });
 
-test('OpenGL: glUniform1f to 4f off the ring hand over the bits of the record', ()=>{
+test('OpenGL: glUniform1f to 4f off the ring keeps a NaN\'s bits', ()=>{
     for (const n of [1, 2, 3, 4])
     {
         /** @type {string[]} */
@@ -151,7 +155,7 @@ test('OpenGL: glUniform1f to 4f off the ring hand over the bits of the record', 
     }
 });
 
-test('floats are copied and compared by their bits, whole, in part, from numbers', ()=>{
+test('a copy of floats, whole or in part, keeps a NaN\'s bits, and so does a compare', ()=>{
     const to = new Float32Array(6);
     copyFloats(to, 1, floatsOf());
     assert.deepEqual(bitsOf(to), ['0', ...GIVEN, '0']);

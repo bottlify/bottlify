@@ -359,7 +359,7 @@ test('the specular alpha is the vertex fog factor, or the material\'s without ve
     }
 });
 
-test('a normal and a texture coordinate are copied bit for bit', ()=>{
+test('a normal or a texture coordinate copied keeps a NaN\'s bits', ()=>{
     const s = space();
     const fvf = FVF.XYZ | FVF.NORMAL | 1 << FVF.TEXCOUNT_SHIFT;
     const [src, dest] = [s.buffer(fvf, 1), s.buffer(fvf, 1)];

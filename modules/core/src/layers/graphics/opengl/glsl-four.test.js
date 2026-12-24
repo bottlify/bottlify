@@ -162,6 +162,30 @@ void main() { gl_Position = vec4(vec3(a) + b, 1.0) + vec4(m[3]); }`], 'vertex');
     assert.ok(!overlapping.ok, 'a dmat4 from 10 runs past location 15');
 });
 
+test('a float uniform set, over another NaN too, keeps a NaN\'s bits', ()=>{
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold }));
+    gl.attach({ width: 4, height: 4, doubleBuffered: true });
+    const program = gl.glCreateProgram();
+    for (const [type, text] of [[GL.VERTEX_SHADER, PASS], [GL.FRAGMENT_SHADER, `#version 400
+in vec4 colour; out vec4 c; uniform float f; void main() { c = colour * f; }`]])
+    {
+        const shader = gl.glCreateShader(type);
+        gl.glShaderSource(shader, [text]);
+        gl.glCompileShader(shader);
+        gl.glAttachShader(program, shader);
+    }
+    gl.glLinkProgram(program);
+    gl.glUseProgram(program);
+    const f = gl.glGetUniformLocation(program, 'f');
+    // Integers put there for floatBitsToInt.
+    for (const bits of [0x7f812345, 0x7fc00000, 0xff800001, 0xffffffff])
+    {
+        gl.uniform(f, 1, new Float32Array(new Uint32Array([bits]).buffer), 'f', 1);
+        const values = new Float32Array(gl.getUniform(program, f).values);
+        assert.equal(new Uint32Array(values.buffer)[0].toString(16), bits.toString(16));
+    }
+});
+
 test('double uniforms: glUniform*d, their type, refusals, and what glGetUniform answers', ()=>{
     const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
@@ -190,14 +214,6 @@ void main() { c = colour * float(k + v.y + m[1][1]) * f; }`]])
     assert.deepEqual([...gl.getUniform(program, k).values], [Math.fround(1 / 3)],
         'kept as the shader carries it');
     assert.deepEqual([...gl.getUniform(program, m).values], [1, 3, 2, 4], 'given row by row');
-    // An integer put there for floatBitsToInt: a NaN's bits, and another NaN over them.
-    for (const bits of [0x7f812345, 0x7fc00000, 0xff800001])
-    {
-        gl.uniform(f, 1, new Float32Array(new Uint32Array([bits]).buffer), 'f', 1);
-        const { values } = gl.getUniform(program, f);
-        assert.equal(new Uint32Array(Float32Array.from(values).buffer)[0].toString(16),
-            bits.toString(16));
-    }
     gl.uniform(k, 1, [1], 'f', 1);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'a float call for a double');
     gl.uniform(f, 1, [1], 'd', 1);
