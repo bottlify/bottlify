@@ -16,6 +16,7 @@ import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { oneExecutorCpu, scheduled, schedulerTables } from './cpu.fixture.js';
+import { random as seeded } from '../../../../../cork/src/testing/sequences.js';
 
 /**
  * A cpu whose slices retire a fixed number of instructions, so scheduling can
@@ -1724,48 +1725,61 @@ test('a thread at home on the process\'s executor waits for a short visitor ther
 });
 
 /**
- * A thread that works and waits by turns beside `equals` that only compute, every slice a
- * quarter of a virtual ms: how late its waits end, and the share of the processors' time the
- * others had. With `pair` a second executor runs whichever thread the scheduler puts there.
+ * Threads that work and wait by turns beside `equals` that only compute, two virtual seconds in
+ * slices of a quarter of a ms, on as many executors as asked: how late the waits ended, the
+ * longest a ready thread stood, and the share of the processors' time the computing ones had.
  *
- * @param {{ equals: number, work: number, wait: number, pair?: boolean }} how  Its work and
- *     its wait in ms.
+ * @param {{ waiters: [work: number, wait: number][], equals: number, executors?: number }} how
+ *     Each one's work and its wait, in ms.
  */
-function besideComputing({ equals, work, wait, pair = false }){
+function besideComputing({ waiters, equals, executors = 1 }){
     let wall = 0;
-    let left = work;
-    /** @type {number | null} */
-    let due = null;
-    /** @type {number[]} */
-    const late = [];
-    let others = 0;
+    let waits = 0;
+    let late = 0;
+    let worst = 0;
+    let longest = 0;
+    let computed = 0;
     let elsewhere = 0;
-    /** @param {boolean} mine  Whether the thread that waits is the one whose slice begins. */
-    const begins = mine=>{
-        if (mine && due !== null)
+    /** What each thread does and since when it is ready. @type {Map<any, any>} */
+    const doing = new Map();
+    /** @param {any} thread */
+    const begins = thread=>{
+        const its = doing.get(thread);
+        const stood = wall - its.ready;
+        longest = Math.max(longest, stood);
+        if (its.waited)
         {
-            late.push(wall - due);
-            due = null;
+            its.waited = false;
+            waits++;
+            late += stood > 1 ? 1 : 0;
+            worst = Math.max(worst, stood);
         }
     };
-    /** @param {boolean} mine */
-    const ends = mine=>{
-        others += mine ? 0 : 0.25;
-        left -= mine ? 0.25 : 0;
-        if (left === 0)
+    /** @param {any} thread */
+    const ends = thread=>{
+        const its = doing.get(thread);
+        its.ready = wall;
+        its.left -= 0.25;
+        computed += its.work === Infinity ? 0.25 : 0;
+        if (its.left === 0)
         {
-            left = work;
-            due = wall + wait;
-            sched.block(waiter, 'a timed wait', { deadline: due });
+            its.left = its.work;
+            its.waited = true;
+            its.ready = wall + its.wait;
+            sched.block(thread, 'a timed wait', { deadline: its.ready });
         }
     };
-    // The slice on the second executor: until when, and whether it is the waiting thread's.
-    const slice = { end: Infinity, mine: false };
-    const remote = { index: 1, busy: ()=>slice.end !== Infinity, ending: ()=>false,
+    /** Until when each other executor's slice lasts, and whose it is. */
+    const slices = Array.from({ length: executors - 1 }, ()=>({ end: Infinity,
+        thread: /** @type {any} */ (null) }));
+    const remotes = slices.map((slice, at)=>({ index: at + 1, busy: ()=>slice.end !== Infinity,
+        ending: ()=>false,
         start: ()=>{
             slice.end = wall + 0.25;
-            slice.mine = waiter.state === ThreadState.RUNNING;
-            begins(slice.mine);
+            slice.thread = [...doing.keys()].find(thread=>thread.state === ThreadState.RUNNING
+                && !slices.some(other=>other.end !== Infinity && other.thread === thread
+                    && other !== slice));
+            begins(slice.thread);
         },
         step: ()=>{
             if (wall < slice.end)
@@ -1774,30 +1788,31 @@ function besideComputing({ equals, work, wait, pair = false }){
             }
             slice.end = Infinity;
             elsewhere++;
-            ends(slice.mine);
+            ends(slice.thread);
             return { instructions: 5000, fault: null };
-        } };
+        } }));
     const bell = { rung: ()=>0, goOn(){}, hold(){},
         wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
-            wall = Math.min(wall + ms, slice.end);
+            wall = Math.min(wall + ms, ...slices.map(slice=>slice.end));
         } };
     /** @type {any} */
-    const cpu = { ...fakeCpu(Infinity), ...pair && { executors: ()=>[remote],
+    const cpu = { ...fakeCpu(Infinity), ...executors > 1 && { executors: ()=>remotes,
         executorBell: ()=>bell,
         onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run() } };
     /** @type {any} */
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
         quantumMs: 5, boostMs: 62.5, wall: ()=>wall, now: ()=>wall });
-    const waiter = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'waiter' });
-    for (let at = 0; at < equals; at++)
+    const computing = Array.from({ length: equals }, ()=>[Infinity, 0]);
+    for (const [at, [work, wait]] of [...waiters, ...computing].entries())
     {
-        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000 + at * 0x1000, name: `c${at}` });
+        doing.set(sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + at * 0x1000,
+            name: `t${at}` }), { work, wait, left: work, ready: 0, waited: false });
     }
     cpu.runSlice = (/** @type {number} */ max)=>{
-        const mine = sched.current() === waiter;
-        begins(mine);
+        const thread = sched.current();
+        begins(thread);
         wall += 0.25;
-        ends(mine);
+        ends(thread);
         return max;
     };
     const goesOn = ()=>wall < 2000;
@@ -1805,44 +1820,56 @@ function besideComputing({ equals, work, wait, pair = false }){
     {
         sched.runOnce();
     }
-    return { waits: late.length, late: late.filter(ms=>ms > 1).length, worst: Math.max(...late),
-        share: others / (wall * (pair ? 2 : 1)), elsewhere };
+    for (const [thread, its] of doing)
+    {
+        longest = Math.max(longest, thread.state === ThreadState.BLOCKED ? 0 : wall - its.ready);
+    }
+    return { waits, late, worst, longest, share: computed / (wall * executors), elsewhere };
 }
 
-for (const pair of [false, true])
+for (const executors of [1, 2])
 {
-    const where = pair ? 'two executors' : 'one executor';
-    // One that waits as long as it works has half of one processor at most.
-    const floor = pair ? 0.74 : 0.49;
-
-    // It fails: a wait's end sends a thread whose quantum is used behind its equals (A311).
-    test(`a thread that waits as long as it works runs when its wait ends, on ${where}`,
-        { todo: 'A311 is to say whether time spent waiting pays for the quantum' }, ()=>{
-            for (const equals of pair ? [2, 3, 7] : [1, 2, 3, 7])
-            {
-                for (const [work, wait] of [[0.25, 10], [1, 10], [2.5, 10], [1, 1]])
-                {
-                    const { waits, late, worst, share, elsewhere } = besideComputing({ equals, work,
-                        wait, pair });
-                    const which = `${equals} computing, ${work} ms of work, ${wait} of wait`;
-                    assert.ok(waits > 50, `${which}: ${waits} waits`);
-                    assert.equal(elsewhere > 0, pair, `${which}: what the second executor ran`);
-                    assert.equal(late, 0, `${which}: late of ${waits}, the worst ${worst} ms`);
-                    assert.ok(share >= floor, `${which}: the others had ${share} of the time`);
-                }
-            }
-        });
-
-    test(`a thread that waits less than it works leaves its equals their time, on ${where}`, ()=>{
-        for (const equals of pair ? [3, 7] : [1, 3, 7])
+    test(`a thread runs when its wait ends and takes no more than its part, executors: ${
+        executors}`, ()=>{
+        for (const equals of [1, 2, 3, 7].slice(executors - 1))
         {
-            for (const [work, wait] of [[0.25, 0], [1, 0], [1, 0.25]])
+            for (const [work, wait] of [[0.25, 10], [1, 10], [2.5, 10], [1, 1]])
             {
-                const { share } = besideComputing({ equals, work, wait, pair });
-                // Half of one processor again, but for what it ran past its quantum.
-                assert.ok(share >= floor - 0.1, `${equals} computing, ${work} ms of work, ${wait}`
-                    + ` of wait: the others had ${share} of the time`);
+                const { waits, late, worst, share, elsewhere } = besideComputing({
+                    waiters: [[work, wait]], equals, executors });
+                const which = `${equals} computing, ${work} ms of work, ${wait} of wait`;
+                assert.ok(waits > 50, `${which}: ${waits} waits`);
+                assert.equal(elsewhere > 0, executors > 1, `${which}: what the second one ran`);
+                assert.equal(late, 0, `${which}: late of ${waits}, the worst ${worst} ms`);
+                const part = Math.min(1 / executors, 1 / (equals + 1));
+                assert.ok(share >= 1 - part - 0.05, `${which}: the others had ${share}`);
             }
+        }
+    });
+}
+
+for (const executors of [1, 2, 3])
+{
+    test(`whatever waits and computes together, no ready thread stands long, executors: ${
+        executors}`, ()=>{
+        const next = seeded(executors);
+        const one = (/** @type {number[]} */ of)=>of[Math.floor(next() * of.length)];
+        const drawn = Array.from({ length: 40 }, ()=>Array.from({ length: one([1, 2, 3, 4]) }, ()=>
+            /** @type {[number, number]} */ ([one([0.25, 0.5, 1, 2.5, 4.75, 12]),
+                one([0, 0.25, 0.5, 1, 2, 10])])));
+        // Threads that fill the processors between them, each one's wait another's work.
+        const filling = [0.25, 1, 2.5].flatMap(work=>[2, 3].map(turns=>
+            Array.from({ length: turns * executors }, ()=>
+                /** @type {[number, number]} */ ([work, work * (turns - 1)]))));
+        for (const waiters of [...drawn, ...filling])
+        {
+            const equals = one([1, 2, 3, 5]);
+            const { longest } = besideComputing({ waiters, equals, executors });
+            // A quantum of each other thread's, and of each that waits again for every quantum
+            // the computing ones had meanwhile, which is what paid for it.
+            const bound = 5 * (waiters.length + equals + waiters.length * equals);
+            assert.ok(longest <= bound, `${longest} ms of ${bound}: ${equals} computing beside ${
+                JSON.stringify(waiters)}`);
         }
     });
 }

@@ -3098,11 +3098,13 @@ changes: 11.3 and 11.4 ms. *2026-12-22.*
 that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
 thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
-What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
-behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
-behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
-at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
-runs, the lookups of three, Node 24.24.0, 4 cores:
+A thread whose wait ends goes before its equals, behind those woken earlier; `Sleep(0)` and
+`SwitchToThread` put it behind them. What it used is one figure, kept through its waits, and a wait
+pays for it with what it gave each thread that computes: the time stood aside, less what other
+threads ran ahead of their equals in it, divided among them. One whose quantum is used and not paid
+for goes behind its equals. A305's raise is above all this. The 5 ms are chosen, not Windows' (some
+30 ms there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms.
+Medians of five runs, the lookups of three, Node 24.24.0, 4 cores:
 
 | | instruction turns | 0.25 ms turns | with the 5 ms |
 | --- | --- | --- | --- |
@@ -3113,8 +3115,29 @@ runs, the lookups of three, Node 24.24.0, 4 cores:
 | calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
 
 The first column never lets the computing thread finish: that is why the short turn exists. The
-price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
-*2026-12-22.*
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6. The
+table is from before a wait paid for the quantum.
+
+Windows raises a thread's priority when its wait ends and lowers it a level at each time slice it
+completes ([Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)),
+so a used quantum does not send it behind its equals then. Here it did: 1 ms of work and 10 of wait
+by turns was late in 333 waits of 1666 by 5 ms beside one computing thread, by 35 beside seven (one
+executor, virtual clock). What was counted instead, the share the seven keep at 1 ms of work and 1 of
+wait, 89 % before:
+
+| | late at 1 and 10 | the seven keep at 1 and 1 | |
+| --- | --- | --- | --- |
+| a raise at each wait's end | none | 89 % | one that waits before each slice ends never completes it: its equals had nothing until A305's raise, 4 s |
+| a wait pays with all its time | none | 50 % | two that wait by turns pay for one another and starve their equals |
+| the same, less what ran ahead | none | 50 % | |
+| the same, and none for a wait shorter than the work | none | 50 % | |
+| divided among those that compute | none | 87 % | taken |
+
+It is no raise by priority, as A305's is: only the place among equals changes. Over mixes of threads
+on one to three executors a ready one stands no longer than 5 ms for each thread and for each pair of
+one that waits and one that computes. One that asks for more than its part still goes behind its
+equals, now more often in its work than at its wait's end.
+*2026-12-22, revised 2026-12-24.*
 
 **A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
 one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
