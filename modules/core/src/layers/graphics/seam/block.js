@@ -291,7 +291,26 @@ export const GL_BLOCK = Object.freeze({
     /** The arrays enabled, and those whose pointer is the program's memory (`GL_ARRAY_BIT`). */
     ARRAYS: 44,
     CLIENT_ARRAYS: 48,
+    /** The program in use, and the framebuffers drawn into and read. */
+    PROGRAM: 52,
+    DRAW_FRAMEBUFFER: 56,
+    READ_FRAMEBUFFER: 60,
+    /** Whether a glBegin waits for its glEnd. */
+    PRIMITIVE: 64,
 });
+
+/**
+ * And what the routines say of errors (`routines/proof.js`), which only the host clears.
+ */
+export const GL_DOUBT = Object.freeze({
+    /** The slot of the first call since the host last looked that may be an error, 0 for none. */
+    CALL: 68,
+    /** Raised where a bound framebuffer's own buffers are chosen: its completeness may change. */
+    BUFFERS: 72,
+});
+
+/** Where a context's proved arguments begin (`opengl/proofs.js`), from its block. */
+export const GL_PROOFS = PAGE;
 
 /**
  * Each array's bit in `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`: a generic

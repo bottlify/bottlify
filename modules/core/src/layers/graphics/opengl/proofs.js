@@ -1,0 +1,197 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * What an error of each call the command ring carries hangs on: with the same arguments, over
+ * the same few words of the context's block, a call raises what it raised before. Its routine
+ * (`seam/routines/proof.js`) keeps what it sees and marks the block doubtful at what it has not
+ * seen; a run played with no error proves all it kept, and an error empties the table
+ * (`doubts.js`). So with no doubt there is no error, and glGetError needs no ring played.
+ */
+
+import { GL } from './constants.js';
+import { proofBytes } from '../seam/routines/proof.js';
+
+/** @typedef {import('../seam/routines/proof.js').Proof} Proof */
+
+/** The key a draw's error hangs on beside its arguments. */
+const DRAWN = /** @type {const} */ (['PROGRAM', 'DRAW_FRAMEBUFFER', 'BUFFERS']);
+
+/**
+ * @param {Proof['key']} key @param {number} [places]
+ * @param {Partial<Proof>} [more] @returns {Proof}
+ */
+const by = (key, places = 16, more = {})=>({ key, places: key?.length === 0 ? 1 : places, at: 0,
+    ...more });
+const FREE = by([]);
+const VERTEX = by([], 1, { primitive: 'any' });
+const UNKNOWN = by(null, 0);
+
+/** @type {Record<string, Proof>} */
+export const PROOFS = {
+    glEnable: by([0], 32),
+    glDisable: by([0], 32),
+    glEnableClientState: by([0]),
+    glDisableClientState: by([0]),
+    glBindTexture: by([0, 1], 1024),
+    glActiveTextureARB: by([0]),
+    glClientActiveTextureARB: by([0]),
+    glBindBufferARB: by([0, 1], 1024),
+    glBindProgramARB: by([0, 1], 256),
+    glMatrixMode: by([0]),
+    glEnableVertexAttribArrayARB: by([0], 32),
+    glDisableVertexAttribArrayARB: by([0], 32),
+    glActiveStencilFaceEXT: by([0]),
+    glCullFace: by([0]),
+    glFrontFace: by([0]),
+    glDepthFunc: by([0]),
+    glDepthMask: FREE,
+    glColorMask: FREE,
+    glBlendFunc: by([0, 1], 32),
+    glAlphaFunc: by([0]),
+    glStencilOp: by([0, 1, 2], 32),
+    glStencilFunc: by([0]),
+    glStencilMask: FREE,
+    glClearStencil: FREE,
+    glClearColor: FREE,
+    glClearDepth: FREE,
+    glDepthRange: FREE,
+    glPolygonMode: by([0, 1]),
+    glPolygonOffset: FREE,
+    glPolygonOffsetClamp: FREE,
+    glShadeModel: by([0]),
+    glScissor: by([], 1, { signs: [2, 3] }),
+    glViewport: by([], 1, { signs: [2, 3] }),
+    glDrawBuffer: by([0, 'DRAW_FRAMEBUFFER']),
+    glReadBuffer: by([0, 'READ_FRAMEBUFFER']),
+    glLineWidth: by([0]),
+    glPointSize: by([0]),
+    glClear: by([0, 'DRAW_FRAMEBUFFER', 'BUFFERS']),
+    glVertexPointer: by([0, 1, 2], 32),
+    glTexCoordPointer: by([0, 1, 2], 32),
+    glColorPointer: by([0, 1, 2], 32),
+    glNormalPointer: by([0, 1], 32),
+    glVertexAttribPointerARB: by([0, 1, 2, 4], 64),
+    glDrawArrays: by([0, ...DRAWN], 64, { signs: [1, 2] }),
+    glDrawElements: by([0, 2, ...DRAWN], 64, { signs: [1] }),
+    glDrawRangeElementsEXT: by([0, 4, ...DRAWN], 64, { signs: [3], ordered: [1, 2] }),
+    // Of another target the block does not hold what is bound.
+    glBufferDataARB: by([0, 3, 'ARRAY_BUFFER', 'ELEMENT_BUFFER'], 64, { signs: [1],
+        only: { arg: 0, values: [GL.ARRAY_BUFFER, GL.ELEMENT_ARRAY_BUFFER] } }),
+    // The buffer's size decides.
+    glBufferSubDataARB: UNKNOWN,
+    glLoadIdentity: FREE,
+    // The stack's depth decides.
+    glPushMatrix: UNKNOWN,
+    glPopMatrix: UNKNOWN,
+    glLoadMatrixf: FREE,
+    glMultMatrixf: FREE,
+    glTranslatef: FREE,
+    glRotatef: FREE,
+    glScalef: FREE,
+    glOrtho: FREE,
+    glFrustum: FREE,
+    glProgramEnvParameter4fvARB: by([0, 1], 256),
+    glProgramLocalParameter4fvARB: by([0, 1], 256),
+    glProgramEnvParameter4fARB: by([0, 1], 256),
+    glProgramLocalParameter4fARB: by([0, 1], 256),
+    // A vector of one value is judged by it, which the key does not hold.
+    glLightfv: by([0, 1], 64, { only: { arg: 1,
+        values: [GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR, GL.POSITION, GL.SPOT_DIRECTION] } }),
+    glLightf: by([0, 1, 2], 64),
+    glFogfv: by([0], 16, { only: { arg: 0, values: [GL.FOG_COLOR] } }),
+    glFogf: by([0, 1], 32),
+    glLightModelfv: by([0], 16, { only: { arg: 0, values: [GL.LIGHT_MODEL_AMBIENT] } }),
+    glTexEnvf: by([0, 1, 2], 64),
+    glTexEnvi: by([0, 1, 2], 64),
+    glTexEnvfv: by([0, 1], 16, { only: { arg: 1, values: [GL.TEXTURE_ENV_COLOR] } }),
+    glTexGenf: by([0, 1, 2], 32),
+    glTexGeni: by([0, 1, 2], 32),
+    glTexGenfv: by([0, 1], 32, { only: { arg: 1, values: [GL.OBJECT_PLANE, GL.EYE_PLANE] } }),
+    glTexParameterf: by([0, 1, 2], 64),
+    glTexParameteri: by([0, 1, 2], 64),
+    glBegin: by([0]),
+    glEnd: by(['DRAW_FRAMEBUFFER', 'BUFFERS'], 16, { primitive: 'inside' }),
+    glBlendFuncSeparate: by([0, 1, 2, 3], 32),
+    glBlendEquation: by([0]),
+    glBlendEquationSeparate: by([0, 1]),
+    glStencilFuncSeparate: by([0, 1], 32),
+    glStencilOpSeparate: by([0, 1, 2, 3], 32),
+    glStencilMaskSeparate: by([0]),
+    glUseProgram: by([0], 256),
+    glBlendColor: FREE,
+    glBindFramebuffer: by([0, 1], 64),
+    glBindFramebufferEXT: by([0, 1], 64),
+    // The bound texture's level decides, and the framebuffer it copies.
+    glCopyTexSubImage2D: UNKNOWN,
+};
+for (const name of ['glVertex2f', 'glVertex3f', 'glVertex2fv', 'glVertex3fv', 'glColor3f',
+    'glColor4f', 'glColor3ub', 'glColor4ub', 'glColor4ubv', 'glColor3fv', 'glColor4fv',
+    'glTexCoord2f', 'glTexCoord2fv', 'glNormal3f', 'glNormal3fv'])
+{
+    PROOFS[name] = VERTEX;
+}
+for (const count of [2, 3, 4])
+{
+    for (const form of ['f', 'fv', 'fARB', 'fvARB'])
+    {
+        PROOFS[`glMultiTexCoord${count}${form}`] = by([0], 16, { primitive: 'any' });
+    }
+}
+// The core names are the extensions' calls, with one table for both.
+for (const name of ['glActiveTexture', 'glClientActiveTexture', 'glBindBuffer', 'glBufferData',
+    'glBufferSubData', 'glVertexAttribPointer', 'glEnableVertexAttribArray',
+    'glDisableVertexAttribArray'])
+{
+    PROOFS[name] = PROOFS[`${name}ARB`];
+}
+for (const n of [1, 2, 3, 4])
+{
+    for (const kind of ['f', 'i'])
+    {
+        // A sampler's value is its unit, and judged.
+        const sampler = n === 1 && kind === 'i';
+        PROOFS[`glUniform${n}${kind}`] = by(sampler ? [0, 1, 'PROGRAM'] : [0, 'PROGRAM'], 64);
+        PROOFS[`glUniform${n}${kind}v`] = sampler ? UNKNOWN : by([0, 1, 'PROGRAM'], 64);
+    }
+}
+for (const size of ['2', '4', '2x4', '4x2'])
+{
+    PROOFS[`glUniformMatrix${size}fv`] = by([0, 1, 'PROGRAM'], 64);
+}
+
+/** Gives each its places. @returns {number} the bytes they all take */
+function placeProofs(){
+    let bytes = 0;
+    for (const proof of new Set(Object.values(PROOFS)))
+    {
+        if (proof.key)
+        {
+            proof.at = bytes;
+            bytes += proofBytes(proof.key.length, proof.places);
+        }
+    }
+    return bytes;
+}
+
+/** The bytes of a context's proved arguments, whole pages. */
+export const PROOF_BYTES = (placeProofs() + 4095) & ~4095;
+
+/**
+ * The host's calls that change nothing an error of the ring's calls hangs on: the ring's own,
+ * when a routine leaves them, and these. Any other empties the table.
+ */
+export const HARMLESS = new Set([...Object.keys(PROOFS), 'glGetError', 'glFlush', 'glFinish',
+    'glTexSubImage2D', 'glCompressedTexSubImage2DARB', 'glCompressedTexSubImage2D',
+    'glReadPixels', 'glDrawRangeElements', 'glMultiDrawArraysEXT', 'glMultiDrawElementsEXT',
+    'glMultiDrawArrays', 'glMultiDrawElements', 'glArrayElement', 'glTexParameterfv',
+    'glTexParameteriv', 'glMaterialfv', 'glMaterialf', 'glHint', 'glLockArraysEXT',
+    'glUnlockArraysEXT', 'wglGetCurrentContext', 'wglGetCurrentDC', 'wglGetProcAddress',
+    'wglSwapBuffers', 'SwapBuffers']);
+
+/** A call that asks the context something, and whether its first argument says what. */
+export const ASKS = /^gl(Get(?!Error)|Is|Are|Check)|^glGetError$/;
+export const ASKS_BY_ENUM = /^glGet(Booleanv|Doublev|Floatv|Integerv|Integer64v|String)$|^glIsEnabled$/;

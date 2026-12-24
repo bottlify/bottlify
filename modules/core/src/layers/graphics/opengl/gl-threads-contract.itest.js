@@ -72,8 +72,8 @@ const TRAP = 0x7800;
 /** Each thread's program, a page of its own: one is rewritten while the other stands in it. */
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
-const ROUTINES = 0x10000;
-const ROUTINE_SPAN = 0x200;
+const ROUTINES = 0x60000;
+const ROUTINE_SPAN = 0x380;
 const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */
@@ -1116,8 +1116,13 @@ function generate(seed, length, shared, indices = false){
      * @param {number} on @param {string} context
      */
     const useObjects = (on, context)=>{
-        const roll = below(14);
-        if (roll < 2)
+        const roll = below(15);
+        if (roll === 14)
+        {
+            ring(on, 'glCopyTexSubImage2D', [GL.TEXTURE_2D, 0, below(3), below(3), below(4),
+                below(4), 1 + below(3), 2]);
+        }
+        else if (roll < 2)
         {
             ring(on, 'glBindTexture', [pick([GL.TEXTURE_2D, GL.TEXTURE_2D, GL.TEXTURE_2D,
                 GL.TEXTURE_1D]), pick([0, ...TEXTURE_NAMES])]);
