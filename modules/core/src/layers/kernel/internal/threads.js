@@ -20,6 +20,7 @@
  * and the order in which the two get the machine is what it is asking for.
  */
 
+import { createExecutorNeed } from './executor-need.js';
 import { signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { ThreadState, absolutePriority } from './thread-state.js';
@@ -83,13 +84,14 @@ const threadFields = slotLayout({
     answeredElsewhere: 'boolean', affinityMask: 'optional',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt',
-    'had', 'readyMs'], toldQueue('state', 'awaitingHost', 'suspendCount', 'priority',
-    'affinityMask'));
+    'had', 'readyMs', 'windowCpu', 'windowCrossed'], toldQueue('state', 'awaitingHost',
+    'suspendCount', 'priority', 'affinityMask'));
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
     sinceWait: SINCE_WAIT, betweenWaits: BETWEEN_WAITS, perMs: RATE, cpuMs: CPU,
     crossRate: CROSS, instructions: RETIRED, hostTotal: HOST_TOTAL,
     blockedAt: BLOCKED_AT, publishedAt: PUBLISHED_AT, had: HAD,
-    readyMs: READY_MS } = threadFields.index;
+    readyMs: READY_MS, windowCpu: WINDOW_CPU,
+    windowCrossed: WINDOW_CROSSED } = threadFields.index;
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
@@ -107,6 +109,14 @@ const sumOf = (sum, one)=>sum + one;
 
 /** Over how many seconds together the time two threads could run at once is at its most. */
 const TOGETHER_SECONDS = 5;
+/** How many openings and closings of executors a report names, the last of them. */
+const NEEDS_KEPT = 16;
+/** One opened again this soon after it was let go was let go wrongly, and is counted. */
+const SOON_AGAIN_MS = 60_000;
+/** The part of a window a thread runs without a call into the host to be named a spinner. */
+const SPINS_SHARE = 0.9;
+/** Of how many seconds from the run's start a report has each one's share. */
+const SHARES_KEPT = 900;
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -402,6 +412,8 @@ function isOpen(remotes, index){
  * @param {(text: string) => number} [options.intern]  A name as a dictionary id.
  * @param {{ thread: number }} [options.ids]  The run's next thread id, shared with
  *        the schedulers of the processes beside or after this one.
+ * @param {import('./executor-need.js').NeedRule} [options.needRule]  When one executor more is
+ *        opened and one let go.
  * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
@@ -816,6 +828,8 @@ export function createScheduler(options){
     const standing = [];
     /** The ms of each of the last seconds in which two or more could run, by its number's rest. */
     const togetherMs = new Float64Array(TOGETHER_SECONDS);
+    /** And the per cent of each second of the run: where an executor more was wanted, how long. */
+    const togetherShares = new Uint8Array(SHARES_KEPT);
     /**
      * Of those seconds: the last, their sum, the most it came to and the second that was at; and
      * the second of the run's first slice.
@@ -836,6 +850,11 @@ export function createScheduler(options){
         }
         togetherMs[second % TOGETHER_SECONDS] += ms;
         together.sum += ms;
+        const from = second - together.first;
+        if (from >= 0 && from < SHARES_KEPT)
+        {
+            togetherShares[from] = Math.min(100, togetherMs[second % TOGETHER_SECONDS] / 10);
+        }
         if (together.sum > together.most)
         {
             together.most = together.sum;
@@ -1306,6 +1325,11 @@ export function createScheduler(options){
             if (could > 0)
             {
                 noteTogether(began, held);
+                // Another executor frees neither of two that run on this one alone.
+                if (!keptHere(next) || !standing.every(keptHere))
+                {
+                    need.waited(held);
+                }
             }
         }
         parallel.ms[could] += held;
@@ -1780,16 +1804,122 @@ export function createScheduler(options){
         return best;
     };
 
+    /** Whether this process opens executors by need (`executor-need.js`), not as threads want. */
+    const byNeed = cpu.executorsByNeed();
+    const need = createExecutorNeed(options.needRule);
+    /** The executor asked for by need and not open yet, 0 for none. */
+    let needOpening = 0;
+    /** What the report says of it: the last openings and closings, and the threads that spin. */
+    const needs = {
+        changes: /** @type {{ at: number, index: number, opened: boolean, share: number }[]} */ ([]),
+        soonAgain: 0,
+        spun: /** @type {Map<string, number>} */ (new Map()),
+    };
+    /** @param {number} index @param {boolean} opened */
+    const noteNeed = (index, opened)=>{
+        const at = wall();
+        if (opened && needs.changes.some(one=>one.index === index && !one.opened
+            && at - one.at < SOON_AGAIN_MS))
+        {
+            needs.soonAgain++;
+        }
+        needs.changes.push({ at, index, opened, share: need.share() });
+        if (needs.changes.length > NEEDS_KEPT)
+        {
+            needs.changes.shift();
+        }
+        need.changed();
+    };
+    /** The executors ran together since the last to begin did, at the end of a slice of one. */
+    const noteAllBusy = ()=>{
+        const remotes = cpu.executors();
+        if (!inSlice || remotes.length === 0 || placed.length < remotes.length)
+        {
+            return;
+        }
+        let since = times[BEGAN];
+        for (let at = 0; at < placed.length; at++)
+        {
+            since = Math.max(since, placed[at].began);
+        }
+        need.allBusy(Math.max(0, wall() - since));
+    };
+    /**
+     * Counts, at a window's end, each thread that ran nearly all of it with no call into the
+     * host: one that spins stands ready as one that computes does, and may have had an executor
+     * opened for nothing. The report names them; the rule cannot tell them.
+     *
+     * @param {number} took
+     */
+    const noteSpinners = took=>{
+        for (let at = 0; at < threads.length; at++)
+        {
+            const thread = threads[at];
+            const row = threadFields.numbers(thread);
+            if (row[CPU] - row[WINDOW_CPU] >= took * SPINS_SHARE
+                && thread.crossings === row[WINDOW_CROSSED])
+            {
+                const name = thread.name ?? '?';
+                needs.spun.set(name, (needs.spun.get(name) ?? 0) + 1);
+            }
+            row[WINDOW_CPU] = row[CPU];
+            row[WINDOW_CROSSED] = thread.crossings;
+        }
+    };
+    /** Whether a thread waiting for nothing may run on `index`, not here. @param {number} index */
+    const heldByMask = index=>threads.some(thread=>thread.state !== ThreadState.TERMINATED
+        && thread.state !== ThreadState.BLOCKED && thread.affinityMask !== undefined
+        && !allowedOn(thread, 0) && allowedOn(thread, index));
+    let needLooked = -1;
+    /** Ends a window of the need once it is over, and lets an executor go that is spare. */
+    const lookAtNeed = ()=>{
+        const at = wall();
+        const remotes = cpu.executors();
+        if (needOpening !== 0 && (isOpen(remotes, needOpening) || !cpu.wantExecutor(needOpening)))
+        {
+            needOpening = 0;
+        }
+        if (!need.look(at, remotes.length + 1, needOpening !== 0))
+        {
+            return;
+        }
+        if (needLooked >= 0)
+        {
+            noteSpinners(at - needLooked);
+        }
+        needLooked = at;
+        if (!need.wantsFewer())
+        {
+            return;
+        }
+        for (let last = remotes.length - 1; last >= 0; last--)
+        {
+            const { index } = remotes[last];
+            // One with a thread out on it is asked about again at the next window.
+            if (!heldByMask(index) && !placed.some(on=>on.remote.index === index)
+                && cpu.releaseExecutor(index))
+            {
+                noteNeed(index, false);
+                return;
+            }
+        }
+    };
+
     /** The executors asked for in this turn, a bit each: one a thread. */
     let askedFor = 0;
     /**
      * Asks for an executor that is not open and that `thread` may run on, the
-     * lowest no other thread has asked for in this turn.
+     * lowest no other thread has asked for in this turn: at once where its mask leaves it no
+     * executor that is open (`waitsForExecutor`), else once one more is needed.
      *
-     * @param {any} thread @param {any[]} remotes
+     * @param {any} thread @param {any[]} remotes @param {boolean} [pinned]
      * @returns {boolean} whether one is opening for it
      */
-    const askFor = (thread, remotes)=>{
+    const askFor = (thread, remotes, pinned = false)=>{
+        if (byNeed && !pinned && (needOpening !== 0 || !need.wantsMore()))
+        {
+            return false;
+        }
         const count = cpu.processors();
         for (let index = 1; index < count; index++)
         {
@@ -1797,6 +1927,11 @@ export function createScheduler(options){
                 && !isOpen(remotes, index) && cpu.wantExecutor(index))
             {
                 askedFor |= 1 << index;
+                if (byNeed && !pinned)
+                {
+                    needOpening = index;
+                    noteNeed(index, true);
+                }
                 return true;
             }
         }
@@ -1819,7 +1954,7 @@ export function createScheduler(options){
         }
         // Two threads pinned to one processor wait for the same executor.
         askedFor = 0;
-        return askFor(thread, remotes);
+        return askFor(thread, remotes, true);
     };
 
     /**
@@ -2291,6 +2426,7 @@ export function createScheduler(options){
                     next++;
                     continue;
                 }
+                noteAllBusy();
                 removeAt(placed, next);
                 on.takenAt = wall();
                 sharedTime.heldMs += wall() - on.began;
@@ -2501,6 +2637,7 @@ export function createScheduler(options){
         let instructions = cpu.runSlice(asked);
         soloShared = false;
         longTurn = false;
+        noteAllBusy();
         inSlice = false;
         lastSlice = instructions;
         // A slice that ran out inside a routine the host placed to run
@@ -3433,6 +3570,12 @@ export function createScheduler(options){
         },
 
         /**
+         * Looks at the need of executors, as every turn does: for a process none of whose
+         * threads runs, whose spare ones would stay for good.
+         */
+        lookAtNeed,
+
+        /**
          * Gives the CPU to the next ready thread and lets it run a quantum.
          *
          * Returns what happened, so a caller driving the machine can tell the
@@ -3442,6 +3585,7 @@ export function createScheduler(options){
          * @returns {Turn}
          */
         runOnce(){
+            lookAtNeed();
             const remotes = cpu.executors();
             timeCalls(remotes.length > 0);
             if (remotes.length > 0)
@@ -4033,7 +4177,16 @@ export function createScheduler(options){
                     instructions: [...parallel.instructions],
                     most: together.most / (TOGETHER_SECONDS * 1000),
                     mostOver: TOGETHER_SECONDS,
-                    mostAt: Math.max(0, together.mostAt - together.first) },
+                    mostAt: Math.max(0, together.mostAt - together.first),
+                    shares: togetherShares.subarray(0, Math.max(0,
+                        together.last - together.first + 1)).join(' ') },
+                // When an executor was opened by need or let go, in ms of the run, and the share of
+                // the window that made it; those opened again within a minute; and the threads
+                // that ran whole windows with no call into the host.
+                executorNeed: { share: need.share(), soonAgain: needs.soonAgain,
+                    changes: needs.changes.map(({ at, index, opened, share })=>
+                        ({ atMs: Math.round(at - together.first * 1000), index, opened, share })),
+                    spun: Object.fromEntries(needs.spun) },
                 slowSlices: slowSlices.map(s=>`${Math.round(s.ms)}ms ${s.instructions} ${
                     s.thread ?? '?'} 0x${s.from.toString(16)}->0x${s.at.toString(16)}`).join('; '),
                 // Timed waits that ran out rather than being satisfied.
