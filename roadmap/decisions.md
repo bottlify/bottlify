@@ -3370,3 +3370,15 @@ against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its seco
 against 3543 and 3396. The program is told of two processors. One with three threads at work and
 more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
 thread waits is the general answer. *2026-12-24.*
+
+**A328. An executor is opened by need and let go by the lack of it, not by a thread's first wish.**
+One was asked for as soon as two threads were ready at once, or as the last run had them, and went
+only after ten seconds without one slice: a thread of a millisecond a second held a worker, its
+translator and its code for good. Now one more is asked for when, in several windows running, a
+thread stood ready while every open executor was busy for a good share of the window; one goes when
+for a long time all were seldom busy at once, which is the time a thread would have waited without
+it. How much ran is not asked: a thread that never rests has no use for a second executor. A thread
+an affinity mask binds gets its own at once, `cpu.eager` opens all as before, and the most stays
+A326's. A thread that spins without a call into the host cannot be told from one that computes: it
+may have one opened for nothing, and the report names it. The share and the count of windows
+(`NEED_RULE`) are chosen and not measured yet. *2026-12-24.*
