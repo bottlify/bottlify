@@ -123,7 +123,7 @@ export default async function* progress(source){
     const running = new Map();
     // Each running file's test now and when its last test began or ended: a test
     // is past its limit when nothing happened in its file for that long.
-    /** @type {Map<string, { at: number, name: string, line: number | undefined }>} */
+    /** @type {Map<string, { at: number, place: string }>} */
     const current = new Map();
     const done = before.done;
     let pass = before.pass;
@@ -189,8 +189,8 @@ export default async function* progress(source){
             failing.add(path);
             fail++;
             const test = current.get(path);
-            const failure = `FAIL ${named(path)}:${test ? `${test.line ?? '?'} ${test.name}`
-                : '? a test it had not reported'} - ran past ${Math.round(LIMIT / 1000)} s;`
+            const place = test?.place ?? `${named(path)}:? a test it had not reported`;
+            const failure = `FAIL ${place} - ran past ${Math.round(LIMIT / 1000)} s;`
                 + ' its process was ended';
             failures.push(failure);
             process.stderr.write(`${failure}\n`);
@@ -221,8 +221,11 @@ export default async function* progress(source){
             {
                 continue;
             }
-            const { file } = data;
+            // The file being run: `data.file` is where the test is written, a helper's too.
+            const file = data.entryFile ?? data.file;
             const whole = data.nesting === 0 && resolve(data.name) === file;
+            const place = `${named(data.file)}:${data.line ?? '?'} ${data.name}${
+                data.file === file ? '' : ` (run by ${named(file)})`}`;
             if (type === 'test:dequeue')
             {
                 if (whole)
@@ -231,12 +234,12 @@ export default async function* progress(source){
                 }
                 else
                 {
-                    current.set(file, { at: Date.now(), name: data.name, line: data.line });
+                    current.set(file, { at: Date.now(), place });
                 }
                 continue;
             }
             const { passed, duration_ms: ms = 0, error, type: kind } = data.details;
-            current.set(file, { at: Date.now(), name: data.name, line: data.line });
+            current.set(file, { at: Date.now(), place });
             if (!whole)
             {
                 if (kind === 'suite')
@@ -245,7 +248,7 @@ export default async function* progress(source){
                 }
                 if (ms > LONG_MS)
                 {
-                    long.push([`${named(file)}:${data.line ?? '?'} ${data.name}`, ms]);
+                    long.push([place, ms]);
                 }
                 if (data.skip !== undefined && data.skip !== false)
                 {
@@ -258,7 +261,7 @@ export default async function* progress(source){
                 else
                 {
                     failing.add(file);
-                    yield failed(`${named(file)}:${data.line ?? '?'} ${data.name}`, error);
+                    yield failed(place, error);
                 }
                 continue;
             }

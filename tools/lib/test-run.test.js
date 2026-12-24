@@ -160,3 +160,28 @@ test('a file whose tests never let its loop turn is heard after each of them', (
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('tests a helper declares are those of the file that runs them', ()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+    try
+    {
+        writeFileSync(join(dir, 'helper.js'), `import { test } from 'node:test';
+            export const parts = count=>{
+                for (let k = 0; k < count; k++)
+                    test('part ' + k, ()=>new Promise(done=>setTimeout(done, 700)));
+                test('fails', ()=>{ throw new Error('the reason'); });
+            };`);
+        writeFileSync(join(dir, 'a.test.js'),
+            `import { parts } from './helper.js'; parts(8);`);
+        writeFileSync(join(dir, 'package.json'), '{ "type": "module" }');
+        const state = runTests({ files: ['a.test.js'], cwd: dir,
+            statusFile: join(dir, 'status.txt'), stage: 'sample', limitMs: 3000 });
+        assert.deepEqual([state.pass, state.failures],
+            [8, ['FAIL helper.js:5 fails (run by a.test.js) - the reason']]);
+        assert.deepEqual(state.done.map(([file])=>file), [join(dir, 'a.test.js')]);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
