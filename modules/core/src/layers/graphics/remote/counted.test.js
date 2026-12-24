@@ -24,6 +24,7 @@ import {
 } from '../d3d10/constants.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { holdReads } from '../webgpu/internal/held-reads.fixture.js';
 import { createReceiver, createSender } from './channel.js';
 import { D3D10_COUNTS, D3D_COUNTS } from './counted.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
@@ -240,22 +241,7 @@ for (const remote of [false, true])
     test(`polls of a query a swap sent cut no frame, ${where}`, { timeout: 30_000 }, async t=>{
         // The GPU counts nothing until it is let: every poll before is in vain.
         const gpu = createFakeDevice({ occlusionSamples: ()=>7 });
-        /** @type {(() => void)[]} */
-        const held = [];
-        let holding = true;
-        const buffers = gpu.device.createBuffer;
-        gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
-            const buffer = buffers(descriptor);
-            const { mapAsync } = buffer;
-            buffer.mapAsync = async(/** @type {any[]} */ ...args)=>{
-                if (holding)
-                {
-                    await new Promise(resolve=>held.push(()=>resolve(undefined)));
-                }
-                return mapAsync.apply(buffer, args);
-            };
-            return buffer;
-        };
+        const reads = holdReads(gpu);
         const { root, gl, close } = await glRoot(remote, gpu);
         t.after(close);
         const settle = async()=>{
@@ -279,12 +265,10 @@ for (const remote of [false, true])
         triangles(gl, 1);
         root.Swap(gl);
         await settle();
-        // A frame is sent once the one before it is counted.
-        holding = false;
-        held.splice(0).forEach(go=>go());
+        assert.equal(gpu.of('submit').length - before, 1,
+            'the frame went in one piece, its predecessor not counted yet');
+        reads.all();
         assert.deepEqual(await waited, [7]);
-        await settle();
-        assert.equal(gpu.of('submit').length - before, 1, 'the frame went in one piece');
     });
 
     test(`a program that asks a query buffer until a count is there ends, ${where}, and a result`

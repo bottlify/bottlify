@@ -733,10 +733,17 @@ export const CAPTURED_SHAPES = new Map([
 ]);
 
 /**
+ * The frames whose counts may be out at once: each holds a set of queries and the buffers
+ * they are read by. A few more than a program is let run ahead (`latency.js`).
+ */
+const MOST_UNCOUNTED = 8;
+
+/**
  * An occlusion query as the renderer counts it: the samples its draws passed
  * so far, and what to tell once the recording that ended it is counted.
  *
  * @typedef {{ samples: number, finish: () => void }} OcclusionCount
+ * @typedef {OcclusionCount & { available: boolean, done: Promise<void> }} CountedQuery
  */
 
 /**
@@ -969,10 +976,22 @@ export function createGpuRenderer(services){
      * The query each context's rendering is conditional on
      * (glBeginConditionalRender), and whether the condition is inverted.
      *
-     * @type {WeakMap<object, { query: { samples: number, available: boolean },
-     *     inverted: boolean }>}
+     * @type {WeakMap<object, { query: CountedQuery, inverted: boolean }>}
      */
     const conditions = new WeakMap();
+    /**
+     * What a draw or a clear recorded now is conditional on, which its replay waits to have
+     * counted. @param {object} context @param {Recording} recording
+     */
+    const conditionOf = (context, recording)=>{
+        const condition = conditions.get(context) ?? null;
+        if (condition && !recording.conditions.includes(condition.query))
+        {
+            recording.conditions = grown(recording.conditions);
+            recording.conditions.push(condition.query);
+        }
+        return condition;
+    };
     /**
      * The buffers of each window a context was made current on, by its
      * drawable's key: the window's, whichever context draws.
@@ -1010,7 +1029,8 @@ export function createGpuRenderer(services){
      * @property {number} skipped
      * @property {number} cutDraws
      * @property {(() => void) | null} replayed  told once its replay has run (`fence`)
-     * @property {OcclusionCount[]} [ending]  the occlusion queries it ended, finished
+     * @property {CountedQuery[]} conditions  the queries its draws are conditional on
+     * @property {OcclusionCount[] | null} [ending]  the occlusion queries it ended, finished
      *     once it has been replayed and counted
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
@@ -3348,6 +3368,8 @@ export function createGpuRenderer(services){
                 drawCount: 0, clears: 0, copies: 0, refused: 0, skipped: 0, cutDraws: 0,
                 /** @type {(() => void) | null} told once its replay has run */
                 replayed: null,
+                /** What draws on a condition here were conditional on. */
+                conditions: NO_ITEMS,
                 texels: NO_ITEMS,
                 uniforms: backend.recordUniforms(),
                 bytes: 0,
@@ -5331,7 +5353,7 @@ export function createGpuRenderer(services){
         command.probeDraw = recording.drawCount - 1;
         // The occlusion query counting the samples this draw passes.
         command.occluded = activeQueries.get(context) ?? null;
-        command.conditioned = conditions.get(context) ?? null;
+        command.conditioned = conditionOf(context, recording);
         // A geometry shader choosing each primitive's viewport (4.1) or layer
         // (3.2): the draw once for every viewport, through that one's
         // rectangles, and for every layer of a layered framebuffer, into that
@@ -7252,7 +7274,7 @@ export function createGpuRenderer(services){
         command.probe = -1;
         command.probeDraw = 0;
         command.occluded = null;
-        command.conditioned = conditions.get(context) ?? null;
+        command.conditioned = conditionOf(context, recording);
         // A layered framebuffer (3.2) is cleared in every layer.
         const layers = layersOf(request.target ?? null);
         recording.commands.push(command);
@@ -7293,6 +7315,8 @@ export function createGpuRenderer(services){
     /** @param {Recording} recording @param {unknown} error */
     const failed = (recording, error)=>{
         releaseKept(recording);
+        // Counted no further than the frames before it, and whoever waits is answered.
+        countLater(recording, NO_ITEMS, NO_ITEMS, null);
         lose(error instanceof Error ? error.message : String(error));
     };
 
@@ -7514,6 +7538,11 @@ export function createGpuRenderer(services){
      * @returns {Promise<any> | undefined}
      */
     const replay = (recording, colour, shown, read)=>{
+        const count = countAwaited(recording);
+        if (count)
+        {
+            return count.then(()=>replay(recording, colour, shown, read));
+        }
         const show = shown ? showPipeline() : null;
         const listed = recording.pipelines;
         if (show)
@@ -7912,11 +7941,10 @@ export function createGpuRenderer(services){
             releaseKept(recording);
             recording.replayed?.();
         }
-        if (probes.length || checks.length || tallies.length || roomRead || slots.length
-            || recording.ending)
+        countLater(recording, tallies, slots, counted);
+        if (probes.length || checks.length || roomRead)
         {
-            return readResults(recording, probes, checks, tallies, tessellatedDraws, roomRead,
-                slots, counted, copied);
+            return readResults(recording, probes, checks, tessellatedDraws, roomRead, copied);
         }
         freeDraws(recording);
         return copied?.();
@@ -7926,15 +7954,10 @@ export function createGpuRenderer(services){
      * Finish draws that need their submitted results before they can be released.
      * @param {Recording} recording @param {any[]} probes
      * @param {{ command: any, readBack: () => Promise<Uint8Array[]> }[]} checks
-     * @param {{ command: any, readBack: () => Promise<Uint8Array[]> }[]} tallies
      * @param {any[]} tessellatedDraws @param {(() => Promise<Uint8Array[]>) | null} roomRead
-     * @param {[OcclusionCount, number | null][]} slots
-     * @param {(() => Promise<number[]>) | null} counted
      * @param {(() => Promise<any>) | null} copied
      */
-    const readResults = async(recording, probes, checks, tallies, tessellatedDraws, roomRead,
-        slots, counted, copied)=>
-    {
+    const readResults = async(recording, probes, checks, tessellatedDraws, roomRead, copied)=>{
         for (let at = 0; at < probes.length; at++)
         {
             const probe = probes[at];
@@ -7953,22 +7976,6 @@ export function createGpuRenderer(services){
             recording.dump[command.dump] += typeof held === 'string'
                 ? ` gpu=not measured (${held})` : ` ${describeHeld(command.ranges, held)}`;
         }
-        for (let k = 0; k < tallies.length; k++)
-        {
-            const { command, readBack } = tallies[k];
-            const results = await readBack().catch(()=>null);
-            /** @param {Uint8Array | undefined} bytes */
-            const sampleWord = bytes=>(bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4)
-                .getUint32(0, true) : 0);
-            if (command.written)
-            {
-                command.written.samples += sampleWord(results?.[0]);
-            }
-            if (command.generated)
-            {
-                command.generated.samples += sampleWord(results?.[1]);
-            }
-        }
         if (roomRead)
         {
             // Not waited for: the room grows for later draws, and this frame's
@@ -7978,43 +7985,108 @@ export function createGpuRenderer(services){
                 asked: asked[k], words: new Uint32Array(bytes.buffer, bytes.byteOffset, 2) }))))
                 .catch(()=>{});
         }
-        if (slots.length > 0 || recording.ending)
-        {
-            await countQueries(recording, slots, counted);
-        }
         freeDraws(recording);
         return copied ? copied() : null;
     };
 
     /**
-     * Adds what each counted draw passed to its query, then finishes the
-     * queries this recording ended; a slot past the frame's set counts the
-     * draw as passing, and a count that never came finishes them all the same.
+     * The frames sent and not counted yet, the first sent first: each settles once its
+     * queries are, and none fails.
      *
-     * @param {Recording} recording @param {[OcclusionCount, number | null][]} slots
-     * @param {(() => Promise<number[]>) | null} counted
+     * @type {Promise<void>[]}
      */
-    const countQueries = async(recording, slots, counted)=>{
-        try
+    const uncounted = [];
+
+    /**
+     * What a recording's counts come to, read back beside the frames sent after it, which
+     * would leave the GPU idle waiting, and added in the order those were sent.
+     *
+     * @param {Recording} recording
+     * @param {{ command: any, readBack: () => Promise<Uint8Array[]> }[]} tallies
+     * @param {[OcclusionCount, number | null][]} slots
+     * @param {(() => Promise<number[]>) | null} read
+     */
+    const countLater = (recording, tallies, slots, read)=>{
+        const ending = recording.ending ?? NO_ITEMS;
+        recording.ending = null;
+        if (tallies.length > 0 || slots.length > 0 || ending.length > 0)
         {
-            const counts = counted && slots.length > 0 ? await counted() : [];
-            for (const [query, slot] of slots)
+            uncounted.push(countAfter(uncounted.at(-1), tallies, slots,
+                slots.length > 0 ? read : null, ending));
+        }
+    };
+
+    /**
+     * A slot past the set counts its draw as passing; a count that never came finishes its
+     * queries all the same.
+     *
+     * @param {Promise<void> | undefined} before
+     * @param {{ command: any, readBack: () => Promise<Uint8Array[]> }[]} tallies
+     * @param {[OcclusionCount, number | null][]} slots
+     * @param {(() => Promise<number[]>) | null} read @param {OcclusionCount[]} ending
+     */
+    const countAfter = async(before, tallies, slots, read, ending)=>{
+        // Both asked for before either is waited for.
+        const counting = read?.().catch(error=>{
+            lose(`an occlusion query's count did not come: ${error?.message ?? error}`);
+            return null;
+        });
+        const tallied = await Promise.all(tallies.map(({ readBack })=>
+            readBack().catch(()=>null)));
+        const counts = await counting;
+        await before;
+        for (const [k, results] of tallied.entries())
+        {
+            const { written, generated } = tallies[k].command;
+            if (written)
             {
-                if (slot === null)
-                {
-                    diverge('an occlusion query counted past the frame\'s set of slots, and'
-                        + ' those draws were counted as passing');
-                }
-                query.samples += slot === null ? 1 : counts[slot] ?? 0;
+                written.samples += sampleWord(results?.[0]);
+            }
+            if (generated)
+            {
+                generated.samples += sampleWord(results?.[1]);
             }
         }
-        finally
+        for (const [query, slot] of slots)
         {
-            for (const query of recording.ending ?? [])
+            if (slot === null)
             {
-                query.finish();
+                diverge('an occlusion query counted past the frame\'s set of slots, and'
+                    + ' those draws were counted as passing');
+            }
+            query.samples += slot === null ? 1 : counts?.[slot] ?? 0;
+        }
+        for (const query of ending)
+        {
+            query.finish();
+        }
+        uncounted.shift();
+    };
+
+    /** @param {Uint8Array | undefined} bytes */
+    const sampleWord = bytes=>(bytes ? new DataView(bytes.buffer, bytes.byteOffset, 4)
+        .getUint32(0, true) : 0);
+
+    /**
+     * The count a recording's replay waits for, or null: one a draw of its is conditional on,
+     * or, with `MOST_UNCOUNTED` frames out, the oldest's.
+     *
+     * @param {Recording} recording @returns {Promise<void> | null}
+     */
+    const countAwaited = recording=>{
+        if (uncounted.length >= MOST_UNCOUNTED)
+        {
+            return uncounted[0];
+        }
+        for (const query of recording.conditions)
+        {
+            // One ending in this very recording is counted after it.
+            if (!query.available && !recording.ending?.includes(query))
+            {
+                return query.done;
             }
         }
+        return null;
     };
 
     /**
@@ -8584,7 +8656,7 @@ export function createGpuRenderer(services){
          * known when the draws on it are.
          *
          * @param {object} context
-         * @param {(OcclusionCount & { available: boolean }) | null} query
+         * @param {CountedQuery | null} query
          * @param {boolean} inverted
          */
         condition(context, query, inverted){
