@@ -300,7 +300,7 @@ export function createKernelModule(){
                 const detail = `${thread.name} parked in a call made with the registers of`
                     + ` ${owner?.name ?? `the thread whose TEB is 0x${teb.toString(16)}`}`
                     + ` (eip 0x${(cpu.eip() >>> 0).toString(16)},`
-                    + ` esp 0x${(cpu.readReg32('esp') >>> 0).toString(16)});`
+                    + ` esp 0x${(cpu.stackPointer()).toString(16)});`
                     + ` ${thread.name}: ${state.scheduler.whereNow?.(thread)}`
                     + (owner ? `, ${owner.name}: ${state.scheduler.whereNow?.(owner)}` : '');
                 state.mixedParks.push(detail);
@@ -705,7 +705,7 @@ export function createKernelModule(){
                  * @returns {number} the address the stub was going to return to
                  */
                 holdThread(){
-                    const esp = cpu.readReg32('esp');
+                    const esp = cpu.stackPointer();
                     const returnAddress = readReturn(esp);
                     writeReturn(esp, cpu.parkAddress());
                     state.resumeLog.note('hold', `${state.scheduler.current()?.name}`,
@@ -727,7 +727,7 @@ export function createKernelModule(){
                  */
                 parkThread(thread, restingStack){
                     checkRegistersOwner(thread);
-                    const esp = cpu.readReg32('esp');
+                    const esp = cpu.stackPointer();
                     thread.parkedReturn = readReturn(esp);
                     state.resumeLog.note('park', thread.name, thread.parkedReturn);
                     thread.resumeStack = restingStack;

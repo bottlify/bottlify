@@ -1122,7 +1122,8 @@ export function createWin32Module(){
             // cpu layer: win32 does not depend on it and should not start to. What
             // needs them is exception handling, which hands a program a context and
             // continues execution from a changed one.
-            const cpuRegisters = config?.registers ?? { read: ()=>0, write: ()=>{} };
+            const cpuRegisters = config?.registers ?? { read: ()=>0, write: ()=>{},
+                stack: ()=>0 };
             /**
              * The processor's images of a thread's x87 and SSE state, where it
              * gives them (`kernel32/fpu-context.js`).
@@ -2749,7 +2750,7 @@ export function createWin32Module(){
                             stackAtRest: stack })),
                     callGuest: call=>bridge.callGuest(call),
                     stackPointer: thread=>restingStack(thread),
-                    callbackFrame: thread=>thread.callbackFrames.at(-1).frameBase >>> 0,
+                    callbackFrame: thread=>wholeAddress(thread.callbackFrames.at(-1).frameBase),
                     /** @param {any} where */
                     continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
                         long: where.long }, { below: where.below ?? where.rsp }),
@@ -2864,11 +2865,11 @@ export function createWin32Module(){
                     /** @param {number[]} args */
                     handler: ([status])=>raiseRpc(status),
                 });
-                const esp = (call.restingStack - 8) >>> 0;
+                const esp = call.restingStack - 8;
                 memory.writeU32(esp, call.hostReturn >>> 0);
                 memory.writeU32(esp + 4, code >>> 0);
                 return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp },
-                    { below: call.restingStack >>> 0 }));
+                    { below: call.restingStack }));
             };
 
             /**
@@ -3429,10 +3430,11 @@ export function createWin32Module(){
              *
              * @param {any} thread
              */
-            const restingStack = thread=>Math.min(
-                thread?.callbackFrames?.at(-1)?.frameBase ?? Infinity,
-                thread?.hostCalls?.at(-1)?.restingStack ?? Infinity,
-                Infinity) >>> 0 || cpuRegisters.read('esp') >>> 0;
+            const restingStack = thread=>{
+                const at = Math.min(thread?.callbackFrames?.at(-1)?.frameBase ?? Infinity,
+                    thread?.hostCalls?.at(-1)?.restingStack ?? Infinity);
+                return at === Infinity ? cpuRegisters.stack() : wholeAddress(at);
+            };
 
             // A routine called inside a frame of the host's own, which takes what it raises:
             // a method a COM stub runs for another process is answered to the caller as

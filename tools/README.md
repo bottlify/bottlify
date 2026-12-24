@@ -1186,6 +1186,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-package-files.mjs`](checks/check-package-files.mjs) - Core's package ships what its files import (`npm run check:boundaries`)
 - [`checks/check-routine-leaves.mjs`](checks/check-routine-leaves.mjs) - A 64-bit process's graphics routine, and each compiled function the build marks one, is a leaf to the unwinder (`npm run check:boundaries`)
 - [`checks/check-scan-windows.mjs`](checks/check-scan-windows.mjs) - A scan of guest memory stays in its region (`npm run check:boundaries`)
+- [`checks/check-stack-pointer.mjs`](checks/check-stack-pointer.mjs) - A thread's stack pointer is read and moved whole, never by its low half (`npm run check:boundaries`)
 - [`checks/check-store-protocol.mjs`](checks/check-store-protocol.mjs) - A store's protocol is spoken only in GameHub (`npm run check:boundaries`)
 - [`checks/check-comment-length.mjs`](checks/check-comment-length.mjs) - Does core or cork hold more comment blocks over 10 lines than the baseline, file by file? (`node tools/checks/check-comment-length.mjs [--write]`)
 - [`checks/check-text-codecs.mjs`](checks/check-text-codecs.mjs) - No TextDecoder or TextEncoder is made in core outside src/system/text.js, but the files it lists (`node tools/checks/check-text-codecs.mjs`)

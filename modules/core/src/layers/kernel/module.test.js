@@ -21,6 +21,7 @@ import { RoomRefused, createDoorbell, createMemory, openDoorbell, openTable }
 import { RunNames } from '../../system/object-names.js';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
+import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
 
 /**
  * The apis a kernel is built over, with a real log of its own.
@@ -46,6 +47,7 @@ function fakeCpu(esp = 0){
         /** @param {any} state */
         newContext: state=>({ ...state, reg32: new Int32Array(8) }),
         setContextStack: ()=>{},
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? esp : 0),
     };
@@ -401,7 +403,7 @@ test('the kernel publishes its figures as tables and keeps the object tables col
             /** @param {string} name */
             requireApi: name=>(name === 'cpu' ? { ...fakeCpu(), layout: { memorySize: 0x100000 },
                 captureContext: ()=>({}), restoreContext: ()=>{}, runSlice: ()=>100,
-                eip: ()=>0x1000, readReg32: ()=>STACK_BASE + 0x8000 }
+                eip: ()=>0x1000, ...stackByEsp, readReg32: ()=>STACK_BASE + 0x8000 }
                 : name === 'log' ? log : memory),
             provide: ()=>{},
         }));
@@ -608,6 +610,7 @@ test('a parked thread resumes on the stack it was told, however far the stub got
     const resumed = [];
     const cpu = {
         ...fakeCpu(),
+        ...stackByEsp,
         /** @param {string} name */
         readReg32: name=>(name === 'esp' ? TRAP_ESP : 0),
         captureContext: ()=>({ esp: TRAP_ESP }),

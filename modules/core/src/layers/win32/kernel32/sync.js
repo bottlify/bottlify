@@ -392,7 +392,7 @@ export function createSyncFunctions(host){
             ...thread.parkedReturn !== null && thread.parkedReturn !== undefined
                 ? { eip: thread.parkedReturn >>> 0 } : {},
             ...thread.resumeStack !== null && thread.resumeStack !== undefined
-                ? { esp: thread.resumeStack >>> 0 } : {} };
+                ? { esp: wholeAddress(thread.resumeStack) } : {} };
     };
 
     /**

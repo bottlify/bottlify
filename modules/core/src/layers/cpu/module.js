@@ -22,7 +22,7 @@ import { createThunkTable, FORWARD_SAVE } from './internal/thunks.js';
 import { describeFault, hostFault } from './internal/faults.js';
 import {
     clearGeneralRegisters, contextStore, freshThreadFpu, releaseContext, setContextEflags,
-    setContextLong, setThreadBase,
+    setContextLong, setStackOf, setThreadBase, stackOf,
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
@@ -1730,6 +1730,28 @@ export function createCpuModule(){
                 },
                 /** @param {string} name @param {number} value */
                 writeReg32: (name, value)=>started().writeReg32(name, value),
+                /**
+                 * Where the running thread's stack is, whole: ESP, or RSP, which a
+                 * 64-bit program puts past 4 GiB as it likes. No other place reads
+                 * or sets it (`check-stack-pointer`).
+                 *
+                 * @returns {number}
+                 */
+                stackPointer: ()=>(settings.bits === 64 ? Number(started().readReg64('rsp'))
+                    : started().readReg32('esp') >>> 0),
+                /** @param {number} address */
+                setStackPointer(address){
+                    if (settings.bits === 64)
+                    {
+                        started().writeReg64('rsp', BigInt(address));
+                    }
+                    else
+                    {
+                        started().writeReg32('esp', address);
+                    }
+                },
+                /** Where a saved thread's is. @param {any} context */
+                stackOf: context=>stackOf(context),
                 /** The register width: 64 for an x86-64 process. @returns {32 | 64} */
                 bits: ()=>settings.bits,
                 /**
@@ -2232,7 +2254,7 @@ export function createCpuModule(){
                     }
                     if (esp !== null)
                     {
-                        context.reg32[4] = esp | 0; // ESP
+                        setStackOf(context, esp);
                     }
                     context.inHlt = 0;
                 },
@@ -2271,7 +2293,7 @@ export function createCpuModule(){
                     // dword view below would leave in place.
                     clearGeneralRegisters(context);
                     context.eip = entry;
-                    context.reg32[4] = stackTop; // ESP
+                    setStackOf(context, stackTop);
                     context.reg32[5] = stackTop; // EBP
                     // A thread begins with interrupts enabled and no other
                     // flag, as GetThreadContext reads a new thread on Windows;

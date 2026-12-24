@@ -1398,6 +1398,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-stack-pointer.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "A thread's stack pointer is read and moved whole, never by its low half",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-stack-pointer.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-store-protocol.mjs",
    "category": "checks",
    "kind": "check",

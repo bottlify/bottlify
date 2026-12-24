@@ -755,7 +755,7 @@ export function createScheduler(options){
         {
             return;
         }
-        const esp = cpu.readReg32('esp') >>> 0;
+        const esp = cpu.stackPointer();
         const low = lowWater.get(thread);
         if (low === undefined || esp < low)
         {
@@ -3952,7 +3952,7 @@ export function createScheduler(options){
                 // leaves is reading from. The running one's are the processor's.
                 contexts: threads.filter(thread=>thread !== current && thread.context?.reg32)
                     .map(thread=>`${thread.name} eip=${(thread.context.eip >>> 0).toString(16)}`
-                        + ` esp=${(thread.context.reg32[4] >>> 0).toString(16)}`
+                        + ` esp=${cpu.stackOf(thread.context).toString(16)}`
                         + ` ebp=${(thread.context.reg32[5] >>> 0).toString(16)}`
                         + ` ebx=${(thread.context.reg32[3] >>> 0).toString(16)}`),
                 // A thread that has been waiting on the same thing for a long
