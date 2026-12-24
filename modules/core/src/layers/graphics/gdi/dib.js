@@ -259,22 +259,53 @@ function dibSurface(image){
     const { rows } = image;
     /** What a row's pixels are taken from: the one read last, or all the bits. */
     const line = rows ? new Uint8Array(words ? 0 : pitch) : image.bits;
-    /** A pixel of the row that begins at `start` of `line`. @param {number} start @param {number} x */
-    const pixelAt = (start, x)=>{
-        if (bitCount <= 8)
+    /**
+     * Pixels of the row that begins at `start` of `line`. A loop for each depth: one that asked
+     * the depth at every pixel took twice as long.
+     *
+     * @param {number} start @param {number} x @param {number} count
+     * @param {Uint32Array} into @param {number} at
+     */
+    const unpack = (start, x, count, into, at)=>{
+        const end = at + count;
+        let from = start + x * (bitCount >>> 3);
+        if (bitCount === 24)
         {
-            return colors[bitCount === 8 ? line[start + x]
-                : indexAt(line, start, x, bitCount)] ?? 0;
+            for (; at < end; at++, from += 3)
+            {
+                into[at] = line[from] | (line[from + 1] << 8) | (line[from + 2] << 16);
+            }
         }
-        const from = start + x * (bitCount >>> 3);
-        const low = line[from] | (line[from + 1] << 8);
-        if (bitCount === 16)
+        else if (bitCount === 32)
         {
-            return unpackPixel(low, channels);
+            for (; at < end; at++, from += 4)
+            {
+                const word = line[from] | (line[from + 1] << 8) | (line[from + 2] << 16)
+                    | (line[from + 3] << 24);
+                into[at] = words ? word : unpackPixel(word, channels);
+            }
         }
-        const three = low | (line[from + 2] << 16);
-        return bitCount === 24 ? three : words ? three | (line[from + 3] << 24)
-            : unpackPixel(three | (line[from + 3] << 24), channels);
+        else if (bitCount === 16)
+        {
+            for (; at < end; at++, from += 2)
+            {
+                into[at] = unpackPixel(line[from] | (line[from + 1] << 8), channels);
+            }
+        }
+        else if (bitCount === 8)
+        {
+            for (; at < end; at++, from++)
+            {
+                into[at] = colors[line[from]] ?? 0;
+            }
+        }
+        else
+        {
+            for (; at < end; at++, x++)
+            {
+                into[at] = colors[indexAt(line, start, x, bitCount)] ?? 0;
+            }
+        }
     };
     /** The words last read into, and their bytes. @type {Uint32Array | null} */
     let target = null;
@@ -314,10 +345,7 @@ function dibSurface(image){
             {
                 start = (image.offset ?? 0) + row * pitch;
             }
-            for (let end = x + count; x < end; x++, at++)
-            {
-                into[at] = pixelAt(start, x);
-            }
+            unpack(start, x, count, into, at);
         },
         /** @param {number} x @param {number} y */
         read(x, y){
