@@ -1337,34 +1337,41 @@ async function mountOneBundle(deps){
     const send = async(blocks, { atOnce = MAX_CONCURRENT_REQUESTS, spare = false, left } = {})=>{
         const gone = !spare ? undefined
             : left ? AbortSignal.any([left, spared.signal]) : spared.signal;
-        const sent = blocks.map(({ index })=>({ index, one: arrival() }));
-        for (const { index, one } of sent)
+        /** @type {Map<number, Arrival>} */
+        const sent = new Map(blocks.map(({ index })=>[index, arrival()]));
+        for (const [index, one] of sent)
         {
             inFlight.set(index, one);
         }
         /** @type {any} */
         let failure = null;
-        try
-        {
-            await inParallel(groupBlocks(blocks), atOnce, async group=>{
+        await inParallel(groupBlocks(blocks), atOnce, async group=>{
+            try
+            {
+                // One failed, the rest go on to their end, and no more are made.
+                if (failure !== null)
+                {
+                    throw failure;
+                }
                 gone?.throwIfAborted();
                 await fetchGroup(group, gone);
-            });
-        }
-        catch (e){
-            failure = e;
-            throw e;
-        }
-        finally
-        {
-            for (const { index, one } of sent)
+            }
+            catch (e){
+                failure ??= e;
+            }
+            for (const { index } of group.blocks)
             {
-                if (inFlight.get(index) === one)
+                const one = sent.get(index);
+                if (one !== undefined && inFlight.get(index) === one)
                 {
                     inFlight.delete(index);
                     failure === null ? one.done() : one.fail(failure);
                 }
             }
+        });
+        if (failure !== null)
+        {
+            throw failure;
         }
         await cache.persist();
     };
