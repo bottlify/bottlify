@@ -88,3 +88,21 @@ export function cellarStanding({ root, git = 'git' }){
     return whole === asked(there, ['rev-parse', 'HEAD'], git) ? said('right', `${head}, as needed`)
         : said('right', `${head}, a descendant of ${commit}, which is needed`);
 }
+
+/**
+ * Stops a build over another Cellar than the tree is written against: what it made started, and
+ * a page said no more than that the program had stopped. One that cannot be told goes on, loudly.
+ *
+ * @param {Standing} standing @param {(text: string) => void} warn
+ */
+export function refuseWrongCellar({ state, line }, warn){
+    if (state === 'wrong')
+    {
+        throw new Error(`not built: ${line}. Check the commit out there, build it (npm run build)`
+            + ' and build again');
+    }
+    if (state === 'not measured')
+    {
+        warn(`!!! built over a Cellar that cannot be told: ${line} !!!`);
+    }
+}

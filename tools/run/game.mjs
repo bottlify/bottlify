@@ -32,9 +32,10 @@
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
- *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
+ *                                  [--cpu-profile SECONDS] [--heap-profile [old]]
+ *                                  [--copies] [--copies-from SECONDS] [--copies-same]
  *                                  [--heap-walk [SECONDS]]
- *                                  [--allocations]
+ *                                  [--allocations] [--watch-left]
  *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
  *                                  [--gpu-trace FROM,TO]
  *                                  [--export-translations FILE]
@@ -78,9 +79,11 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
-    describeRelinked, describeReturns, describeRunCache, describeShare, describeStoreModules,
+    describeRelinked, describeReturns, describeRunCache, describeRunPlaces,
+    describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeMemoryRoad,
     describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -344,6 +347,8 @@ function parse(argv){
         // The machine's memory in megabytes (`machineMemory`): every process of
         // the run together; 0, unset, bounds each process by --memory alone.
         machineMemory: number('--machine-memory', 0),
+        // Writes into memory given back said, by whose it was (`watchLeft`): a hunt's.
+        watchLeft: argv.includes('--watch-left'),
         watch: number('--watch', 0),
         // With --watch: the files under this directory of the volume, counted
         // at every look and listed whenever they change.
@@ -386,6 +391,10 @@ function parse(argv){
         // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
         copies: argv.includes('--copies') || argv.includes('--allocations')
             || argv.includes('--heap-walk'),
+        // Counted anew from these seconds into the run on, past the load, and by the frame.
+        copiesFrom: number('--copies-from', 0),
+        // Each compared with what it writes over: how many changed nothing. Slower still.
+        copiesSame: argv.includes('--copies-same'),
         // Walk once while the workers live, or at the end if no time was given.
         heapWalk: argv.includes('--heap-walk') ? number('--heap-walk', 0) || 0 : null,
         // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
@@ -993,6 +1002,7 @@ function describeHeld({ held, heldOver }){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
+    say(`  ${describeMemoryRoad(cork)}`);
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
         + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
@@ -1037,6 +1047,8 @@ function describeCork(cork, say){
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
         + ` ${mib(cork.moduleBytes ?? 0)} MB made (${cork.adoptedBytes === undefined
             ? 'taken: not measured' : `${mib(cork.adoptedBytes)} MB of it taken from the store`})`
+        + (cork.heldElsewhereBytes > 0 ? `, and ${mib(cork.heldElsewhereBytes)} MB that another`
+            + ' executor runs too and counts' : '')
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
@@ -1110,7 +1122,8 @@ function describeCork(cork, say){
         // What a guest byte of the running regions costs in held wasm, and the functions
         // their batches keep for regions gone (cork's `heldWeight`).
         say(`    weight: ${cork.heldGuestBytes > 0
-            ? `${(cork.heldBytes / cork.heldGuestBytes).toFixed(1)} wasm bytes a guest byte`
+            ? `${((cork.heldBytes + (cork.heldElsewhereBytes ?? 0)) / cork.heldGuestBytes)
+                .toFixed(1)} wasm bytes a guest byte`
             : 'no guest code held'} (${cork.heldGuestBytes} bytes of guest code held);`
             + ` functions of regions gone ${mib(cork.heldDeadBytes ?? 0)} MB of the held`
             + ' (by their share of their module)'
@@ -1462,8 +1475,8 @@ function describe(result, context, calls, symbols){
                 say('      answers by wait: not measured');
             }
         }
-        // Every executor holds the modules it took from the store too: the sum of what each
-        // made and holds counts a module once, what they took may be held by several.
+        // A module several executors run whole is counted by one of them (`heldElsewhereBytes`
+        // at the others): the sums have it once.
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
@@ -1474,7 +1487,8 @@ function describe(result, context, calls, symbols){
                 total + of(cork), 0) / 1048576).toFixed(1);
             say(`    held by the process: ${sum(cork=>cork.heldBytes - cork.adoptedBytes)} MB made`
                 + ` by the executor holding it, and ${sum(cork=>cork.adoptedBytes)} MB taken from`
-                + ' the store, some held by more than one');
+                + ` the store; ${sum(cork=>cork.heldElsewhereBytes ?? 0)} MB of it run by a second`
+                + ' executor or more, counted once');
         }
         else
         {
@@ -1581,6 +1595,7 @@ function describe(result, context, calls, symbols){
         say(`  ${line}`);
     }
     say(`  ${describeRunCache(result.runCache)}`);
+    say(`  ${describeRunPlaces(result.runPlaces)}`);
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
@@ -2362,7 +2377,13 @@ function describe(result, context, calls, symbols){
         say(result.allocationsCounted
             ? 'copies of the guest memory and buffers made, by worker and the line that made them:'
             : 'copies of the guest memory, by worker and the line that made them:');
-        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25))
+        if (options.copiesFrom > 0)
+        {
+            say(result.copiesFrom === null ? '  the run ended before --copies-from: all of it'
+                : `  from ${result.copiesFrom} s on, ${result.copiesFrames} frames presented`);
+        }
+        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25,
+            result.copiesFrames, options.copiesSame))
         {
             say(`  ${line}`);
         }
@@ -2577,6 +2598,22 @@ export async function game(options){
             thrown.push(`exception: ${params.exceptionDetails?.exception?.description
                 ?? JSON.stringify(params)}`);
         });
+        if (options.watchLeft)
+        {
+            // Said on the console of whichever thread found it, a worker's of a worker too.
+            cdp.on('Target.attachedToTarget', (/** @type {any} */ params)=>{
+                params.targetInfo?.type === 'worker'
+                    && cdp?.send('Runtime.enable', {}, params.sessionId).catch(()=>{});
+            });
+            cdp.on('Runtime.consoleAPICalled', (/** @type {any} */ params)=>{
+                const text = String(params.args?.[0]?.value ?? '');
+                if (/was written after it was given back/.test(text))
+                {
+                    thrown.push(text);
+                    console.log(`  ${((Date.now() - openedAt) / 1000).toFixed(1)} s: ${text}`);
+                }
+            });
+        }
 
         const gpu = await poll(cdp, sessionId,
             'window.__bottlify__ && window.__bottlify__.gpu'
@@ -2619,6 +2656,7 @@ export async function game(options){
             hooks: options.watches,
             record: options.record,
             memorySize: options.memory > 0 ? options.memory * 1024 * 1024 : undefined,
+            watchLeft: options.watchLeft || undefined,
             machineMemory: options.machineMemory > 0
                 ? options.machineMemory * 1024 * 1024 : undefined,
             watch: options.watchImports.length > 0
@@ -2733,7 +2771,14 @@ export async function game(options){
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
         const copies = options.copies
-            ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
+            ? await watchCopies(cdp, sessionId, { allocations: options.allocations,
+                same: options.copiesSame }) : null;
+        /** When the copies are counted from, by the clock the presents are told in. */
+        let copiesSince = 0;
+        const copiesTimer = copies && options.copiesFrom > 0 ? setTimeout(async()=>{
+            await copies.restart();
+            copiesSince = Date.now();
+        }, options.copiesFrom * 1000) : null;
         /** @type {{ at: number, dumped: Promise<any> }[]} */
         const memoryDumped = [];
         /** @type {Promise<any[]> | null} */
@@ -3174,7 +3219,11 @@ export async function game(options){
                     }
                     result.heapWalk = await (walked ?? copies.walk());
                 }
+                clearTimeout(copiesTimer ?? undefined);
                 result.copies = await copies.collect();
+                result.copiesFrom = copiesSince > 0 ? options.copiesFrom : null;
+                result.copiesFrames = copiesSince > 0 ? (result.presentTimes ?? []).filter(
+                    (/** @type {number} */ at)=>at >= copiesSince).length : 0;
                 result.allocationsCounted = options.allocations;
             }
             if (options.nativeHeap > 0)

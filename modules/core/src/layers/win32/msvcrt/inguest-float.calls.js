@@ -171,6 +171,22 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['floatBits'],
         wide: true,
     },
+    _dpcomp: {
+        convention: 'cdecl',
+        sig: 'int _dpcomp(double x, double y)',
+        params: ['f64', 'f64'],
+        returns: 'i32',
+        uses: [],
+        wide: true,
+    },
+    _fdpcomp: {
+        convention: 'cdecl',
+        sig: 'int _fdpcomp(float x, float y)',
+        params: ['f32', 'f32'],
+        returns: 'i32',
+        uses: [],
+        wide: true,
+    },
     wcstod: {
         convention: 'cdecl',
         sig: 'double wcstod(const wchar_t *text, wchar_t **end)',

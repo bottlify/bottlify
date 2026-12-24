@@ -6,7 +6,8 @@
 
   Whether draws by index go missing, silently, as their index buffer is written in the frame that
   draws from it. WebGPU lets a frame be encoded, its buffers be written, and the frame then be
-  submitted: the draws read what was written before the submit. The engine works in that order.
+  submitted: the draws read what was written before the submit. The engine worked in that order
+  until Safari 26.6.2 lost every draw of row e, 100 frames of 100, and none of e2.
   Every frame is read back and its missing draws are counted, on the page and in a worker; the
   answer is in window.answer too. One file: open it, or add ?frames=N (600 by default).
 -->
@@ -65,6 +66,9 @@ async function measure(frames, say){
     }
     const vertices = device.createBuffer({ size: corners.byteLength, usage: 0x20 | 0x08 });
     queue.writeBuffer(vertices, 0, corners);
+    /** A small mesh's: the first draw's quad alone. */
+    const few = device.createBuffer({ size: 32, usage: 0x20 | 0x08 });
+    queue.writeBuffer(few, 0, corners, 0, 8);
     /** A draw's quad, over and over. `far`: the first index is past the vertices. */
     const indicesOf = (first, count, far = false)=>{
         const all = new Uint32Array(count * PER_DRAW);
@@ -92,7 +96,7 @@ async function measure(frames, say){
         const pass = encoder.beginRenderPass({ colorAttachments: [{ view: target.createView(),
             loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] });
         pass.setPipeline(pipeline);
-        pass.setVertexBuffer(0, vertices);
+        pass.setVertexBuffer(0, how.vertices ?? vertices);
         pass.setIndexBuffer(buffer, 'uint32');
         if (how.past)
         {
@@ -103,8 +107,11 @@ async function measure(frames, say){
             pass.drawIndexed(PER_DRAW, 1, at / 4 + k * PER_DRAW);
         }
         pass.end();
-        encoder.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: row },
-            [size, size]);
+        if (!how.unread)
+        {
+            encoder.copyTextureToBuffer({ texture: target }, { buffer: read, bytesPerRow: row },
+                [size, size]);
+        }
         return how.open ? encoder : encoder.finish();
     };
     const missing = async()=>{
@@ -139,6 +146,13 @@ async function measure(frames, say){
         }
         queue.submit([encoder.finish()]);
     };
+    /** Every draw's range as a small mesh's, drawn from the small mesh's vertices and done. */
+    const small = new Uint32Array(DRAWS * PER_DRAW).map((_, k)=>[0, 1, 2, 2, 1, 3][k % 6]);
+    const smallDrawn = async buffer=>{
+        queue.writeBuffer(buffer, 0, small);
+        queue.submit([encoded(buffer, 0, { vertices: few, unread: true })]);
+        await queue.onSubmittedWorkDone();
+    };
     const arms = [
         { name: 'CHECK half the draws left out (every frame must be bad)', bad: true,
             frame: buffer=>queue.submit([encoded(buffer, 0, { half: true })]) },
@@ -156,7 +170,7 @@ async function measure(frames, say){
                 queue.writeBuffer(buffer, TAIL, unrelated);
                 queue.submit([encoder.finish()]);
             } },
-        { name: 'a3) encode, write the frame\'s own indices, submit, ranges by turns (the engine\'s)',
+        { name: 'a3) encode, write the frame\'s own indices, submit, ranges by turns',
             frame: (buffer, k)=>{
                 const at = k % RANGES * RANGE;
                 const encoder = encoded(buffer, at, { open: true });
@@ -190,6 +204,20 @@ async function measure(frames, say){
             } },
         { name: 'd) a draw with an index past the vertices, then good draws of the same buffer',
             frame: buffer=>queue.submit([encoded(buffer, 0, { past: true })]) },
+        // What Doom 3 met: Safari 26 holds the larger mesh to the smaller one's vertices.
+        { name: 'e) a small mesh drawn and done; a larger one in its place: encode, write, submit',
+            frame: async buffer=>{
+                await smallDrawn(buffer);
+                const encoder = encoded(buffer, 0, { open: true });
+                queue.writeBuffer(buffer, 0, whole);
+                queue.submit([encoder.finish()]);
+            } },
+        { name: 'e2) as e, written before it is encoded (the engine\'s since)',
+            frame: async buffer=>{
+                await smallDrawn(buffer);
+                queue.writeBuffer(buffer, 0, whole);
+                queue.submit([encoded(buffer, 0)]);
+            } },
     ];
     const rows = [];
     for (const arm of arms)
@@ -212,7 +240,7 @@ async function measure(frames, say){
         {
             const from = performance.now();
             const mine = arm.own ? indexBuffer() : buffer;
-            arm.frame(mine, k);
+            await arm.frame(mine, k);
             const { none, first } = await missing();
             times.push(performance.now() - from);
             if (arm.own)

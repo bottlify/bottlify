@@ -333,6 +333,24 @@ export function describeMappings(told){
 }
 
 /**
+ * Whether translated code reads the program's memory at a constant or by the frame table
+ * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
+ * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
+ *
+ * @param {any} cork  the translator's figures, or null
+ * @returns {string}
+ */
+export function describeMemoryRoad(cork){
+    if (typeof cork?.oneRun !== 'boolean')
+    {
+        return 'memory: oneRun not measured';
+    }
+    return cork.oneRun ? 'memory: oneRun true, read at a constant'
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
+            + ' 640 MB has none, and its figures are not to be set beside a larger one\'s !!!';
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
@@ -371,6 +389,22 @@ export function describeFootprint(looks){
         : `, ${failed.length} more failed: ${failed[0].failed}`}): the page's renderer`
         + ` ${mb(last.renderer)} at ${last.at} s, at most ${mb(most.renderer)} at ${most.at} s;`
         + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
+}
+
+/**
+ * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
+ *
+ * @param {any} places
+ */
+export function describeRunPlaces(places){
+    if (!places)
+    {
+        return 'placed in the run\'s memory: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
+        + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
+            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
 }
 
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */

@@ -245,22 +245,38 @@ export const heldLine = holders=>{
 
 /** The bytes of a reserve: as much as the largest room a frame asks for in one piece. */
 export const RESERVE_BYTES = 1 << 20;
+/** How long after a wait for room that brought none another may be made with no frame shown. */
+const WAIT_AGAIN_MS = 1000;
 
 /**
- * Room held for the moment the cache refuses some: a refusal in the middle of a frame costs the
- * program a draw, or an upload nobody sends again, and it is over as soon as others give theirs
- * back. The one refused has the reserve's place at once, and the reserve is held anew when
- * there is room. One serves every holder of a thread.
+ * Room held for the moment the cache refuses some, which in the middle of a frame costs a draw,
+ * or an upload nobody sends again. The one refused has its place at once, and it is held anew
+ * when there is room. One a thread, for every holder: it says too who may wait for others' room,
+ * so that a frame makes one wait of up to a second that brings none, not one a room.
  *
  * @param {Hold} hold  under names of its holder's
- * @param {number} [bytes]
+ * @param {number} [bytes] @param {() => number} [now]
  */
-export function createReserve(hold, bytes = RESERVE_BYTES){
+export function createReserve(hold, bytes = RESERVE_BYTES, now = ()=>performance.now()){
     /** @type {ReturnType<Hold>} */
     let held = null;
-    const counts = { given: 0 };
+    const counts = { given: 0, waits: 0 };
+    /** When a wait last brought no room, in the frame not shown yet. */
+    let waitedAt = -Infinity;
     return {
         bytes,
+        /** Whether a room refused may be waited for. */
+        mayWait: ()=>now() - waitedAt >= WAIT_AGAIN_MS,
+        /** A wait brought no room. */
+        waited(){
+            counts.waits++;
+            waitedAt = now();
+        },
+        /** A frame was shown: the next may wait, and has a reserve if there is room for one. */
+        shown(){
+            waitedAt = -Infinity;
+            this.keep();
+        },
         /** Holds it where it is not, if there is room without waiting. */
         keep(){
             try
@@ -292,7 +308,7 @@ export function createReserve(hold, bytes = RESERVE_BYTES){
         figures: ()=>({ ...counts, held: held !== null }),
         /** As a report's line has it, beside the rooms (`heldLine`). */
         line: ()=>`reserve ${held === null ? 'none' : `${(bytes / (1 << 20)).toFixed(2)} MiB`}`
-            + ` (given up ${counts.given} times)`,
+            + ` (given up ${counts.given} times, ${counts.waits} waits for nothing)`,
     };
 }
 
@@ -484,7 +500,11 @@ export function createScratches(hold, reserve = null){
             trimSpares(Infinity);
             got = kept ? ask(key, size) : null;
             got ??= reserve?.give(size) ? ask(key, size) : null;
-            got ??= ask(key, size, URGENT);
+            if (got === null && (reserve === null || reserve.mayWait()))
+            {
+                got = ask(key, size, URGENT);
+                got === null && reserve?.waited();
+            }
         }
         if (got === null)
         {

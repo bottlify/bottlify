@@ -886,7 +886,7 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
             // What its device's buffers uploaded, which this side's backend has none of.
             const uploads = sender.gpuMemory()?.uploads;
-            assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times\)$/,
+            assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times, 0 waits for nothing\)$/,
                 'the rooms by who asked for them cross with it');
             const own = createBackend({ scratches: testScratch, device: gpu.device,
                 queue: gpu.queue, presentTo: ()=>{} });
