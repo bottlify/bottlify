@@ -112,6 +112,32 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
     const put = hold=>{
         closed[tail++] = hold;
     };
+    /** The records of ranges opened, for the next: a program lends hundreds a frame.
+     * @type {Hold[]} */
+    const spare = [];
+    /** @param {number} address @param {number} length @param {PageReader} reader
+     * @param {boolean} walked @returns {Hold} */
+    const recordOf = (address, length, reader, walked)=>{
+        const hold = spare.pop();
+        if (hold === undefined)
+        {
+            return { address, length, reader, lend: -1, walked };
+        }
+        hold.address = address;
+        hold.length = length;
+        hold.reader = reader;
+        hold.lend = -1;
+        hold.walked = walked;
+        return hold;
+    };
+    /** A record off the list for good; the last made may still be given its lend.
+     * @param {Hold} hold */
+    const spent = hold=>{
+        if (hold !== making)
+        {
+            spare.push(hold);
+        }
+    };
     const holdAt = (/** @type {number} */ k)=>/** @type {Hold} */ (closed[k]);
     const left = ()=>tail - head;
     /** The last hold made: its lend is made next, or its pages wait for nothing. @type {Hold | null} */
@@ -269,6 +295,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             else if ((lend = readBy(address, length)) < 0)
             {
                 open(address, length);
+                spent(hold);
             }
             else if (length === 4096 || (hold.walked && length > WALKED_PAGES * 4096 && !always))
             {
@@ -290,8 +317,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                     }
                     else if (!read && from >= 0)
                     {
-                        put({ address: from, length: page - from, reader: hold.reader,
-                            lend: -1, walked: true });
+                        put(recordOf(from, page - from, hold.reader, true));
                         from = -1;
                     }
                     if (!read && page < address + length)
@@ -299,6 +325,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                         open(page, 4096);
                     }
                 }
+                spent(hold);
             }
         }
         if (head > 0 && head * 2 >= tail)
@@ -381,6 +408,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                     + ` 0x${address.toString(16)} is not of whole pages`);
             }
             before(address, length);
+            // The last one's lend was made, or could not be, before another is asked for.
+            making = null;
             readers.add(reader);
             reader.look = lookEnded;
             lookAt(LOOKED_AT);
@@ -399,7 +428,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
                 figures.refused++;
                 return null;
             }
-            const hold = { address, length, reader, lend: -1, walked: false };
+            const hold = recordOf(address, length, reader, false);
             put(hold);
             making = hold;
             figures.held += length;
