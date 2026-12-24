@@ -240,6 +240,48 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     assert.equal(errors.at(-1), 87);
 });
 
+test('a section larger than a file can be is refused, whatever may be written', ()=>{
+    // Wine's kernel32 file.c, test_MapFile: 0x8000000_00010000 bytes over an empty file.
+    const { fns, errors, file, fileHandle } = setup();
+    file.data = new Uint8Array(0);
+    for (const [high, low] of [[0x8000000, 0x10000], [0x1000, 0], [0xfff, 0xffff0001],
+        [0xffffffff, 0xffffffff]])
+    {
+        errors.length = 0;
+        assert.equal(fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, high, low, 0]),
+            0, `${high.toString(16)}:${low.toString(16)}`);
+        assert.deepEqual(errors, [8], 'ERROR_NOT_ENOUGH_MEMORY, of STATUS_SECTION_TOO_BIG');
+    }
+    assert.notEqual(fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READWRITE, 0xfff, 0xffff0000, 0]), 0, 'as large as one can be');
+});
+
+test('a section whose file cannot be made as large is refused: the disk is full', async()=>{
+    const full = ()=>Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    for (const grow of [()=>{
+        throw full();
+    }, ()=>Promise.reject(full())])
+    {
+        const { fns, errors, errorsFor, table, fileHandle } = setup({}, { files: { grow } });
+        const before = table.size;
+        assert.equal(await fns.CreateFileMappingA.handler(
+            [fileHandle, 0, PAGE_READWRITE, 0, 0x10000, 0]), 0);
+        assert.equal(errorsFor.at(-1)?.[1] ?? errors.at(-1), 112, 'ERROR_DISK_FULL');
+        assert.equal(table.size, before, 'no handle');
+    }
+});
+
+test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is refused', ()=>{
+    // A handle opened for FILE_EXECUTE alone, as a loader may open a library.
+    const { fns, file, fileHandle } = setup({}, { handleAccess: ()=>0x1000a0 });
+    file.data = imageAt(0x79720000);
+    const create = (/** @type {number} */ page)=>Number(
+        fns.CreateFileMappingW.natives.NtCreateSection.handler(
+            [0x300, 0xf001f, 0, 0, page, SEC_IMAGE, fileHandle])) >>> 0;
+    assert.equal(create(0x10), 0xc0000045, 'STATUS_INVALID_PAGE_PROTECTION');
+    assert.equal(create(0x20), 0xc0000022, 'to be read as well');
+});
+
 // Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
 // every byte lies within the section. What a refusal answers is Wine's tests' to say:
 // ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte

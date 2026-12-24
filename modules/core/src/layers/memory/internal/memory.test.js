@@ -198,6 +198,68 @@ test('bytes read into a buffer check their span first, through the machine\'s co
         assert.deepEqual(copies, [[0x1fff, 2, 2]]);
     });
 
+test('an arena is there only where it holds memory: outside, a string faults and no loan is made',
+    ()=>{
+        const raw = { ...machineMemory(0x60000), wrote: ()=>{},
+            writablePhysical: ()=>({ bytes: new Uint8Array(0), close: ()=>{} }) };
+        // The frames at 0x20000 and 0x30000 of an arena from 0x10000 to 0x60000.
+        const regions = createRegionMap({ backed: at=>at >= 0x20000 && at < 0x40000 });
+        regions.register({ name: 'heap', base: 0x10000, size: 0x50000, kind: RegionKind.ARENA,
+            access: Access.READ_WRITE });
+        assert.equal(regions.extent(0x20010, 'read'), 0x40000);
+        assert.equal(regions.extent(0x20010, 'write', 0x20020), 0x30000, 'no further than asked');
+        assert.equal(regions.extent(0x40000, 'read'), 0x40000);
+        const memory = createAccessors({ raw, regions });
+        raw.bytes.set([0x61, 0], 0x2fffe);
+        assert.equal(memory.readCString(0x2fffe, 0x10000), 'a');
+        for (const at of [0x10000, 0x5fff0])
+        {
+            for (const read of [memory.readCString, memory.readWideString])
+            {
+                assert.throws(()=>read(at, 64), (/** @type {any} */ e)=>e?.code === 'GUEST_ACCESS'
+                && e.address === at);
+            }
+            assert.equal(memory.writable(at, 4), null);
+        }
+        assert.ok(memory.writable(0x3fffc, 4));
+        assert.equal(memory.writable(0x3fffc, 8), null, 'its end is not held');
+    });
+
+test('a string is looked for frame by frame, however far the caller would look', ()=>{
+    // A limit of the whole space, as a program's string is read with, in a heap of 512 MB.
+    let asked = 0;
+    let held = 0x20010000;
+    const raw = machineMemory(0x30000);
+    const regions = createRegionMap({ backed: at=>{
+        asked++;
+        return at < held;
+    } });
+    regions.register({ name: 'heap', base: 0x10000, size: 0x20000000, kind: RegionKind.ARENA,
+        access: Access.READ_WRITE });
+    const memory = createAccessors({ raw, regions });
+    raw.bytes.set([0x61, 0, 0x62, 0, 0, 0], 0x10010);
+    for (const [name, read] of /** @type {[string, () => unknown][]} */ ([
+        ['a', ()=>memory.readCString(0x10010, 0x3fffffff)],
+        ['ab', ()=>memory.readWideString(0x10010, 0x7ffffffe)],
+        [2, ()=>memory.scanWideString(0x10010, 0x7ffffffe)],
+        [1, ()=>memory.scanCString(0x10010, 0x3fffffff).index]]))
+    {
+        asked = 0;
+        assert.equal(read(), name);
+        assert.ok(asked <= 2, `${name}: ${asked} frames asked for`);
+    }
+    // One with no end is followed to where the heap holds nothing more, and no further.
+    raw.bytes.fill(0x61, 0x10000, 0x20000);
+    held = 0x20000;
+    for (const read of [memory.readCString, memory.readWideString, memory.scanCString])
+    {
+        asked = 0;
+        assert.throws(()=>read(0x1fc02, 0x3fffffff), (/** @type {any} */ e)=>
+            e?.code === 'GUEST_ACCESS' && e.address === 0x20000);
+        assert.ok(asked <= 16, `${asked} frames asked for`);
+    }
+});
+
 test('a layout that overlaps is refused when it is registered', ()=>{
     const regions = mapWithCode();
     assert.throws(
