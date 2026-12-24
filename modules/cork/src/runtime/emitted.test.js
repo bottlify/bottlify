@@ -314,6 +314,8 @@ const EMITTED = {
     267: 'a669976ef6b0f677',
     // At 64 bits a block tests a pointer's low four bits once, and none of a fixed address.
     269: '7d2f88d5059a064e',
+    // Flat, accesses off one sum of registers each take their displacement in the instruction.
+    270: '3186422fa811c93b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
