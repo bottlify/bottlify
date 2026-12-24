@@ -458,6 +458,22 @@ test('the final report waits for an executor that has not answered yet, and no l
         await executorsAnswered(async()=>[process([{ index: 1, retired: 0,
             waiting: ++asks < 3 }])], { forMs: 5000, everyMs: 1 });
         assert.equal(asks, 3);
+        // Four that take turns, one of them out at every look: each has answered meanwhile.
+        const began = performance.now();
+        /** @type {number[]} */
+        const answeredAt = [];
+        let looks = 0;
+        assert.equal(await executorsAnswered(async()=>{
+            answeredAt[looks++ % 4] = performance.now();
+            return [process([0, 1, 2, 3].map(index=>({ index, waiting: index !== looks % 4,
+                unanswered: null,
+                answeredMsAgo: performance.now() - (answeredAt[index] ?? began - 60_000) })))];
+        }, { forMs: 5000, everyMs: 1 }), 0);
+        assert.equal(looks, 4, 'and those it had from before the wait are not enough');
+        // Refused after it had answered once: the figures stay old, and it is an answer.
+        assert.equal(await executorsAnswered(async()=>[process([{ index: 1, waiting: false,
+            unanswered: 'not answered: LinkRecordRefused', answeredMsAgo: 60_000 }])],
+        { forMs: 5000, everyMs: 1 }), 0);
         // One whose link refuses says so: that is an answer.
         assert.equal(await executorsAnswered(async()=>[process([{ index: 1,
             answer: 'not answered: LinkRecordRefused' }])], { forMs: 5000, everyMs: 1 }), 0);

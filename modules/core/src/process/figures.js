@@ -86,12 +86,19 @@ export function placesOf(tree, name){
     return found;
 }
 
-/** Whether tables have the program's own and every executor's. @param {any[]} tables */
-const answered = tables=>{
-    const cpu = tables.find(table=>table.name === 'cpu');
-    return cpu !== undefined
-        && !(cpu.metrics?.executors ?? []).some((/** @type {any} */ row)=>row.waiting === true);
-};
+/**
+ * How many executors in a process's tables have not answered within the last `ms`, the time
+ * waited for them. Not those a report is out from: each look asks the ones that answered again,
+ * and with several of them one is always out. A report refused is an answer.
+ *
+ * @param {any[] | null} tables @param {number} ms
+ */
+export function executorsOut(tables, ms){
+    const rows = tables?.find(table=>table.name === 'cpu')?.metrics?.executors ?? [];
+    return rows.filter((/** @type {any} */ row)=>(row.answeredMsAgo === undefined
+        || (row.unanswered && !row.waiting) ? row.waiting === true
+        : row.answeredMsAgo > ms)).length;
+}
 
 /**
  * A process's tables as they are now. A look answers with what a worker or an executor said to
@@ -101,8 +108,10 @@ const answered = tables=>{
  * @returns {Promise<any[]>}
  */
 async function tablesNow(look){
+    const began = performance.now();
     let tables = await look();
-    for (let at = 1; at < LOOKS && (at === 1 || !answered(tables ?? [])); at++)
+    for (let at = 1; at < LOOKS && (at === 1 || !tables?.some(table=>table.name === 'cpu')
+        || executorsOut(tables, performance.now() - began) > 0); at++)
     {
         await new Promise(done=>setTimeout(done, LOOK_MS));
         tables = await look();
