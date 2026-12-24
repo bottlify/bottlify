@@ -1308,3 +1308,126 @@ test('a report says what a frame writes into the copies dynamic buffers keep', a
     assert.deepEqual(backend.dynamicHeld().copied, { frame: 0, most: 256, total: 448, frames: 3,
         sameOver: 0, sameOverBytes: 0 });
 });
+
+test('indices are on the GPU before a draw that reads them is encoded, in every order a program'
+    + ' writes and draws in', ()=>{
+    const { gpu, backend } = harness();
+    const { BufferUsage, LockFlags } = backend;
+    const into = target(backend);
+    const indices = backend.createDynamicBuffer({ label: 'indices', size: 64,
+        usage: BufferUsage.INDEX | BufferUsage.COPY_DST });
+    /** @type {{ first: number, buffer: any, value: number }[]} */
+    let draws = [];
+    /** @param {number} at @param {number} value @param {number} flags */
+    const write = (at, value, flags)=>{
+        const lock = indices.lock(at, 16, flags);
+        lock.data.fill(value);
+        indices.unlock(lock);
+    };
+    /** @param {number} at @param {number} value  what it is to read */
+    const draw = (at, value)=>{
+        indices.markRead(at, at + 16);
+        draws.push({ first: at, buffer: indices.gpu, value });
+    };
+    /** @param {number} cut @param {typeof draws} recorded */
+    const replay = (cut, recorded)=>{
+        const frame = backend.beginFrame({ cut });
+        const pass = frame.beginPass({ target: into });
+        for (const { buffer, first } of recorded)
+        {
+            pass.setIndexBuffer(buffer, 'uint16', first);
+            pass.drawIndexed(8);
+        }
+        frame.end();
+        for (const { buffer, first, value } of recorded)
+        {
+            assert.deepEqual([...buffer.bytes.subarray(first, first + 16)],
+                new Array(16).fill(value));
+        }
+    };
+    const cutOff = ()=>{
+        const recorded = draws;
+        draws = [];
+        return { cut: backend.markPresent(), recorded };
+    };
+    // Written, drawn, appended to, drawn; then begun anew and written over a range drawn from.
+    write(0, 1, LockFlags.DISCARD);
+    draw(0, 1);
+    write(16, 2, LockFlags.NOOVERWRITE);
+    draw(16, 2);
+    write(0, 3, LockFlags.DISCARD);
+    draw(0, 3);
+    write(0, 4, LockFlags.NONE);
+    draw(0, 4);
+    const first = cutOff();
+    // The next one's writes, come while the first waits for its pipelines.
+    write(32, 5, LockFlags.NOOVERWRITE);
+    draw(32, 5);
+    draw(0, 4);
+    write(0, 6, LockFlags.NONE);
+    draw(0, 6);
+    const second = cutOff();
+    replay(first.cut, first.recorded);
+    replay(second.cut, second.recorded);
+    // The same range of the same buffer, written again a frame later.
+    write(0, 7, LockFlags.NONE);
+    draw(0, 7);
+    const third = cutOff();
+    replay(third.cut, third.recorded);
+    assert.deepEqual(gpu.errors, []);
+});
+
+/** A buffer that keeps its contents, renamed: 32 bytes of 1, a draw of them, the first 8 then 2. */
+const renamed = ()=>{
+    const { gpu, backend } = harness();
+    const { BufferUsage, LockFlags } = backend;
+    const buffer = backend.createDynamicBuffer({ label: 'kept', size: 32,
+        usage: BufferUsage.VERTEX | BufferUsage.COPY_DST });
+    /** @param {number} at @param {number} length @param {number} value */
+    const write = (at, length, value)=>{
+        const lock = buffer.lock(at, length, LockFlags.NOOVERWRITE);
+        lock.data.fill(value);
+        buffer.unlock(lock);
+    };
+    write(0, 32, 1);
+    backend.beginFrame({ cut: backend.markPresent() }).end();
+    buffer.markRead(0, 32);
+    write(0, 8, 2);
+    /** Its bytes on the GPU, one of every eight. */
+    const held = ()=>[0, 8, 16, 24].map(at=>buffer.gpu.bytes[at]);
+    return { gpu, backend, buffer, write, held, cut: backend.markPresent() };
+};
+
+test('what is written into a renamed buffer while its frame is encoded stands over what the rename'
+    + ' carried', ()=>{
+    const { gpu, backend, write, held, cut } = renamed();
+    const frame = backend.beginFrame({ cut });
+    write(8, 8, 3);
+    frame.end();
+    assert.deepEqual(held(), [2, 3, 1, 1]);
+    assert.deepEqual(gpu.errors, []);
+});
+
+test('what a rename carries is there though the frame it was to go with failed as it began', ()=>{
+    const { gpu, backend, held, cut } = renamed();
+    const make = gpu.device.createCommandEncoder;
+    gpu.device.createCommandEncoder = (/** @type {any} */ given)=>{
+        if (given?.label?.startsWith('frame#'))
+        {
+            throw new Error('no encoder');
+        }
+        return make(given);
+    };
+    assert.throws(()=>backend.beginFrame({ cut }), /no encoder/);
+    gpu.device.createCommandEncoder = make;
+    backend.beginFrame({ cut }).end();
+    assert.deepEqual(held(), [2, 1, 1, 1]);
+});
+
+test('a renamed buffer destroyed while its frame is encoded costs that frame nothing', ()=>{
+    const { gpu, backend, buffer, cut } = renamed();
+    const frame = backend.beginFrame({ cut });
+    backend.destroyDynamicBuffer(buffer);
+    frame.end();
+    assert.deepEqual(gpu.errors, []);
+});
