@@ -31,27 +31,36 @@ export const random = seed=>{
     };
 };
 
+/** The processes the gates are run in. */
+export const WIDTHS = /** @type {const} */ ([32, 64]);
+
 /**
  * Guest memory as the engine gives it: a bump heap in a run's memory both sides
- * read (`sharedGuest`), and the engine's write watch at page grain.
+ * read (`sharedGuest`), and the engine's write watch at page grain. A 64-bit process's lies
+ * past 4 GiB, where an address cut to its low dword is another's.
+ *
+ * @param {32 | 64} [bits]
  */
-export async function guestMemory(){
-    const shared = await sharedGuest({ ramBytes: 1 << 20 });
-    let next = 0x10000;
+export async function guestMemory(bits = 32){
+    const long = bits === 64;
+    const base = long ? 2 ** 32 : 0;
+    const shared = await sharedGuest({ ramBytes: 1 << 20, base, pointerSize: long ? 8 : 4 });
+    let next = base + 0x10000;
     /** A store of the program's, after the holds over it. @param {number} address @param {Uint8Array} bytes */
     const store = (address, bytes)=>{
         shared.writing(address, bytes.length);
-        shared.ram.set(bytes, address);
+        shared.ram.set(bytes, address - base);
     };
     return {
-        memory: shared.ram,
+        /** What the program reads at an address. @param {number} address @param {number} length */
+        load: (address, length)=>shared.ram.slice(address - base, address - base + length),
         store,
         shared,
         /** @type {import('../d3d10/render.js').GuestStorage} */
         storage: {
             allocate: bytes=>{
                 const at = next;
-                next += (bytes + 0xfff) & ~0xfff;
+                next += Math.ceil(bytes / 0x1000) * 0x1000;
                 return at;
             },
             free: ()=>{},
