@@ -331,6 +331,8 @@ export function createRenderers(base, host, passThru){
                 const state = stateOf(pin.filter);
                 state.generation++;
                 state.video.header = null;
+                state.video.rgb = null;
+                state.video.clientWidth = state.video.clientHeight = 0;
                 state.video.width = state.video.height = 0;
                 state.audio.track?.close();
                 state.audio.track = null;

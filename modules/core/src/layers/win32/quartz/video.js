@@ -9,7 +9,7 @@ import { VIDEOINFOHEADER as V } from '../common/media-type.js';
 import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
 import { imageSize } from '../mfplat/formats.js';
 import { dispatch } from './automation.js';
-import { rgbLayout } from './colorspace.js';
+import { colorAt, rgbLayout } from './colorspace.js';
 import { IBASIC_VIDEO2_SLOTS, IID_IBASIC_VIDEO, IID_IBASIC_VIDEO2 } from './interfaces.js';
 
 const I420 = '{30323449-0000-0010-8000-00AA00389B71}';
@@ -20,6 +20,7 @@ const E_INVALIDARG = 0x80070057;
 const E_OUTOFMEMORY = 0x8007000e;
 const E_UNEXPECTED = 0x8000ffff;
 const VFW_E_NOT_CONNECTED = 0x80040209;
+const VFW_E_NO_PALETTE_AVAILABLE = 0x80040220;
 const VFW_E_NOT_PAUSED = 0x80040225;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a;
 
@@ -29,7 +30,9 @@ const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a;
 /** A zero width leaves a rectangle at its default, even as the stream changes size. */
 export function videoControls(width = 0, height = 0){
     return { width, height, source: [0, 0, 0, 0], destination: [0, 0, 0, 0],
+        clientWidth: 0, clientHeight: 0,
         seconds: 0, bitRate: 0, errorRate: 0, frame: 0, bytes: 0,
+        rgb: /** @type {import('./colorspace.js').Layout | null} */ (null),
         header: /** @type {Uint8Array | null} */ (null) };
 }
 
@@ -54,11 +57,13 @@ export function connectVideo(video, type){
         return VFW_E_TYPE_NOT_ACCEPTED;
     }
     video.width = width;
+    video.clientWidth = video.clientHeight = 0;
     video.height = height;
     video.source[2] = video.destination[2] = 0;
     video.seconds = Number(view.getBigInt64(V.AvgTimePerFrame, true)) / 10000000;
     video.bitRate = view.getUint32(V.dwBitRate, true);
     video.errorRate = view.getUint32(V.dwBitErrorRate, true);
+    video.rgb = layout;
     video.header = header;
     video.bytes = bytes;
     return S_OK;
@@ -126,7 +131,8 @@ function place(v, rect, left, top, width, height){
 
 /** @param {Video} v @param {number[]} rect @param {number} index */
 export const side = (v, rect, index)=>rect[2] ? rect[index] : index < 2 ? 0
-    : index === 2 ? v.width : v.height;
+    : rect === v.destination ? index === 2 ? v.clientWidth || v.width : v.clientHeight || v.height
+        : index === 2 ? v.width : v.height;
 
 /**
  * @template T
@@ -152,10 +158,17 @@ export function basicVideo(guest, host, of, image){
         {
             return E_POINTER;
         }
+        if (!v.width)
+        {
+            return VFW_E_NOT_CONNECTED;
+        }
         guest.set32(x, v.width);
         guest.set32(y, v.height);
         return S_OK;
     };
+    /** @param {Video} v @param {number} out @param {number} value */
+    const property = (v, out, value)=>out && !v.width ? VFW_E_NOT_CONNECTED : answer(out, value);
+
     /** @type {Record<string, import('../common/com-interface.js').Method<T>>} */
     const methods = {
         ...dispatch(host, IID_IBASIC_VIDEO),
@@ -164,14 +177,51 @@ export function basicVideo(guest, host, of, image){
             {
                 return E_POINTER;
             }
+            if (!of(state).width)
+            {
+                return VFW_E_NOT_CONNECTED;
+            }
             guest.setF64(out, of(state).seconds);
             return S_OK;
         },
-        get_BitRate: (state, [out])=>answer(out, of(state).bitRate),
-        get_BitErrorRate: (state, [out])=>answer(out, of(state).errorRate),
-        get_VideoWidth: (state, [out])=>answer(out, of(state).width),
-        get_VideoHeight: (state, [out])=>answer(out, of(state).height),
+        get_BitRate: (state, [out])=>property(of(state), out, of(state).bitRate),
+        get_BitErrorRate: (state, [out])=>property(of(state), out, of(state).errorRate),
+        get_VideoWidth: (state, [out])=>property(of(state), out, of(state).width),
+        get_VideoHeight: (state, [out])=>property(of(state), out, of(state).height),
         GetVideoSize: size,
+        GetVideoPaletteEntries: (state, [start, count, retrieved, entries])=>{
+            if (!retrieved)
+            {
+                return E_POINTER;
+            }
+            const v = of(state);
+            if (!v.width)
+            {
+                return VFW_E_NOT_CONNECTED;
+            }
+            const rgb = v.rgb;
+            if (!rgb?.entries)
+            {
+                return VFW_E_NO_PALETTE_AVAILABLE;
+            }
+            if ((start | 0) < 0 || start >= rgb.entries || (count | 0) < 0)
+            {
+                return E_INVALIDARG;
+            }
+            const n = Math.min(count, rgb.entries - start);
+            guest.set32(retrieved, n);
+            if (!entries)
+            {
+                return S_OK;
+            }
+            for (let i = 0; i < n; i++)
+            {
+                // A PALETTEENTRY begins with red, a DIB's RGBQUAD with blue.
+                const color = colorAt(rgb, start + i);
+                guest.set32(entries + i * 4, color >>> 16 | (color & 0xff00) | (color & 255) << 16);
+            }
+            return S_OK;
+        },
         GetPreferredAspectRatio: size,
     };
     if (image)
@@ -204,7 +254,7 @@ export function basicVideo(guest, host, of, image){
         methods['IsUsingDefault' + name] = state=>{
             const v = of(state);
             const rect = v[which];
-            return !rect[2] || (!rect[0] && !rect[1] && rect[2] === v.width
+            return !rect[2] || (rect === v.source && !rect[0] && !rect[1] && rect[2] === v.width
                 && rect[3] === v.height) ? S_OK : S_FALSE;
         };
         ['Left', 'Top', 'Width', 'Height'].forEach((part, index)=>{

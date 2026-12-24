@@ -216,7 +216,7 @@ function defaultColor(index){
 }
 
 /** @param {Layout} layout @param {number} index */
-function colorAt(layout, index){
+export function colorAt(layout, index){
     if (index >= layout.entries)
     {
         return 0;

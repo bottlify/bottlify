@@ -28,8 +28,7 @@ const DISPATCH = ['GetTypeInfoCount', 'GetTypeInfo', 'GetIDsOfNames', 'Invoke'];
 /** The methods with nothing behind them, which answer E_NOTIMPL and say so, by interface. */
 const NOT_ANSWERED = new Map(/** @type {[string, string[]][]} */ ([
     ['IBasicAudio', DISPATCH],
-    ['IBasicVideo2', [...DISPATCH,
-        'get_BitRate', 'get_BitErrorRate', 'GetVideoPaletteEntries', 'GetCurrentImage']],
+    ['IBasicVideo2', [...DISPATCH, 'GetCurrentImage']],
     ['IDirectInput8W', ['ConfigureDevices']],
     ['IDirectInputDevice8W', ['RunControlPanel', 'CreateEffect', 'EnumEffects', 'GetEffectInfo',
         'GetForceFeedbackState', 'SendForceFeedbackCommand', 'EnumCreatedEffectObjects', 'Escape',
@@ -57,7 +56,7 @@ const NOT_ANSWERED = new Map(/** @type {[string, string[]][]} */ ([
     ['INetFwProfile', ['get_RemoteAdminSettings', 'get_IcmpSettings', 'get_Services']],
     ['IOverlay', ['GetPalette', 'SetPalette', 'GetDefaultColorKey', 'GetColorKey', 'SetColorKey',
         'GetClipList', 'Advise', 'Unadvise']],
-    ['IVideoWindow', [...DISPATCH, 'get_Caption']],
+    ['IVideoWindow', DISPATCH],
 ]));
 
 /**

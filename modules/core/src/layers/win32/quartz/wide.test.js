@@ -16,6 +16,11 @@ import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
 import { guestOf, methodsOf, oleEnv, programOf, slotOf } from '../ole32/wide-ole.fixture.js';
 import { createMemoryAllocator } from './allocator.js';
 import { createFilterStore } from '../devenum/devenum.js';
+import { VIDEOINFOHEADER } from '../common/media-type.js';
+import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
+import { MEDIASUBTYPE } from './colorspace.js';
+import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, mediaType } from './filter.js';
+import { connectVideo } from './video.js';
 import { registerQuartzClasses } from './graph.js';
 import { IID_IAM_FILTER_DATA } from './mapper.js';
 import {
@@ -141,7 +146,25 @@ const INTERFACES = [
     interfaceOf('IMediaEventEx', graph(IID_IMEDIA_EVENT_EX),
         { before: { GetEvent: ended, WaitForCompletion: ranOut } }),
     interfaceOf('IVideoWindow', graph(IID_IVIDEO_WINDOW)),
-    interfaceOf('IBasicVideo2', graph(IID_IBASIC_VIDEO2)),
+    interfaceOf('IBasicVideo2', graph(IID_IBASIC_VIDEO2), { before: {
+        GetVideoPaletteEntries: (process, self)=>{
+            // Entry one is present, so the sweep must see both output addresses.
+            const format = new Uint8Array(VIDEOINFOHEADER.SIZE + 8);
+            const view = new DataView(format.buffer, VIDEOINFOHEADER.bmiHeader);
+            view.setUint32(B.biSize, B.SIZE, true);
+            view.setUint32(B.biWidth, 32, true);
+            view.setUint32(B.biHeight, 24, true);
+            view.setUint16(B.biPlanes, 1, true);
+            view.setUint16(B.biBitCount, 8, true);
+            view.setUint32(B.biClrUsed, 2, true);
+            const object = process.vtables.objectAt(self);
+            assert.ok(object);
+            assert.equal(connectVideo(object.state.video, mediaType({
+                major: MEDIATYPE_VIDEO, sub: MEDIASUBTYPE.RGB8, formatType: FORMAT_VIDEO_INFO,
+                format,
+            })), 0);
+        },
+    } }),
     interfaceOf('IBasicAudio', graph(IID_IBASIC_AUDIO)),
     interfaceOf('IMediaPosition', graph(IID_IMEDIA_POSITION)),
     interfaceOf('IMediaSeeking', graph(IID_IMEDIA_SEEKING)),
