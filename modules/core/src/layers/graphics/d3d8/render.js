@@ -38,6 +38,7 @@
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
+import { SETTLE_FRAMES, Use } from '../../cache/scratch.js';
 import { bufferKind, createHeldBy, inGuestAlone } from '../internal/held-by.js';
 import { writeRange } from '../../../system/port.js';
 import { floatBits } from '../../../system/floats.js';
@@ -1572,6 +1573,9 @@ export function createUniformArena(floats, hold){
     /** The floats of the generation laid in blocks, and those this frame has taken. */
     let laid = 0;
     let taken = 0;
+    /** What its frames take of late, and what the next generation starts with for it. */
+    const use = new Use();
+    let wanted = floats;
     /** @param {{ used: number }} one */
     const unuse = one=>{
         one.used = 0;
@@ -1582,8 +1586,24 @@ export function createUniformArena(floats, hold){
          * another arena's, so a block kept by it is one this frame took.
          */
         serial: ++arenaSerials,
-        /** Its frame replayed: the generations it outgrew let go of. */
+        /** The frames shown since a recording last took it. */
+        idle: 0,
+        /**
+         * Its frame replayed: the generations it outgrew let go of, and the one it has where
+         * its frames take far less of late.
+         */
         reset(){
+            use.took(taken);
+            const most = current ? use.settled(current.floats.length) : -1;
+            if (current && most >= 0 && current.floats.length > floats)
+            {
+                current.held.release();
+                current = null;
+                blocks.clear();
+                laid = 0;
+                wanted = Math.max(floats, most);
+            }
+            this.idle = 0;
             taken = 0;
             blocks.forEach(unuse);
             this.serial = ++arenaSerials;
@@ -1611,7 +1631,7 @@ export function createUniformArena(floats, hold){
             let same = blocks.get(count);
             if (!current)
             {
-                current = generation(Math.max(floats, room));
+                current = generation(Math.max(wanted, room));
             }
             if ((same === undefined || same.used === same.blocks.length)
                 && laid + room > current.floats.length)
@@ -3644,6 +3664,7 @@ export function createRenderer(options){
     }
     const rooms = { rows: scratchOf('d3d/rows'), widened: scratchOf('d3d/widened'),
         decoded: scratchOf('d3d/decoded'), managed: scratchOf('d3d/managed') };
+    const passing = Object.values(rooms);
     /** The key of the next upload kept in the store: each upload its own. */
     let keptUploads = 0;
     // One id or several, comma-separated: a picture painted by a family of
@@ -6868,6 +6889,25 @@ export function createRenderer(options){
     const arenas = [];
     /** Every arena made, for their memory to go with the device. @type {any[]} */
     const madeArenas = [];
+    /**
+     * A frame shown: the rooms and arenas a level's load or a burst of frames left are let go
+     * of. What the frames being recorded and replayed hold is in none of them.
+     */
+    const settleRooms = ()=>{
+        for (const room of passing)
+        {
+            room.shown();
+        }
+        for (let at = arenas.length - 1; at >= 0; at--)
+        {
+            if (++arenas[at].idle > SETTLE_FRAMES)
+            {
+                const [arena] = arenas.splice(at, 1);
+                arena.release();
+                madeArenas.splice(madeArenas.indexOf(arena), 1);
+            }
+        }
+    };
     const madeArena = ()=>{
         const arena = Object.assign(createUniformArena(1 << 16, holds),
             { draws: /** @type {any[]} */ ([]), commands: new CommandList() });
@@ -12182,6 +12222,7 @@ export function createRenderer(options){
             // Before the replay chain, so a rename in the next frame's
             // recording retires this frame's backings against this present.
             recorded.cut = backend.markPresent();
+            settleRooms();
             // The dump travels with its frame: the GPU-side check is appended
             // at replay, which happens after another frame may have begun.
             recorded.dump = dump;
