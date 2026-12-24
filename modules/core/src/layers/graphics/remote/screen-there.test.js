@@ -604,6 +604,22 @@ test('a tool that asks is told each frame presented and reads what is seen, wind
             [3, undefined, 3, 9, 4]]);
     });
 
+test('what is drawn into a presented picture after its present, in the same task, is not seen',
+    async()=>{
+        const { gpu, frame } = await arm(true);
+        const picture = filled(gpu, 7, 1);
+        const { texture } = picture.surface;
+        frame(picture, 1);
+        // The next frame's first part, sent before the task ends.
+        const part = filled(gpu, 9, 1);
+        const encoder = gpu.device.createCommandEncoder({ label: 'the next frame begun' });
+        encoder.copyTextureToTexture({ texture: part.surface.texture },
+            { texture }, { width: 4, height: 2 });
+        gpu.queue.submit([encoder.finish()]);
+        await Promise.resolve();
+        assert.equal(shownIn(gpu), '7');
+    });
+
 test('of several frames of one process in a task the newest is shown, once', async()=>{
     const { gpu, frame, figures } = await arm(true);
     [1, 2, 3].forEach(value=>frame(filled(gpu, value, 1), value));

@@ -273,6 +273,8 @@ export function serveGraphics(scope, deps){
     let groupsBy = null;
     /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
     let cachedBy = null;
+    /** The modules it made and how many waited their turn. @type {(() => any) | null} */
+    let shadersBy = null;
     /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
     let uploadsBy = null;
     /**
@@ -368,7 +370,7 @@ export function serveGraphics(scope, deps){
      * @type {number | undefined}
      */
     let playing;
-    /** When the program presented that frame (`presentedAt`). */
+    /** When the calls that ended that frame were sent, for one that no cut dates. */
     let playingAt = 0;
 
     /**
@@ -378,9 +380,9 @@ export function serveGraphics(scope, deps){
      * so the process is known by the frame and not by the call.
      *
      * @param {any} backend @param {number | undefined} source
-     * @param {() => number} presentedAt
+     * @param {() => number} sentAt  when the calls being played were sent
      */
-    const drawingFor = (backend, source, presentedAt)=>{
+    const drawingFor = (backend, source, sentAt)=>{
         // The backend's frame is one object, each begun in it, and so is the view of it.
         /** @type {any} */
         let begun = null;
@@ -397,7 +399,7 @@ export function serveGraphics(scope, deps){
                         value: ()=>{
                             const before = playing;
                             playing = source;
-                            playingAt = presentedAt();
+                            playingAt = sentAt();
                             try
                             {
                                 return frame.end();
@@ -412,7 +414,11 @@ export function serveGraphics(scope, deps){
             }
             return view;
         };
-        return Object.create(backend, { beginFrame: { writable: true, value: beginFrame } });
+        // Cut as the program presents, a frame may end long after, behind its pipelines.
+        /** @param {any} [owner] @param {number} [cut] */
+        const markPresent = (owner, cut)=>backend.markPresent(owner, cut, sentAt());
+        return Object.create(backend, { beginFrame: { writable: true, value: beginFrame },
+            markPresent: { writable: true, value: markPresent } });
     };
     /** Whether a frame sent has not yet been shown by the program's thread. */
     let sending = false;
@@ -538,9 +544,11 @@ export function serveGraphics(scope, deps){
      *
      * @param {any} device
      * @param {{ surface: { texture: any, width: number, height: number, format: string },
-     *     frameIndex: number }} frame
+     *     frameIndex: number, at: number }} frame  `at`: when the program presented it
      */
     const present = (device, frame)=>{
+        // One that replays no recording is presented as it ends.
+        const at = frame.at || playingAt;
         // A run measuring the engine on a device that draws nothing still
         // counts the program's frames: every one, without its picture.
         if (frames === 'count')
@@ -555,7 +563,7 @@ export function serveGraphics(scope, deps){
         if (screenOn.showing())
         {
             screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
-                playingAt, device);
+                at, device);
             return;
         }
         const { surface } = frame;
@@ -591,7 +599,7 @@ export function serveGraphics(scope, deps){
         slot.fresh = true;
         slot.frameIndex = frame.frameIndex;
         slot.presentedAt = sharedNow();
-        slot.at = playingAt;
+        slot.at = at;
         if (sending && shownAlready())
         {
             sending = false;
@@ -815,6 +823,7 @@ export function serveGraphics(scope, deps){
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
+        shadersBy = ()=>backend.shaderStats();
         uploadsBy = ()=>bufferTotals(backend.diagnostics());
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
@@ -869,7 +878,7 @@ export function serveGraphics(scope, deps){
             limit: api === 'd3d7' ? 0 : frameLatency });
         // A process may end with its devices held: what they made goes with the root.
         const backend = (source === undefined ? shared : drawingFor(shared, source,
-            ()=>receiver?.presentedAt() ?? sharedNow())).scope();
+            ()=>receiver?.sentAt() ?? sharedNow())).scope();
         if (source !== undefined)
         {
             rootsOf.set(source, (rootsOf.get(source) ?? 0) + 1);
@@ -1073,10 +1082,12 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
-                cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
+                shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
+                uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: heldLine([backendRooms, ...roomsOpen].map(one=>one.figures().byName)),
                 screen: screenOn.figures() } : null),
+            holding: ()=>ledger?.held ?? null,
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.

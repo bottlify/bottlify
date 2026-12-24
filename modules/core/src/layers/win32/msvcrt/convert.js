@@ -349,6 +349,13 @@ export function scanDecimal(text){
  */
 export const STANDARD_NUMBERS = Symbol('standard numbers');
 
+/** C99's names for the 64-bit readings. @param {Record<string, any>} crt */
+export const longLongReadings = crt=>({
+    strtoll: crt._strtoi64,
+    strtoull: crt._strtoui64,
+    ...crt._wcstoi64 ? { wcstoll: crt._wcstoi64, wcstoull: crt._wcstoui64 } : {},
+});
+
 /**
  * The key a factory of the wide integer readings is carried under in the
  * runtime's table, for a runtime that reads them as msvcrt does but skips

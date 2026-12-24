@@ -13,14 +13,16 @@ import { NOT_MEASURED } from '../memory-zones.js';
 import { journalPlaces } from '../host/journal-places.js';
 
 /** What the run keeps rather than a process, by the name the app has it under. */
-const RUN_FIGURES = ['runCache', 'storeModules', 'translationPool'];
+const RUN_FIGURES = ['runCache', 'runCacheHeldFor', 'storeModules', 'translationPool'];
 
 /** A list longer than this is a table or a log: a name is not looked for inside it. */
 const LONGEST_LIST = 64;
 
-/** Between two looks at a process, and how many there are at most. */
+/** Between two looks at a process, and how many there are at most for its tables to come. */
 const LOOK_MS = 100;
 const LOOKS = 10;
+/** The part of a process's time to answer its executors have: past it their figures are old. */
+const EXECUTORS_SHARE = 0.8;
 /** What a process has to answer: one that never comes to its link holds nobody else's answer. */
 const ANSWER_MS = 5000;
 
@@ -106,21 +108,27 @@ export function executorsOut(tables, ms){
 /**
  * A process's tables as they are now. A look answers with what a worker or an executor said to
  * the look before, and asks them again: so there are two at least, and more until all answered.
+ * An executor answers as its slice ends, on a busy machine after seconds: it is waited for by
+ * time, and one that did not answer in it is told of, its figures being from before.
  *
- * @param {() => any} look
- * @returns {Promise<any[]>}
+ * @param {() => any} look @param {number} answerMs
+ * @returns {Promise<{ tables: any[], old: number }>} and how many executors' figures are old
  */
-async function tablesNow(look){
+async function tablesNow(look, answerMs){
     const began = performance.now();
     let tables = await look();
-    for (let at = 1; at < LOOKS && (at === 1 || !tables?.some((/** @type {any} */ table)=>
-        table.name === 'cpu')
-        || executorsOut(tables, performance.now() - began) > 0); at++)
+    for (let at = 1; ; at++)
     {
+        const waited = performance.now() - began;
+        const old = executorsOut(tables, waited);
+        const come = tables?.some((/** @type {any} */ table)=>table.name === 'cpu');
+        if (at > 1 && (come ? old === 0 || waited > answerMs * EXECUTORS_SHARE : at >= LOOKS))
+        {
+            return { tables: tables ?? [], old };
+        }
         await new Promise(done=>setTimeout(done, LOOK_MS));
         tables = await look();
     }
-    return tables ?? [];
 }
 
 /**
@@ -157,9 +165,9 @@ async function within(work, ms){
 }
 
 /**
- * The figures asked for. With no name, the names there are: each layer's own. A name found
- * nowhere is in `missing`, never left out in silence; a process that did not answer says why,
- * and its counters are read where they lie (`from`), the rest of its tables being its own.
+ * The figures asked for; with no name, the names there are, each layer's own. A name found nowhere
+ * is in `missing`; `oldExecutors` counts those whose figures are from before the question; a
+ * process that did not answer says why, its counters read where they lie (`from`).
  *
  * @param {string | string[]} names  one, several, or several in one text with commas
  * @param {any} app  what has `debug.processes`, `debug.diagnosticsOf`, `debug.countersOf` and
@@ -180,9 +188,11 @@ export async function figuresOf(names, app, answerMs = ANSWER_MS){
     const processes = await Promise.all([...listed.values()].map(async({ id, image })=>{
         try
         {
-            const tables = await within(tablesNow(()=>app.debug.diagnosticsOf(id)), answerMs);
-            return { id, image, from: 'process', figures: read(Object.fromEntries(tables.map(
-                (/** @type {any} */ table)=>[table.name, table.metrics ?? {}]))) };
+            const { tables, old } = await within(
+                tablesNow(()=>app.debug.diagnosticsOf(id), answerMs), answerMs);
+            return { id, image, from: 'process', ...old > 0 ? { oldExecutors: old } : {},
+                figures: read(Object.fromEntries(tables.map(
+                    (/** @type {any} */ table)=>[table.name, table.metrics ?? {}]))) };
         }
         catch (e){
             const failed = String(e instanceof Error ? e.message : e);

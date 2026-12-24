@@ -441,13 +441,41 @@ export function createBackend(options){
     /** Buffers and textures let go of, each destroyed once its owner's cut `at` is submitted.
      * @type {{ gpu: any, at: number, owner: any }[]} */
     const dying = [];
+    /** The copies of the renames made before the frame open now (`sendUploads`): they go with its
+     * submit, or before it where a buffer is written or destroyed first. @type {any} */
+    let carriedFirst = null;
+    /** @type {any[]} */
+    const carriedAlone = [null];
+    const settleCarried = ()=>{
+        if (carriedFirst)
+        {
+            carriedAlone[0] = carriedFirst;
+            carriedFirst = null;
+            queue.submit(carriedAlone);
+            carriedAlone[0] = null;
+            profiler.count('submits');
+        }
+    };
+    /** The queue as dynamic buffers write by it: a write stands over what was carried before it. */
+    const settledQueue = {
+        /** @type {(gpu: any, at: number, bytes: any, from: number, size: number) => void} */
+        writeBuffer(gpu, at, bytes, from, size){
+            settleCarried();
+            queue.writeBuffer(gpu, at, bytes, from, size);
+        },
+    };
+    /** A buffer about to be destroyed: no copy still to go names it. @param {any} gpu */
+    const forgetCarries = gpu=>{
+        settleCarried();
+        carries.forget(gpu);
+    };
     /** Destroys what is let go of and no frame still to come reads. */
     const sweep = ()=>{
         for (let i = dying.length - 1; i >= 0; i--)
         {
             if (dying[i].at < dying[i].owner.frames.submits)
             {
-                carries.forget(dying[i].gpu);
+                forgetCarries(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -493,6 +521,19 @@ export function createBackend(options){
         }
     };
     const carries = createCarries(device);
+    /**
+     * The bytes the touched buffers owe the GPU, sent; then the contents renames kept, copied old
+     * backing to new, which leave those bytes alone.
+     *
+     * @returns {any}  the copies' commands, to go ahead of the frame's draws, if any
+     */
+    const sendUploads = ()=>{
+        for (let at = 0; at < touchedCount; at++)
+        {
+            touchedBuffers[at].flush();
+        }
+        return carries.finish();
+    };
     /** @type {any[]} */
     const pendingCopies = [];
     /**
@@ -529,7 +570,7 @@ export function createBackend(options){
     /** @type {any} */
     let openFrame = null;
     /** What `presentTo` is handed, read before it returns and filled again by the next frame. */
-    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0 };
+    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0, at: 0 };
     /** `shownFrame` while its surface lives, else null. @type {any} */
     let lastPresented = null;
     /** What a submit is handed, alone or after the frame's carries: the queue reads the list
@@ -537,6 +578,8 @@ export function createBackend(options){
     const oneList = [null];
     /** @type {any[]} */
     const carriedList = [null, null];
+    /** @type {any[]} */
+    const twiceCarriedList = [null, null, null];
     let frameIndex = 0;
     /**
      * The staging buffer of the last snapshot to finish, kept for the next
@@ -1645,24 +1688,28 @@ export function createBackend(options){
 
             timing?.resolve(encoder);
             profiler.phaseBegin('uploads');
-            for (let at = 0; at < touchedCount; at++)
-            {
-                touchedBuffers[at].flush();
-            }
+            // What came while the frame was encoded: little, its recording being whole before.
+            const carried = sendUploads();
             uniforms.flush();
-            // The contents renames kept, copied old backing to new on
-            // the GPU, ahead of the frame's draws and after the
-            // uploads above, which the copies leave alone.
-            const carried = carries.finish();
             profiler.phaseEnd('uploads');
 
             profiler.phaseBegin('submit');
             if (!disposed)
             {
                 const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
-                const list = carried ? carriedList : oneList;
-                list[0] = carried ?? commands;
-                list[list.length - 1] = commands;
+                const list = carried && carriedFirst ? twiceCarriedList
+                    : carried || carriedFirst ? carriedList : oneList;
+                let last = 0;
+                if (carriedFirst)
+                {
+                    list[last++] = carriedFirst;
+                    carriedFirst = null;
+                }
+                if (carried)
+                {
+                    list[last++] = carried;
+                }
+                list[last] = commands;
                 queue.submit(list);
                 list.fill(null);
             }
@@ -1685,6 +1732,7 @@ export function createBackend(options){
             // would otherwise count as a frame its recording has not
             // reached, and hand back a backing a later frame's draws
             // still read. Cuts are replayed in the order they are made.
+            const cutAt = typeof replaying === 'number' ? replayed.timeOf(replaying) : 0;
             if (typeof replaying === 'number')
             {
                 replayed.submitted(replaying, presenting !== null);
@@ -1736,6 +1784,7 @@ export function createBackend(options){
                 profiler.phaseBegin('present');
                 shownFrame.surface = shown;
                 shownFrame.frameIndex = index;
+                shownFrame.at = cutAt;
                 lastPresented = shownFrame;
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                 {
@@ -1794,11 +1843,11 @@ export function createBackend(options){
          *
          * @param {any} owner  the scope that recorded it
          * @param {number} [cut]  what `openRecording` numbered it
-         * @returns {number} the cut, which the frame that replays it names
-         *     to `beginFrame`
+         * @param {number} [time]  when, which the frame shown of it says (`presentTo`)
+         * @returns {number} the cut, which the frame that replays it names to `beginFrame`
          */
-        markPresent({ frames }, cut){
-            return frames.mark(cut);
+        markPresent({ frames }, cut, time){
+            return frames.mark(cut, time);
         },
 
         /** A recording begun beside others (`Cuts.open`). @param {any} owner */
@@ -1840,7 +1889,7 @@ export function createBackend(options){
         createDynamicBuffer(descriptor, owner){
             const buffer = createDynamicBuffer({
                 device,
-                queue,
+                queue: settledQueue,
                 room: descriptor.gpuOnly || descriptor.source ? undefined
                     : options.scratches?.('webgpu/dynamic-buffer'),
                 ...descriptor,
@@ -1879,7 +1928,7 @@ export function createBackend(options){
         /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
         destroyDynamicBuffer(buffer){
             letGoOf(buffer).forEach(({ gpu })=>{
-                carries.forget(gpu);
+                forgetCarries(gpu);
                 gpu.destroy();
             });
         },
@@ -2045,6 +2094,13 @@ export function createBackend(options){
                 throw new Error('the process has ended');
             }
             profiler.beginFrame();
+            // Before any draw is encoded: Safari 26 holds indices written between a draw's
+            // encoding and its submit to what an earlier frame's draw of the same range was
+            // proven against, and loses every draw of the buffer where they reach further.
+            profiler.phaseBegin('uploads');
+            settleCarried();
+            carriedFirst = sendUploads();
+            profiler.phaseEnd('uploads');
             encoder = device.createCommandEncoder(FRAME_LABELS[frameIndex % RING]);
             timing = gpuTimer.frame();
             currentPass = null;
@@ -2166,6 +2222,7 @@ export function createBackend(options){
 
         dispose(){
             disposed = true;
+            carriedFirst = null;
             gpuTimer.dispose();
             depthReads?.forEach(room=>room.release());
             depthReads?.clear();

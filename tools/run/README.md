@@ -77,6 +77,7 @@ too).
 | `--allocations` | off | `--copies` and every buffer the workers and the page make besides - an ArrayBuffer or typed array of its own memory, a slice, `from`/`of`, a text encoded, a body read whole - as `made <how>` by site, bytes and count: what is made instead of read where it lies |
 | `--heap-walk [S]` | off | `--allocations`, and S seconds into the run (at its end without S) every ArrayBuffer each worker still holds, counted by size and the line that made it, a collection first (`tools/lib/copy-probe.mjs`) |
 | `--native-heap S` | off | the page's renderer sampled from its load (`Memory.startSampling`: malloc and PartitionAlloc of the page, its workers and V8's compilers) and, S seconds into the run, what is still live by the native code that holds it, as `game-<stamp>-native-heap.json` and the top lines in the report (`tools/lib/native-heap.mjs`; read again with `tools/read/native-heap.mjs`). Chrome's frames have no names on macOS: run it in the Electron build of `tools/run/electron-sym.mjs` (`CDP_TEST_CHROME=tools/lib/electron-sym/chromium-sym.mjs`), whose symbols are public. On Linux it wants a display (`xvfb-run`), and with no GPU `--chrome-flag --use-webgpu-adapter=swiftshader --chrome-flag --enable-features=Vulkan --chrome-flag --use-vulkan=swiftshader`; what V8 keeps for wasm's trap handler is not in its profile there |
+| `--gpu-trace FROM,TO` | off | from this second of the run to that, what the browser's GPU process did, by Dawn's own names: its main thread, through which every WebGPU call goes in turn, its other threads, and the main thread's five longest tasks with what lay in each. For a `writeBuffer` that does not come back. The trace beside the report, for `chrome://tracing`. It slows the GPU process: no speed is measured in the same run |
 | `--tab S` | off | at that second the page's whole process in one table that adds up to its footprint: the bottle by who has room in it (the program's pages, the cache by name for the program's side and the drawing side), the heaps of the engine's thread and the graphics worker by section of the source, buffers, translated wasm, the allocators; what has no name is the last line, `UNNAMED IN ALL`. Beside it the GPU's process and what we made there by holder. Needs `--worker --graphics-worker`. The run stands still for some seconds as it is taken, up to a minute in a large game: no speed is measured in the same run. On Linux and macOS the bottle and the compiled wasm are measured in the process's map; on Windows the bottle is the count of its pages touched, and the wasm is in the last line. The page loads the source unbundled: its text is about twice the shipped build's |
 | `--heap-snapshot S[,S...]` | off | at each of these seconds into the run, the engine worker's heap as a snapshot, collected first, as `game-<stamp>-engine-<S>s.heapsnapshot`: what its live heap is and what holds it, read with `tools/read/heap-held.mjs` (by kind, by dominator, and `--diff` between two snapshots minutes apart for what grows). The worker stops while it is taken (seconds); keep it apart from `--memory-dump` |
 | `--roots FILE` | none | A PEM bundle (`/etc/ssl/certs/ca-certificates.crt`) added to the machine's trusted roots: the ROOT store a program doing its own TLS has crypt32 judge a server's chain against |
@@ -570,6 +571,23 @@ each one's name is kept in `localStorage` before it runs and the reloaded page m
 and goes on. On iOS 27 (Safari 27.0.1) every tail call into another instance crashed and real
 cork with the workaround ran (WebKit PR 76671); run it again when an iOS release carries the
 fix, before the workaround goes.
+
+## `../webkit-probe/buffer-order.html`: does a write after a submit change what that submit draws
+
+Any static server over `tools/run/webkit-probe/` (`?rounds=N`, 60 by default). WebGPU's queue works in
+order, so the engine uses a buffer again as soon as the frame that read it is submitted, and does
+not wait for the GPU. The page draws 256 costly cells, writes their buffer dark at once in each way
+the engine does, and counts the frames with a dark cell, on the page and in a worker. The two
+rows named CHECK say whether it can answer: the first is bad in every frame, the second in none.
+Any other bad frame is the browser's, and its first dark cell says how far the GPU had come.
+
+## `../webkit-probe/index-order.html`: do draws by index go missing as their buffer is written
+
+One file, opened as it is or served (`?frames=N`, 600 by default). 400 draws by index a frame, the
+index buffer written between the encoding and the submit, as the engine does, before the encoding,
+or a new one each frame; every frame read back, its missing draws counted and its time beside them,
+on the page and in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each
+of these orders, so a missing draw in any other row is the browser's.
 
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 

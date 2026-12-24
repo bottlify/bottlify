@@ -31,7 +31,7 @@ import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    framesBytes, mapFrame,
+    framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
@@ -44,7 +44,7 @@ import { createPorts } from './ports.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
-import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
+import { bodiesFile, bodiesOf, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
@@ -268,18 +268,27 @@ const UNMAPPED = -(2 ** 30);
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
 
 /**
- * Hosts on this thread share one Cellar reader slot per space. A nested
- * slice can still hold a translation. Only the outer trap may relinquish
- * its slot during a transfer. Waits run outside to allow eviction.
- *
+ * Hosts on this thread share one Cellar reader slot per space; only the outer trap may
+ * relinquish it during a transfer, as a nested slice can still hold a translation. A wait
+ * runs outside every section of the thread, so that frames can go: another process's too,
+ * in whose host call this slice runs, or two threads so crossed hold the pages from each
+ * other.
+ */
+
+/**
  * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
- *     single: () => boolean, leave: () => void,
+ *     single: () => boolean, leave: () => void, aside: () => void, back: () => void,
  *     outside: <T>(work: () => T) => T, close: () => void, holdTurn: () => void,
  *     endTurn: () => void, turnHeld: () => boolean }} Section
  */
 
 /** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
 const sections = new WeakMap();
+
+/** @param {Section} one */
+const asideOf = one=>one.aside();
+/** @param {Section} one */
+const backOf = one=>one.back();
 
 /**
  * This thread's section of the quiet at `at` of `memory`, opened at its first use.
@@ -309,6 +318,8 @@ function sectionOf(memory, at, open){
             section.leave();
         }
     };
+    /** How deep the thread was in it at each `outside` under way. @type {number[]} */
+    const asides = [];
     /** @type {Section & { users: number }} */
     const section = {
         quiet,
@@ -338,24 +349,31 @@ function sectionOf(memory, at, open){
                 quiet.leave(slot);
             }
         },
-        outside: work=>{
-            const held = depth;
-            if (held > 0)
+        aside: ()=>{
+            asides.push(depth);
+            if (depth > 0)
             {
                 depth = 0;
                 quiet.leave(slot);
             }
+        },
+        back: ()=>{
+            const held = asides.pop() ?? 0;
+            if (held > 0)
+            {
+                quiet.enter(slot);
+                depth = held;
+            }
+        },
+        outside: work=>{
+            byAt.forEach(asideOf);
             try
             {
                 return work();
             }
             finally
             {
-                if (held > 0)
-                {
-                    quiet.enter(slot);
-                    depth = held;
-                }
+                byAt.forEach(backOf);
             }
         },
         close: ()=>{
@@ -467,6 +485,9 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     its bundle fetched on the run's thread), so a host call that touches it waits as a
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
+ * @property {(space: string, names: string[]) => (() => void) | null} [needBodies]  Bodies
+ *     an image is mapped from, that stay until what it answers is called where only this
+ *     thread's event loop brings one back: a host call that touches the image holds it
  * @property {(at: number, page: number, pages: number) => void} [onSpace]  Told the space the
  *     process made: where its head lies, and its own range, `pages` pages from `page`
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
@@ -1262,11 +1283,17 @@ export function createCorkHost(config){
     /**
      * Whether a frame of the space is backed, by one look at its entry: put out by another
      * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     * A mapped entry with CHECK says why beside it, except an 8-byte one while its place
+     * changes: where the low half is the null frame's, asked again under the frames' lock.
      *
      * @param {number} frame
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
-        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK)
+        || entryWords === 2 && frames !== null && !unmappedNow(frame);
+    /** @param {number} frame */
+    const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
+        ()=>isUnmapped(frameTable(), frame, nullAt));
     /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
      * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
      * @param {number} frame */
@@ -1621,7 +1648,7 @@ export function createCorkHost(config){
      * `cleanAt` counts the frames still the source's, for every executor.
      *
      * @typedef {{ end: number, source: RangeSource, slot?: number, clean: Int32Array,
-     *     cleanAt: number }} SourcedRange
+     *     cleanAt: number, letGo?: () => void }} SourcedRange
      * @type {Map<number, SourcedRange>}
      */
     const sourced = new Map();
@@ -1963,6 +1990,10 @@ export function createCorkHost(config){
         Atomics.add(words, 0, 1);
         const range = /** @type {SourcedRange} */ (sourced.get(frameOf(from)));
         range.slot = slot;
+        if (whole)
+        {
+            range.letGo = config.needBodies?.(image.place.space, bodiesOf(image)) ?? undefined;
+        }
         // Another executor may have made a frame of it its own before it was published. One
         // counted twice here is given back twice as the range is unmapped, never too few.
         owns(range, uncharged + Atomics.load(range.clean, range.cleanAt)
@@ -2080,6 +2111,7 @@ export function createCorkHost(config){
             {
                 clean += Atomics.exchange(range.clean, range.cleanAt, UNMAPPED);
                 sourced.delete(first);
+                range.letGo?.();
                 if (range.slot !== undefined && images !== null)
                 {
                     Atomics.store(images, slotWord(range.slot), 0);
@@ -2126,6 +2158,11 @@ export function createCorkHost(config){
         // pages' and a lend's, whoever took them - the process holds them all now.
         rangePins.clear();
         frames?.releaseAll();
+        for (const range of sourced.values())
+        {
+            range.letGo?.();
+            range.letGo = undefined;
+        }
         if (frames !== null)
         {
             spacesHere.get(framesMemory)?.delete(frames);

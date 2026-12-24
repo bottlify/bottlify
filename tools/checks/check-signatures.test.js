@@ -13,6 +13,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compare, exportsOf, untypedOf } from './check-signatures.mjs';
 import { bareTrapsOf, sourceOf } from './handler-parameters.mjs';
+import { WIDEST, layerAt } from './check-wide-addresses.mjs';
+import { PCI_VENDOR_IDS, VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
+import { WINDOWS_VERSIONS } from '../../modules/core/src/layers/win32/kernel32/versions.js';
 
 const handler = ()=>0;
 
@@ -58,4 +61,25 @@ test('a trap that hands on to an export\'s handler says its declaration', ()=>{
     assert.equal(bare('{ argBytes: 0, handler: refusal.handler }'), 0, 'nothing to declare');
     // What it allows is nothing: a file with one is red whatever the baseline has not.
     assert.deepEqual(compare({ traps: { 'a.js': 1 } }, {}), ['traps a.js: 1, 0 allowed']);
+});
+
+test('no Windows and no card has a function the widest machine lacks', async()=>{
+    /** @param {Record<string, any>} machine */
+    const namesOf = async machine=>{
+        const layer = await layerAt(0x100000, { machine });
+        const names = Object.entries(layer.libraries).flatMap(([library, specs])=>
+            Object.keys(specs ?? {}).map(name=>`${library}!${name}`));
+        await layer.dispose();
+        return names;
+    };
+    const widest = new Set(await namesOf(WIDEST));
+    assert.ok(widest.has('nvapi64.dll!NvAPI_GetDisplayDriverVersion'), 'a card\'s own library');
+    for (const machine of [{},
+        ...Object.keys(WINDOWS_VERSIONS).map(windows=>({ windows })),
+        ...Object.keys(VIDEO_CARDS).map(profile=>({ videoCard: { profile } })),
+        ...Object.keys(PCI_VENDOR_IDS).map(vendor=>({ videoCard: { vendor } }))])
+    {
+        assert.deepEqual((await namesOf(machine)).filter(name=>!widest.has(name)), [],
+            `${JSON.stringify(machine)} has what no check has read`);
+    }
 });

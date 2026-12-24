@@ -52,6 +52,8 @@ const id = query.get('bottle');
 const mode = modeOf(query.get('mode'));
 const cores = Number(query.get('cores') ?? query.get('executors') ?? 0) || mode.cores
     || undefined;
+// `memory=512`: the program's RAM in MiB (`memorySize`), the engine's own default without it.
+const memorySize = Number(query.get('memory') ?? 0) * 1048576 || undefined;
 const corkConfig = query.has('cork')
     ? { ...mode.cork, ...JSON.parse(query.get('cork')) } : mode.cork ?? null;
 // `drive=0`: host calls written as steps run through promises, a turn for each
@@ -135,6 +137,7 @@ async function play(){
         storage: 'opfs',
         id,
         ...cores ? { cpu: { cores } } : {},
+        ...memorySize ? { memorySize } : {},
         ...corkConfig ? { cork: { config: corkConfig } } : {},
         ...drive ? {} : { driveGuestCalls: false },
         ...concurrency ? { concurrency } : {},

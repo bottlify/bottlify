@@ -15,6 +15,7 @@ import { createChangeNotifications } from './changes.js';
 import { SELECTORS } from './seh.js';
 import { MAXIMUM_PROCESSORS } from './processor.js';
 import { createThreadInfoFunctions } from './thread-info.js';
+import { createUmsFunctions } from './ums.js';
 import { createProcessPolicyFunctions } from './process-policy.js';
 import { askChild, threadArg, threadEnd } from './cross-process.js';
 import { mergeContextGroups } from './debug-events.js';
@@ -530,6 +531,9 @@ export function createSyncFunctions(host){
                 values.eip = Number(view.getBigUint64(CONTEXT64.RIP, true));
                 values.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
             }
+            // The stack it goes on with is said once (`resumeStack`): an APC that ends its wait
+            // moves that, and a second record read then would find the stack of the first.
+            delete gpr[RSP_INDEX];
             // The thread owns its pending image. An update before resume
             // can reuse it without changing the saved processor state.
             const xmm = pending?.xmm ?? (replaceXmm ? new Uint8Array(256)
@@ -923,6 +927,7 @@ export function createSyncFunctions(host){
             listen: host.listenJobs,
             cancelSynchronous: host.cancelSynchronous,
         }),
+        ...createUmsFunctions(host),
         ...createThreadInfoFunctions({
             guest,
             kernel,
@@ -1106,6 +1111,7 @@ export function createSyncFunctions(host){
         WaitForMultipleObjects: {
             sig: 'DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, '
                 + 'BOOL bWaitAll, DWORD dwMilliseconds)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([count, handles, all, timeout])=>waitMany(count, handles, all, timeout),
         },
@@ -1491,6 +1497,7 @@ export function createSyncFunctions(host){
 
         SuspendThread: {
             sig: 'DWORD SuspendThread(HANDLE hThread)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const child = onChildThread(handle, 'SuspendThread');
@@ -1522,6 +1529,7 @@ export function createSyncFunctions(host){
 
         ResumeThread: {
             sig: 'DWORD ResumeThread(HANDLE hThread)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 // A child's first thread is resumed where the child runs: one

@@ -23,6 +23,7 @@
 import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './decode/table.js';
 import { SYSTEM_TABLES, cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
+import { LOCKABLE } from './decode/decoder.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 
 const ARITH = CF | PF | AF | ZF | SF | OF;
@@ -154,6 +155,26 @@ export class Fault {
     toString(){
         return this.message;
     }
+}
+
+/** The instructions that read their memory operand to write it again. */
+const CHANGES = new Set([...LOCKABLE, 'rcl', 'rcr', 'rol', 'ror', 'sal', 'sar', 'shl', 'shld',
+    'shr', 'shrd']);
+
+/**
+ * `e`, thrown as `instruction` ran, made a store's fault where it is of the read half of a
+ * read, a change and a write: a processor asks for the page to write from the start, and a
+ * program's handler reads which it was.
+ *
+ * @param {unknown} e @param {import('./decode/decoder.js').Instruction} instruction
+ */
+export function asChange(e, instruction){
+    if (e instanceof Fault && /** @type {any} */ (e).write === false
+        && CHANGES.has(instruction.op) && instruction.operands[0]?.kind === 'mem')
+    {
+        /** @type {any} */ (e).write = true;
+    }
+    return e;
 }
 
 /** An instruction the model has no case for yet. */

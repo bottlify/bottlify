@@ -40,11 +40,12 @@ import {
 import {
     blockDeclaration, emitStage, feedbackLeaves, geometryDrawStage, geometryInputRegisters,
     interfaceStruct, registersOf,
-    samplerTypeOf, samplerVarTypeOf, swizzledTexel, textureTypeOf,
+    samplerTypeOf, samplerVarTypeOf, textureTypeOf,
 } from './glsl-wgsl.js';
 import {
     controlEntry, evaluationComputeEntry, evaluationEntry, tessRegisters,
 } from './glsl-wgsl-tess.js';
+import { swizzledTexel } from './objects.js';
 
 /**
  * @typedef {Object} UnitState
@@ -124,7 +125,8 @@ import {
  * @property {boolean} [twoSide]  GL_VERTEX_PROGRAM_TWO_SIDE, for a vertex program or a
  *           GLSL one
  * @property {string} [samplerSwizzles]  the swizzles (3.3) of the textures a GLSL
- *           program's samplers read, `index:code` apart by commas; empty for none
+ *           program's samplers or an ARB fragment program's units read, `index:code` apart by
+ *           commas; empty for none
  */
 
 /**
@@ -631,7 +633,8 @@ export function drawKey(state){
             state.clip.written ? `w${state.clip.written.join('')}` : ''}` : '-',
         state.fragmentProgram
             ? `fp${state.fragmentProgram.name}.${state.fragmentProgram.version}.`
-                + `${state.viewportHeight ?? 0}`
+                + `${state.viewportHeight ?? 0}${state.samplerSwizzles
+                    ? `s${state.samplerSwizzles}` : ''}`
             : '-',
         targetsKey(state.targets),
         state.glsl ? `g${state.glsl.id}${state.twoSide ? 't' : ''}${state.samplerSwizzles
@@ -1847,7 +1850,8 @@ function generateProgramDraw(state){
 
     const fragmentStage = state.fragmentProgram
         ? emitFragment(state.fragmentProgram.ir, FRAGMENT_PROGRAM_GROUP,
-            state.viewportHeight ?? 0, alphaTest(state.alphaFunc, 'finalColor.a'))
+            state.viewportHeight ?? 0, alphaTest(state.alphaFunc, 'finalColor.a'),
+            swizzlesOf(state.samplerSwizzles))
         : null;
     if (fragmentStage && 'error' in fragmentStage)
     {

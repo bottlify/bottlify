@@ -494,6 +494,7 @@ export function createNamedSecurityFunctions(host){
         sig: 'DWORD GetNamedSecurityInfo(LPCTSTR pObjectName, SE_OBJECT_TYPE ObjectType, '
             + 'SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup, '
             + 'PACL *ppDacl, PACL *ppSacl, PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [name, type, wanted, owner, group, dacl, sacl,
             descriptor])=>{
@@ -566,6 +567,7 @@ export function createNamedSecurityFunctions(host){
         sig: 'DWORD SetNamedSecurityInfo(LPTSTR pObjectName, SE_OBJECT_TYPE ObjectType, '
             + 'SECURITY_INFORMATION SecurityInfo, PSID psidOwner, PSID psidGroup, PACL pDacl, '
             + 'PACL pSacl)',
+        noRoom: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [name, type, given, owner, group, dacl, sacl])=>{
             const object = objectOf('SetNamedSecurityInfo', name, type, wide);

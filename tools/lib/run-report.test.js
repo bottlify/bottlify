@@ -90,6 +90,22 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
 });
 
+test('the run cache line tells the bodies its disk should have had from those let go', ()=>{
+    const figures = { budget: 160 * MIB, segments: 1, segmentBytes: 0, segmentBytesPeak: 0,
+        placedBytes: 0, placedBytesPeak: 0, hot: 0, hotBytes: 0, cold: 0, coldBytes: 0,
+        written: 0, writtenBytes: 0, gone: 815 };
+    const line = describeRunCache({ ...figures, diskBytes: 838 * MIB, diskMostBytes: 11078 * MIB,
+        packNotOpen: 3, diskFull: 0, diskFailures: 1, gaveWayBytes: 2 * MIB,
+        goneWhy: { asked: 799, refused: 12, notOpen: 3, lost: 1 } });
+    assert.ok(line.includes('its disk 838.0 MiB of 11078.0 MiB (full 0 times, no pack open 3,'
+        + ' failures 1), given way 2.0 MiB; gone though the disk should have had them:'
+        + ' refused 12, notOpen 3, lost 1; gone else: asked 799'), line);
+    const older = describeRunCache({ ...figures, diskBytes: 0, diskMostBytes: null });
+    assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
+    assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
+        'a Cellar that gives no reasons');
+});
+
 test('a run cache that did not answer says so, never a zero', ()=>{
     assert.equal(describeRunCache(undefined), 'run cache: not measured');
     assert.equal(describeRunCache('not measured: kept elsewhere'),
