@@ -1686,6 +1686,8 @@ export function createCpuModule(){
                     ? state.host.outsideFrames(work) : work()),
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
+                /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */
+                commitRoom: ()=>state.host?.commitRoom?.() ?? null,
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]

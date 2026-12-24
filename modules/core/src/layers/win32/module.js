@@ -4066,7 +4066,7 @@ export function createWin32Module(){
                     ...createHeapFunctions({
                         guest,
                         pointerSize,
-                        arena, physicalMemory, pageFile, allocator,
+                        arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
                         viewAt, back: arenaBack, unback: arenaUnback,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>
