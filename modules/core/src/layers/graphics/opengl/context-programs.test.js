@@ -213,6 +213,13 @@ test('generic attribute current values, arrays and their queries', ()=>{
     assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_NORMALIZED_ARB),
         [1]);
     assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_STRIDE_ARB), [24]);
+    assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),
+        [0], 'out of the program\'s memory');
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 5);
+    context.glVertexAttribPointerARB(4, 3, GL.FLOAT, 0, 24, 0);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 0);
+    assert.deepEqual(context.glGetVertexAttribfvARB(4, GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),
+        [5], 'the buffer bound when its pointer was given');
     assert.deepEqual(
         context.glGetVertexAttribPointervARB(3, GL.VERTEX_ATTRIB_ARRAY_POINTER_ARB), [0x100]);
     context.glEnableVertexAttribArrayARB(3);

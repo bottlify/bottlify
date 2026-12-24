@@ -635,12 +635,33 @@ function addCoordinates(){
 }
 addCoordinates();
 
-/** What an error of each hangs on, for its routine (`proofs.js`). */
+/**
+ * Where the engine's own context knows each call's effect from that it need not make. Uniforms
+ * but a sampler's unit are the worker's, which answers their getters; a bind the block does not
+ * keep is always in doubt (`proofs.js`). The unit chosen is made before a call that may be
+ * about a unit.
+ *
+ * @type {[RegExp, Partial<import('../d3d8/commands.js').CommandEntry>][]}
+ */
+const KNOWN = [
+    [/^glClear$|^glDraw(Arrays|Elements|RangeElementsEXT)$/, { knownFrom: 'twin' }],
+    [/^glProgram(Env|Local)Parameter|^glUniform(?!1iv?$)/, { knownFrom: 'twin' }],
+    [/^glBindBuffer(ARB)?$/, { knownFrom: 'block', binds: 'buffer' }],
+    [/^glBindTexture$/, { knownFrom: 'block', binds: 'texture' }],
+    [/^glBindProgramARB$|^glClientActiveTexture|Pointer(ARB)?$/, { knownFrom: 'block' }],
+    [/^gl(En|Dis)able(ClientState|VertexAttribArray(ARB)?)$/, { knownFrom: 'block' }],
+    [/^glActiveTexture/, { knownFrom: 'next' }],
+    [/^glBuffer(Sub)?Data/, { writes: 'buffer' }],
+    [/^glTexParameter|^glCopyTexSubImage2D$/, { writes: 'texture' }],
+];
+
+/** What an error of each hangs on, for its routine (`proofs.js`), and what is known of it. */
 function addProofs(){
     for (const [name, entry] of Object.entries(TABLE))
     {
         // A name of its own though the entry is another's: the proofs are by name.
-        TABLE[name] = { ...entry, proof: PROOFS[name] };
+        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name] },
+            ...KNOWN.filter(([names])=>names.test(name)).map(([, known])=>known));
     }
 }
 addProofs();
@@ -662,6 +683,30 @@ function indexElements(){
     }
 }
 indexElements();
+
+/** What a run may write into of what is bound, a bit a kind, and the bits of each call by slot. */
+const WRITES = Object.freeze({ buffer: 1, texture: 2 });
+const WRITING = Uint8Array.from({ length: NAMES.length + 3 });
+function markWriting(){
+    for (const [name, { writes }] of Object.entries(TABLE))
+    {
+        WRITING[GL_COMMANDS.commandSlot(name)] = writes === undefined ? 0
+            : WRITES[/** @type {keyof typeof WRITES} */ (writes)];
+    }
+}
+markWriting();
+
+/**
+ * What the engine's own context leaves to the one that draws of a run its routines had no
+ * doubt of (`proofs.js`, `leftOut`). `unread`: played between turns, when the block may be ahead
+ * of the ring. `bound`: played for its thread's own call, by the kinds the run writes into.
+ */
+export const PASSED = {
+    unread: GL_COMMANDS.leftOut(['twin']),
+    bound: Array.from({ length: 4 }, (unused, bits)=>GL_COMMANDS.leftOut(
+        ['twin', 'block', 'next'],
+        kind=>(bits & WRITES[/** @type {keyof typeof WRITES} */ (kind)]) !== 0)),
+};
 
 /** How a ring's elements draw names its indices by the program's address (`markRing`). */
 export const RING_KEPT = 1;
@@ -687,13 +732,15 @@ const NO_INTS = new Int32Array(0);
  * the address). Only draws that may go as they lie are asked; the play decides by state.
  * @param {import('../internal/guest-span.js').ByteSource} records  whole records
  * @param {number} since @param {import('./kept-ranges.js').Keep | null | undefined} keep
- * @returns {{ draws: number[], count: number, written: number }} the first `count` of
- *     `draws`; `written`: draws written since the copy; filled again by the next call
+ * @returns {{ draws: number[], count: number, written: number, writes: number }} the first
+ *     `count` of `draws`; `written`: those written since; `writes`: `WRITES`; filled again
  */
 export function markRing(records, since, keep){
     const draws = MARKED.draws;
     MARKED.count = 0;
     MARKED.written = 0;
+    // Not looked at: any of them.
+    MARKED.writes = keep ? 0 : WRITES.buffer | WRITES.texture;
     if (!keep)
     {
         return MARKED;
@@ -713,6 +760,7 @@ export function markRing(records, since, keep){
         {
             break;
         }
+        MARKED.writes |= WRITING[slot];
         const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
@@ -748,7 +796,8 @@ const WALKED = lastingSpanWords();
 const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
-const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
+const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0,
+    writes: 0 };
 
 /**
  * `playRing`'s own run, filled again by each: its pieces, and each kept draw's whole record
@@ -774,17 +823,17 @@ const RUN = {
  * Plays a run of a context's ring as one `commands` call, which a remote context sends whole.
  * A draw still at the program's address (`markRing`) is a marked piece named by address, its
  * copy left out where both sides keep it; one `ringByAddress` refuses is made from its record.
- * @param {any} context
- * @param {import('../internal/guest-span.js').ByteSource} records  whole records
+ * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records  whole
  * @param {number} since  `keptLooks` before the ring was last read: every record is newer
  * @param {{ kept: number, handed: number, written: number }} named  draws counted by mark
- * @returns {number} how many calls were made
+ * @param {Uint8Array | Uint8Array[] | null} [passed]  one of `PASSED`, for the twin alone
+ * @returns {number}  the calls made
  */
-export function playRing(context, records, since, named){
+export function playRing(context, records, since, named, passed = null){
     RUN.playing++;
     try
     {
-        return ringRun(context, records, since, named);
+        return ringRun(context, records, since, named, passed);
     }
     finally
     {
@@ -815,9 +864,11 @@ const copiesOf = (records, whole)=>({
  *
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
  * @param {number} since @param {{ kept: number, handed: number, written: number }} named
+ * @param {Uint8Array | Uint8Array[] | null} passed
  */
-function ringRun(context, records, since, named){
+function ringRun(context, records, since, named, passed){
     const marked = context.ringMarks(records, since);
+    context.leaves(Array.isArray(passed) ? passed[marked.writes] : passed);
     named.written += marked.written;
     const draws = marked.draws;
     const marks = marked.count;
@@ -905,9 +956,10 @@ function ringRun(context, records, since, named){
  * @param {{ record: (piece: number) => import('../internal/guest-span.js').ByteSource } | null}
  *     copies  a kept draw's whole record
  * @param {(name: string, hr: number) => void} refused
+ * @param {Uint8Array | null} [passed]  by slot, the calls this side leaves to its twin
  * @returns {number} how many calls were made
  */
-export function playPieces(context, pieces, copies, refused){
+export function playPieces(context, pieces, copies, refused, passed = null){
     let made = 0;
     const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
     // Its own where a run is made inside another, which walks its words on after it.
@@ -920,7 +972,8 @@ export function playPieces(context, pieces, copies, refused){
         const how = marks[marksAt + piece];
         if (how !== RING_KEPT && how !== RING_HANDED)
         {
-            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to);
+            made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to,
+                passed);
             continue;
         }
         const all = near ?? recordWords(records);
@@ -941,6 +994,16 @@ export function playPieces(context, pieces, copies, refused){
                 : GL_COMMANDS.runCommands(context,
                     /** @type {NonNullable<typeof copies>} */ (copies).record(piece), NO_OBJECTS,
                     refused);
+            continue;
+        }
+        if (passed !== null)
+        {
+            // Not drawn here; the list of kept ranges is both sides'.
+            context.keepRing(commandWord(all, at + HEADER + elements.count) | 0,
+                commandWord(all, at + HEADER + elements.type) >>> 0,
+                commandWord(all, at + HEADER + elements.indices) >>> 0,
+                how === RING_HANDED ? records : undefined, from + (HEADER + entry.args) * 4);
+            made++;
             continue;
         }
         AT_ADDRESS.records = records;
