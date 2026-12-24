@@ -32,8 +32,10 @@
   and 2048 in Direct3D 11) is made and kept in memory but never drawn with or into, and said
   once as a loss.
 - Vulkan draws on the engine thread; Direct3D 7, 8, 9, 10, 11 and OpenGL in the graphics worker.
-- Direct3D 10's command ring, which Direct3D 11's immediate context shares, is i386 code: a
-  64-bit process traps every device and context call. A deferred context's calls trap.
+- Direct3D 10's command ring, which Direct3D 11's immediate context shares, takes the setters,
+  draws, clears, buffer maps and small buffer updates of a 32- and a 64-bit process; every other
+  device and context call, and all of a deferred context's, traps to the host. OpenGL's ring is i386 code: a 64-bit process traps
+  every OpenGL call.
 - Shader model 5's doubles are exact (rounded to nearest, denormals kept) but worked out in
   integers, so much slower than floats. A shader's interfaces are translated for the class
   instances bound with it, but none can be made yet: `CreateClassInstance` answers `E_NOTIMPL`.
