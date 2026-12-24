@@ -14,12 +14,12 @@ test('a shader is counted drawn once, its texts each, and its wait by its first'
     const early = { madeAt: 0 };
     const late = { madeAt: 4950 };
     clock = 5000;
-    use.text('pixel', early, 'plain');
-    use.text('pixel', late, 'plain');
+    use.translated('pixel', early, 'plain');
+    use.translated('pixel', late, 'plain');
     clock = 9000;
-    use.text('pixel', early, 'fog');
-    use.text('pixel', early, 'srgb');
-    use.text('vertex', {}, 'a');
+    use.translated('pixel', early, 'fog');
+    use.translated('pixel', early, 'srgb');
+    use.translated('vertex', {}, 'a');
     const { pixel, vertex } = use.report();
     assert.deepEqual(pixel, { drawn: 2, texts: 4, most: 3, firstKinds: 1,
         first: [['plain', 2]], leadMs: 5000, within100: 1 });

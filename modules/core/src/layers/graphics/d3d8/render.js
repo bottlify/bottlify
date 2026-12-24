@@ -7430,7 +7430,7 @@ export function createRenderer(options){
             // 'vs' is read for its interface only and never compiled.
             if (tag !== 'vs')
             {
-                shaderUse.text(tag.startsWith('ps') ? 'pixel' : 'vertex', shader, tag);
+                shaderUse.translated(tag.startsWith('ps') ? 'pixel' : 'vertex', shader, tag);
             }
         }
         return made;

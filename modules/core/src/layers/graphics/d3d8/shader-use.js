@@ -37,7 +37,7 @@ export function createShaderUse(now = ()=>performance.now()){
          * @param {'vertex' | 'pixel'} kind @param {{ madeAt?: number }} shader
          * @param {string} tag  the state it was made for
          */
-        text(kind, shader, tag){
+        translated(kind, shader, tag){
             const of = kinds[kind];
             const count = (texts.get(shader) ?? 0) + 1;
             texts.set(shader, count);
