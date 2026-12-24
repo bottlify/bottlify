@@ -669,7 +669,7 @@ export function createPictureObjects(host){
                     guest.setPtr(dcOut, state.curDC);
                 }
                 host.gdi32('SelectObject', [hdc, state.handle]);
-                state.curDC = hdc >>> 0;
+                state.curDC = hdc;
                 if (bitmapOut !== 0)
                 {
                     guest.set32(bitmapOut, state.handle);
@@ -744,7 +744,7 @@ export function createPictureObjects(host){
         /** @param {unknown} object @param {number[]} args */
         invoke: (object, [, names, count, , out])=>{
             let hr = S_OK;
-            for (let index = 0; index < (count >>> 0); index++)
+            for (let index = 0; index < count; index++)
             {
                 const name = guest.wstr(guest.ptr(names + index * guest.pointerSize),
                     WHOLE).toLowerCase();
@@ -763,21 +763,20 @@ export function createPictureObjects(host){
         name: 'Invoke',
         /** @param {{ state: PictureState }} object @param {number[]} args */
         invoke: ({ state }, [member, , , flags, params, result])=>{
-            const id = member | 0;
-            if ((flags & DISPATCH_PROPERTYGET) !== 0 && [0, 2, 3, 4, 5].includes(id))
+            if ((flags & DISPATCH_PROPERTYGET) !== 0 && [0, 2, 3, 4, 5].includes(member))
             {
                 if (result === 0)
                 {
                     return S_OK;
                 }
-                const value = id === 0 ? state.handle : id === 2 ? state.hpal
-                    : id === 3 ? state.type : id === 4 ? state.width : state.height;
+                const value = member === 0 ? state.handle : member === 2 ? state.hpal
+                    : member === 3 ? state.type : member === 4 ? state.width : state.height;
                 guest.fill(result, 0, PV.SIZE);
-                guest.set16(result, id === 3 ? VT_I2 : VT_I4);
+                guest.set16(result, member === 3 ? VT_I2 : VT_I4);
                 guest.set32(result + PV.value, value | 0);
                 return S_OK;
             }
-            if ((flags & DISPATCH_PROPERTYPUT) !== 0 && id === 2)
+            if ((flags & DISPATCH_PROPERTYPUT) !== 0 && member === 2)
             {
                 if (params === 0 || guest.u32(params + DP.cArgs) < 1
                         || state.type !== PICTYPE.BITMAP)
@@ -787,7 +786,7 @@ export function createPictureObjects(host){
                 state.hpal = guest.u32(guest.ptr(params + DP.rgvarg) + PV.value);
                 return S_OK;
             }
-            if ((flags & DISPATCH_METHOD) !== 0 && id === 6)
+            if ((flags & DISPATCH_METHOD) !== 0 && member === 6)
             {
                 host.divergence?.('IPictureDisp::Invoke',
                     'Render is called through IPicture, not through the dispinterface');
