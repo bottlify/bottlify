@@ -738,8 +738,10 @@ export function serveGraphics(scope, deps){
         return adapter;
     };
 
-    /** What each root tells the thread that waits for it (`worker-watch.js`). */
-    const watches = /** @type {Set<ReturnType<typeof watchPlayed>>} */ (new Set());
+    /** What each root tells the thread that waits for it (`worker-watch.js`): an array, as every
+     * call of the device's that may hold goes over it.
+     * @type {ReturnType<typeof watchPlayed>[]} */
+    const watches = [];
     /** The call being played, or played last: one at a time, whichever root's. */
     const doing = { name: '' };
     /** @param {boolean} software */
@@ -749,8 +751,12 @@ export function serveGraphics(scope, deps){
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
-        watchDevice(device, name=>watches.forEach(watch=>watch.did(name)),
-            ()=>doing.name);
+        watchDevice(device, name=>{
+            for (let k = 0; k < watches.length; k++)
+            {
+                watches[k].did(name);
+            }
+        }, ()=>doing.name);
         device.lost?.then((/** @type {{ reason?: string, message?: string }} */ info)=>{
             if (info?.reason === 'destroyed')
             {
@@ -1049,7 +1055,7 @@ export function serveGraphics(scope, deps){
             : watchPlayed(lending.lending.memory, lending.lending.watch, sharedNow);
         if (watch)
         {
-            watches.add(watch);
+            watches.push(watch);
         }
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
             doing, did: (name, kind)=>watch?.did(name, kind),
@@ -1118,7 +1124,7 @@ export function serveGraphics(scope, deps){
             })));
             if (watch)
             {
-                watches.delete(watch);
+                watches.splice(watches.indexOf(watch), 1);
                 watch = null;
             }
             // The engine's lender closed before the rings did: the lending goes back to the run.
