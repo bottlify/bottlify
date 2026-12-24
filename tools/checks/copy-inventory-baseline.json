@@ -408,9 +408,6 @@
   "src/layers/graphics/remote/connect.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/graphics/remote/draw-check.js": {
-   "guest -> unverified destination": 1
-  },
   "src/layers/graphics/remote/in-place.js": {
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 1
