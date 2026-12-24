@@ -893,6 +893,22 @@ converted  30000 calls  1833.83 ns/call
 
 From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One warm pass then one timed pass. The assumed tables have 8, 128 or 4096 disjoint routines. Lookups alternate between an interior address and a return below the table. Spin time includes the initial drain amortised over eleven quiet polls per wait on a simulated clock. Event times include conversion, delivery through Cellar and the receiver pump for a frame, eight report rows and a nested bigint with float samples. For comparisons with older senders the tool calls their separate shared handle check when exported. Compare repeated runs in alternating checkouts.
 
+### What does it cost to ask which pages of a buffer were written since the last look?
+
+[`bench/write-looks.mjs`](bench/write-looks.mjs): `node tools/bench/write-looks.mjs [--tree <dir>] [--bytes 2097152] [--rounds 60]`
+
+```
+/checkouts/write-looks, a buffer of 512 pages, 60 rounds, node 24.22.3
+1 clean pages: 0.080 us a look (0.049 to 0.207), 0 pages answered
+5 clean pages: 0.058 us a look (0.054 to 0.098), 0 pages answered
+50 clean pages: 0.152 us a look (0.143 to 0.189), 0 pages answered
+200 clean pages: 0.480 us a look (0.464 to 0.555), 0 pages answered
+512 clean pages: 1.152 us a look (1.109 to 1.210), 0 pages answered
+512 pages, 128 of them written since: 12.448 us a look (12.186 to 13.893), 128 pages answered
+```
+
+From `node tools/bench/write-looks.mjs on a shared cloud container of 4 cores, node 24.22.3, 2026-12-24: the shape of the output, not a figure to cite`. Every buffer, texture and constant drawn from the program's memory asks this. A line a case: the median over the last two thirds of the rounds, the lowest and highest round, and the pages the last look answered, which must be the same in both trees. The watch is the engine's write clock over the real cork host's marks; the process's other executor is in a run of guest code at every look, each time another, so a page found written is answered once more at the next look. The last line includes marking its pages written. Compare two checkouts in turn with --tree, three times each: the times are a machine's, the pages answered are not.
+
 ### What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?
 
 [`bench/d3d9-ring-draws.mjs`](bench/d3d9-ring-draws.mjs): `node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>]`
@@ -1179,6 +1195,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)
 - [`checks/check-machine-buffer.mjs`](checks/check-machine-buffer.mjs) - Does a site in core or cork make shared or large memory outside the machine buffer (a SharedArrayBuffer, a WebAssembly.Memory, a Cellar maker, an ArrayBuffer past 1 MiB) beyond the baseline? (`node tools/checks/check-machine-buffer.mjs [--write] [--list]`)
 - [`checks/check-copies.mjs`](checks/check-copies.mjs) - Does core make a new copy of bytes the machine already holds: a guest block read into a new array and handed on, kept beside guest memory in a field, read for one value, or a typed array duplicated into a message or a GPU write? (`node tools/checks/check-copies.mjs [--write] [--list [--under layers/graphics]]`)
+- [`checks/check-view-lengths.mjs`](checks/check-view-lengths.mjs) - Does core or cork ask a view over a wasm memory for its `length`, which V8 13.6 can take for a negative number once the memory has grown past 2 GiB, where `byteLength` is right? (`node tools/checks/check-view-lengths.mjs`)
 - [`checks/copy-inventory.mjs`](checks/copy-inventory.mjs) - Where in core's source are bytes made again instead of read where they lie - a guest read into a new array, host bytes written into the guest, a typed array sliced, copied, spread, cloned or posted - by the compiler's types, so the board's copy inventory can be matched to the tree as it is now? (`node tools/checks/copy-inventory.mjs [--write] [--summary] [--json FILE] [--under layers/win32]`)
 - [`checks/check-crossings.mjs`](checks/check-crossings.mjs) - Does the modules' code cross the JS runtime where the baseline has no one-off reason for it: a JSON.stringify or JSON.parse, a postMessage, a structuredClone, a new TextEncoder or TextDecoder? (`node tools/checks/check-crossings.mjs [--write] [--list]`)
 - [`checks/check-pointer-outs.mjs`](checks/check-pointer-outs.mjs) - Does a handler or COM method write a pointer out (void **, IUnknown **, LPOLESTR *) as a dword, cutting it in a 64-bit process? (`node tools/checks/check-pointer-outs.mjs [--write] [--list]`)
@@ -1245,6 +1262,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 - [`lib/test-run.mjs`](lib/test-run.mjs) - A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run
 - [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long; a test past its limit (30 s) has its file's process ended and is said as failed - written to a status file every few seconds
+- [`lib/view-lengths.mjs`](lib/view-lengths.mjs) - In a node run (node --import), which functions of ours ask a view of a whole memory for its `length`, which V8 13.6 can take for a negative number from 2 GiB on? BOTTLIFY_VIEW_LENGTHS names the file they go to; its test holds core and cork to none.
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
@@ -1284,6 +1302,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/allocation.mjs`](fixtures/allocation.mjs) - How many bytes a function allocates a call, JS heap and ArrayBuffer backing stores apart, for the tests that hold a hot path to making no garbage
 - [`fixtures/call-program.mjs`](fixtures/call-program.mjs) - Build a PE program of either width from the calls it makes, with routines and COM objects of its own for the system to call
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
+- [`fixtures/width-code.mjs`](fixtures/width-code.mjs) - Write the instructions of a program of either width: a value into a register, a call, an instruction on memory (under `call-program.mjs` and `width-program.mjs`)
+- [`fixtures/width-program.mjs`](fixtures/width-program.mjs) - Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)
 - [`fixtures/gdi-frames-program.mjs`](fixtures/gdi-frames-program.mjs) - A program that draws as a 2D game does, a whole picture put on its window by SetDIBitsToDevice for ever, for the garbage gate
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test
 - [`fixtures/sound-delivery-run.mjs`](fixtures/sound-delivery-run.mjs) - One run of the sound delivery test in a worker of its own: the engine, the real audio worklet on its own clock, and what it played measured

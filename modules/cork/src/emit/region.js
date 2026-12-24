@@ -82,6 +82,7 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_LT_U = 0x54;
 const I64_EQ = 0x51;
+const I64_SUB = 0x7d;
 const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
@@ -139,6 +140,17 @@ export function enterRegion(fn, label, budget, view, layout, range = undefined){
         view.getInt32(regs, true), view.getInt32(regs + 4, true),
         view.getInt32(regs + 8, true), range ?? view.getInt32(regs + 12, true));
 }
+
+/**
+ * A region's mark in the code a way out answers, above its kind and its vector of 8 bits: its
+ * entry folded to 15 bits, never 0. Two entries alike in it are told apart by the instruction
+ * they left at.
+ *
+ * @param {number} entry
+ */
+export const regionMark = entry=>((entry ^ entry >>> 15) & 0x7fff) || 1;
+/** Where the mark begins. */
+export const MARK_SHIFT = 16;
 
 /** The import object entries for `MATH_IMPORTS`. */
 export function mathImports(){
@@ -403,7 +415,9 @@ class SpaceAccess {
     constructor(emitter, frameMask){
         this.emitter = emitter;
         this.frameMask = frameMask;
-        this.low = false;
+        /** Flat code of a run: an address past 4 GiB leaves before anything is found by it. */
+        this.flat = emitter.context.flat === true;
+        this.low = this.flat;
     }
 
     get whole(){
@@ -537,6 +551,8 @@ const NO_BLOCKS = [];
  * @property {boolean} [watchWrites]  Test each store at its own EIP.
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
  * @property {number} shut  the page flags that close a page to this code (`shutTo`)
+ * @property {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the layout
+ *     asked for, which `layout` is but for flat code's RAM (`flatLayout`)
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
@@ -737,7 +753,7 @@ export function prepareModule(m, given, features, memory = {},
     m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
-        shut: shutTo(layout, flat),
+        shut: shutTo(layout, flat), given,
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
         leaveOut, ...bases, ...helpers,
     };
@@ -798,7 +814,7 @@ export function prepareModule(m, given, features, memory = {},
     }
     if (flat)
     {
-        if (layout.address === 'i64' || layout.space !== undefined)
+        if (layout.address === 'i64' || layout.space !== undefined && layout.runBase === undefined)
         {
             throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
                 + ' never the identity');
@@ -1275,10 +1291,12 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
     if (inRun)
     {
         // The tier may have moved esp where a region's plain accesses do not reach.
-        atState(bases, b).loadAt('i32', layout.regs + 4 * width.slot)
-            .i32const(NULL_RANGE).op(I32.sub);
-        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop))
-            .op(I32.ltU).op(I32.and);
+        const long = width.bits === 64;
+        atState(bases, b).loadAt(value, layout.regs + 4 * width.slot);
+        long ? b.i64const(NULL_RANGE).op(I64_SUB) : b.i32const(NULL_RANGE).op(I32.sub);
+        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop));
+        long ? b.op(I64_EXTEND_U).op(I64_LT_U) : b.op(I32.ltU);
+        b.op(I32.and);
     }
     if (layout.space !== undefined)
     {
@@ -1339,6 +1357,28 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  * @property {number} stackProofs   blocks whose start proves esp's window again, one proof
  *     bringing esp there at two offsets (`boundedStack`); -1 where the stack takes no delta
  */
+
+/**
+ * What a region may no longer take for granted of the frames, one bit each: the stack in one
+ * run of them, the frames its code addresses fixed, or its memory in the space's one run
+ * (`inRun`), whose region reads the frame table.
+ */
+export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4 });
+
+/** Each flat module's context for the regions of it that read the frame table.
+ * @type {WeakMap<ModuleContext, ModuleContext>} */
+const tabledOf = new WeakMap();
+/** @param {ModuleContext} context @returns {ModuleContext} */
+const tabled = context=>{
+    let made = tabledOf.get(context);
+    if (made === undefined)
+    {
+        made = { ...context, flat: false, layout: context.given,
+            shut: shutTo(context.given, false) };
+        tabledOf.set(context, made);
+    }
+    return made;
+};
 
 /**
  * Adds a region's function to the module.
@@ -1801,7 +1841,12 @@ export class RegionEmitter {
     {
         // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
         this.frameFallback = frameFallback;
-        this.stackRebased = (frameFallback & 1) !== 0;
+        this.stackRebased = (frameFallback & FrameFallback.STACK) !== 0;
+        if (context.flat === true && frameFallback & FrameFallback.TABLE)
+        {
+            // Its accesses kept missing the run: this one reads the table, in the same module.
+            context = tabled(context);
+        }
         this.context = context;
         /** The region as formed, and the options, for the function of its copies. */
         this.formed = formed;
@@ -1927,8 +1972,12 @@ export class RegionEmitter {
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
         this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
-        this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
-            && this.use.fixed;
+        /** Flat over a run, the end of what the code reads at addresses of its own, looked
+         * at once as the function is entered (`reaches`): 0 where it looks at each. */
+        this.fixedReach = 0;
+        this.hasFixedOperands = !(frameFallback & 2) && (this.frames !== null ? this.use.fixed
+            : this.layout.runBase !== undefined && this.use.fixedReads >= FIXED_READS
+                && readsWrapped(context));
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
         this.stackProofs = u8Table(this.region.blocks.length);
@@ -1948,7 +1997,7 @@ export class RegionEmitter {
         }
         if (this.stackRebased && context.looseStacks === true)
         {
-            this.context = { ...context, looseStacks: false };
+            this.context = { ...this.context, looseStacks: false };
         }
         /** By block start, its index in the region as formed, for a diagnostic build's marks. */
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
@@ -2929,6 +2978,21 @@ export class RegionEmitter {
         this.close();
     }
 
+    /**
+     * Whether a read that ends at `end`, an address the code itself gives, is left to the look
+     * at the function's entry: flat over a run, whose end only rises.
+     * @param {number} end
+     */
+    reaches(end){
+        if (!this.hasFixedOperands || this.frames !== null
+            || end > /** @type {number} */ (this.layout.runSize))
+        {
+            return false;
+        }
+        this.fixedReach = Math.max(this.fixedReach, end);
+        return true;
+    }
+
     /** @param {number} [next] Guest PC when resuming inside the region.
      * @param {boolean} [called]  back from a guest call, this function's frame kept */
     checkFrameAssumptions(next, called = false){
@@ -2961,7 +3025,7 @@ export class RegionEmitter {
             this.missFrames(next, STACK_FRAME_MISS);
             this.close();
         }
-        if (this.hasFixedOperands)
+        if (this.hasFixedOperands && (this.frames !== null || next === undefined))
         {
             this.deferred.push(b.length, FIX_FIXED);
             this.openGuard('fixedFrameMiss', EMPTY);
@@ -3509,7 +3573,14 @@ export class RegionEmitter {
                     break;
                 case FIX_FIXED:
                     // Their entries' CHECK, kept when they were loaded (`fillFrames`).
-                    if (this.fixedFrames.size > 0)
+                    if (this.fixedReach > 0)
+                    {
+                        b.i32const(Math.max(0, this.fixedReach - WIDEST - NULL_RANGE));
+                        atState(this.context, b).loadAt('i32',
+                            /** @type {number} */ (this.layout.runTop));
+                        b.op(I32.geU);
+                    }
+                    else if (this.fixedFrames.size > 0)
                     {
                         b.localGet(this.lazyLocal(ValType.i32, 'fixedBits'));
                     }
@@ -3532,7 +3603,12 @@ export class RegionEmitter {
                     {
                         atState(this.context, b).loadAt('i32',
                             /** @type {number} */ (this.layout.runTop));
-                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                        if (this.width.bits === 64)
+                        {
+                            b.op(I64_EXTEND_U);
+                        }
+                        b.localSet(this.lazyLocal(this.width.bits === 64 ? ValType.i64
+                            : ValType.i32, 'runTop'));
                     }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
@@ -6932,7 +7008,17 @@ export class RegionEmitter {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (this.layout.space !== undefined && this.context.looseStacks === true
+            if (looseInRun(this.context, this.frames !== null)
+                && movesStackAnywhere(instruction))
+            {
+                // Accesses through esp are plain ones, which trap past what the run's memory
+                // reaches, and at 64 bits read its low half. A stack there is the host's to find.
+                pastRun(this, WIDEST, registerLocal(this, 4));
+                this.openGuard('stackFar', EMPTY);
+                this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
+                this.close();
+            }
+            else if (this.layout.space !== undefined && this.context.looseStacks === true
                 && movesStackAnywhere(instruction))
             {
                 // A space past 4 GiB: accesses through rsp go untested, the stack's
@@ -6941,16 +7027,6 @@ export class RegionEmitter {
                 // (`stackFar`) before it enters translated code again.
                 this.b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
                     .op(I64.wrap);
-                this.openGuard('stackFar', EMPTY);
-                this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
-                this.close();
-            }
-            else if (looseInRun(this.context, this.frames !== null)
-                && movesStackAnywhere(instruction))
-            {
-                // In a space's one run too: accesses through esp are plain ones, which trap
-                // past what the memory reaches. A stack there is the host's to find.
-                pastRun(this, WIDEST, registerLocal(this, 4));
                 this.openGuard('stackFar', EMPTY);
                 this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
                 this.close();
@@ -8539,6 +8615,10 @@ const PAIRED_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
 /** Instructions that look at the budget before they charge it (`planCounts`). */
 const CARRY_STOPS = new Set(['ins', 'outs', 'in', 'out', 'int', 'int1', 'int3', 'into',
     'syscall', 'sysenter', 'hlt']);
+
+/** The reads at fixed addresses that pay for one look at the function's entry (`reaches`): its
+ * way out is some three looks long. */
+const FIXED_READS = 3;
 
 /** The entry tests a region's function keeps a local for, at most (`planTestedOnce`). */
 const TESTED_ONCE_MAX = 16;

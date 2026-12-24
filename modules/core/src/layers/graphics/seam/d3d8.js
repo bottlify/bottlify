@@ -2084,11 +2084,13 @@ export function createDirect3D8Seam(
         CopyRects: (device, [source, rects, count, destination, points])=>{
             /** @type {{ moves?: any[] }} */
             const held = {};
+            const into = publisher.objectAt(destination);
             const hr = device.CopyRects(
                 publisher.objectAt(source),
                 readArrayOf(rects, count >>> 0, RECT), count >>> 0,
-                publisher.objectAt(destination),
+                into,
                 readArrayOf(points, count >>> 0, POINT), held);
+            levelLocks.filling(device, into);
             /** @param {number} code */
             const settle = code=>{
                 if (code === D3D_OK)

@@ -271,6 +271,21 @@ test('a section whose file cannot be made as large is refused: the disk is full'
     }
 });
 
+test('a section whose file\'s blocks cannot be fetched is refused, the loss said', async()=>{
+    // As SetEndOfFile answers the same failure.
+    /** @type {any[][]} */
+    const said = [];
+    const { fns, errors, errorsFor, table, fileHandle } = setup({}, {
+        divergence: (/** @type {any[]} */ ...what)=>said.push(what),
+        files: { grow: ()=>Promise.reject(new Error('no network')) } });
+    const before = table.size;
+    assert.equal(await fns.CreateFileMappingA.handler(
+        [fileHandle, 0, PAGE_READWRITE, 0, 0x10000, 0]), 0);
+    assert.equal(errorsFor.at(-1)?.[1] ?? errors.at(-1), 1117, 'ERROR_IO_DEVICE');
+    assert.equal(table.size, before, 'no handle');
+    assert.deepEqual(said.map(([api, , kind])=>[api, kind]), [['NtCreateSection', 'loss']]);
+});
+
 test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is refused', ()=>{
     // A handle opened for FILE_EXECUTE alone, as a loader may open a library.
     const { fns, file, fileHandle } = setup({}, { handleAccess: ()=>0x1000a0 });

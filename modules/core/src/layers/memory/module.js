@@ -65,7 +65,8 @@ const pointerWide = bytes=>{
 /**
  * Whether `bytes` at `address` lie inside a shared view of the RAM: an address
  * past it - a space's past 4 GiB, where the view may not reach - goes by
- * the accessors, never by an index that `>>>` wrapped onto another word.
+ * the accessors, never by an index that `>>>` wrapped onto another word. In elements: the
+ * bytes of a RAM of 2 GiB are a number V8 makes on the heap at each ask.
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
@@ -837,7 +838,7 @@ export function createMemoryModule(){
                         machine.own(address, address + length, true);
                         const at = placedRun(address, length);
                         const ram = at < 0 ? null : api.shared(at + length);
-                        if (!ram || at + length > ram.length)
+                        if (!ram || at + length > ram.byteLength)
                         {
                             return null;
                         }

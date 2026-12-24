@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { testRun } from '../testing.fixture.js';
 import { createWriteClock } from './write-clock.js';
 
 /**
@@ -46,7 +47,8 @@ function marks(){
 }
 
 /** @param {ReturnType<typeof marks>} engine */
-const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engine.epochs });
+const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engine.epochs },
+    testRun);
 
 test('every watch takes the engine\'s marks into the clock\'s one scratch list', ()=>{
     const lists = new Set();
@@ -58,7 +60,7 @@ test('every watch takes the engine\'s marks into the clock\'s one scratch list',
             return 1;
         },
         epochs: ()=>[],
-    });
+    }, testRun);
     const first = clock.watch(4096, 4);
     const second = clock.watch(8192, 4);
     assert.deepEqual([...first.take(4096, 4)], [1]);
@@ -281,3 +283,286 @@ test('watching whole ranges needs no per-page history of its own', async()=>{
     const made = await bytesPerCall(watch);
     assert.ok(made < 8, `${made} bytes a look`);
 });
+
+/**
+ * The clock as it was with a page's ticks in maps, each page of a look asked on its own: what
+ * the blocks of pages are held to.
+ *
+ * @param {ReturnType<typeof marks>} engine
+ */
+function pageByPageClock(engine){
+    let tick = 0;
+    /** @type {Map<number, number>} */
+    const writtenAt = new Map();
+    /** The counts of the executors when the page was armed. @type {Map<number, number[]>} */
+    const unsettled = new Map();
+    /** @param {number} first @param {number} last */
+    const look = (first, last)=>{
+        tick++;
+        /** @type {number[]} */
+        const out = [];
+        const count = engine.take(first * 4096, (last - first + 1) * 4096, out);
+        const now = [...engine.epochs];
+        for (const page of out.slice(0, count))
+        {
+            writtenAt.set(page, tick);
+            unsettled.delete(page);
+            if (now.some(epoch=>epoch % 2 === 1))
+            {
+                unsettled.set(page, now);
+            }
+        }
+        for (let page = first; page <= last; page++)
+        {
+            const then = unsettled.get(page);
+            if (then && writtenAt.get(page) !== tick)
+            {
+                writtenAt.set(page, tick);
+                if (then.every((epoch, index)=>epoch % 2 === 0 || now[index] !== epoch))
+                {
+                    unsettled.delete(page);
+                }
+            }
+        }
+    };
+    return {
+        /** @param {number} first @param {number} last */
+        watch(first, last){
+            look(first, last);
+            const seen = new Map(Array.from({ length: last - first + 1 },
+                (_, index)=>[first + index, tick]));
+            /** @param {number} from @param {number} to */
+            return (from, to)=>{
+                const [low, high] = [Math.max(first, from), Math.min(last, to)];
+                if (high < low)
+                {
+                    return [];
+                }
+                look(low, high);
+                const pages = [];
+                for (let page = low; page <= high; page++)
+                {
+                    if ((writtenAt.get(page) ?? 0) > Number(seen.get(page)))
+                    {
+                        pages.push(page);
+                    }
+                    seen.set(page, tick);
+                }
+                return pages;
+            };
+        },
+        /** @param {number} first @param {number} last */
+        latest(first, last){
+            look(first, last);
+            return Math.max(0, ...Array.from({ length: last - first + 1 },
+                (_, index)=>writtenAt.get(first + index) ?? 0));
+        },
+    };
+}
+
+test('watches over blocks of pages answer what a clock asked page by page answers', ()=>{
+    for (let seed = 1; seed <= 20; seed++)
+    {
+        let state = seed;
+        /** @param {number} most */
+        const below = most=>{
+            state = Math.imul(state, 1103515245) + 12345 >>> 0;
+            return (state >>> 8) % most;
+        };
+        // Across the ends of blocks of 256 pages, and past 4 GiB.
+        const base = seed % 2 === 0 ? 0xf0 : 0x100000 - 0x80;
+        const [one, other] = [marks(), marks()];
+        const [clock, wanted] = [clockOver(one), pageByPageClock(other)];
+        /** @type {{ mine: any, its: any }[]} */
+        const watches = [];
+        let found = 0;
+        for (let step = 0; step < 3000; step++)
+        {
+            const first = base + below(300);
+            const last = first + (below(3) === 0 ? below(300) : below(6));
+            const what = below(20);
+            if (what < 7)
+            {
+                for (let page = first; page < first + 6; page++)
+                {
+                    one.tested(page);
+                    other.tested(page);
+                }
+            }
+            else if (what < 11)
+            {
+                // An executor's run of guest code begins, or ends.
+                const which = 1 + below(2);
+                [one, other].forEach(engine=>engine.epochs[which]++);
+            }
+            else if (what === 11 && step % 5 === 0)
+            {
+                const add = below(2) === 0;
+                [one, other].forEach(engine=>(add ? engine.unwatched.add(first)
+                    : engine.unwatched.clear()));
+            }
+            else if (what === 12 && watches.length < 24)
+            {
+                watches.push({ mine: clock.watch(first * 4096 + 8, (last - first) * 4096 + 1),
+                    its: wanted.watch(first, last) });
+            }
+            else if (what === 13)
+            {
+                assert.equal(clock.lastWrite(first * 4096, (last - first) * 4096 + 1),
+                    wanted.latest(first, last), `seed ${seed}, step ${step}`);
+            }
+            else if (watches.length > 0)
+            {
+                const { mine, its } = watches[below(watches.length)];
+                // The whole of the watch, or a part.
+                const [from, to] = below(3) === 0 ? [base, base + 700] : [first, last];
+                const pages = [...mine.take(from * 4096 + 5, (to - from) * 4096 + 1)];
+                assert.deepEqual(pages, its(from, to), `seed ${seed}, step ${step}`);
+                found += pages.length;
+            }
+        }
+        assert.ok(found > 400, `seed ${seed}: ${found} pages found`);
+    }
+});
+
+/**
+ * A clock over `engine` whose run has room for a block only while `given.room` says so.
+ *
+ * @param {ReturnType<typeof marks>} engine
+ */
+function clockShortOfRoom(engine){
+    const given = { room: ()=>false, placed: 0, refused: 0 };
+    const clock = createWriteClock({ take: engine.take, epochs: ()=>engine.epochs }, {
+        memory: testRun.memory,
+        place(bytes, options){
+            assert.deepEqual(options, { wait: false }, 'a look waits for no room');
+            if (!given.room())
+            {
+                given.refused++;
+                return -1;
+            }
+            given.placed++;
+            return testRun.place(bytes);
+        },
+    });
+    return { clock, given };
+}
+
+test('where the run has no room for a block its pages are written at every look, and with room,'
+    + ' though nothing writes there any more, once more', ()=>{
+    const engine = marks();
+    const { clock, given } = clockShortOfRoom(engine);
+    // Two blocks, all their pages found written at the first look, as never armed.
+    const whole = clock.watch(0x700000, 0x102000);
+    const part = clock.watch(0x700000, 2 * 4096);
+    const all = Array.from({ length: 258 }, (_, k)=>0x700 + k);
+    for (let look = 0; look < 200; look++)
+    {
+        assert.deepEqual(whole.take(0x700000, 0x102000), all, 'never as clean');
+    }
+    assert.ok(given.refused < 20, `asked for ${given.refused} times in 200 looks`);
+    assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
+    const before = clock.lastWrite(0x700000, 4096);
+    assert.ok(clock.lastWrite(0x700000, 4096) > before, 'written since, at every asking');
+    given.room = ()=>true;
+    let looks = 0;
+    while (whole.take(0x700000, 0x102000).length > 0)
+    {
+        assert.ok(++looks < 50, 'room is found by a look, with nothing written');
+    }
+    assert.equal(given.placed, 2);
+    assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
+    assert.deepEqual(part.take(0x700000, 2 * 4096), []);
+    assert.equal(clock.lastWrite(0x700000, 4096), clock.lastWrite(0x700000, 4096));
+});
+
+test('watches of a run short of room miss no page a clock asked page by page reports, and answer'
+    + ' the same once there is room', ()=>{
+    let late = 0;
+    for (let seed = 1; seed <= 40; seed++)
+    {
+        let state = seed * 7919;
+        /** @param {number} most */
+        const below = most=>{
+            state = Math.imul(state, 1103515245) + 12345 >>> 0;
+            return (state >>> 8) % most;
+        };
+        const base = 0xf0;
+        const [one, other] = [marks(), marks()];
+        const { clock, given } = clockShortOfRoom(one);
+        const wanted = pageByPageClock(other);
+        /** @type {{ mine: any, its: any }[]} */
+        const watches = [];
+        // Room comes and goes, then stays, runs of guest code under way.
+        given.room = ()=>below(8) === 0;
+        /** @param {{ mine: any, its: any }} watch @param {number} first @param {number} last */
+        const taken = ({ mine, its }, first, last)=>[
+            [...mine.take(first * 4096, (last - first) * 4096 + 1)], its(first, last)];
+        /** @param {number} count @param {(mine: number[], its: number[]) => void} hold */
+        const steps = (count, hold)=>{
+            for (let step = 0; step < count; step++)
+            {
+                const first = base + below(300);
+                const last = first + (below(3) === 0 ? below(300) : below(6));
+                const what = below(12);
+                if (what < 4)
+                {
+                    [one, other].forEach(engine=>engine.tested(first));
+                }
+                else if (what < 6)
+                {
+                    const which = 1 + below(2);
+                    [one, other].forEach(engine=>engine.epochs[which]++);
+                }
+                else if (what === 6 && watches.length < 12)
+                {
+                    watches.push({ mine: clock.watch(first * 4096, (last - first) * 4096 + 1),
+                        its: wanted.watch(first, last) });
+                }
+                else if (watches.length > 0)
+                {
+                    const [mine, its] = taken(watches[below(watches.length)], first, last);
+                    hold([...mine], its);
+                }
+            }
+        };
+        steps(1500, (mine, its)=>assert.deepEqual(its.filter(page=>!mine.includes(page)), [],
+            `seed ${seed}: a page written and not said`));
+        given.room = ()=>true;
+        steps(300, (mine, its)=>assert.deepEqual(its.filter(page=>!mine.includes(page)), [],
+            `seed ${seed}: a page written and not said, room come`));
+        // Every run over, each page looked at past its last, and every watch taken.
+        [one, other].forEach(engine=>engine.epochs.forEach((epoch, index)=>{
+            engine.epochs[index] = epoch + epoch % 2;
+        }));
+        for (let look = 0; look < 40; look++)
+        {
+            clock.lastWrite(base * 4096, 700 * 4096);
+            wanted.latest(base, base + 699);
+        }
+        watches.forEach(watch=>taken(watch, base, base + 700));
+        steps(1000, (mine, its)=>assert.deepEqual(mine, its, `seed ${seed}: with room`));
+        late += given.refused > 3 && given.placed > 0 ? 1 : 0;
+    }
+    assert.ok(late > 20, `${late} seeds with a block placed after refusals`);
+});
+
+test('a page armed while a run went on, with no room to note it, is taken until that run ends',
+    ()=>{
+        const engine = marks();
+        const { clock, given } = clockShortOfRoom(engine);
+        const watch = clock.watch(0x700000, 4 * 4096);
+        engine.epochs[1] = 1;
+        engine.tested(0x701);
+        watch.take(0x700000, 4 * 4096);
+        given.room = ()=>true;
+        for (let look = 0; look < 40; look++)
+        {
+            watch.take(0x700000, 4 * 4096);
+        }
+        assert.equal(given.placed, 1);
+        assert.ok(watch.take(0x700000, 4 * 4096).includes(0x701), 'the run may store there yet');
+        engine.epochs[1] = 2;
+        watch.take(0x700000, 4 * 4096);
+        assert.deepEqual(watch.take(0x700000, 4 * 4096), []);
+    });
