@@ -4203,3 +4203,49 @@ test('a shader\'s text goes when no pipeline was linked for long, and a new one 
         assert.equal(new Set(codes).size, 2, 'the texts the first pipeline was linked of');
         assert.deepEqual(h.divergences, []);
     });
+
+test('a frame lost in the middle of its replay loses none after it, its clears waiting or not',
+    async()=>{
+        const h = harness();
+        const { device, renderTargetView: view, backend } = h;
+        bindTriangle(h, TRIANGLE, [1, 0, 0, 1]);
+        /** A frame of a clear and a draw, and a second clear no draw meets. @param {number} red */
+        const frame = async red=>{
+            device.ClearRenderTargetView(view, [red, 0, 0, 1]);
+            device.Draw(3, 0);
+            device.ClearRenderTargetView(view, [red, 1, 0, 1]);
+            await h.present();
+        };
+        await frame(0.25);
+        const { beginFrame } = backend;
+        for (const failing of ['beginPass', 'end'])
+        {
+            h.divergences.length = 0;
+            backend.beginFrame = (/** @type {any[]} */ ...asked)=>{
+                const begun = beginFrame.apply(backend, asked);
+                const kept = begun[failing];
+                begun[failing] = (/** @type {any[]} */ ...args)=>{
+                    begun[failing] = kept;
+                    failing === 'end' && kept.apply(begun, args);
+                    throw new Error('lost here');
+                };
+                return begun;
+            };
+            await frame(0.5);
+            backend.beginFrame = beginFrame;
+            assert.deepEqual(h.divergences, ['Direct3D 10: lost a frame: lost here']);
+            const shown = h.presented.length;
+            for (let after = 0; after < 5; after++)
+            {
+                const from = h.gpu.of('beginRenderPass').length;
+                await frame(0.75);
+                const cleared = h.gpu.of('beginRenderPass').slice(from)
+                    .map((/** @type {any} */ call)=>call.descriptor.colorAttachments[0]?.clearValue);
+                assert.deepEqual(cleared.filter((/** @type {any} */ value)=>value?.r === 0.75)
+                    .map((/** @type {any} */ value)=>value.g), [0, 1], `${failing}, ${after}`);
+            }
+            assert.equal(h.presented.length, shown + 5, 'every frame after it is shown');
+            assert.equal(h.divergences.length, 1, h.divergences.join(' / '));
+        }
+        assert.deepEqual(h.gpu.errors, []);
+    });
