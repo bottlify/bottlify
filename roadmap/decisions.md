@@ -187,7 +187,7 @@ the method's own trap. Measured on one title's menu; the block takes a dedicated
 writing it never evicts compiled guest code sitting next to the routines that write it. *2026-09-10,
 `109d90f6`.*
 
-**A29. Video memory is a constant 256 MiB that creating a surface or texture never reduces.**
+**A29. Video memory is a constant, the card's, that creating a surface or texture never reduces.**
 `GetAvailableTextureMem` (Direct3D 8 and 9) and `GetAvailableVidMem` (DirectDraw) answer the same
 number however much has been created, and WMI's `Win32_VideoController.AdapterRAM` gives the
 same figure, where Wine's tests (`d3d9/tests/device.c`, `ddraw/tests/ddraw7.c` and its older
@@ -195,7 +195,7 @@ siblings) see it fall as render targets are made. A program
 asks to size a cache, and what it does with a falling answer is evict and reload; here nothing is
 ever evicted, because a texture's storage is the guest's own memory and its GPU copy lives as long
 as it does, so a shrinking figure would make a program work around a pressure that does not exist.
-The figure sits well below a signed 32-bit boundary so a caller treating it as signed cannot go
+Every card's figure sits below a signed 32-bit boundary so a caller treating it as signed cannot go
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
@@ -1992,17 +1992,36 @@ installed effect compiler then made fx_2_0 bytecode our D3DXCreateEffect was ask
 (the installed runtime in `system32` is what loads): for a name the table answers, it is not,
 whichever way the library is reached. *2026-10-11.*
 
-**The video adapter is shown with a profile: a known card of a shader model, by its PCI ids and
-with its shader versions; the launcher shows model 2 (a Radeon 9800 Pro) unless a bottle
-chooses another.** The adapter keeps its own name. A program that picks its render path from a
+**The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
+(`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
+driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
+it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
-the browser's vendor (Apple, or none) with device id zero, Far Cry took a GeForce 4 path with
-pixel shaders 1.1; shown a GeForce 6800 it took a TNT2 one with no pixel shaders; shown a Radeon
-9800 with model 3 beside it, its 2004 Cg compiler, asked for the newest profile, knew none and
-failed. Model 2 is the card most games of DirectX 9's years know; a title that wants another
-gets it from the bottle's "Shader profile" (`gpuProfile` sm1-sm4, or `host` for the browser's
-vendor and model 3, the engine's own default). Which card real Windows reports is the card's;
-none was measured against hardware. *2026-10-12.*
+the browser's vendor with device id zero, Far Cry took a GeForce 4 path; shown a Radeon 9800 with
+model 3 beside it, its 2004 Cg compiler knew no newest profile and failed. The name stays
+Bottlify's everywhere, the driver's file too, whose version is the card's.
+The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
+machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
+(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
+768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
+so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
+DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
+card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
+Direct3D 9 has the depth format INTZ beside the cards whose drivers had it (GeForce 8 on, by Aras
+Pranckevicius' "D3D9 GPU Hacks") and the browser's: the depth itself in every channel, at one point
+whatever the filter, as WebGPU filters no depth, so CheckDeviceFormat says no to filtering it.
+And the target format NULL (from the GeForce 7800 on): a colour target that is none, no texture and
+no attachment of a pass.
+`nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them, from
+release 81.20 on (NVIDIA's own system requirements for them), so not beside the GeForce4: they give
+the driver, the one GPU and its name, and no SLI. An interface they lack is absent and said, the
+driver's version among them for the browser's card, whose driver is not known.
+A card changed under a bottle - by its settings or by a later version of this engine - is another
+card to a program at its next start, as a card exchanged in a machine is: one that kept the old
+answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*
 
 **On XP the DirectX libraries carry the system's build, not the DirectX version.** DirectX 9.0c is
 part of Windows XP, and its files there are at the system's build: Service Pack 3's 5.3.2600.5512
@@ -2089,7 +2108,7 @@ locales among them are objects whose layout and virtual tables a program's own i
 reads, and a partial table in front of a program's copy left F.E.A.R.'s imports unbound. The
 engine's `std::string` (MSVCP80/71) answers only a program that brought no copy (PhysX in
 Mafia II) and grows by what the bundles import. MSVCR71 likewise, until its exports are
-checked against the real list. *2026-10-15.*
+checked against the real list. *2026-10-15.* The other years' runtimes: A330.
 
 **The machine has a page file, as large as its memory.** `GlobalMemoryStatus(Ex)` answers a
 commit limit of memory and a system-managed page file the size of memory, as Windows 7 is set up
@@ -2316,6 +2335,21 @@ other cost to the translation too. Measured by part, a byte of wasm held costs 5
 
 Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
 were about 660 MB, 4.1 a byte at most.
+*2026-12-24:* measured in two programs as they play, Doom 3 (32-bit, one executor, Linux) and
+Crysis (one executor and two, on another machine), one run each reading, a byte costs 4:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| compiled code | 1.7-2.0 | executable pages past V8's code space: Doom 3 2.0 (150 MB for 75, Chromium 158), Crysis 1.69 (509 for 301) and 1.99 (828 for 417) |
+| V8's copy of the bytes | 1.05 | Doom 3, malloc by site, sampled (Electron 45.8.1) |
+| branch hints 0.14, records of compiled code 0.11, the rest of wasm's malloc 0.09 | 0.34 | the same |
+| the translator's records on the JavaScript heap | 0.1 | Doom 3, a snapshot of the engine's worker collected: some 9 of its 64 MB, for 90 MB held |
+
+Together 3.2 to 3.5, rounded up: too low a figure lets a phone's tab run over. The wasm held in
+Crysis is its account's charge divided by the 5 it was weighed with. There all of malloc is 1.8 to
+1.9 a byte, a bound and not a part: of 551 MB collected on one executor the 1.39 above explains
+418. The collected heaps, 214 and 269 MB, are likewise a bound, the engine's own code and objects
+among them. Safari's engine is not measured.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -2923,7 +2957,11 @@ is the one it was (the gate, `arguments.test.js`, holds the new decode to the ol
 registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
 parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
-*2026-11-30.*
+*2026-11-30.* *Revisited 2026-12-23:* the
+kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
+handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
+function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
+divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's
@@ -3190,6 +3228,12 @@ Windows that is not a rule we could follow:
   test_depth_readback reads. Another look with a card of the time that has packed 24-bit depth.
 *2026-12-22.*
 
+**A307. A Direct3D 7 Execute refused memory half way leaves the instructions before it done.**
+Elsewhere a call takes its memory before it changes anything, so that a refusal leaves things as they
+were. An execute buffer is played as it is read, and what its next instruction needs is not known
+before: the program is answered E_OUTOFMEMORY with the draws before it on the target, as after any
+instruction that fails. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it
@@ -3320,3 +3364,28 @@ against 5.73 and 5.82 in its first round, 8.64 against 8.22 and 8.39 in its seco
 against 3543 and 3396. The program is told of two processors. One with three threads at work and
 more is not measured, and names its `cpu.cores`; a rule that opens a third as two are full and a
 thread waits is the general answer. *2026-12-24.*
+
+**A327. DXT textures stay compressed on the GPU unless the configuration says otherwise.** They were
+decoded by default, on a note that on some hardware such uploads had jammed the GPU process; no
+hardware, browser or case was ever recorded. On an NVIDIA L4 (driver 620.73.04, Chrome 159, dev
+3dfca3975), decoded against compressed, the card's memory: Doom 3's demo 882 against 474 MB, Call of
+Duty 4's 879 against 605 and 621, Crysis 665 against 505; frames level or better, the tab the same,
+the picture the same by eye. Eleven minutes of Call of Duty 4, 23 908 frames, met no device error.
+Other hardware is not tried: `graphics.compressedTextures: false` is the way back. *2026-12-24.*
+
+**A329. User-mode scheduling is there in a 64-bit process and refuses.** Windows 7 to 10 on x64
+have kernel32's thirteen UMS functions. The engine does not let a program switch its own threads,
+so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machine without it and
+Windows 11's to every call, and says so. The names cannot be left out: Visual C++ 2013's
+Concurrency Runtime looks one up on Windows 7 and later and throws when it is missing, though it
+schedules on ordinary threads. A 32-bit kernel32 has none of them. *2026-12-24.*
+
+**A330. A bottle's own Visual C++ runtime goes before the engine's, for the whole process.** On
+Windows an installed runtime answers; ours is for a bottle that has none. It is one choice a
+pair, made by the C runtime's file as the process starts and the same for a library loaded later:
+a C++ library allocates and throws through the C runtime under it, and two of those are two heaps.
+The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being guest code.
+`MSVCP120.dll` without `MSVCR120.dll` is passed over: it imports 63 names ours does not have,
+where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
+the engine's before a copy in `system32`: two of it in a process share no format. A file put in
+place while a process runs counts from the next one. *2026-12-24.*

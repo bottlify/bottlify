@@ -197,7 +197,7 @@ export function describeHeldTwice(corks){
  * how many of them had been let go before.
  *
  * @param {{ regions: number, afterSeconds: Record<string, number>,
- *     byTime: Record<string, number> } | undefined} returns
+ *     byTime: Record<string, number>, from: Record<string, number> } | undefined} returns
  * @returns {string}
  */
 export function describeReturns(returns){
@@ -205,10 +205,13 @@ export function describeReturns(returns){
     {
         return 'not measured';
     }
-    const { regions, afterSeconds: { more, ...ages }, byTime } = returns;
+    const { regions, afterSeconds: { more, ...ages }, byTime, from } = returns;
     return regions === 0 ? '0' : `${regions} regions (gone ${Object.entries(ages)
         .map(([age, n])=>`up to ${age} s ${n}`).join(', ')}, longer ${more}; for the first time`
-        + ` ${byTime[1]}, the second ${byTime[2]}, the third ${byTime[3]}, later ${byTime.more})`;
+        + ` ${byTime[1]}, the second ${byTime[2]},`
+        + ` the third ${byTime[3]}, later ${byTime.more}; cut out of`
+        + ` their stored module ${from.cut}, in it whole ${from.module}, in an instance still here`
+        + ` ${from.instance}, formed again ${from.formed})`;
 }
 
 /**
@@ -374,6 +377,34 @@ export function describeFootprint(looks){
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');
 
+/** Why the cache let a body go that its disk should have had (Cellar's `figures().goneWhy`). */
+const DISK_LOSSES = ['diskFull', 'refused', 'notOpen', 'lost'];
+
+/**
+ * The run cache's disk, and the bodies gone for want of it apart from those let go in the
+ * ordinary way: such a one is fetched or made again, or missed.
+ *
+ * @param {any} figures  the cache's `figures()`
+ */
+function describeCacheDisk(figures){
+    const said = (/** @type {number | undefined} */ value)=>value ?? 'not measured';
+    const size = (/** @type {number | undefined} */ value)=>(value === undefined ? 'not measured'
+        : `${mib(value)} MiB`);
+    const why = figures.goneWhy;
+    const named = (/** @type {string[]} */ names)=>names.map(name=>`${name} ${why[name]}`)
+        .join(', ') || 'none';
+    const reasons = Object.keys(why ?? {});
+    // No bound is Infinity, which a page hands over as null.
+    const most = figures.diskMostBytes === Infinity || figures.diskMostBytes === null
+        ? 'no bound' : size(figures.diskMostBytes);
+    return `its disk ${size(figures.diskBytes)} of ${most} (full ${said(figures.diskFull)} times,`
+        + ` no pack open ${said(figures.packNotOpen)}, failures ${said(figures.diskFailures)}),`
+        + ` given way ${size(figures.gaveWayBytes)}; gone though the disk should have had them:`
+        + ` ${why ? named(reasons.filter(name=>DISK_LOSSES.includes(name))) : 'not measured'}`
+        + `; gone else: ${why ? named(reasons.filter(name=>!DISK_LOSSES.includes(name)))
+            : 'not measured'}`;
+}
+
 /**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
@@ -404,6 +435,7 @@ export function describeRunCache(figures){
             + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
             + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
             + ` their sums, ${figures.sumsWrong} of them wrong`)
+        + `, ${describeCacheDisk(figures)}`
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`

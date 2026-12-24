@@ -88,7 +88,7 @@ async function run(executable, options = {}){
     try
     {
         const code = (await app.run({ timeoutMs: 60_000 })) >>> 0;
-        const tables = await app.diagnostics();
+        const tables = await app.debug.tables();
         const bridge = (Array.isArray(tables) ? tables : [])
             .find(table=>table.name === 'bridge');
         /** @type {string[]} */

@@ -242,6 +242,19 @@ function indexAt(bits, row, x, bitCount){
 }
 
 /**
+ * The bytes of a run of a supplied row brought into `line`, where they lie in the row. No
+ * closure of the surface's: V8 makes something for each at its first call, and a surface is
+ * made a picture.
+ *
+ * @param {NonNullable<DibImage['rows']>} rows @param {number} bitCount @param {Uint8Array} line
+ * @param {number} row @param {number} x @param {number} count
+ */
+function bringRun(rows, bitCount, line, row, x, count){
+    const from = (x * bitCount) >>> 3;
+    rows(row, from, ((x + count) * bitCount + 7 >>> 3) - from, line, from);
+}
+
+/**
  * An uncompressed DIB as a blit reads a surface: a row of its pixels at a
  * time, straight into where they go. A row that was not supplied is black.
  *
@@ -317,20 +330,6 @@ function dibSurface(image){
     /** The row `read` last asked for, and which. */
     const held = new Uint32Array(width);
     let heldRow = -1;
-    /**
-     * Where in `line` a supplied row begins, the bytes of the run brought there first.
-     *
-     * @param {number} row @param {number} x @param {number} count
-     */
-    const brought = (row, x, count)=>{
-        if (!rows)
-        {
-            return (image.offset ?? 0) + row * pitch;
-        }
-        const from = (x * bitCount) >>> 3;
-        rows(row, from, Math.ceil(((x + count) * bitCount) / 8) - from, line, from);
-        return 0;
-    };
     const surface = {
         width,
         height,
@@ -353,7 +352,11 @@ function dibSurface(image){
                 rows(row, x * 4, count * 4, bytes, at * 4);
                 return;
             }
-            unpack(brought(row, x, count), x, count, into, at);
+            if (rows)
+            {
+                bringRun(rows, bitCount, line, row, x, count);
+            }
+            unpack(rows ? 0 : (image.offset ?? 0) + row * pitch, x, count, into, at);
         },
         /**
          * The run as the DIB holds it, for who compares it with a word of its own.
@@ -451,6 +454,9 @@ export function encodeDib(surface, image){
     const startScan = image.startScan ?? 0;
     const scanLines = Math.min(image.scanLines ?? height, height - startScan);
     const channels = header.bitCount === 16 || header.bitCount === 32 ? channelsFor(image) : [];
+    // The fourth byte of a BI_RGB pixel is no channel, yet the pixel's (Wine's static.c).
+    const whole = header.bitCount === 32 && header.compression !== BI_BITFIELDS
+        && surface.bitCount === 32 && surface.alpha !== false;
     // Cache one RGB and its palette index per slot. A prime limit spreads
     // colours that differ only in the upper bytes across the table.
     const indices = header.bitCount <= 8
@@ -506,7 +512,7 @@ export function encodeDib(surface, image){
             else if (header.bitCount === 32)
             {
                 const at = row + (x * 4);
-                const value = packPixel(pixel, channels);
+                const value = whole ? pixel : packPixel(pixel, channels);
                 bits[at] = value & 0xff;
                 bits[at + 1] = (value >>> 8) & 0xff;
                 bits[at + 2] = (value >>> 16) & 0xff;

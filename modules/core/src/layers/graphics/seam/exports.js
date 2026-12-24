@@ -10,7 +10,7 @@
  * Every drawing API in this layer is unreachable without these: a program does
  * not construct a Direct3D object, it calls `Direct3DCreate8` in `d3d8.dll` and
  * is handed one. So these tables are shaped exactly like a win32 library's --
- * `{ Name: { argBytes, handler } }` -- and the caller assembling the process
+ * `{ Name: { sig, handler } }` -- and the caller assembling the process
  * binds them the same way, with no special case for graphics.
  *
  * The COM entry points are thin by design. Each makes one object and publishes
@@ -23,7 +23,7 @@
  * `opengl/exports.js` keeps rather than written out here.
  */
 
-import { ARGUMENT_WORDS, argumentShape } from '../opengl/exports.js';
+import { ARGUMENT_WORDS, declarationOf } from '../opengl/exports.js';
 import { createGlu } from '../glu/exports.js';
 import { createComObject } from '../../win32/ole32/objects.js';
 import { createCountCells, createPublisher } from './com.js';
@@ -45,7 +45,6 @@ import { createPresentedWindow } from './present-window.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
-import { argBytesOf } from '../../../system/signature.js';
 import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
@@ -441,7 +440,7 @@ export function createGraphicsLibraries(
         windowClientSize, windowExists, windowShown, shownIn, now, waitUntil, presented, refresh,
         phases,
         focus, callGuest,
-        currentThread, identity: ()=>graphics.adapter(),
+        currentThread, card: graphics.card(),
     }));
     const d3d9 = built('D3D9.dll', ()=>createDirect3D9Seam({
         publisher, memory, screen, divergence, cursor, placeCursor, cursorAt, resolution,
@@ -452,7 +451,7 @@ export function createGraphicsLibraries(
         waitUntil, presented, refresh, phases, allocate: guestCode9 ? allocate : undefined,
         allocateCode: guestCode9 ? allocateCode : undefined,
         traps: new Set(guestTraps), ringBytes, pointerSize, floatResult,
-        identity: ()=>graphics.adapter(),
+        card: graphics.card(),
     }));
     // Direct3D 10 and 11 are one seam over one device, and DXGI is theirs.
     const d3d10 = built(DXGI_LIBRARIES, ()=>createDirect3D10Seam({
@@ -462,8 +461,7 @@ export function createGraphicsLibraries(
         allocateCode: guestCode9 ? allocateCode : undefined, traps: new Set(guestTraps), ringBytes,
         floatResult,
         pointerSize,
-        identity: ()=>graphics.adapter(),
-        videoMemory: ()=>graphics.videoMemory(),
+        card: graphics.card(),
         events,
         sharedHandles,
         shownIn,
@@ -474,7 +472,8 @@ export function createGraphicsLibraries(
         factoryOptions: { windowClientSize: window=>windowClientSize?.(window) ?? screen() },
     }));
     const vulkan = built('vulkan-1.dll',
-        ()=>createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution }));
+        ()=>createVulkanSeam({ graphics, guest: memory.guest, divergence, resolution,
+            shownIn }));
     const d3d7 = built('DDRAW.dll', ()=>createDirect3D7Seam({
         publisher, memory, render, callGuest, currentThread, scratch, divergence,
         allocate: guestAllocate, allocateCode: guestAllocateCode, traps: new Set(guestTraps),
@@ -495,8 +494,7 @@ export function createGraphicsLibraries(
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],
         extraSurfaceInterfaces: d3dLegacy().surfaceInterfaces,
-        identity: ()=>graphics.adapter(),
-        videoMemory: ()=>graphics.videoMemory(),
+        card: graphics.card(),
         divergence,
         gamma,
         deactivated,
@@ -550,8 +548,7 @@ export function createGraphicsLibraries(
      * Every export is bound, including the ones nothing implements yet: these
      * are stdcall, so an unbound name gets a stub that cleans the wrong number
      * of bytes off the caller's stack and the program dies far from the call.
-     * The sizes come from `ARGUMENT_WORDS`, which is the one place they are
-     * written down.
+     * `ARGUMENT_WORDS` is the list of them.
      */
     /** @type {any} */
     let opengl = null;
@@ -567,7 +564,7 @@ export function createGraphicsLibraries(
     const openglTable = ()=>{
     /** @type {Record<string, any>} */
         const openglEntries = {};
-        for (const [words, names] of Object.entries(ARGUMENT_WORDS))
+        for (const names of Object.values(ARGUMENT_WORDS))
         {
             for (const name of names)
             {
@@ -576,9 +573,7 @@ export function createGraphicsLibraries(
             /** @type {((args: number[]) => number) | null} */
                 let resolved = null;
                 openglEntries[name] = {
-                    argBytes: Number(words) * 4,
-                    // Where a 64-bit caller's arguments are, and which are addresses.
-                    ...argumentShape(name),
+                    sig: declarationOf(name),
                     // GL reports through glGetError and touches nothing of
                     // Win32's; only the wgl half of this library is a Windows
                     // API and may set the thread's last error.
@@ -599,9 +594,8 @@ export function createGraphicsLibraries(
                 unbroken: true,
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ convention: 'stdcall',
-                        argBytes: argBytesOf(entry),
-                        lastError: false, handler: entry.handler });
+                    const trap = builder.register({ ...entry, convention: 'stdcall',
+                        lastError: false });
                     const code = commandCode(0, 0,
                         { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
                     builder.jump(code.length - 4, trap);

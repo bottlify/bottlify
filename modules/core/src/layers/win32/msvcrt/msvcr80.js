@@ -17,21 +17,17 @@
  */
 
 import { guestEntry } from './guest-code.js';
+import { LATER_PRINTERS } from './functions.js';
 import { LATER_HEAP } from './heap.js';
 import { IOINFO_EXPORT, IOINFO_LAYOUTS, settle } from './io.js';
 import { INVALID_CRUNTIME_PARAMETER, INVALID_PARAMETERS, createInvalidParameterRuntime,
     watchedExports } from './invalid-parameter.js';
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
-import * as inGuestPrint from './inguest-print.js';
-import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 const EINVAL = 22;
-const ERANGE = 34;
-/** `_TRUNCATE`: a count that asks for as much as fits. */
-const TRUNCATE = 0xffffffff;
 
 /**
  * @typedef {Object} Msvcr80Host
@@ -43,6 +39,9 @@ const TRUNCATE = 0xffffffff;
  * @property {() => unknown} [currentThread]
  * @property {string} [library]  The DLL's name, MSVCR80.dll unless said: the
  *           2008 runtime, MSVCR90.dll, is the same table under its own name.
+ * @property {(crt: Record<string, any>, fail: (code: number) => number) =>
+ *           Record<string, any>} [later]  What a later runtime adds to this
+ *           table; `fail` sets its errno.
  */
 
 /**
@@ -85,11 +84,11 @@ export function createMsvcr80Functions(crt, host){
      * go on from kept in `*context` rather than in the runtime. No
      * delimiters, no context, or nowhere to start is EINVAL and null.
      *
-     * @param {1 | 2} unit  The bytes of a character.
+     * @param {string} sig @param {1 | 2} unit  The bytes of a character.
      */
-    const tokenize = unit=>({
+    const tokenize = (sig, unit)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([text, delimiters, context])=>{
             const start = wholeAddress(context) === 0 ? 0
@@ -135,11 +134,11 @@ export function createMsvcr80Functions(crt, host){
      * `_sopen_s` and `_wsopen_s`: the open `_sopen` makes, the descriptor
      * into `*fd` (-1 there when it fails) and errno's code the answer.
      *
-     * @param {string} open  The function that opens: `_sopen` or `_wsopen`.
+     * @param {string} sig @param {string} open  The function that opens: `_sopen` or `_wsopen`.
      */
-    const openSecure = open=>({
+    const openSecure = (sig, open)=>({
+        sig,
         convention: 'cdecl',
-        argBytes: 20,
         /** @param {number[]} args */
         handler: ([out, path, flags, share, mode])=>{
             if (wholeAddress(out) === 0)
@@ -169,6 +168,7 @@ export function createMsvcr80Functions(crt, host){
         ...crt,
         // The heap functions this runtime added: _recalloc, the aligned ones'.
         .../** @type {any} */ (crt)[LATER_HEAP] ?? {},
+        .../** @type {any} */ (crt)[LATER_PRINTERS] ?? {},
         // `__pioinfo` in this runtime's layout, over msvcrt's descriptors:
         // a program built against it reads `textmode` past the lock.
         ...(/** @type {any} */ (crt)[IOINFO_EXPORT]
@@ -176,9 +176,10 @@ export function createMsvcr80Functions(crt, host){
                 IOINFO_LAYOUTS.msvcr80.at(guest.pointerSize)) }
             : {}),
 
-        _encode_pointer: signed('void * _encode_pointer(void *pointer)', encode),
-        _decode_pointer: encode,
-        _encoded_null: guestEntry(inGuest.encodedNull, COMPILED.encodedNull, host),
+        _encode_pointer: signed('void *_encode_pointer(void *pointer)', encode),
+        _decode_pointer: signed('void *_decode_pointer(void *pointer)', encode),
+        _encoded_null: signed('void *_encoded_null(void)',
+            guestEntry(inGuest.encodedNull, COMPILED.encodedNull, host)),
 
         /**
          * The previous setting: _ENABLE_PER_THREAD_LOCALE (1) or
@@ -231,44 +232,6 @@ export function createMsvcr80Functions(crt, host){
         },
 
         /**
-         * At most `count` characters and a terminator, in a buffer of `size`.
-         * Output cut short is -1: under _TRUNCATE with what fit kept; under a
-         * count the buffer could not hold, with the buffer emptied and
-         * ERANGE, as the invalid-parameter handler that returns leaves it.
-         */
-        _vsnprintf_s: signed(
-            'int _vsnprintf_s(char *buffer, size_t size, size_t count, '
-                + 'const char *format, va_list args)',
-            guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
-                argBytes: 20,
-                /** @param {number[]} args */
-                handler: ([buffer, size, count, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
-                        || wholeAddress(format) === 0)
-                    {
-                        fail(EINVAL);
-                        return -1;
-                    }
-                    const room = (size >>> 0) - 1;
-                    const limit = (count >>> 0) === TRUNCATE ? room : Math.min(count >>> 0, room);
-                    const written = crt._vsnprintf.handler([buffer, limit, format, list]) | 0;
-                    if (written >= 0)
-                    {
-                        guest.set8(wholeAddress(buffer) + written, 0);
-                        return written;
-                    }
-                    if ((count >>> 0) === TRUNCATE || (count >>> 0) <= room)
-                    {
-                        guest.set8(wholeAddress(buffer) + limit, 0);
-                        return -1;
-                    }
-                    guest.set8(buffer, 0);
-                    fail(ERANGE);
-                    return -1;
-                },
-            })),
-
-        /**
          * fopen, the stream written through `file` (NULL on a failure) and
          * errno answered.
          */
@@ -304,8 +267,8 @@ export function createMsvcr80Functions(crt, host){
          * documented failure (decisions.md A255).
          */
         _set_invalid_parameter_handler: {
-            sig: '_invalid_parameter_handler _set_invalid_parameter_handler('
-                + ' _invalid_parameter_handler handler)',
+            sig: '_invalid_parameter_handler '
+                + '_set_invalid_parameter_handler(_invalid_parameter_handler handler)',
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([handler])=>invalid.set(handler),
@@ -361,10 +324,13 @@ export function createMsvcr80Functions(crt, host){
             handler: ()=>0,
         },
         /** The same under the name Visual C++ 2005's own objects import. */
-        __crt_debugger_hook: { convention: 'cdecl', argBytes: 4, handler: ()=>0 },
+        __crt_debugger_hook: { sig: 'void __crt_debugger_hook(int reserved)', convention: 'cdecl',
+            handler: ()=>0 },
 
         /** The runtime's own blocks, from its own heap. */
         _malloc_crt: crt.malloc,
+        _calloc_crt: crt.calloc,
+        _realloc_crt: crt.realloc,
 
         /**
          * The small-block heap is the system heap's on every Windows this
@@ -392,24 +358,17 @@ export function createMsvcr80Functions(crt, host){
         /** The filter a DLL's start-up wraps its initialisers in: msvcrt's. */
         __CppXcptFilter: crt._XcptFilter,
 
-        strtok_s: {
-            sig: 'char * strtok_s(char *text, const char *delimiters, char **context)',
-            ...tokenize(1),
-        },
-        wcstok_s: {
-            sig: 'wchar_t * wcstok_s(wchar_t *text, const wchar_t *delimiters, '
-                + 'wchar_t **context)',
-            ...tokenize(2),
-        },
+        strtok_s: tokenize('char *strtok_s(char *text, const char *delimiters, char **context)', 1),
+        wcstok_s: tokenize(
+            'wchar_t *wcstok_s(wchar_t *text, const wchar_t *delimiters, wchar_t **context)',
+            2),
 
-        _sopen_s: signed(
-            'errno_t _sopen_s(int *fd, const char *path, int flags, int share, '
-                + 'int mode)',
-            openSecure('_sopen')),
-        _wsopen_s: signed(
-            'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, '
-                + 'int share, int mode)',
-            openSecure('_wsopen')),
+        _sopen_s: openSecure(
+            'errno_t _sopen_s(int *fd, const char *path, int flags, int share, int mode)',
+            '_sopen'),
+        _wsopen_s: openSecure(
+            'errno_t _wsopen_s(int *fd, const wchar_t *path, int flags, int share, int mode)',
+            '_wsopen'),
 
         /** No format is EINVAL. */
         vfprintf_s: {
@@ -425,36 +384,6 @@ export function createMsvcr80Functions(crt, host){
                 return crt.vfprintf.handler([stream, format, list]);
             },
         },
-
-        /**
-         * The text whole and its length; when it does not fit, the buffer
-         * emptied, -1 and ERANGE. No buffer, size or format is EINVAL.
-         */
-        vswprintf_s: signed(
-            'int vswprintf_s(wchar_t *buffer, size_t size, '
-                + 'const wchar_t *format, va_list args)',
-            guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
-                argBytes: 16,
-                /** @param {number[]} args */
-                handler: ([buffer, size, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
-                        || wholeAddress(format) === 0)
-                    {
-                        fail(EINVAL);
-                        return -1;
-                    }
-                    const length = crt._vsnwprintf.handler([0, 0, format, list]) | 0;
-                    if (length < 0 || length + 1 > (size >>> 0))
-                    {
-                        guest.set16(buffer, 0);
-                        fail(length < 0 ? EINVAL : ERANGE);
-                        return -1;
-                    }
-                    crt._vsnwprintf.handler([buffer, size, format, list]);
-                    guest.set16(wholeAddress(buffer) + length * 2, 0);
-                    return length;
-                },
-            })),
 
         // std::exception: msvcrt's exception class, which Visual C++ 2005
         // moved into the namespace without changing it.
@@ -474,6 +403,7 @@ export function createMsvcr80Functions(crt, host){
         '??4exception@std@@QEAAAEAV01@AEBV01@@Z': crt['??4exception@@QAEAAV0@ABV0@@Z'],
         '?what@exception@std@@UEBAPEBDXZ': crt['?what@exception@@UBEPBDXZ'],
     };
+    Object.assign(table, host.later?.(table, fail));
     // Every export a call of this runtime: what its functions refuse reaches
     // its handler, where msvcrt.dll's same function answers EINVAL alone.
     return seam ? watchedExports(table, seam.watch, invalid) : table;

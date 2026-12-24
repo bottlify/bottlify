@@ -90,6 +90,22 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
 });
 
+test('the run cache line tells the bodies its disk should have had from those let go', ()=>{
+    const figures = { budget: 160 * MIB, segments: 1, segmentBytes: 0, segmentBytesPeak: 0,
+        placedBytes: 0, placedBytesPeak: 0, hot: 0, hotBytes: 0, cold: 0, coldBytes: 0,
+        written: 0, writtenBytes: 0, gone: 815 };
+    const line = describeRunCache({ ...figures, diskBytes: 838 * MIB, diskMostBytes: 11078 * MIB,
+        packNotOpen: 3, diskFull: 0, diskFailures: 1, gaveWayBytes: 2 * MIB,
+        goneWhy: { asked: 799, refused: 12, notOpen: 3, lost: 1 } });
+    assert.ok(line.includes('its disk 838.0 MiB of 11078.0 MiB (full 0 times, no pack open 3,'
+        + ' failures 1), given way 2.0 MiB; gone though the disk should have had them:'
+        + ' refused 12, notOpen 3, lost 1; gone else: asked 799'), line);
+    const older = describeRunCache({ ...figures, diskBytes: 0, diskMostBytes: null });
+    assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
+    assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
+        'a Cellar that gives no reasons');
+});
+
 test('a run cache that did not answer says so, never a zero', ()=>{
     assert.equal(describeRunCache(undefined), 'run cache: not measured');
     assert.equal(describeRunCache('not measured: kept elsewhere'),
@@ -241,11 +257,15 @@ test('what two executors hold alike is told by module and by region', ()=>{
 test('the regions brought back are told by how long they were gone', ()=>{
     assert.equal(describeReturns(undefined), 'not measured');
     const none = { regions: 0, afterSeconds: { 10: 0, 30: 0, more: 0 },
-        byTime: { 1: 0, 2: 0, 3: 0, more: 0 } };
+        byTime: { 1: 0, 2: 0, 3: 0, more: 0 },
+        from: { instance: 0, module: 0, cut: 0, formed: 0 } };
     assert.equal(describeReturns(none), '0');
     assert.equal(describeReturns({ regions: 7, afterSeconds: { 10: 1, 30: 4, more: 2 },
-        byTime: { 1: 5, 2: 2, 3: 0, more: 0 } }), '7 regions (gone up to 10 s 1, up to 30 s 4,'
-        + ' longer 2; for the first time 5, the second 2, the third 0, later 0)');
+        byTime: { 1: 5, 2: 2, 3: 0, more: 0 },
+        from: { instance: 1, module: 0, cut: 4, formed: 2 } }),
+    '7 regions (gone up to 10 s 1, up to 30 s 4,'
+        + ' longer 2; for the first time 5, the second 2, the third 0, later 0; cut out of'
+        + ' their stored module 4, in it whole 0, in an instance still here 1, formed again 2)');
 });
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{

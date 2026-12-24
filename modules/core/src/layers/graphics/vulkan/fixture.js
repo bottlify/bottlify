@@ -53,8 +53,11 @@ export function createFixture(options = {}){
     /** @type {[number, number][]} */
     const resolutions = [];
 
+    /** @type {[number, boolean][]} */
+    const shownIn = [];
     const vulkan = createVulkan({
         guest,
+        shownIn: (window, fullscreen)=>shownIn.push([window, fullscreen]),
         backend: ()=>{
             backend ??= createBackend({
                 scratches: testScratch,
@@ -175,6 +178,7 @@ export function createFixture(options = {}){
         vulkan,
         gpu,
         presented,
+        shownIn,
         divergences,
         resolutions,
         guest,

@@ -21,7 +21,6 @@ import { guestFields } from '../../../system/port.js';
 import { FACES, FF_MODERN, FF_ROMAN, designCell, faceNamed, fontFamilies }
     from '../gdi32/faces.js';
 import { bitsFloat } from '../../../system/floats.js';
-import { signed } from '../../../system/signature.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** GpStatus (gdiplustypes.h). */
@@ -214,11 +213,10 @@ export function createFontFunctions({ host, handle, isGraphics }){
     /**
      * One of a family's design metrics, in font units.
      *
-     * @param {'unitsPerEm' | 'ascent' | 'descent' | 'spacing'} which
+     * @param {string} sig @param {'unitsPerEm' | 'ascent' | 'descent' | 'spacing'} which
      */
-    const familyMetric = which=>({
-        argBytes: 12,
-        /** @param {number[]} args */
+    const familyMetric = (sig, which)=>({
+        sig,
         handler: (/** @type {number[]} */ [family, , out])=>{
             const face = families.get(family);
             if (face === undefined || !out)
@@ -245,10 +243,9 @@ export function createFontFunctions({ host, handle, isGraphics }){
             / cell.unitsPerEm;
     };
 
-    /** @param {string} face */
-    const generic = face=>({
-        argBytes: 4,
-        /** @param {number[]} args */
+    /** @param {string} sig @param {string} face */
+    const generic = (sig, face)=>({
+        sig,
         handler: (/** @type {number[]} */ [out])=>(!out ? InvalidParameter
             : newFamily(face, out)),
     });
@@ -281,15 +278,12 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        GdipGetGenericFontFamilySansSerif: signed(
-            'Status GdipGetGenericFontFamilySansSerif(GpFontFamily **family)',
-            generic(SANS_SERIF)),
-        GdipGetGenericFontFamilySerif: signed(
-            'Status GdipGetGenericFontFamilySerif(GpFontFamily **family)',
-            generic(SERIF)),
-        GdipGetGenericFontFamilyMonospace: signed(
-            'Status GdipGetGenericFontFamilyMonospace(GpFontFamily **family)',
-            generic(MONOSPACE)),
+        GdipGetGenericFontFamilySansSerif: generic('Status GdipGetGenericFontFamilySansSerif('
+            + 'GpFontFamily **family)', SANS_SERIF),
+        GdipGetGenericFontFamilySerif: generic('Status GdipGetGenericFontFamilySerif('
+            + 'GpFontFamily **family)', SERIF),
+        GdipGetGenericFontFamilyMonospace: generic('Status GdipGetGenericFontFamilyMonospace('
+            + 'GpFontFamily **family)', MONOSPACE),
 
         GdipCloneFontFamily: {
             sig: 'Status GdipCloneFontFamily(GpFontFamily *family, GpFontFamily **clone)',
@@ -337,23 +331,15 @@ export function createFontFunctions({ host, handle, isGraphics }){
             },
         },
 
-        GdipGetEmHeight: signed(
-            'Status GdipGetEmHeight(GpFontFamily *family, INT style, '
-                + 'UINT16 *em)',
-            familyMetric('unitsPerEm')),
-        GdipGetCellAscent: signed(
-            'Status GdipGetCellAscent(GpFontFamily *family, '
-                + 'INT style, UINT16 *ascent)',
-            familyMetric('ascent')),
-        GdipGetCellDescent: signed(
-            'Status GdipGetCellDescent(GpFontFamily *family, '
-                + 'INT style, UINT16 *descent)',
-            familyMetric('descent')),
+        GdipGetEmHeight: familyMetric('Status GdipGetEmHeight(GpFontFamily *family, INT style, '
+            + 'UINT16 *em)', 'unitsPerEm'),
+        GdipGetCellAscent: familyMetric('Status GdipGetCellAscent(GpFontFamily *family, '
+            + 'INT style, UINT16 *ascent)', 'ascent'),
+        GdipGetCellDescent: familyMetric('Status GdipGetCellDescent(GpFontFamily *family, '
+            + 'INT style, UINT16 *descent)', 'descent'),
         /** The cell. */
-        GdipGetLineSpacing: signed(
-            'Status GdipGetLineSpacing(GpFontFamily *family, '
-                + 'INT style, UINT16 *spacing)',
-            familyMetric('spacing')),
+        GdipGetLineSpacing: familyMetric('Status GdipGetLineSpacing(GpFontFamily *family, '
+            + 'INT style, UINT16 *spacing)', 'spacing'),
 
         GdipCreateFont: {
             sig: 'Status GdipCreateFont(const GpFontFamily *family, REAL size, INT style, '

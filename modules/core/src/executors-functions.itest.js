@@ -114,7 +114,7 @@ test('a routine a thread made hot on one executor is taken from the run\'s cache
         {
             const ran = app.run({ timeoutMs: 90_000 });
             /** The executors' translators, by their last answer. */
-            const translators = ()=>(app.diagnostics().find((/** @type {any} */ table)=>
+            const translators = ()=>(app.debug.tables().find((/** @type {any} */ table)=>
                 table.name === 'cpu')?.metrics?.executors ?? []).map(
                 (/** @type {any} */ one)=>one?.cork);
             /** Until executor `index` runs all of it translated. @param {number} index */

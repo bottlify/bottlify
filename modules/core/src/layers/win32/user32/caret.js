@@ -181,6 +181,11 @@ export function createCaret(host){
      * @param {(caret: Caret, at: { x: number, y: number }) => void} change
      */
     const eachOn = (hwnd, change)=>{
+        // Asked at every paint: the walk makes its iterator, and few programs have a caret.
+        if (threads.size === 0)
+        {
+            return;
+        }
         for (const state of threads.values())
         {
             if (state.caret && state.caret.hwnd === (hwnd >>> 0))

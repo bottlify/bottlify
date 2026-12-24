@@ -527,7 +527,6 @@ export function createShellFunctions(host){
     /** @type {Set<string>} The notification area's icons, by window and id. */
     const trayIcons = new Set();
     const notifyIcon = {
-        argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [message, data])=>{
             if (data === 0)
@@ -1157,7 +1156,6 @@ export function createShellFunctions(host){
      * program's own path alone, which is what GetModuleFileName answers.
      */
     const commandLineToArgv = {
-        argBytes: 8,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [line, count])=>{
             /** @param {number} code */

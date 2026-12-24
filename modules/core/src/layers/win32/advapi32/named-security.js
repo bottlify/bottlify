@@ -38,7 +38,6 @@ import {
 } from './tokens.js';
 import { createDescriptorCodec } from './descriptors.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
 
 /** Where the file-security record hook sits in the table, past the named exports. */
 export const RECORD_SECURITY = Symbol('recordSecurity');
@@ -235,7 +234,7 @@ const parentOf = path=>{
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * @param {NamedSecurityHost} host
  */
@@ -378,14 +377,9 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * The descriptor an object has, with the parts asked for. A file's or a
-     * key's is what a program set on it, kept in the store, or -- having set
-     * none -- the volume's or the hive's: owned by the administrators, its
-     * group the system, and its DACL `defaultFileDacl` or `KEY_DACL`. A mask
-     * set with the generic rights reads back as the object's specific ones.
-     *
-     * A service's is the service manager's, as QueryServiceObjectSecurity
-     * answers it.
+     * The descriptor an object has, with the parts asked for: what a program set on it, or, with
+     * none set, the volume's or the hive's - the administrators its owner, the system its group,
+     * `defaultFileDacl` or `KEY_DACL` its DACL. Generic rights set read back as specific ones.
      *
      * @param {SecuredObject} object @param {number} wanted
      * @returns {{ bytes: Uint8Array, offsets: { owner: number, group: number, dacl: number,
@@ -488,10 +482,6 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * DWORD GetNamedSecurityInfo(LPCTSTR pObjectName, SE_OBJECT_TYPE ObjectType,
-     *   SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup,
-     *   PACL *ppDacl, PACL *ppSacl, PSECURITY_DESCRIPTOR *ppSecurityDescriptor)
-     *
      * The descriptor, self-relative, in a LocalAlloc block the caller frees;
      * the part pointers point into it, and one for a part that is not there
      * -- a null DACL -- is NULL. Without the descriptor's pointer, every part
@@ -501,14 +491,16 @@ export function createNamedSecurityFunctions(host){
      * @param {boolean} wide
      */
     const getNamedSecurityInfo = wide=>({
-        argBytes: 32,
+        sig: 'DWORD GetNamedSecurityInfo(LPCTSTR pObjectName, SE_OBJECT_TYPE ObjectType, '
+            + 'SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, PSID *ppsidGroup, '
+            + 'PACL *ppDacl, PACL *ppSacl, PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [name, type, wanted, owner, group, dacl, sacl,
             descriptor])=>{
             const outs = [[OWNER_SECURITY_INFORMATION, owner], [GROUP_SECURITY_INFORMATION, group],
                 [DACL_SECURITY_INFORMATION, dacl], [SACL_SECURITY_INFORMATION, sacl]];
-            if ((descriptor >>> 0) === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
-                || outs.some(([bit, out])=>(wanted & bit) !== 0 && (out >>> 0) === 0)))
+            if ((descriptor >>> 0) === 0 && (outs.every(([, out])=>wholeAddress(out) === 0)
+                || outs.some(([bit, out])=>(wanted & bit) !== 0 && wholeAddress(out) === 0)))
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -527,9 +519,9 @@ export function createNamedSecurityFunctions(host){
             for (const [out, offset] of [[owner, offsets.owner], [group, offsets.group],
                 [dacl, offsets.dacl], [sacl, offsets.sacl]])
             {
-                if ((out >>> 0) !== 0)
+                if (wholeAddress(out) !== 0)
                 {
-                    guest.set32(out, offset === 0 ? 0 : block + offset);
+                    guest.setPtr(out, offset === 0 ? 0 : block + offset);
                 }
             }
             if ((descriptor >>> 0) !== 0)
@@ -565,17 +557,15 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * DWORD SetNamedSecurityInfo(LPTSTR pObjectName, SE_OBJECT_TYPE ObjectType,
-     *   SECURITY_INFORMATION SecurityInfo, PSID psidOwner, PSID psidGroup,
-     *   PACL pDacl, PACL pSacl)
-     *
      * The object has to be there, and the parts given have to be a SID or an
      * ACL; then the object keeps them, and a read afterwards answers them.
      *
      * @param {boolean} wide
      */
     const setNamedSecurityInfo = wide=>({
-        argBytes: 28,
+        sig: 'DWORD SetNamedSecurityInfo(LPTSTR pObjectName, SE_OBJECT_TYPE ObjectType, '
+            + 'SECURITY_INFORMATION SecurityInfo, PSID psidOwner, PSID psidGroup, PACL pDacl, '
+            + 'PACL pSacl)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [name, type, given, owner, group, dacl, sacl])=>{
             const object = objectOf('SetNamedSecurityInfo', name, type, wide);
@@ -607,16 +597,15 @@ export function createNamedSecurityFunctions(host){
     });
 
     /**
-     * BOOL GetFileSecurity(LPCTSTR lpFileName, SECURITY_INFORMATION RequestedInformation,
-     *   PSECURITY_DESCRIPTOR pSecurityDescriptor, DWORD nLength, LPDWORD lpnLengthNeeded)
-     *
      * The file's descriptor, self-relative, into the caller's own buffer by
      * the size convention; the parts are the same GetNamedSecurityInfo gives.
      *
      * @param {boolean} wide
      */
     const getFileSecurity = wide=>({
-        argBytes: 20,
+        sig: 'BOOL GetFileSecurity(LPCTSTR lpFileName, '
+            + 'SECURITY_INFORMATION RequestedInformation, '
+            + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, DWORD nLength, LPDWORD lpnLengthNeeded)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [name, wanted, descriptor, length, needed])=>{
             const object = objectOf('GetFileSecurity', name, SE_FILE_OBJECT, wide);
@@ -639,16 +628,14 @@ export function createNamedSecurityFunctions(host){
     });
 
     /**
-     * BOOL SetFileSecurity(LPCTSTR lpFileName, SECURITY_INFORMATION SecurityInformation,
-     *   PSECURITY_DESCRIPTOR pSecurityDescriptor)
-     *
      * The parts the information names, taken from the descriptor, kept on the
      * file for the run.
      *
      * @param {boolean} wide
      */
     const setFileSecurity = wide=>({
-        argBytes: 12,
+        sig: 'BOOL SetFileSecurity(LPCTSTR lpFileName, SECURITY_INFORMATION SecurityInformation, '
+            + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [name, given, descriptor])=>{
             const object = objectOf('SetFileSecurity', name, SE_FILE_OBJECT, wide);
@@ -696,16 +683,14 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * LONG RegGetKeySecurity(HKEY hKey, SECURITY_INFORMATION SecurityInformation,
-     *   PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)
-     *
      * An open key's descriptor, self-relative, as GetNamedSecurityInfo answers
      * one by name; a buffer too
      * small is told the size, ERROR_INSUFFICIENT_BUFFER. The error is the
      * return value.
      */
     const regGetKeySecurity = {
-        argBytes: 16,
+        sig: 'LONG RegGetKeySecurity(HKEY hKey, SECURITY_INFORMATION SecurityInformation, '
+            + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [key, wanted, descriptor, size])=>{
             const bytes = keySecurity.describe(key, wanted >>> 0);
@@ -729,14 +714,12 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * LONG RegSetKeySecurity(HKEY hKey, SECURITY_INFORMATION SecurityInformation,
-     *   PSECURITY_DESCRIPTOR pSecurityDescriptor)
-     *
      * The parts the information names, taken from the descriptor, kept on the
      * key for the run.
      */
     const regSetKeySecurity = {
-        argBytes: 12,
+        sig: 'LONG RegSetKeySecurity(HKEY hKey, SECURITY_INFORMATION SecurityInformation, '
+            + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [key, given, descriptor])=>{
             const parts = codec.partsOf(descriptor);
@@ -750,18 +733,14 @@ export function createNamedSecurityFunctions(host){
     };
 
     /**
-     * BOOL DecryptFile(LPCTSTR lpFileName, DWORD dwReserved)
-     *
-     * No file on this volume is encrypted (there is no EFS), so a file that is
-     * there is already in the clear and the call succeeds without changing
-     * it, as Windows answers for a file that was never encrypted; one that is
-     * not there fails as a lookup does. A setup engine calls it on each file
-     * it copies into its cache.
+     * No file on this volume is encrypted, so one that is there is already in the clear and the
+     * call succeeds, as Windows answers for a file never encrypted; one that is not there fails
+     * as a lookup does.
      *
      * @param {boolean} wide
      */
     const decryptFile = wide=>({
-        argBytes: 8,
+        sig: 'BOOL DecryptFile(LPCTSTR lpFileName, DWORD dwReserved)',
         handler: (/** @type {number[]} */ [name])=>{
             const object = objectOf('DecryptFile', name, SE_FILE_OBJECT, wide);
             return typeof object === 'number' ? setError(object) : 1;
@@ -769,66 +748,18 @@ export function createNamedSecurityFunctions(host){
     });
 
     return {
-        DecryptFileA: signed(
-            'BOOL DecryptFileA(LPCTSTR lpFileName, DWORD dwReserved)',
-            decryptFile(false)),
-        DecryptFileW: signed(
-            'BOOL DecryptFileW(LPCTSTR lpFileName, DWORD dwReserved)',
-            decryptFile(true)),
-        GetNamedSecurityInfoA: signed(
-            'DWORD GetNamedSecurityInfoA(LPCTSTR pObjectName, '
-                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, '
-                + 'PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl, '
-                + 'PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
-            getNamedSecurityInfo(false)),
-        GetNamedSecurityInfoW: signed(
-            'DWORD GetNamedSecurityInfoW(LPCTSTR pObjectName, '
-                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID *ppsidOwner, '
-                + 'PSID *ppsidGroup, PACL *ppDacl, PACL *ppSacl, '
-                + 'PSECURITY_DESCRIPTOR *ppSecurityDescriptor)',
-            getNamedSecurityInfo(true)),
-        SetNamedSecurityInfoA: signed(
-            'DWORD SetNamedSecurityInfoA(LPTSTR pObjectName, '
-                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID psidOwner, '
-                + 'PSID psidGroup, PACL pDacl, PACL pSacl)',
-            setNamedSecurityInfo(false)),
-        SetNamedSecurityInfoW: signed(
-            'DWORD SetNamedSecurityInfoW(LPTSTR pObjectName, '
-                + 'SE_OBJECT_TYPE ObjectType, SECURITY_INFORMATION SecurityInfo, PSID psidOwner, '
-                + 'PSID psidGroup, PACL pDacl, PACL pSacl)',
-            setNamedSecurityInfo(true)),
-        GetFileSecurityA: signed(
-            'BOOL GetFileSecurityA(LPCTSTR lpFileName, '
-                + 'SECURITY_INFORMATION RequestedInformation, '
-                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, DWORD nLength, '
-                + 'LPDWORD lpnLengthNeeded)',
-            getFileSecurity(false)),
-        GetFileSecurityW: signed(
-            'BOOL GetFileSecurityW(LPCTSTR lpFileName, '
-                + 'SECURITY_INFORMATION RequestedInformation, '
-                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, DWORD nLength, '
-                + 'LPDWORD lpnLengthNeeded)',
-            getFileSecurity(true)),
-        SetFileSecurityA: signed(
-            'BOOL SetFileSecurityA(LPCTSTR lpFileName, '
-                + 'SECURITY_INFORMATION SecurityInformation, '
-                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
-            setFileSecurity(false)),
-        SetFileSecurityW: signed(
-            'BOOL SetFileSecurityW(LPCTSTR lpFileName, '
-                + 'SECURITY_INFORMATION SecurityInformation, '
-                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
-            setFileSecurity(true)),
-        RegGetKeySecurity: signed(
-            'LONG RegGetKeySecurity(HKEY hKey, '
-                + 'SECURITY_INFORMATION SecurityInformation, '
-                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
-            regGetKeySecurity),
-        RegSetKeySecurity: signed(
-            'LONG RegSetKeySecurity(HKEY hKey, '
-                + 'SECURITY_INFORMATION SecurityInformation, '
-                + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
-            regSetKeySecurity),
+        DecryptFileA: decryptFile(false),
+        DecryptFileW: decryptFile(true),
+        GetNamedSecurityInfoA: getNamedSecurityInfo(false),
+        GetNamedSecurityInfoW: getNamedSecurityInfo(true),
+        SetNamedSecurityInfoA: setNamedSecurityInfo(false),
+        SetNamedSecurityInfoW: setNamedSecurityInfo(true),
+        GetFileSecurityA: getFileSecurity(false),
+        GetFileSecurityW: getFileSecurity(true),
+        SetFileSecurityA: setFileSecurity(false),
+        SetFileSecurityW: setFileSecurity(true),
+        RegGetKeySecurity: regGetKeySecurity,
+        RegSetKeySecurity: regSetKeySecurity,
         [KEY_SECURITY]: keySecurity,
         /**
          * Keeps the descriptor CreateFile or CreateDirectory was given, as

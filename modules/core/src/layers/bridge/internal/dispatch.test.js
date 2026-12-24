@@ -10,7 +10,7 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
 import { createDispatcher } from './dispatch.js';
-import { longMachine as machine64 } from './long-machine.fixture.js';
+import { LONG_RSP, longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
@@ -1475,6 +1475,29 @@ test('a variadic call near the top of the stack reads what is there and zero pas
     assert.deepEqual(seen, [0x11, 0x22, 0x33, 0, 0, 0]);
 });
 
+test('at 64 bits too, a variadic call near the top of the stack reads zero past it', ()=>{
+    // Four registers, a fifth argument on the stack, and there it ends.
+    const slot = LONG_RSP + 0x28;
+    /** @type {number[]} */
+    let seen = [];
+    /** @param {number} top */
+    const call = top=>{
+        const m = machine64({ registers: { rcx: 1n, r11: 2n, r8: 3n, r9: 4n },
+            words: new Map([[LONG_RSP, 0x401234], [slot, 5]]), top });
+        m.dispatcher.register(1, { name: 'msvcrt.dll!printf', convention: Convention.CDECL,
+            argBytes: 8 * 4,
+            /** @param {number[]} args */
+            handler: args=>{
+                seen = args.slice();
+                return 0;
+            } });
+        m.dispatcher.dispatch(1);
+    };
+    call(slot + 8);
+    assert.deepEqual(seen, [1, 2, 3, 4, 5, 0, 0, 0]);
+    assert.throws(()=>call(LONG_RSP), /Unmapped read/, 'a stack that is not there still fails');
+});
+
 test('a read that fails inside no region at all still fails', ()=>{
     const m = machine({ esp: 0x3000, args: [1], memoryExtras: { find: ()=>null } });
     m.dispatcher.register(1, {
@@ -1991,45 +2014,20 @@ test('a size past a dword reaches its handler as the largest dword, never as its
         addresses: [1], sizes: [1], handler: ()=>0 }), /sizes/, 'an address is no size');
 });
 
-test('an undeclared address past 4 GiB a handler takes as its low dword is a loss, said once',
-    ()=>{
-        // ReadFile into a block a wide window gave out past 4 GiB, its handler
-        // reading the buffer's low dword: the bytes would land 4 GiB below.
-        /** @type {string[][]} */
-        const said = [];
-        const { dispatcher } = machine64({
-            registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0x0000_0001_0000_0010n,
-                r9: 0xffffffff_fffffff0n },
-            divergence: (api, detail, kind)=>said.push([api, detail, kind ?? '']) });
-        dispatcher.register(1, { name: 'X!Read', ...STDCALL, argBytes: 16, handler: ()=>0 });
-        dispatcher.register(2, { name: 'X!Whole', ...STDCALL, argBytes: 16,
-            // As win32's `pointerArg` reads one.
-            /** @param {any} args */
-            handler: args=>args.high[1] + args.high[2] });
-        dispatcher.register(3, { name: 'X!Declared', ...STDCALL, argBytes: 16,
-            addresses: [1], sizes: [2], handler: ()=>0 });
-        dispatcher.dispatch(1);
-        dispatcher.dispatch(1);
-        dispatcher.dispatch(2);
-        dispatcher.dispatch(3);
-        assert.deepEqual(said, [['X!Read', 'argument 1, 0x120000000, an address past 4 GiB'
-            + ' taken as its low dword', 'loss']], 'once, the first one cut; a handle, a sign\'s'
-            + ' ones, a half read whole and one declared are none');
-    });
-
-test('an address cut after a float is a loss: the float\'s own dword alone is skipped',
-    ()=>{
-        /** @type {string[][]} */
-        const said = [];
-        const { dispatcher } = machine64({
-            registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0n, r9: 0n },
-            divergence: (api, detail, kind)=>said.push([api, detail, kind ?? '']) });
-        dispatcher.register(1, { name: 'X!AfterFloat', ...STDCALL, argBytes: 8,
-            floats: { 0: 'f32' }, handler: ()=>0 });
-        dispatcher.dispatch(1);
-        assert.deepEqual(said, [['X!AfterFloat', 'argument 1, 0x120000000, an address past'
-            + ' 4 GiB taken as its low dword', 'loss']]);
-    });
+test('a 64-bit call to a function that declares nothing of its arguments is said once', ()=>{
+    /** @type {string[]} */
+    const said = [];
+    const { dispatcher } = machine64({ registers: { rcx: 0x44n, r11: 0x1_2000_0000n, r8: 0n,
+        r9: 0n }, divergence: api=>said.push(api) });
+    dispatcher.register(1, { name: 'X!Read', ...STDCALL, argBytes: 16, undeclared: true,
+        handler: ()=>0 });
+    dispatcher.register(2, { name: 'X!None', ...STDCALL, argBytes: 0, undeclared: true,
+        handler: ()=>0 });
+    dispatcher.register(3, { name: 'X!Declared', ...STDCALL, argBytes: 16, addresses: [1],
+        handler: ()=>0 });
+    [1, 1, 2, 3].forEach(id=>dispatcher.dispatch(id));
+    assert.deepEqual(said, ['X!Read'], 'one with no arguments loses none');
+});
 
 test('an answer is placed by its result kind, and a kind no dword answer places is refused', ()=>{
     // A spec once written `returns: 'ptr'` was sign-extended as an int's
@@ -2085,8 +2083,8 @@ test('a call that waits says whether its answer is an address, for the resume to
 test('an argument declared an address is handed whole where its high half names one', ()=>{
     // CreateThread's start routine and parameter in an image a 64-bit program
     // keeps past 4 GiB: whole to a handler that declares them. Any other high
-    // half - none, a sign's ones, what a caller left above an int - leaves the
-    // dword every handler has always had, and so does an undeclared argument.
+    // half - none, a sign's ones, what a caller left above an int - leaves its
+    // dword, unsigned; an undeclared argument is its dword by its sign.
     const { dispatcher } = longMachine({ rcx: 0x140001740n, r11: 0xffffffff_fffffffen,
         r8: 0xdeadbeef_00000007n, r9: 0x140003010n });
     /** @type {number[][]} */
@@ -2095,7 +2093,7 @@ test('an argument declared an address is handed whole where its high half names 
         /** @param {number[]} args */
         handler: args=>(seen.push(args.slice()), 0) });
     dispatcher.dispatch(1);
-    assert.deepEqual(seen, [[0x140001740, -2, 7, 0x40003010]]);
+    assert.deepEqual(seen, [[0x140001740, 0xfffffffe, 7, 0x40003010]]);
     assert.throws(()=>dispatcher.register(2, { name: 'X!Wide', ...STDCALL, argBytes: 12,
         quadwords: [1], addresses: [2], handler: ()=>0 }), /addresses/,
     'half of a quadword is no address');

@@ -62,9 +62,10 @@ export function createLibraryLoader(deps){
      * @param {string | null} name
      * @param {number | null} ordinal
      * @param {any} [holder]  The library loaded at run time that imports it.
+     * @param {any} [given]  The module its activation context gave it for the name.
      */
-    const resolveImport = (dll, name, ordinal, holder = null)=>{
-        const module = moduleUnderContext(dll);
+    const resolveImport = (dll, name, ordinal, holder = null, given = null)=>{
+        const module = given ?? moduleUnderContext(dll);
         if (!module)
         {
             return null;
@@ -702,14 +703,17 @@ export function createLibraryLoader(deps){
         // space fills until there is no room left, and re-reading, re-parsing,
         // re-mapping and re-binding a megabyte of library is most of what the
         // machine then does with its time.
-        const named = findModule(name);
-        const loaded = answersPath(name, named, only) ? named : null;
-        const searched = searchesBesideProgram(isKnownDll(name), Boolean(loaded?.fromFile));
         // A bare name an activation context redirects is that assembly's
         // file -- or the engine's own, when the engine answers it -- and is
-        // looked for nowhere else.
-        const redirected = searched && !/[\\/]/.test(name)
+        // looked for nowhere else, among the loaded modules first.
+        const placed = !isKnownDll(name) && !/[\\/]/.test(name)
             ? activation?.redirect(name, activation.moduleContext(importer)) ?? null : null;
+        const there = placed?.source ? findModule(placed.path) : null;
+        const named = there?.fromFile && pathKey(there.path) === pathKey(placed?.path ?? '')
+            ? there : findModule(name);
+        const loaded = answersPath(name, named, only) ? named : null;
+        const searched = searchesBesideProgram(isKnownDll(name), Boolean(loaded?.fromFile));
+        const redirected = searched ? placed : null;
         // The importer's directory, where it was loaded with
         // LOAD_WITH_ALTERED_SEARCH_PATH (or brought in by one that was), and
         // the directories PATH names now: a program that puts its own folder
@@ -910,9 +914,15 @@ export function createLibraryLoader(deps){
                         // The ILT may be the IAT itself. One unbound directory
                         // serves dependency loading, forwarders and final binding.
                         const imports = readGuestImports(guest, image, at);
+                        const context = activation?.moduleContext(base);
+                        /** What its context gave it, by the name imported. @type {Map<string, any>} */
+                        const given = new Map();
                         for (const dependency of imports)
                         {
-                            if (findModule(dependency.dll) === null)
+                            // A file its context names is its own, whatever holds the name.
+                            const itsOwn = !isKnownDll(dependency.dll)
+                                && Boolean(activation?.redirect(dependency.dll, context)?.source);
+                            if (itsOwn || findModule(dependency.dll) === null)
                             {
                                 const got = await loadLibraryAtRuntime(dependency.dll, 0, asked,
                                     base, search && { ...search, from: search.loadDirectory
@@ -926,6 +936,10 @@ export function createLibraryLoader(deps){
                                     // Its load's reference is this library's hold.
                                     const dependencyHeld = modules.atBase(got);
                                     brought.push(dependencyHeld);
+                                    if (itsOwn)
+                                    {
+                                        given.set(dependency.dll, dependencyHeld);
+                                    }
                                     if (dependencyHeld && dependencyHeld !== held)
                                     {
                                         holdingSet(held).add(dependencyHeld);
@@ -969,7 +983,8 @@ export function createLibraryLoader(deps){
                         // forwarded import by loading the forwarder's target.
                         for (const dependency of imports)
                         {
-                            const provider = moduleUnderContext(dependency.dll);
+                            const provider = given.get(dependency.dll)
+                                ?? moduleUnderContext(dependency.dll);
                             for (const entry of provider ? dependency.entries : [])
                             {
                                 const found = exportOf(provider, entry.name, entry.ordinal,
@@ -984,7 +999,8 @@ export function createLibraryLoader(deps){
                         loader.bind(mapped, (/** @type {string} */ dll,
                             /** @type {string | null} */ imported,
                             /** @type {number | null} */ ordinal)=>
-                            resolveImport(dll, imported, ordinal, held), missingImport, imports);
+                            resolveImport(dll, imported, ordinal, held, given.get(dll)),
+                        missingImport, imports);
                         // Both tables, and in this order: the delay-load pass
                         // adds to what the first one recorded rather than
                         // replacing it.
@@ -1206,6 +1222,7 @@ export function createLibraryLoader(deps){
             }
             if (held.region)
             {
+                held.letGo();
                 memory.release(held.region);
                 librarySpace.giveBack(held.base);
                 absentLibraries.clear();
@@ -1372,7 +1389,8 @@ export function createLibraryLoader(deps){
             // Its resources are read where it lies (`resourceLookup`): a flat
             // view is the file's own layout, as long as the file.
             return record({ name, base: place.base, image, flat: layout === 1,
-                fileSize: file.length, region, path: wanted, hold });
+                fileSize: file.length, region, path: wanted, hold,
+                letGo: loader.asData(name, size) });
         })();
     };
 

@@ -21,7 +21,7 @@
 
 import { EINVAL } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
-import { signed } from '../../../system/signature.js';
+import { cdecl } from './cdecl.js';
 
 /**
  * The key qsort sorted as msvcrt.dll's own sort orders is carried under in
@@ -45,12 +45,6 @@ const SHORT_RUN = 8;
  * @param {SortHost} host
  */
 export function createSortFunctions(host){
-    /**
-     * @param {number} argBytes
-     * @param {(args: number[]) => number | Promise<number>} handler
-     */
-    const cdecl = (argBytes, handler)=>({ convention: 'cdecl', argBytes, handler });
-
     const { guest } = host;
 
     /**
@@ -228,30 +222,30 @@ export function createSortFunctions(host){
 
     return {
         /**
-         * void qsort(void *base, size_t num, size_t width,
-         *            int (*compare)(const void *, const void *))
-         *
          * As qsort_s sorts, the comparator handed two elements; nothing
          * sorted for no array, a width of zero or no comparator.
          */
-        [WINDOWS_SORT]: cdecl(16, ([base, num, width, compare])=>{
-            if (wholeAddress(base) === 0 || (width >>> 0) === 0 || wholeAddress(compare) === 0)
-            {
-                return 0;
-            }
-            const thread = host.currentThread?.();
-            return sort(wholeAddress(base), num >>> 0, width >>> 0,
-                (a, b)=>ask(compare, [a, b], thread)).then(()=>0);
-        }),
+        [WINDOWS_SORT]: cdecl(
+            'void qsort(void *base, size_t num, size_t width, '
+                + 'int (*compare)(const void *, const void *))',
+            ([base, num, width, compare])=>{
+                if (wholeAddress(base) === 0 || (width >>> 0) === 0 || wholeAddress(compare) === 0)
+                {
+                    return 0;
+                }
+                const thread = host.currentThread?.();
+                return sort(wholeAddress(base), num >>> 0, width >>> 0,
+                    (a, b)=>ask(compare, [a, b], thread)).then(()=>0);
+            }),
 
         /**
          * No array for a count, a width of zero or no comparator is EINVAL,
          * nothing sorted.
          */
-        qsort_s: signed(
-            'void qsort_s(void *base, size_t num, size_t width, '
-                + 'int (*compare)(void *context, const void *, const void *), void *context)',
-            cdecl(20, ([base, num, width, compare, context])=>{
+        qsort_s: cdecl(
+            'void qsort_s(void *base, size_t num, size_t width, int (*compare)(void *context, '
+                + 'const void *, const void *), void *context)',
+            ([base, num, width, compare, context])=>{
                 if ((wholeAddress(base) === 0 && (num >>> 0) !== 0) || (width >>> 0) === 0
                 || wholeAddress(compare) === 0)
                 {
@@ -262,62 +256,64 @@ export function createSortFunctions(host){
                 return sort(wholeAddress(base), num >>> 0, width >>> 0,
                     (a, b)=>ask(compare, [context, a, b], thread))
                     .then(()=>0);
-            })),
+            }),
 
         /**
          * A linear search, the key the comparator's first element: null with
          * EINVAL for no key, array, count, width or comparator.
          */
-        _lfind_s: { sig: 'void *_lfind_s(const void *key, const void *base, unsigned int *num, '
-                        + 'size_t width, int (*compare)(void *context, const void *, '
-                        + 'const void *), void *context)',
-        ...cdecl(24, ([key, base, num, width, compare, context])=>{
-            if (wholeAddress(key) === 0 || wholeAddress(base) === 0 || wholeAddress(num) === 0
-                || (width >>> 0) === 0 || wholeAddress(compare) === 0)
-            {
-                host.errno?.(EINVAL);
-                return 0;
-            }
-            const thread = host.currentThread?.();
-            return find(key, wholeAddress(base), guest.u32(num), width >>> 0,
-                element=>ask(compare, [context, wholeAddress(key), element], thread));
-        }) },
+        _lfind_s: cdecl(
+            'void *_lfind_s(const void *key, const void *base, unsigned int *num, size_t width, '
+                + 'int (*compare)(void *context, const void *, const void *), void *context)',
+            ([key, base, num, width, compare, context])=>{
+                if (wholeAddress(key) === 0 || wholeAddress(base) === 0 || wholeAddress(num) === 0
+                    || (width >>> 0) === 0 || wholeAddress(compare) === 0)
+                {
+                    host.errno?.(EINVAL);
+                    return 0;
+                }
+                const thread = host.currentThread?.();
+                return find(key, wholeAddress(base), guest.u32(num), width >>> 0,
+                    element=>ask(compare, [context, wholeAddress(key), element], thread));
+            }),
 
-        _lfind: { sig: 'void *_lfind(const void *key, const void *base, unsigned int *num, '
-                      + 'unsigned int width, int (*compare)(const void *, const void *))',
-        ...cdecl(20, ([key, base, num, width, compare])=>{
-            if (wholeAddress(num) === 0 || wholeAddress(compare) === 0)
-            {
-                host.errno?.(EINVAL);
-                return 0;
-            }
-            const thread = host.currentThread?.();
-            return find(key, wholeAddress(base), guest.u32(num), width >>> 0,
-                element=>ask(compare, [wholeAddress(key), element], thread));
-        }) },
+        _lfind: cdecl(
+            'void *_lfind(const void *key, const void *base, unsigned int *num, '
+                + 'unsigned int width, int (*compare)(const void *, const void *))',
+            ([key, base, num, width, compare])=>{
+                if (wholeAddress(num) === 0 || wholeAddress(compare) === 0)
+                {
+                    host.errno?.(EINVAL);
+                    return 0;
+                }
+                const thread = host.currentThread?.();
+                return find(key, wholeAddress(base), guest.u32(num), width >>> 0,
+                    element=>ask(compare, [wholeAddress(key), element], thread));
+            }),
 
         /** _lfind, and a key not found appended to the array, the count raised. */
-        _lsearch: { sig: 'void *_lsearch(const void *key, void *base, unsigned int *num, '
-                        + 'unsigned int width, int (*compare)(const void *, const void *))',
-        ...cdecl(20, ([key, base, num, width, compare])=>{
-            if (wholeAddress(num) === 0 || wholeAddress(compare) === 0)
-            {
-                host.errno?.(EINVAL);
-                return 0;
-            }
-            const thread = host.currentThread?.();
-            const count = guest.u32(num);
-            return find(key, wholeAddress(base), count, width >>> 0,
-                element=>ask(compare, [wholeAddress(key), element], thread)).then(found=>{
-                if (found !== 0)
+        _lsearch: cdecl(
+            'void *_lsearch(const void *key, void *base, unsigned int *num, unsigned int width, '
+                + 'int (*compare)(const void *, const void *))',
+            ([key, base, num, width, compare])=>{
+                if (wholeAddress(num) === 0 || wholeAddress(compare) === 0)
                 {
-                    return found;
+                    host.errno?.(EINVAL);
+                    return 0;
                 }
-                const end = wholeAddress(base + count * width);
-                guest.copy(end, key, width >>> 0);
-                guest.set32(num, count + 1);
-                return end;
-            });
-        }) },
+                const thread = host.currentThread?.();
+                const count = guest.u32(num);
+                return find(key, wholeAddress(base), count, width >>> 0,
+                    element=>ask(compare, [wholeAddress(key), element], thread)).then(found=>{
+                    if (found !== 0)
+                    {
+                        return found;
+                    }
+                    const end = wholeAddress(base + count * width);
+                    guest.copy(end, key, width >>> 0);
+                    guest.set32(num, count + 1);
+                    return end;
+                });
+            }),
     };
 }
