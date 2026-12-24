@@ -333,7 +333,8 @@ flowchart TB
 - **OpenGL's command ring.** A context's state calls, buffer data up to 16 KiB and its draws
   go into a ring of a megabyte in the context's block, found through the calling thread's TEB
   (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
-  way into any other GL call. A draw (`glDrawArrays`, `glDrawElements`,
+  way into any other GL call and between the engine's turns, as Direct3D 9's (`drainRings`),
+  after those of the contexts that share its objects. A draw (`glDrawArrays`, `glDrawElements`,
   `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
   of the program's memory would be read when the ring is played, after the program may have
   written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The

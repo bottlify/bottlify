@@ -78,8 +78,7 @@ One context, in the worker, and one ring from the guest to it.
   draw a megabyte holds some 1,200 draws, a frame of Doom 3's Underground (988), so the ring wants to
   be larger, or read while the frame is made.
 - **Waking.** Little crosses while a frame is made, so the engine's turn between slices looks at
-  the heads and rings the worker's bell. Direct3D 8 and 9's rings are played between turns today
-  (`drainRings`); OpenGL's is not, and waits for the program's next crossing call.
+  the heads and rings the worker's bell, as it plays the rings itself now (`drainRings`).
 - **Questions.** Three ways, by how often a call is made: the block's mirrors, for what a routine can
   keep (it keeps the array sources already; the texture units are next); the engine's own tables,
   for names; the worker, for the rest, which waits for everything before it. A program that asks

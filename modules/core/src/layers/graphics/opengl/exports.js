@@ -858,10 +858,13 @@ export function createOpengl(services){
      */
     const drain = ()=>{
         const context = current();
-        if (!context)
+        if (context)
         {
-            return;
+            drainFor(context);
         }
+    };
+    /** `drain` for a context current on any thread. @param {any} context */
+    const drainFor = context=>{
         // One context current is every call's case: walking the map makes an iterator a call.
         if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
         {
@@ -2710,6 +2713,29 @@ export function createOpengl(services){
             {
                 publishSources();
             }
+        },
+
+        /**
+         * Plays the ring of each context current on a thread that holds `least` bytes or
+         * more, between the engine's turns, as a call of that thread's would: how many. The
+         * block is left alone, as nothing but the routines' own calls was made.
+         *
+         * @param {number} least
+         */
+        drainRings(least){
+            let played = 0;
+            if (tebsOf.size > 0)
+            {
+                for (const context of tebsOf.keys())
+                {
+                    if ((rings.get(context)?.reader.waiting() ?? 0) >= least)
+                    {
+                        drainFor(context);
+                        played++;
+                    }
+                }
+            }
+            return played;
         },
 
         /**
