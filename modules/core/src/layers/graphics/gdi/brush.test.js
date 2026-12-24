@@ -158,3 +158,22 @@ test('a pattern brush with no bitmap behind it falls back to its colour', ()=>{
     });
     assert.equal(pattern(0, 0), RED_PIXEL);
 });
+
+test('a deep brush is halftoned onto one bit, by brightness over its own four by four pixels', ()=>{
+    // Wine's dib.c "top-down 8888 dib brush patblt" on one bit: green at the brush's (0, 1) is
+    // light and at (1, 1) dark, red light only where the halftone lifts the most, black never.
+    const [RED, GREEN, LIGHT] = [0xff0000, 0x00ff00, 0xffffff];
+    /** @param {number} pixel */
+    const shown = pixel=>{
+        const pixels = new Uint8Array(new Uint32Array(16).fill(pixel).buffer);
+        const pattern = createPattern({ bkMode: OPAQUE, bkColor: 0, origin: { x: 1, y: 1 },
+            oneBit: [7, 9], attributes: { style: BS_PATTERN, pattern: { width: 4, height: 4,
+                bitCount: 32, pixels, dib: true } } });
+        return [0, 1, 2, 3].map(y=>[0, 1, 2, 3].map(x=>(pattern(x + 1, y + 1) === 9 ? '#' : '.'))
+            .join(''));
+    };
+    assert.deepEqual(shown(0), ['....', '....', '....', '....']);
+    assert.deepEqual(shown(RED), ['....', '#.#.', '....', '#.#.']);
+    assert.deepEqual(shown(GREEN), ['.#.#', '#.#.', '.#.#', '###.']);
+    assert.deepEqual(shown(LIGHT), ['####', '####', '####', '####']);
+});

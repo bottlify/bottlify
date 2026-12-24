@@ -6,8 +6,9 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { account, accountedLines, compact, diffLines, memoryLines, protections, smapsRegions,
-    summariseMemory, systemOf } from './memory-dump.mjs';
+import { account, accountedLines, compact, diffLines, footprintOf,
+    memoryLines, protections, smapsRegions, summariseMemory,
+    systemOf } from './memory-dump.mjs';
 
 const MB = 1 << 20;
 const hex = (/** @type {number} */ n)=>({ units: 'bytes', value: n.toString(16) });
@@ -66,6 +67,19 @@ test('a process\'s totals and allocators are joined, parents made, the rest outs
         + ' 1 region(s)'), lines.join('\n'));
     assert.ok(lines.includes('        6 MB in 2 smaller spans of app-specific tag 16, most of'
         + ' 256 KB'), lines.join('\n'));
+});
+
+test('the footprints of a light dump: the largest renderer, the GPU process and all of them', ()=>{
+    const named = (/** @type {number} */ pid, /** @type {string} */ name, /** @type {number} */ mb)=>[
+        { ph: 'M', pid, name: 'process_name', args: { name } },
+        { ph: 'v', pid, args: { dumps: { process_totals: {
+            private_footprint_bytes: (mb * MB).toString(16) } } } }];
+    const browser = named(1, 'Browser', 40);
+    assert.deepEqual(footprintOf([...browser, ...named(2, 'Renderer', 30),
+        ...named(3, 'Renderer', 900), ...named(4, 'GPU Process', 200)]),
+    { renderer: 900 * MB, gpu: 200 * MB, all: 1170 * MB });
+    assert.deepEqual(footprintOf(browser), { renderer: null, gpu: null, all: 40 * MB });
+    assert.throws(()=>footprintOf([]), /named no process/);
 });
 
 test('a process without the system\'s view says so; allocators past it are not "outside"', ()=>{

@@ -408,7 +408,7 @@ export function u8Table(length){
     const at = take(length);
     const slot = slotOf(at, length, bytes8.length);
     let view = bytes8[slot];
-    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    if (view === undefined || view.byteOffset !== at || view.byteLength !== length)
     {
         view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
         bytes8[slot] = view;

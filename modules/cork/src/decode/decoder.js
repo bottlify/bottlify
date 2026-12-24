@@ -56,15 +56,14 @@ const SEGMENTS = Object.freeze(['es', 'cs', 'ss', 'ds', 'fs', 'gs']);
  * @property {number} [base]        mem: base register index, or -1
  * @property {number} [index]       mem: index register index, or -1
  * @property {number} [scale]       mem: 1, 2, 4 or 8
- * @property {number} [disp]        mem: signed displacement
+ * @property {number} [disp]        mem: signed displacement; of a 64-bit offset
+ *                                  (`mov al, [moffs64]`) the whole address, signed
  * @property {number} [segment]     mem: segment register index the access is relative to
  * @property {16 | 32 | 64} [addressSize]
  * @property {true} [rip]           mem: RIP-relative, `disp` already the absolute address
  * @property {number} [value]       imm: the value, sign-extended where the form says so;
  *                                  of an 8-byte immediate the low 32 bits, unsigned
- * @property {number} [upper]       imm: of an 8-byte immediate the high 32 bits, unsigned;
- *                                  mem: of a 64-bit offset (`mov al, [moffs64]`) the high
- *                                  32 bits, `disp` its low 32 unsigned
+ * @property {number} [upper]       imm: of an 8-byte immediate the high 32 bits, unsigned
  * @property {number} [target]      rel: the absolute target
  */
 
@@ -317,8 +316,6 @@ class DecodeSlot {
     immediate;
     /** @type {Operand | undefined} */
     immediate64;
-    /** @type {Operand | undefined} */
-    offset64;
 }
 
 /** @type {DecodeSlot | undefined} */
@@ -705,29 +702,15 @@ function decodeAt(eip){
             case 'O':
             {
                 const size = gpSize(sizeLetter, operandSize);
-                const disp = addressSize === 32 || addressSize === 64 ? readU32(next)
-                    : readU16(next);
-                const at = segment >= 0 ? segment : 3;
-                // Only a quadword offset has an upper half. Keep its shape separate.
+                let disp = addressSize === 16 ? readU16(next) : readU32(next);
                 if (addressSize === 64)
                 {
-                    const upper = readU32(next);
-                    operand = scratch?.offset64 ?? { kind: 'mem', size, base: -1, index: -1,
-                        scale: 1, disp, segment: at, addressSize, upper };
-                    if (scratch)
-                    {
-                        scratch.offset64 = operand;
-                        operand.size = size;
-                        operand.disp = disp;
-                        operand.segment = at;
-                        operand.upper = upper;
-                    }
+                    // Exact for every address there is: one past 2 ** 53 is not canonical.
+                    disp += (readU32(next) | 0) * 2 ** 32;
                 }
-                else
-                {
-                    operand = memoryOperand(false, -1, -1, 1, disp, at, addressSize);
-                    operand.size = size;
-                }
+                operand = memoryOperand(false, -1, -1, 1, disp, segment >= 0 ? segment : 3,
+                    addressSize);
+                operand.size = size;
                 break;
             }
             case 'X':

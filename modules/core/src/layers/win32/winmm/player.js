@@ -13,9 +13,7 @@
 
 import { guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { withGuestBytes } from '../common/guest.js';
-import { expandG711 } from './wave.js';
-
-const WAVE_FORMAT_ALAW = 6;
+import { expandG711, WAVE_FORMAT_ALAW } from './wave.js';
 
 /**
  * Bytes in guest memory on their way to a track: `fed` of `length` given.
@@ -28,10 +26,43 @@ const WAVE_FORMAT_ALAW = 6;
  * @property {any} track      the mixer's track, null where nothing listens
  * @property {Piece} piece
  * @property {boolean} loop
- * @property {number} align   bytes a sample frame takes
- * @property {number} perMs   bytes a millisecond plays
+ * @property {number} align @property {number} perMs  bytes a frame takes, a millisecond plays
  * @property {number} since   the guest's clock as it started
+ * @property {ReturnType<typeof createCursor>} cursor
+ * @property {(completed: boolean) => void} over  told once: it played to its end, or was stopped
  */
+
+/** How long a device takes nothing of what it was given before it counts as not there. */
+const ABSENT_MS = 500;
+
+/**
+ * How far a sound has played, in bytes: what the device has taken of it, however late, while
+ * it takes any; once it has taken nothing for `ABSENT_MS` - a page's sound before the first
+ * click, or gone for good - on by the clock. One that takes again is waited for again, and
+ * the count never goes back.
+ *
+ * @param {number} began  the guest's clock as the sound started
+ */
+export function createCursor(began){
+    let [taken, movedAt, from, reached] = [0, began, 0, 0];
+    /** @param {number} now */
+    const absent = now=>now - movedAt >= ABSENT_MS;
+    return {
+        absent,
+        /**
+         * @param {number} now @param {number} count  what the device has taken
+         * @param {number} perMs  bytes a millisecond plays
+         */
+        at(now, count, perMs){
+            if (count > taken)
+            {
+                [taken, movedAt, from] = [count, now, Math.max(reached, count)];
+            }
+            reached = Math.max(reached, absent(now) ? from + (now - movedAt) * perMs : taken);
+            return reached;
+        },
+    };
+}
 
 /** @param {import('./wave.js').WaveFormat} format  bytes a sample frame takes */
 export const frameBytes = format=>format.channels * format.bitsPerSample / 8;
@@ -103,13 +134,16 @@ export function createPlayer({ guest, now, output, gain }){
     /** Bytes the clock says have played. @param {Clip} clip */
     const elapsed = clip=>(now() - clip.since) * clip.perMs;
 
+    /** @type {Set<Clip>} */
+    const clips = new Set();
+
     /**
      * Keeps a clip's track fed: once through, or lap after lap as far ahead as the
      * track holds, so the seam between two falls where the sound's own end is.
      *
      * @param {Clip} clip
      */
-    const tick = ({ track, piece, loop, align })=>{
+    const keepFed = ({ track, piece, loop, align })=>{
         if (!track || piece.length === 0 || (loop && !track.room && track.pending?.() > 0))
         {
             return;
@@ -122,49 +156,90 @@ export function createPlayer({ guest, now, output, gain }){
         }
     };
 
+    /**
+     * How many bytes of a clip that plays once were heard (`createCursor`), and never more
+     * than the clock allows, which a track that keeps no count would.
+     *
+     * @param {Clip} clip
+     */
+    const position = clip=>{
+        const { track, piece, cursor } = clip;
+        const heard = track?.pending ? cursor.at(now(), piece.fed - track.pending() * clip.align,
+            clip.perMs) : piece.length;
+        return Math.max(0, Math.min(piece.length, heard, elapsed(clip)));
+    };
+
+    /** @param {Clip} clip @param {boolean} [completed] */
+    const stop = (clip, completed = false)=>{
+        if (clips.delete(clip))
+        {
+            // Of a device that comes back later, what is over by then is not heard.
+            if (!clip.loop && clip.track?.pending && clip.cursor.absent(now()))
+            {
+                clip.track.reset?.();
+            }
+            clip.track?.close();
+            clip.over(completed);
+        }
+    };
+
     return {
         feed,
-        tick,
+        position,
+        stop,
 
         /**
          * Starts playing a stretch of a sound, all of it at hand.
          *
          * @param {{ at: number, format: import('./wave.js').WaveFormat }} sound
          * @param {number} from @param {number} to  in bytes
-         * @param {boolean} [loop]
+         * @param {{ over: (completed: boolean) => void, loop?: boolean }} how
          * @returns {Clip}
          */
-        start({ at, format }, from, to, loop = false){
+        start({ at, format }, from, to, { over, loop = false }){
             const track = output?.()?.open({ ...format, whole: true }) ?? null;
             if (track)
             {
                 track.gain = gain();
             }
             const align = frameBytes(format);
+            /** @type {Clip} */
             const clip = { track, piece: { at: at + from, length: to - from, fed: 0 }, loop, align,
-                perMs: align * format.sampleRate / 1000, since: now() };
+                perMs: align * format.sampleRate / 1000, since: now(),
+                cursor: createCursor(now()), over };
             try
             {
-                tick(clip);
+                keepFed(clip);
             }
             catch (e){
                 track?.close();
                 throw e;
             }
+            clips.add(clip);
             return clip;
         },
 
-        /**
-         * How many bytes of a clip that plays once were heard: what the device has
-         * played, and never more than the clock allows, which a track nobody
-         * drains would.
-         *
-         * @param {Clip} clip
-         */
-        position(clip){
-            const { track, piece } = clip;
-            const heard = track?.pending ? piece.fed - track.pending() * clip.align : piece.length;
-            return Math.max(0, Math.min(piece.length, heard, elapsed(clip)));
+        /** Feeds every clip, and ends those heard to their end. */
+        tick(){
+            for (const clip of clips)
+            {
+                keepFed(clip);
+                if (!clip.loop && position(clip) >= clip.piece.length)
+                {
+                    stop(clip, true);
+                }
+            }
+        },
+
+        /** The volume changed: every clip plays at it. */
+        regain(){
+            for (const { track } of clips)
+            {
+                if (track)
+                {
+                    track.gain = gain();
+                }
+            }
         },
     };
 }

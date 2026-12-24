@@ -1037,7 +1037,8 @@ for (const bits of [32, 64])
 
     /** Two frames of a source: the wait for one puts the other out, `most` times in all. */
     const seesaw = async(/** @type {number} */ window, /** @type {number} */ most)=>{
-        const run = await createMemory({ memory: { hot: SPACE_RAM,
+        // The limit counts the page file, as a run's does: frames of it go there.
+        const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
             ...window ? { window } : {} } });
         const h = spaceHost({ pageFile: testPageFile(), run,
             ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
@@ -2517,6 +2518,27 @@ test('hotness is a rate: a start met once in hundreds of instructions cools befo
         'a threshold no count reaches is held to the ceiling');
 });
 
+test('the interpreter forgets the runs it no longer meets as the program goes on', ()=>{
+    let forgot = 0;
+    const h = host({ engine: { ...engine, forgetRuns: (/** @type {object} */ state)=>{
+        forgot++;
+        engine.forgetRuns(state);
+    } }, cork: { translate: false, wasmInterpreter: false, hotDecay: 128 } });
+    load(h, 0x11000, [0xb9, 200, 0, 0, 0, 0x49, 0x75, 0xfd, 0xeb, 0xf6]);
+    h.writeReg32('eip', 0x11000);
+    /** @param {number} instructions */
+    const run = instructions=>{
+        for (let ran = 0; ran < instructions; ran += 1000)
+        {
+            h.runSlice(1000);
+        }
+    };
+    run(128 * 100);
+    assert.equal(forgot, 0, 'not before its time');
+    run(128 * 128 * 3);
+    assert.ok(forgot >= 2 && forgot <= 4, `${forgot} times in three times as long`);
+});
+
 test('a function translated at one x87 top is asked for at another it is called at later on',
     async()=>{
         await engine.loadInterpreter();
@@ -2545,27 +2567,6 @@ test('a function translated at one x87 top is asked for at another it is called 
         assert.ok(retired > 0.9 * h.instructionCount(),
             `${retired} of ${h.instructionCount()} translated`);
     });
-
-test('the interpreter forgets the runs it no longer meets as the program goes on', ()=>{
-    let forgot = 0;
-    const h = host({ engine: { ...engine, forgetRuns: (/** @type {object} */ state)=>{
-        forgot++;
-        engine.forgetRuns(state);
-    } }, cork: { translate: false, wasmInterpreter: false, hotDecay: 128 } });
-    load(h, 0x11000, [0xb9, 200, 0, 0, 0, 0x49, 0x75, 0xfd, 0xeb, 0xf6]);
-    h.writeReg32('eip', 0x11000);
-    /** @param {number} instructions */
-    const run = instructions=>{
-        for (let ran = 0; ran < instructions; ran += 1000)
-        {
-            h.runSlice(1000);
-        }
-    };
-    run(128 * 100);
-    assert.equal(forgot, 0, 'not before its time');
-    run(128 * 128 * 3);
-    assert.ok(forgot >= 2 && forgot <= 4, `${forgot} times in three times as long`);
-});
 
 test('hot counts halved keep a start that ran at 1 at least: a region is formed of what ran',
     ()=>{

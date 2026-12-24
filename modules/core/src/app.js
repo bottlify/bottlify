@@ -5,7 +5,7 @@
  */
 
 import { ByteRange, roomDenied } from './system/byte-range.js';
-import { visibleCursor } from './cursor.js';
+import { createRunCursor, visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
@@ -21,6 +21,7 @@ import {
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
+import { displayThere } from './layers/graphics/remote/screen-there.js';
 import {
     baseOf, compositionPlan, visibleProcess,
 } from './layers/graphics/webgpu/internal/compose.js';
@@ -83,7 +84,7 @@ import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
-import { cacheSpace } from './layers/cache/module.js';
+import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
@@ -2055,11 +2056,21 @@ async function buildApp(options){
     /** @type {{ value: any }} */
     const deviceCursor = { value: null };
     const mouseHeld = { value: false };
+    const cursorOwner = options.processId ?? FIRST_PROCESS_ID;
     const showCursor = ()=>{
         const cursor = visibleCursor(systemCursor.value, deviceCursor.value, mouseHeld.value);
         core.api('input')?.cursorShown?.(cursor.shown !== false);
-        events.emit('cursor', cursor);
+        if (options.system?.cursors)
+        {
+            options.system.cursors.report(cursorOwner, cursor);
+        }
+        else
+        {
+            events.emit('cursor', cursor);
+        }
     };
+    /** The program ended, and what it made of the cursor with it. */
+    const releaseCursor = ()=>options.system?.cursors?.ended(cursorOwner);
     /** @type {any} */
     let win32Api = null;
     /** The calling thread's last error, from win32: looked up once. */
@@ -2237,7 +2248,8 @@ async function buildApp(options){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -3924,8 +3936,10 @@ async function startApp(options, onFailure){
         try
         {
             const drawing = await open(run);
-            options = { ...options, device: drawing?.worker
-                ? { ...local, worker: drawing.worker, link: drawing.link } : local };
+            // `shows`: the worker has the canvas; else its context, where the starter kept it.
+            const { screen = local.screen, shows = false } = /** @type {any} */ (drawing ?? {});
+            options = { ...options, device: { ...local, screen, ...drawing?.worker
+                ? { worker: drawing.worker, link: drawing.link, shows } : {} } };
         }
         catch (e){
             if (!runGiven)
@@ -4018,8 +4032,9 @@ async function startApp(options, onFailure){
      * later process is handed rather than a copy of it.
      *
      * @type {{ namedObjects: Map<string, any>, registry: any, bundle: any, windows: any,
-     *     sharedViews?: any, processDirectory?: Map<number, any>,
-     *     processTables?: Map<number, any>, ids: { thread: number, process: number },
+     *     cursors?: ReturnType<typeof createRunCursor>, sharedViews?: any,
+     *     processDirectory?: Map<number, any>, processTables?: Map<number, any>,
+     *     ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
      *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
      *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
@@ -4039,6 +4054,8 @@ async function startApp(options, onFailure){
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
             watchers: new Set(), ...volumeMemory(run) } };
+    // A worker keeps its own processes' and tells the run the outcome, as an event of its.
+    system.cursors ??= createRunCursor(cursor=>events.emit('cursor', cursor), !options.system);
     /**
      * A process id and its first thread's, from the run's, for a process no
      * parent was told of: a class's server, which COM starts.
@@ -4158,8 +4175,16 @@ async function startApp(options, onFailure){
     // here -- from the GPU the worker opened and the canvas the device carries
     // -- and handed to every machine, so a replacement does not reconfigure
     // the canvas or clear the frame the parent last presented.
+    /** The first process's surfaces and the screen, where that is the graphics thread's. */
+    const displayed = options.device?.shows && runCache && !options.graphics?.presenter
+        ? await displayThere(run, options.device.worker, options.device.link,
+            options.processId ?? FIRST_PROCESS_ID,
+            system.windows?.placed ?? null, options.device.frameClock?.count ?? (()=>0),
+            ownedSpace(runCache.reader, runCache.own('frames')).space.hold,
+            detail=>events.emit('loss', { api: 'graphics', detail }), options.device.device)
+        : null;
     /** @type {any} */
-    const presenter = options.graphics?.presenter ?? (options.device
+    const presenter = options.graphics?.presenter ?? (options.device && !displayed
         ? createPresenter({
             device: options.device.device,
             queue: options.device.queue,
@@ -4190,8 +4215,10 @@ async function startApp(options, onFailure){
         })
         // A process in a worker of its own has no GPU: its surfaces' pictures
         // go to the thread that has one, as bytes, each burst as it flushes.
-        : options.graphics?.display ? createPresenter({ display: options.graphics.display })
-            : null);
+        : displayed ? createPresenter({ display: displayed, now: options.device.now,
+            maxFps: options.maxFps ?? SETTINGS.frame.maxFps })
+            : options.graphics?.display ? createPresenter({ display: options.graphics.display })
+                : null);
 
     // The translation store is the run's as well: a child's machine is built
     // beside its paused parent's, and a second store opened on the same
@@ -4513,7 +4540,10 @@ async function startApp(options, onFailure){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device, presentTo: frame=>presenter.show(frame), run })
+            device: options.device.device,
+            ...options.device.shows ? {} : { presentTo: (/** @type {any} */ frame)=>
+                presenter.show(frame) },
+            run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's

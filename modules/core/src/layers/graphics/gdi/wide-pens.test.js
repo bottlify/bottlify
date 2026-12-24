@@ -11,11 +11,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PS_SOLID, createPainter, ellipse, polyline, rectangle } from './shapes.js';
-import { TRANSPARENT_PIXEL } from './brush.js';
+import {
+    PS_SOLID, WINDING, createPainter, ellipse, polyPolygon, polyline, rectangle,
+} from './shapes.js';
+import { TRANSPARENT_PIXEL, solidPattern } from './brush.js';
 import { R2_XORPEN } from './rop.js';
 import { createSurface } from './surface.js';
-import { nibOf } from '../../win32/gdi32/wide.js';
+import { nibOf, strokeFigures } from '../../win32/gdi32/wide.js';
 
 const GEOMETRIC = 0x10000;
 const [SQUARE, FLAT, BEVEL, MITER] = [0x100, 0x200, 0x1000, 0x2000];
@@ -99,6 +101,30 @@ test('dashes are as long as the pen is wide, and go on round a corner', ()=>{
     const pen = penOf(1, GEOMETRIC | FLAT | 7, { entries: [3, 1, 2] });
     assert.deepEqual(covered(12, 1, painter=>polyline(painter, at([[0, 0], [12, 0]]), pen)),
         ['###.##...#..']);
+});
+
+test('a dashed line of millions of pixels is what the clip shows of it, dash by dash', ()=>{
+    const nib = /** @type {import('../../win32/gdi32/wide.js').Nib} */ (nibOf({ width: 3,
+        extended: GEOMETRIC | FLAT | MITER | DASH }));
+    const clip = { left: 0, top: 0, right: 40, bottom: 30 };
+    for (const [from, to] of [[[-30_000_001, 7], [20_000_000, 9]], [[9, 9_000_000], [30, -50]],
+        [[20, 10], [20_000_000, 11]]])
+    {
+        assert.ok(strokeFigures(at([from, to]), false, nib, clip).length < 60);
+    }
+    // And what is left out is out of sight: against every dash drawn.
+    for (let turn = 0; turn < 60; turn++)
+    {
+        const points = at([[-700 + turn * 9, 40 - turn], [600 - turn * 7, turn], [20, 500 + turn],
+            [turn, -300]]);
+        const pen = penOf(1 + turn % 6, GEOMETRIC | FLAT | (turn % 2 ? MITER : BEVEL)
+            | 1 + turn % 4);
+        const shown = covered(40, 30, painter=>polyline(painter, points, pen));
+        assert.deepEqual(shown, covered(40, 30, painter=>polyPolygon(painter,
+            strokeFigures(points, false, /** @type {any} */ (pen.nib)).map(ring=>ring.map(
+                ({ x, y })=>({ x, y }))), pen, solidPattern(RED), WINDING, { stroke: false })),
+        `turn ${turn}`);
+    }
 });
 
 test('a stroke that crosses itself takes a pixel once', ()=>{

@@ -16,7 +16,7 @@
  * (`PIECE_SIZE`), as a bundle is a block at a time: a read of a piece not here
  * throws a miss naming the pieces it needs (`BLOCK_MISS`, `layer` 'session'),
  * whoever can wait fetches them (`fetch`) and reads again. The overlay's rules
- * do the rest: a write copies the file up, a delete leaves a tombstone.
+ * do the rest: a write brings the file in, a delete leaves a tombstone.
  *
  * Pieces are kept where the caller says (`kept`, a space of the run's cache),
  * read there in place, and let go of as that place decides: what was read

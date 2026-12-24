@@ -130,7 +130,7 @@ export function createCorkRuntime(env){
         } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
-        frameMissed, watchable
+        frameMissed, watchable, untestedFrom
     } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
@@ -648,6 +648,7 @@ export function createCorkRuntime(env){
          * @param {number} page
          */
         storesTested: watchable,
+        untestedFrom,
         checkStackStores: stackCodeSeen,
         noteStack,
         interpretedAt,

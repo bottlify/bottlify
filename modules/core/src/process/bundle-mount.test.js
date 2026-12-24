@@ -21,7 +21,7 @@ import * as engine from '../../../cork/src/index.js';
 import { createCorkHost } from '../layers/cpu/internal/cork-host.js';
 import { createWriteClock } from '../layers/cpu/internal/write-clock.js';
 import { backDisjoint } from '../layers/cpu/disjoint-frames.fixture.js';
-import { testAccount } from '../layers/cpu/testing.fixture.js';
+import { testAccount, testRun } from '../layers/cpu/testing.fixture.js';
 import { createHandleTable } from '../layers/kernel/internal/handles.js';
 import { createAccessors } from '../layers/memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../layers/memory/internal/regions.js';
@@ -786,7 +786,7 @@ test('device ReadFile writes guest frames directly and falls back at protected p
     const pageState = address=>heap[PAGE_STATE](address);
     const guest = createGuest(accessors, 4,
         (address, length)=>accessibleSpan(pageState, address, length, 'direct') === length);
-    const clock = createWriteClock({ take: cpu.takeWrites, epochs: ()=>[] });
+    const clock = createWriteClock({ take: cpu.takeWrites, epochs: ()=>[] }, testRun);
     const heap = createHeapFunctions(/** @type {any} */ ({ guest,
         arena: { base: 0x30000, size: 0x20000 }, watchWrites: clock.watch, back: cpu.back,
         regionAt: regions.find.bind(regions), pageAccess: cpu.pageAccess }));

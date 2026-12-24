@@ -26,6 +26,7 @@ import { isFatalBox } from './fatal.js';
 import { TEMPLATE_CLASS, dialogTemplate } from '../common/dialog-template.js';
 import { wholeAddress } from '../common/pointers.js';
 import { paired } from '../common/text.js';
+import { MSGBOXPARAMS } from './structs.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -391,9 +392,9 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
      * @param {number} instance @param {number} at @param {Text} text
      * @returns {string | null} null for no string at all
      */
-    const paramText = (instance, at, text)=>((at >>> 0) !== 0 && (at >>> 0) <= 0xffff
-        ? host.loadString?.(instance >>> 0, at & 0xffff) ?? ''
-        : text.optional(at >>> 0, 0x10000));
+    const paramText = (instance, at, text)=>(at !== 0 && at <= 0xffff
+        ? host.loadString?.(instance, at) ?? ''
+        : text.optional(at, 0x10000));
 
     /**
      * MessageBoxIndirectA or W: the box a MSGBOXPARAMS describes. Its text
@@ -404,11 +405,14 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
      * @param {number} params @param {Text} text
      */
     const indirect = (params, text)=>{
-        /** @param {number} at */
-        const field = at=>guest.u32(wholeAddress(params) + at);
-        const instance = field(8);
-        return messageBox(field(4), paramText(instance, field(12), text) ?? '',
-            paramText(instance, field(16), text) ?? 'Error', field(20), text);
+        const at = wholeAddress(params);
+        const { hwndOwner, hInstance, lpszText, lpszCaption, dwStyle } =
+            MSGBOXPARAMS.at(guest.pointerSize);
+        const instance = guest.ptr(at + hInstance);
+        return messageBox(guest.u32(at + hwndOwner),
+            paramText(instance, guest.ptr(at + lpszText), text) ?? '',
+            paramText(instance, guest.ptr(at + lpszCaption), text) ?? 'Error',
+            guest.u32(at + dwStyle), text);
     };
 
     return paired(guest, {

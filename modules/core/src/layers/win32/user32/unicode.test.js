@@ -14,6 +14,7 @@ import { guestOver } from '../common/guest.fixture.js';
 const WM_CREATE = 0x0001;
 const WM_SETTEXT = 0x000c;
 const WM_GETTEXT = 0x000d;
+const WM_GETTEXTLENGTH = 0x000e;
 const WM_CHAR = 0x0102;
 const WM_USER = 0x0400;
 
@@ -157,6 +158,25 @@ test('WM_GETTEXT copies back only as many characters as the procedure answers', 
     assert.equal(answer, 0);
     assert.deepEqual([...m.bytes.subarray(0x400, 0x402)], [0, 0x41]);
     assert.equal(m.lent.size, 0);
+});
+
+test('a wide procedure\'s text is measured for an ANSI caller by the text itself', async()=>{
+    // msg.c test_message_conversion: the length is of the converted text, whatever number the
+    // procedure answers to WM_GETTEXTLENGTH.
+    const m = memory();
+    /** @type {number[]} */
+    const asked = [];
+    const answer = translated(m, { hwnd: 1, message: WM_GETTEXTLENGTH, wParam: 0, lParam: 0 },
+        true, async got=>{
+            asked.push(got.message);
+            return got.message === WM_GETTEXTLENGTH ? 10 + 37
+                : textAs(m.guest, true).write(got.lParam, 'dummy text', got.wParam);
+        });
+    assert.equal(await answer, 10);
+    assert.deepEqual(asked, [WM_GETTEXTLENGTH, WM_GETTEXT]);
+    assert.equal(m.lent.size, 0);
+    assert.equal(translated(m, { hwnd: 1, message: WM_GETTEXTLENGTH, wParam: 0, lParam: 0,
+        unicode: true }, false, ()=>12), 12, 'and the other way is the procedure\'s answer');
 });
 
 test('a broadcast\'s section and a file to add cross converted, as a path does', ()=>{

@@ -2130,7 +2130,7 @@ test('GetDlgItemInt reads a number after spaces, up to the first non-digit, and 
     // A failure is zero with FALSE in lpTranslated, so a caller tells "0"
     // from nothing.
     const TRANSLATED = 0x11400;
-    const { memory, fns } = setup();
+    const { memory, fns } = setup({ allocate: ()=>0x13000 });
     putTemplate(memory, [{ id: 300, x: 0, y: 0, cx: 10, cy: 4, title: '' }]);
     const dialog = fns.CreateDialogIndirectParamA.handler(
         [HINSTANCE, TEMPLATE, 0, DIALOGPROC, 0]);

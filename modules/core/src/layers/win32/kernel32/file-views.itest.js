@@ -16,7 +16,7 @@ import { createApp } from '../../../app.js';
 import {
     JOURNAL, countedBundle, patterned, programOf, sweptOf, wordAt, wordsOf,
 } from '../../../../../../tools/fixtures/file-programs.mjs';
-import { randomViews } from '../../../../../../tools/fixtures/random-views.mjs';
+import { OTHER, randomPair, randomViews } from '../../../../../../tools/fixtures/random-views.mjs';
 
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Operand} Operand */
@@ -156,6 +156,22 @@ const CASES = [
                     { note: 'size' }]),
             section('s', 'f'), map('v', 's'), peek('v', 0xffc), peek('v', 0x23400)],
         sees: [8, 0x1000, 0, 0x23456, 0, 0x23456, wordAt(0xffc), 0] },
+    // The part added is zeros though what lay there before, another file's, was not.
+    { name: 'a file grown by a section is as large to every handle, zeros where a deleted file was',
+        size: 0x1000, steps: [
+            { call: 'CreateFileA', into: 'old',
+                with: [{ text: 'C:\\old.bin' }, (READ | WRITE) | 0, 7, 0, 2, 0, 0] },
+            { call: 'CreateFileMappingA', with: [{ of: 'old' }, 0, PAGE_READWRITE, 0, 0x40000, 0],
+                into: 'o' }, map('w', 'o', MAP_WRITE),
+            ...[0, 0x1000, 0x10000, 0x23400, 0x3fffc].map(at=>poke('w', at)), unmap('w'),
+            close('o'), close('old'),
+            { call: 'DeleteFileA', with: [{ text: 'C:\\old.bin' }], into: 'ok' }, { note: 'ok' },
+            open('g', 'data.bin'), open('f', 'data.bin', READ | WRITE),
+            { call: 'CreateFileMappingA', with: [{ of: 'f' }, 0, PAGE_READWRITE, 0, 0x40000, 0],
+                into: 's' },
+            { call: 'GetFileSize', with: [{ of: 'g' }, 0], into: 'size' }, { note: 'size' },
+            ...[0xffc, 0x1000, 0x10000, 0x23400, 0x3fffc].flatMap(at=>readWord('g', at))],
+        sees: [1, 0x40000, wordAt(0xffc), 0, 0, 0, 0] },
     // Everything the file allows: a read-only one is opened, for all but its data's writing.
     ...[0x80, 1].map((attributes, i)=>({
         name: 'a file opened with MAXIMUM_ALLOWED is '
@@ -298,14 +314,19 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const count = size / 0x10000;
             const source = await countedBundle({ 'data.bin': patterned(size) });
             t.after(()=>source.cleanup());
-            const app = await createApp({ ...machine(bits), bundle: source.bundle,
-                memorySize: 64 * MIB, pageFile: false,
-                executable: programOf(bits, [open('f', 'data.bin'), section('s', 'f'),
-                    map('v', 's'), { sweep: 'v', at: 0x2340, stride: 0x10000, count }]) });
-            t.after(()=>app.dispose());
-            assert.equal(await app.run({ timeoutMs: 50000 }), 0);
-            assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
-                [sweptOf(0x2340, 0x10000, count)]);
+            // Of a section that could be written too: the view only reads.
+            for (const [access, page] of [[READ, PAGE_READONLY], [READ | WRITE, PAGE_READWRITE]])
+            {
+                const app = await createApp({ ...machine(bits), bundle: source.bundle,
+                    memorySize: 64 * MIB, pageFile: false,
+                    executable: programOf(bits, [open('f', 'data.bin', access),
+                        section('s', 'f', page), map('v', 's'),
+                        { sweep: 'v', at: 0x2340, stride: 0x10000, count }]) });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 50000 }), 0);
+                assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
+                    [sweptOf(0x2340, 0x10000, count)]);
+            }
         });
 
     test(`a process's child maps its section by name, and each sees the other's writes`
@@ -555,6 +576,41 @@ for (const [how, options, packing] of RUNS.slice(0, 4))
                 const now = Buffer.from(await app.files.read('C:\\data.bin'));
                 assert.ok(now.equals(left), `seed ${seed}: the file as the program left it`);
             }
+        });
+    }
+}
+
+for (const [how, options, packing] of RUNS)
+{
+    for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+    {
+        test(`two processes taking turns over a file, grown and cut between them, see one file:`
+            + ` ${how}, ${bits}-bit`, { timeout: 120000 }, async t=>{
+            const apart = options.concurrency !== undefined;
+            const happened = { grown: 0, cut: 0, refused: 0 };
+            for (let seed = 1; seed <= (apart ? 3 : 6); seed++)
+            {
+                const { original, programs: [first, second], left, ends } = randomPair(seed,
+                    { apart });
+                happened.grown += ends.grown;
+                happened.cut += ends.cut;
+                happened.refused += ends.refused;
+                const source = await countedBundle({ 'data.bin': original }, packing);
+                t.after(()=>source.cleanup());
+                const app = await createApp({ executable: programOf(bits, first.steps),
+                    files: [{ path: OTHER.path,
+                        bytes: programOf(bits, second.steps, OTHER.journal) }],
+                    ...machine(bits), ...options, bundle: source.bundle });
+                t.after(()=>app.dispose());
+                assert.equal(await app.run({ timeoutMs: 50000 }), 0, `seed ${seed}`);
+                assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), first.sees,
+                    `seed ${seed}: the first process`);
+                assert.deepEqual(wordsOf(await app.files.read(OTHER.journal)), second.sees,
+                    `seed ${seed}: the second`);
+                const now = Buffer.from(await app.files.read('C:\\data.bin'));
+                assert.ok(now.equals(left), `seed ${seed}: the file as they left it`);
+            }
+            assert.ok(Math.min(...Object.values(happened)) > 0, JSON.stringify(happened));
         });
     }
 }

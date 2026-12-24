@@ -14,8 +14,10 @@ test('every forwarded export has its own ordinal and its own name, and takes who
     const names = new Set(SHLWAPI_FORWARDS.map(([, name])=>name));
     assert.equal(ordinals.size, SHLWAPI_FORWARDS.length);
     assert.equal(names.size, SHLWAPI_FORWARDS.length);
-    for (const [ordinal, name, home, target, words] of SHLWAPI_FORWARDS)
+    const functions = createForwards(()=>0);
+    for (const [ordinal, name, home, target] of SHLWAPI_FORWARDS)
     {
+        const words = (argBytesOf(functions[name]) ?? -1) / 4;
         assert.match(name, /^[A-Za-z0-9]+Wrap[AW]?$|^[A-Za-z0-9]+$/, `#${ordinal}`);
         // The library as the engine's table is keyed: ole32 is the one in lower case.
         assert.match(home, /^([A-Z0-9]+|ole32)\.dll$/, name);

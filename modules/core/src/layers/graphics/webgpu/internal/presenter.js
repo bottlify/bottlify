@@ -312,13 +312,14 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The process of the run's foreground window, whose picture is the screen
  *        under the windows.
  * @param {{ send: (frame: { pixels: Uint8Array, width: number, height: number,
- *     bytesPerRow: number, format: string }) => void,
+ *     bytesPerRow: number, format: string, source?: number }) => void,
  *     bytes: (length: number) => Uint8Array | null,
- *     figures?: () => Record<string, number> }} [options.display]
+ *     figures?: () => Record<string, number>, screen?: any }} [options.display]
  *        Where a process in a worker of its own sends a surface's picture, in
  *        the bytes an upload would carry, written into memory held in the
  *        run's cache (`bytes`; null for no room, the frame counted `unsent`;
- *        `host/process.worker.js` `sendFrames`).
+ *        `sendFrames`); `screen`, the run's where another thread has it
+ *        (`remote/screen-there.js`), as `createRunScreen` answers it.
  * @param {(name: string) => import('../../../cache/scratch.js').Scratch} [options.scratches]
  *        Memory the presenter keeps between frames, held in the run's cache:
  *        where a surface in guest memory is converted on its way up. Required unless
@@ -328,7 +329,9 @@ export function createPresenter(options = {}){
     const gpu = options.device ?? null;
     const queue = options.queue ?? null;
     const now = options.now ?? (()=>performance.now());
-    const screen = createRunScreen(options);
+    const { display } = options;
+    /** @type {ReturnType<typeof createRunScreen>} */
+    const screen = display?.screen ?? createRunScreen(options);
     // The cap belongs here rather than anywhere further in: this is the one
     // place that decides when a frame is delivered, and a frame delivered
     // faster than a display can show it is work nobody sees. A caller without
@@ -398,7 +401,7 @@ export function createPresenter(options = {}){
      */
     // A presenter that sends bytes to the thread with the GPU (`options.display`) converts nothing.
     const { scratches } = options;
-    if (!options.display && !scratches)
+    if (!display && !scratches)
     {
         throw new TypeError('a presenter is handed its scratches in the run cache');
     }
@@ -526,7 +529,6 @@ export function createPresenter(options = {}){
             counters.shownByOwner++;
             return owner();
         }
-        const { display } = options;
         if (display)
         {
             const pixels = display.bytes(surface.width * 4 * surface.height);
@@ -539,7 +541,7 @@ export function createPresenter(options = {}){
             counters.uploads++;
             counters.bytes += pixels.byteLength;
             display.send({ pixels, width: surface.width, height: surface.height,
-                bytesPerRow: surface.width * 4, format: FORMAT });
+                bytesPerRow: surface.width * 4, format: FORMAT, source: from.source });
             return undefined;
         }
         let using;
@@ -690,8 +692,14 @@ export function createPresenter(options = {}){
                 return;
             }
             const { width, height, pitch, bitCount } = desktop;
-            const bytes = /** @type {NonNullable<typeof converted>} */ (converted).bytes(
-                rects.reduce((sum, rect)=>sum + rectBytes(rect), 0));
+            const needed = rects.reduce((sum, rect)=>sum + rectBytes(rect), 0);
+            const bytes = display ? display.bytes(needed)
+                : /** @type {NonNullable<typeof converted>} */ (converted).bytes(needed);
+            if (bytes === null)
+            {
+                counters.unsent++;
+                return;
+            }
             let at = 0;
             for (const rect of rects)
             {

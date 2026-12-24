@@ -60,7 +60,7 @@
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 118,
      "handler modules/core/src/layers/win32/kernel32/process.js": 90,
      "idleAsync modules/core/src/system/run-link.js": 579,
-     "js-to-wasm:iiiiii:i 60690e26": 32.5,
+     "js-to-wasm:iiiiii:i c160afe6": 32.5,
      "lookAsync cellar/src/bell.js": 351,
      "run modules/core/src/process/controller.js": 615,
      "sleep modules/core/src/layers/kernel/module.js": 80,

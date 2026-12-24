@@ -3217,6 +3217,15 @@ Windows 7 and later look at the program's history first, which is not kept from 
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
 
+**A316. At 64 bits a fault inside our guest code reaches the program's `__except` only from a
+leaf.** Temporary, until the compiler of guest code says where each routine keeps the registers it
+saves. An x86-64 routine of ours carries no unwind data, so one is unwound only if it declares
+that it moved neither the stack nor a kept register (`leaf`: the interlocked calls and the SLists);
+a fault in any other - `strlen` of a bad pointer - ends the program, where Windows enters the
+handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
+reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
+the pop again, here it is that thread's access violation. *2026-12-24.*
+
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
 (Wine's `dib.c`). Those pictures leave cases out, and these were chosen, not measured. The dashes of
@@ -3227,3 +3236,22 @@ included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `
 `Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
 where a region is one column before them. A picture from Windows of any of these settles it.
 *2026-12-24.*
+
+**A318. A sound no device has taken for half a second is played by the clock, one that never
+started as one that stopped.** PlaySound without `SND_ASYNC`, MCI's `play ... wait` and MCI's
+notice end with the sound, and before the person's first click a page's sound context takes
+nothing: a program held until then would stand at its first beep. So the sound ends at its own
+length by the clock, and is dropped, not kept for the click: heard then it would come late, over
+whatever plays by then. A sound still going when the context starts is heard from its beginning,
+and those who wait for it wait to its end. The half second is chosen, not measured; a sound
+shorter than that lasts it (`createCursor`, `winmm/player.js`). *2026-12-24.*
+
+**A319. The firewall's manager keeps what it is told and keeps nothing out, and the Games Explorer
+lists games nobody sees.** A bottle has no firewall, no Games folder and no parental controls.
+`HNetCfg.FwMgr` (from XP on) reads as off, answers that every port is allowed, and keeps the
+programs and ports a setup lets through in the registry, where XP's own firewall keeps them, for
+every Windows; a program added again takes the place of its entry, where the page has E_UNEXPECTED
+for an object already in the collection. `IGameExplorer` (from Windows Vista) lists a game under
+`GameUX\Games` without reading its definition file and lets everybody play. Each says once that
+nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
+statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*

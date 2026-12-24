@@ -69,4 +69,14 @@ export const COMPILED = /** @type {const} */ ({
             0xb8, 0x01, 0x00, 0x00, 0x00, 0xc2, 0x0c, 0x00,
         ),
     },
+    GetCurrentProcess: {
+        code: Uint8Array.of(
+            0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3,
+        ),
+    },
+    GetCurrentThread: {
+        code: Uint8Array.of(
+            0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3,
+        ),
+    },
 });

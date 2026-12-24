@@ -185,9 +185,9 @@ test('a region formed before the guest wrote its code over is not what runs', as
         m.write(0x2000, written);
         await translateUntil(m, ()=>m.runtime.entryOf(0x3000) >= 0);
         assert.ok(m.runtime.entryOf(0x3000) >= 0, 'the batch was published');
-        assert.ok(m.runtime.entryOf(0x2000) < 0, 'not the region of the bytes written over');
-        m.runtime.noteHot(0x2000, 0, 64);
+        // Asked for again by itself, and by now it may be there: of the bytes there now.
         await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+        assert.ok(m.runtime.entryOf(0x2000) >= 0, 'formed again');
 
         reference.write(0x2000, written);
         reference.runtime.noteHot(0x2000, 0, 64);
@@ -265,8 +265,44 @@ function heldTranslator(){
 
 const turn = ()=>new Promise(resolve=>setTimeout(resolve, 5));
 
+/**
+ * Has a batch of two half formed, and the translator it was taken for taken back before the
+ * runtime's own call forms the other. On a loaded machine that call may come within a turn
+ * here, and the batch is out: false, and the caller begins again with another machine.
+ *
+ * @param {ReturnType<typeof machine>} m @param {ReturnType<typeof heldTranslator>} translator
+ */
+async function takenHalfFormed(m, translator){
+    const formedInPart = ()=>/** @type {any} */ (m.runtime.diagnostics()).formedInPart;
+    // Asked until the credit an earlier batch spent has come back.
+    while (formedInPart() === 0 && translator.held.length === 0)
+    {
+        await turn();
+        await m.runtime.translatePending();
+    }
+    if (translator.held.length > 0)
+    {
+        return false;
+    }
+    assert.equal(formedInPart(), 1, 'one of the two formed');
+    m.runtime.detachTranslator?.(translator.adapter);
+    return true;
+}
+
+/** @param {() => Promise<boolean>} attempt  whether it met the moment it is about */
+async function untilMet(attempt){
+    for (let tries = 0; tries < 50; tries++)
+    {
+        if (await attempt())
+        {
+            return;
+        }
+    }
+    assert.fail('the batch was out before its translator was taken, fifty times');
+}
+
 test('a batch formed whole after the pool took its translator back waits for another one',
-    async()=>{
+    ()=>untilMet(async()=>{
         const m = machine({ worker: true, translators: 0, batchRegions: 2, maxBatchRegions: 2,
             ...ONE_A_CALL });
         const busy = heldTranslator();
@@ -284,15 +320,10 @@ test('a batch formed whole after the pool took its translator back waits for ano
             m.runtime.noteHot(0x3000, 0, 2);
             m.runtime.noteHot(0x4000, 0, 2);
             const diagnostics = ()=>/** @type {any} */ (m.runtime.diagnostics());
-            // Asked until the credit the first batch spent has come back.
-            while (diagnostics().formedInPart === 0)
+            if (!await takenHalfFormed(m, taken))
             {
-                await turn();
-                await m.runtime.translatePending();
+                return false;
             }
-            assert.equal(diagnostics().formedInPart, 1, 'one of the two formed');
-            // The pool takes back the translator the batch was taken for, idle meanwhile.
-            m.runtime.detachTranslator?.(taken.adapter);
             while (diagnostics().formedWaiting === 0)
             {
                 await turn();
@@ -310,15 +341,16 @@ test('a batch formed whole after the pool took its translator back waits for ano
             }
             assert.equal(lent.held.length, 1, 'the translator lent next takes it');
             assert.equal(lent.held[0].relink.jobs.length, 2);
+            return true;
         }
         finally
         {
             await m.runtime.flush();
         }
-    });
+    }));
 
 test('a batch formed whole while the only translator is replaced waits for the one loading',
-    async()=>{
+    ()=>untilMet(async()=>{
         const m = machine({ worker: true, translators: 0, batchRegions: 2, maxBatchRegions: 2,
             ...ONE_A_CALL });
         const first = heldTranslator();
@@ -330,16 +362,11 @@ test('a batch formed whole while the only translator is replaced waits for the o
             m.runtime.noteHot(0x3000, 0, 2);
             m.runtime.noteHot(0x4000, 0, 2);
             const diagnostics = ()=>/** @type {any} */ (m.runtime.diagnostics());
-            // Taken back right after the call that formed one of the two, before
-            // the runtime's own call back forms the other.
-            while (diagnostics().formedInPart === 0)
+            if (!await takenHalfFormed(m, first))
             {
-                await turn();
-                await m.runtime.translatePending();
+                return false;
             }
-            assert.equal(diagnostics().formedInPart, 1, 'one of the two formed');
-            // The pool takes the idle translator back and lends another, still loading.
-            m.runtime.detachTranslator?.(first.adapter);
+            // The pool lends another in its place, still loading.
             const next = heldTranslator();
             m.runtime.attachTranslator?.(next.adapter);
             while (diagnostics().formedWaiting === 0)
@@ -357,12 +384,13 @@ test('a batch formed whole while the only translator is replaced waits for the o
             }
             assert.equal(next.held.length, 1, 'the translator loaded takes it');
             assert.equal(next.held[0].relink.jobs.length, 2);
+            return true;
         }
         finally
         {
             await m.runtime.flush();
         }
-    });
+    }));
 
 test('nothing is emitted here while the translator loads: the batch waits for it', async()=>{
     const config = { worker: true, translators: 0, batchRegions: 4, maxBatchRegions: 4 };

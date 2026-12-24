@@ -237,7 +237,7 @@ async function check(host, remote, made, next, name, clock){
  * @param {any} host @param {any} [remote]
  */
 const clockOf = (host, remote)=>createWriteClock({ take: host.takeWrites,
-    epochs: ()=>(remote ? [0, remote.epoch()] : []) });
+    epochs: ()=>(remote ? [0, remote.epoch()] : []) }, testRun);
 
 test('every store to a watched page marks it, on every path and on another executor', {
     timeout: 300_000 }, async()=>{

@@ -183,11 +183,6 @@ function operandAddress64(state, operand, linear = true){
     {
         value = BigInt(/** @type {number} */ (operand.disp));
     }
-    else if (operand.upper !== undefined)
-    {
-        // A 64-bit offset: no registers, both halves given.
-        value = BigInt(operand.upper) << 32n | BigInt(/** @type {number} */ (operand.disp) >>> 0);
-    }
     else
     {
         value = BigInt(operand.disp ?? 0);
@@ -305,7 +300,7 @@ function setFlags(state, instruction, flags,
  * @param {State64} state @param {import('./decode/decoder.js').Operand} operand */
 function pinned(state, operand){
     return operand.kind === 'mem'
-        ? { ...operand, rip: /** @type {true} */ (true), segment: -1, upper: undefined,
+        ? { ...operand, rip: /** @type {true} */ (true), segment: -1,
             addressSize: /** @type {64} */ (64), disp: Number(operandAddress64(state, operand)) }
         : operand;
 }
