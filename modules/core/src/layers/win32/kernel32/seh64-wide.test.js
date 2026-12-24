@@ -239,7 +239,9 @@ test('a JIT\'s lookup a walk makes runs below the record and context its handler
     view.setBigUint64(0xc030, BigInt(WIDE + 0x9010), true);
     seh.table.RtlInstallFunctionTableCallback.handler([WIDE + 0x9003, 1, WIDE + 0x9000, 1,
         0x1000, WIDE + 0x5000, 0, 0]);
-    await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    // Nothing takes it: the call never returns.
+    void seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    await new Promise(resolve=>setTimeout(resolve, 20));
     assert.deepEqual(funclets.slice(0, 2).map(call=>call.entry), [WIDE + 0x1050, WIDE + 0x5000]);
     const laid = Number(view.getBigUint64(funclets[0].rcx - WIDE, true));
     assert.ok(funclets[1].stack <= laid, 'the callback\'s stack is under the record');
@@ -323,9 +325,12 @@ test('the 64-bit last-chance filter is asked while there is stack left for it', 
             stackOverflowed: ()=>ended.push('overflowed'),
             terminate: (/** @type {any} */ what)=>ended.push(what.code) } });
         seh.table.SetUnhandledExceptionFilter.handler([0x71000]);
-        await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+        const answered = await Promise.race([
+            Promise.resolve(seh.table.RaiseException.handler([0xe0001234, 0, 0, 0])).then(()=>true),
+            new Promise(resolve=>setTimeout(resolve, 20, false))]);
         assert.deepEqual(funclets.map(call=>call.entry), room ? [WIDE + 0x1050, 0x71000] : []);
         assert.deepEqual(ended, room ? [0xe0001234] : ['overflowed', 0xe0001234]);
+        assert.equal(answered, false, 'the call does not return into a process that ended');
     }
 });
 

@@ -1294,7 +1294,8 @@ export function createSeh64(host){
 
     /**
      * An exception raised by a host call: dispatched, then the last chance. It
-     * answers where a handler sent the thread on, zero once the process ended.
+     * answers where a handler sent the thread on. Where the process ended the call
+     * never returns: answered, the thread ran on, into an exit of its own.
      *
      * @param {{ code: number, flags?: number, address: number,
      *     parameters?: (number | bigint)[] }} what
@@ -1302,8 +1303,8 @@ export function createSeh64(host){
      */
     const raiseOn = (what, faultContext)=>run((function*(){
         const result = yield* dispatch(what, faultContext);
-        const { continuation } = result.handled ? result : yield* lastChance(what, result.laid);
-        return continuation ?? 0;
+        const last = result.handled ? result : yield* lastChance(what, result.laid);
+        return last.handled ? last.continuation ?? 0 : yield new Promise(()=>{});
     })());
 
     /**
