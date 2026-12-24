@@ -131,7 +131,7 @@
      "handler modules/core/src/layers/win32/gdi32/drawing.js": 116,
      "handler modules/core/src/layers/win32/gdi32/functions.js": 14.1,
      "handler modules/core/src/layers/win32/kernel32/process.js": 11.6,
-     "handler modules/core/src/layers/win32/user32/windows.js": 75.5,
+     "defaultFor modules/core/src/layers/win32/user32/windows.js": 75.5,
      "hashOf cellar/src/dictionary.js": 6.72,
      "holesOf modules/core/src/layers/win32/user32/frame.js": 17,
      "hooks modules/core/src/layers/bridge/internal/dispatch.js": 17,

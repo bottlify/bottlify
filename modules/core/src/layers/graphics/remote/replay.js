@@ -2278,7 +2278,7 @@ export function createRecording(options){
                 {
                     args[5].moves = [];
                 }
-                return filledLater(applied[3], askCopy(applied[0], name));
+                return filledLater(applied[3], askCopy(target, applied[0], name));
             }
             if (name === 'GetData' && /** @type {any} */ (target)?.type === D3DQUERYTYPE_OCCLUSION)
             {
@@ -2383,10 +2383,10 @@ export function createRecording(options){
      * Asks for a render target's pixels and the copies out of them, made as the answer is read:
      * the target's memory is written again by the next answer, which may be read right after.
      *
-     * @param {object} source @param {string} name
+     * @param {any} target  the device @param {object} source @param {string} name
      * @returns {Promise<any>} settled once the copies are made
      */
-    const askCopy = (source, name)=>{
+    const askCopy = (target, source, name)=>{
         /** @type {{ filled: Promise<any>, moves: any[] }} */
         const copies = { filled: Promise.resolve(), moves: [] };
         const reply = ask(name, ({ answer, outs })=>{
@@ -2398,7 +2398,9 @@ export function createRecording(options){
             {
                 applyMoves?.(outs[5]?.moves ?? []);
                 applyMoves?.(copies.moves);
+                return;
             }
+            target.pictureLost?.(source);
         });
         copies.filled = Promise.resolve(reply).then(NOTHING_DONE, NOTHING_DONE);
         if (reply instanceof Promise)

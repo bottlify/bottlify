@@ -354,7 +354,7 @@
  "modules/core/src/layers/graphics/webgpu/internal/latency.js": 1,
  "modules/core/src/layers/graphics/webgpu/internal/pacer.js": 3,
  "modules/core/src/layers/graphics/webgpu/internal/pipeline.js": 9,
- "modules/core/src/layers/graphics/webgpu/internal/presenter.js": 8,
+ "modules/core/src/layers/graphics/webgpu/internal/presenter.js": 7,
  "modules/core/src/layers/graphics/webgpu/internal/profiler.js": 1,
  "modules/core/src/layers/graphics/webgpu/internal/programmable.js": 4,
  "modules/core/src/layers/graphics/webgpu/internal/reference.js": 7,
