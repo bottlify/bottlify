@@ -2301,3 +2301,35 @@ test('a mirrored DC paints a rectangle on its mirrored pixels, and a region a co
     fns.PaintRgn.handler([hdc, region]);
     assert.deepEqual(columns(6), [10, 11, 12]);
 });
+
+test('a gradient at eight bits says once that it is not dithered', ()=>{
+    const { fns, view, said, guest } = wiredGdi();
+    const [VERTICES, MESH] = [0x500, 0x540];
+    guest.setBytes(VERTICES, new Uint8Array(0x60));
+    guest.set32s(VERTICES + 16, [4, 1]);
+    guest.set32s(MESH, [0, 1]);
+    for (const [bitCount, expected] of [[32, 0], [16, 0], [8, 1]])
+    {
+        const dc = fns.CreateCompatibleDC.handler([0]);
+        putInfo(view, { width: 4, height: -1, bitCount, table: [0, 0xffffff] });
+        fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, WIRED_INFO, 0,
+            WIRED_POINTER, 0, 0])]);
+        said.length = 0;
+        assert.equal(fns.GdiGradientFill.handler([dc, VERTICES, 2, MESH, 1, 0]), 1);
+        assert.deepEqual(said, new Array(expected).fill('GdiGradientFill'), `${bitCount} bits`);
+    }
+});
+
+test('StretchDIBits counts its whole rectangle in the bounds, whatever pixels it draws', ()=>{
+    // Wine's dib.c "rle stretchdibits" and "stretchdibits": a negative extent runs back.
+    const { drawing, context } = fixture();
+    context.state.boundsState = 4;
+    // Run-length encoded, and at once at its end: not one pixel.
+    const image = /** @type {any} */ ({ header: { width: 4, height: 4, bitCount: 8,
+        compression: 1, planes: 1 }, bits: Uint8Array.of(0, 1), colors: [0] });
+    const request = { image, xSrc: 0, ySrc: 0, srcWidth: 4, srcHeight: 4, rop: SRCCOPY };
+    drawing.stretchDIBits(HDC, { ...request, xDest: 2, yDest: 3, destWidth: 4, destHeight: 4 });
+    assert.deepEqual(context.state.boundingRect, { left: 2, top: 3, right: 6, bottom: 7 });
+    drawing.stretchDIBits(HDC, { ...request, xDest: 2, yDest: 3, destWidth: -2, destHeight: -2 });
+    assert.deepEqual(context.state.boundingRect, { left: 0, top: 1, right: 6, bottom: 7 });
+});

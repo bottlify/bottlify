@@ -3211,3 +3211,14 @@ a fault in any other - `strlen` of a bad pointer - ends the program, where Windo
 handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
 reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
 the pop again, here it is that thread's access violation. *2026-12-24.*
+
+**A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
+Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
+(Wine's `dib.c`). Those pictures leave cases out, and these were chosen, not measured. The dashes of
+`PS_DOT`, `PS_DASHDOT` and `PS_DASHDOTDOT` are runs of 3 / 3, 9 / 6 / 3 / 6 and 9 / 3 / 3 / 3 / 3 / 3.
+A dash runs on round the corners of a polyline, an arc and a stroked path, as it does round a
+rectangle's. A gradient on a 5-6-5 surface is dithered in five bits of each channel, green
+included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `InvertRect`,
+`Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
+where a region is one column before them. A picture from Windows of any of these settles it.
+*2026-12-24.*
