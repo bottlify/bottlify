@@ -6965,9 +6965,11 @@ export function createRenderer(options){
      * draws test and write is the one the program bound (Wine's d3d9
      * depth_buffer_test). Per target and size, kept for the run.
      *
-     * @type {WeakMap<object, Map<string, import('../webgpu/contract.js').Surface>>}
+     * @type {WeakMap<object, Map<number, import('../webgpu/contract.js').Surface>>}
      */
     const colourStandIns = new WeakMap();
+    /** The pass `widened` answers with, filled anew for each: one is open at a time. */
+    const throughStandIns = { command: /** @type {any} */ ({}), extra: /** @type {any[]} */ ([]) };
     /**
      * Surfaces given up by the device, destroyed once the frame being
      * recorded when they were has been replayed.
@@ -12955,7 +12957,7 @@ export function createRenderer(options){
             sizes = new Map();
             colourStandIns.set(target, sizes);
         }
-        const key = `${depth.width}x${depth.height}`;
+        const key = depth.width * 0x10000 + depth.height;
         let standIn = sizes.get(key);
         if (!standIn)
         {
@@ -12975,7 +12977,8 @@ export function createRenderer(options){
 
     /**
      * The pass a command opens, drawing into a colour stand-in when its
-     * depth surface is larger than its target (`colourStandIns`).
+     * depth surface is larger than its target (`colourStandIns`). The next
+     * command's answer is the same object.
      *
      * @param {any} command
      */
@@ -12985,14 +12988,24 @@ export function createRenderer(options){
         {
             return command;
         }
+        const { command: pass, extra } = throughStandIns;
+        Object.assign(pass, command);
+        pass.target = standInOf(target, depth);
+        pass.within = target;
         // Direct3D 9's targets past the first are drawn through stand-ins
         // of their own, given back as the first's is.
-        return { ...command, target: standInOf(target, depth), within: target,
-            ...command.extra ? {
-                extra: command.extra.map((/** @type {any} */ one)=>(one
-                    ? standInOf(one, depth) : null)),
-                extraWithin: command.extra,
-            } : {} };
+        pass.extraWithin = command.extra;
+        if (command.extra)
+        {
+            extra.length = command.extra.length;
+            for (let index = 0; index < extra.length; index++)
+            {
+                const one = command.extra[index];
+                extra[index] = one ? standInOf(one, depth) : null;
+            }
+            pass.extra = extra;
+        }
+        return pass;
     }
 
     /**
@@ -13554,6 +13567,10 @@ export function createRenderer(options){
             }
         }
         giveBack(frame, pass, opened);
+        // The pass kept to be filled again keeps no surface alive past its frame.
+        const { command, extra } = throughStandIns;
+        command.target = command.within = command.depth = command.extraWithin = null;
+        extra.length = 0;
         if (surface)
         {
             frame.present(surface);

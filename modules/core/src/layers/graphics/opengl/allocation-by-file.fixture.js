@@ -46,12 +46,14 @@ for (let k = 0; k < 50; k++)
  * @param {string | readonly string[]} files  such as `opengl/matrix.js`, or
  *     `/opengl/` for a folder
  * @param {() => unknown} work  awaited where it answers a promise
- * @param {{ windows?: number, interval?: number, idle?: readonly string[] }} [options]
- *     `idle`: those of `files` that `work` is to call nothing of
+ * @param {{ windows?: number, interval?: number, idle?: readonly string[],
+ *     named?: readonly string[] }} [options]
+ *     `idle`: those of `files` that `work` is to call nothing of; `named`: the functions to
+ *     count, in place of all of them
  * @returns {Promise<number>}
  */
 export async function bytesMadeIn(files, work, options = {}){
-    const { idle = [], ...profiled } = options;
+    const { idle = [], named = null, ...profiled } = options;
     const wanted = [files].flat();
     let least = Infinity;
     await profiledWindows(async()=>{
@@ -64,7 +66,8 @@ export async function bytesMadeIn(files, work, options = {}){
         /** @param {any} node @param {string} url  of the nearest function that has one */
         const walk = (node, url)=>{
             const at = node.callFrame.url || url;
-            bytes += isOf(at, wanted) ? node.selfSize : 0;
+            bytes += isOf(at, wanted) && (named?.includes(node.callFrame.functionName) ?? true)
+                ? node.selfSize : 0;
             controlled += at.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
             strayed += node.callFrame.functionName === 'control' ? node.selfSize : 0;
             node.children.forEach((/** @type {any} */ child)=>walk(child, at));
@@ -82,10 +85,17 @@ export async function bytesMadeIn(files, work, options = {}){
     const ran = await ranBy(work);
     for (const file of wanted)
     {
-        if (!idle.includes(file) && !ran.some(url=>isOf(url, [file])))
+        if (!idle.includes(file) && !ran.some(({ url })=>isOf(url, [file])))
         {
             throw new Error(`nothing of ${file} ran: its garbage was not measured`
                 + ' (`idle` names a file the path no longer calls)');
+        }
+    }
+    for (const name of named ?? [])
+    {
+        if (!ran.some(one=>one.name === name && isOf(one.url, wanted)))
+        {
+            throw new Error(`${name} did not run: its garbage was not measured`);
         }
     }
     return least;
@@ -99,7 +109,7 @@ export async function bytesMadeIn(files, work, options = {}){
 const isOf = (url, files)=>!/\.(i?test|fixture)\.js$/.test(url)
     && files.some(file=>url.includes(file));
 
-/** The files whose functions `work` calls. @param {() => unknown} work */
+/** The functions `work` calls, each with its file. @param {() => unknown} work */
 async function ranBy(work){
     const session = new Session();
     session.connect();
@@ -109,9 +119,10 @@ async function ranBy(work){
         await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
         await work();
         const { result } = await session.post('Profiler.takePreciseCoverage');
-        return result.filter((/** @type {any} */ { functions })=>functions.some(
-            (/** @type {any} */ one)=>one.functionName !== '' && one.ranges[0].count > 0))
-            .map((/** @type {any} */ { url })=>url);
+        return result.flatMap((/** @type {any} */ { url, functions })=>functions.filter(
+            (/** @type {any} */ one)=>one.functionName !== '' && one.ranges[0].count > 0)
+            .map((/** @type {any} */ one)=>({ url: /** @type {string} */ (url),
+                name: /** @type {string} */ (one.functionName) })));
     }
     finally
     {
