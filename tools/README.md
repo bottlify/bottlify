@@ -486,6 +486,17 @@ constants over 10 frames: 600 draws a frame, 479 of them through shaders
 
 From `a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), played without and with --constants, node 24.24.0 on a 4-core Linux VM, 2026-12-23`. The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture made without --capture-memory has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.
 
+### Was the graphics worker lent a lock without its first bytes, so that a batch of indices behind another drew a wrong first one?
+
+[`read/lock-lends.mjs`](read/lock-lends.mjs): `node tools/read/lock-lends.mjs <capture> [--json] (from game.mjs --graphics-capture FILE; the program's memory is not needed)`
+
+```
+2875 locks of a part of a buffer in 0 presents; 436 begin inside a word, 110 of them right behind the buffer's last
+lent without their first bytes: 6 (12 bytes), in 3 buffers
+```
+
+From `the calls of the seam's frames gate for Direct3D 9 (frames-contract-9-worker.itest.js) on a884f189b, which had the defect, counted as they were played, node 24 on a 4-core Linux VM, 2026-12-24`. The second line is the finding: any number but 0 is a lock whose first bytes the worker never had, and the draws that read them read older ones. On the engine with d4317e5b2 it is 0. The first line says how much there was to go wrong: only a lock that begins inside a word right behind the buffer's last can lose any. Locks of a whole buffer, or several held at once, are not counted. A capture with no lock of a part of a buffer is said to be not measured.
+
 ### Does our HLSL compiler agree with Microsoft's on a title's own shaders?
 
 [`read/shader-diff.mjs`](read/shader-diff.mjs): `node tools/read/shader-diff.mjs <game-*-shaders dir> (from a game.mjs run; Windows for D3DCompiler)`
