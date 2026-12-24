@@ -77,7 +77,8 @@ async function start({ entry, bundle, args, memory, concurrency, fakeGpu, graphi
     }, (/** @type {any} */ error)=>{
         page.ended = `failed: ${error?.message ?? error}`;
     });
-    page.gpuHolds = async()=>(await app.diagnostics())
+    // The tables, not `diagnostics()`: only they ask the graphics worker for its figures.
+    page.gpuHolds = async()=>(await app.debug.tables())
         .find((/** @type {any} */ one)=>one.name === 'graphics')?.metrics?.worker?.gpuMemory
         ?? null;
     // From the clock every frame's time is written into: `app.frames()` hears of sizes alone.
