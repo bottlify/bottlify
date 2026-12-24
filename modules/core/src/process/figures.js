@@ -110,7 +110,8 @@ export function executorsOut(tables, ms){
 async function tablesNow(look){
     const began = performance.now();
     let tables = await look();
-    for (let at = 1; at < LOOKS && (at === 1 || !tables?.some(table=>table.name === 'cpu')
+    for (let at = 1; at < LOOKS && (at === 1 || !tables?.some((/** @type {any} */ table)=>
+        table.name === 'cpu')
         || executorsOut(tables, performance.now() - began) > 0); at++)
     {
         await new Promise(done=>setTimeout(done, LOOK_MS));
