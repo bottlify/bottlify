@@ -2613,10 +2613,13 @@ test('on one bit a colour not there is what the background is not, a section or 
     };
     for (const dc of [mono, section])
     {
-        assert.deepEqual(drawn(dc, LIGHT, RED), [0, 0], 'over a light one');
+        // A solid brush is dithered on the monochrome bitmap: its first pixel is 1 for red.
+        const brush = (/** @type {number} */ bit)=>(dc === mono ? 1 : bit);
+        assert.deepEqual(drawn(dc, LIGHT, RED), [brush(0), 0], 'over a light one');
         assert.deepEqual(drawn(dc, DARK, RED), [1, 1], 'over a dark one');
         assert.deepEqual(drawn(dc, LIGHT, LIGHT), [1, 1], 'the background itself');
-        assert.deepEqual(drawn(dc, LIGHT, 0x02000000 | LIGHT), [0, 0], 'not by another name');
+        assert.deepEqual(drawn(dc, LIGHT, 0x02000000 | LIGHT), [brush(0), 0],
+            'not by another name');
         assert.deepEqual(drawn(dc, LIGHT, 0xffffff), [1, 1], 'a colour that is there');
         assert.deepEqual(drawn(dc, DARK, 0), [0, 0], 'and the other');
     }
@@ -2658,4 +2661,63 @@ test('GradientFill leaves a monochrome bitmap as it is, and says it is done', ()
     guest.set32s(MESH, [0, 1]);
     assert.equal(fns.GdiGradientFill.handler([dc, VERTICES, 2, MESH, 1, 0]), 1);
     assert.equal(fns.GetPixel.handler([dc, 3, 0]), 0);
+});
+
+test('a solid brush is dithered on a monochrome bitmap, and black and white are whole', ()=>{
+    const { fns } = wiredGdi();
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    fns.SelectObject.handler([dc, fns.CreateBitmap.handler([8, 8, 1, 1, 0])]);
+    const rows = (/** @type {number} */ color)=>{
+        fns.SelectObject.handler([dc, fns.CreateSolidBrush.handler([color])]);
+        fns.PatBlt.handler([dc, 0, 0, 8, 8, 0xf00021]);
+        return Array.from({ length: 8 }, (__, y)=>Array.from({ length: 8 }, (___, x)=>
+            fns.GetPixel.handler([dc, x, y]) === 0 ? 0 : 1).join(''));
+    };
+    // Windows' own picture of this colour, by its hash (Wine's dib.c "solid patblt" on "1 ddb").
+    const four = ['11101110', '01010101', '10101010', '01010101'];
+    assert.deepEqual(rows(0xffaa33), [...four, ...four]);
+    assert.deepEqual(new Set(rows(0)), new Set(['00000000']));
+    assert.deepEqual(new Set(rows(0xffffff)), new Set(['11111111']));
+    // Never fewer pixels for a brighter grey, and all sixty-four steps.
+    const lit = Array.from({ length: 256 }, (__, grey)=>rows(grey * 0x010101).join('')
+        .replaceAll('0', '').length);
+    assert.ok(lit.every((count, grey)=>grey === 0 || count >= lit[grey - 1]));
+    assert.equal(new Set(lit).size, 65);
+});
+
+test('a brush of a bitmap\'s own sixteen bits is its words, and a deep one is cut on eight', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT, BRUSH] = [0x2000, 0x3000, 0x4000];
+    const dc = fns.CreateCompatibleDC.handler([0]);
+    const brushOf = (/** @type {number} */ bitCount, /** @type {number} */ pixel)=>{
+        guest.set32s(BRUSH, [40, 8, -8, 1 | bitCount << 16, 0, 0, 0, 0, 0, 0,
+            ...Array(64).fill(pixel)]);
+        fns.SelectObject.handler([dc, fns.CreateDIBPatternBrushPt.handler([BRUSH, 0])]);
+        fns.PatBlt.handler([dc, 0, 0, 2, 1, 0xf00021]);
+    };
+    guest.set32s(HEADER, [40, 4, -1, 1 | 16 << 16, 0, 0, 0, 0, 0, 0]);
+    fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0])]);
+    brushOf(16, 0xffff7c00 | 0);
+    assert.equal(guest.u32(guest.u32(OUT)), 0xffff7c00, 'the spare bit as it is');
+    guest.set32s(HEADER, [40, 4, -1, 1 | 8 << 16, 0, 0, 0, 0, 256, 0,
+        ...Array.from({ length: 256 }, (__, index)=>index * 0x010101)]);
+    fns.SelectObject.handler([dc, fns.CreateDIBSection.handler([dc, HEADER, 0, OUT, 0, 0])]);
+    brushOf(32, 0xff0000);
+    assert.equal(guest.u8(guest.u32(OUT)), 87, 'red by five bits a channel');
+});
+
+test('a blend from a source of no fourth byte leaves an opaque one', ()=>{
+    const { fns, guest } = wiredGdi();
+    const [HEADER, OUT] = [0x2000, 0x3000];
+    const [dc, from] = [32, 24].map(bitCount=>{
+        const made = fns.CreateCompatibleDC.handler([0]);
+        guest.set32s(HEADER, [40, 2, -1, 1 | bitCount << 16, 0, 0, 0, 0, 0, 0]);
+        fns.SelectObject.handler([made, fns.CreateDIBSection.handler([made, HEADER, 0, OUT, 0,
+            0])]);
+        return { made, bits: guest.u32(OUT) };
+    });
+    guest.set32s(dc.bits, [0, 0]);
+    fns.GdiAlphaBlend.handler([dc.made, 0, 0, 1, 1, from.made, 0, 0, 1, 1, 0xff0000]);
+    fns.GdiAlphaBlend.handler([dc.made, 1, 0, 1, 1, from.made, 0, 0, 1, 1, 0x800000]);
+    assert.deepEqual([0, 4].map(at=>guest.u32(dc.bits + at) >>> 24), [255, 128]);
 });
