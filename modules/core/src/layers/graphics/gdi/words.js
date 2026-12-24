@@ -52,6 +52,24 @@ export function wordsOf(surface){
 }
 
 /**
+ * A colour cut to five bits a channel, the middle of each step: how Windows looks a blend's colour
+ * up in a palette, and a deeper source's in one of eight bits (Wine's dib.c "AlphaBlend src
+ * 32-bpp" and "BitBlt src 32-bpp SRCCOPY" on its palettes). A blit into four bits, a pen and a
+ * brush are looked up whole.
+ *
+ * @param {number} pixel
+ */
+export const fiveBits = pixel=>(pixel & 0xf8f8f8) | 0x040404;
+
+/**
+ * Whether a blit between the two looks its colours up so.
+ *
+ * @param {import("./contract.js").Surface} dest @param {import("./contract.js").Surface} src
+ */
+export const cutsColours = (dest, src)=>dest.bitCount === 8
+    && (src.depth ?? src.bitCount ?? 32) > 8;
+
+/**
  * Whether two surfaces' words mean the same colours, so that one's are the other's: the same
  * layout and, for indices, the same table.
  *
@@ -133,6 +151,7 @@ export function blitRows(blit){
     const { table, background } = blit;
     const count = area.right - area.left;
     const toWord = wordsOf(dest);
+    const cuts = src !== null && cutsColours(dest, src);
     const load = /** @type {NonNullable<typeof dest.loadWords>} */ (dest.loadWords);
     const store = /** @type {NonNullable<typeof dest.storeWords>} */ (dest.storeWords);
     const own = room(0, count);
@@ -178,7 +197,8 @@ export function blitRows(blit){
             {
                 const pixel = src.readRow ? sources[i]
                     : src.read(area.left + shiftX + i, y + shiftY);
-                sources[i] = toWord(convert ? convert(pixel) : pixel);
+                const shown = convert ? convert(pixel) : pixel;
+                sources[i] = toWord(cuts ? fiveBits(shown) : shown);
             }
         }
         if (solid !== undefined && !mask || !pattern && !mask)

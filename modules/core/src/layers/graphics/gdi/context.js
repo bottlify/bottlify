@@ -42,8 +42,9 @@ import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
 } from './shapes.js';
-import { MONOCHROME, colorToPixel, intersectRect, isEmptyRect, pixelToColor, surfaceBounds }
-    from './surface.js';
+import {
+    MONOCHROME, colorToPixel, intersectRect, isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
+} from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
@@ -358,6 +359,27 @@ export function createGdiDrawing(options = {}){
         return value & 0x00ffffff;
     };
 
+    /**
+     * The colour a pen or a brush draws a COLORREF in. On a one-bit DIB section one that its
+     * table does not have is the entry the background is not nearest to, unless it is the
+     * background itself (Wine's dib.c "h and v solid lines" and "PaintRgn" on "1": blue is 0
+     * over a black background and 1 over a green one).
+     *
+     * @param {any} context @param {number} color
+     */
+    const inkColor = (context, color)=>{
+        const named = resolveColor(context, color);
+        const { bitCount, mono, palette } = context.surface;
+        const pixel = colorToPixel(named);
+        if (bitCount !== 1 || mono || !palette || nearestEntry(palette, pixel).exact)
+        {
+            return named;
+        }
+        const background = resolveColor(context, context.state.bkColor);
+        const { index } = nearestEntry(palette, colorToPixel(background));
+        return pixelToColor(palette[named === background ? index : 1 - index] & 0xffffff);
+    };
+
     /** @param {any} context @returns {import("./shapes.js").Pen} */
     const penOf = context=>{
         const record = objects.get(context.state.pen);
@@ -379,10 +401,10 @@ export function createGdiDrawing(options = {}){
             ? patternBy(context, objects.get(pen.ink)?.attributes
                 ?? { style: pen.brushStyle, color: pen.color, hatch: pen.hatch }) : undefined;
         return { ...pen, nib, ink, color: context.surface.mono === true
-            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color),
+            ? monoPenColor(context, pen.color >>> 0) : inkColor(context, pen.color),
         // Between them the background as itself, on a monochrome bitmap the nearer of its two.
         ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
-            ? resolveColor(context, context.state.bkColor) : null } : {} };
+            ? inkColor(context, context.state.bkColor) : null } : {} };
     };
 
     /**
@@ -422,11 +444,14 @@ export function createGdiDrawing(options = {}){
      */
     const patternBy = (context, attributes)=>createPattern({
         attributes: attributes.color === undefined ? attributes
-            : { ...attributes, color: resolveColor(context, attributes.color) },
+            : { ...attributes, color: inkColor(context, attributes.color) },
         bkMode: context.state.bkMode,
-        bkColor: resolveColor(context, context.state.bkColor),
-        textColor: resolveColor(context, context.state.textColor),
+        bkColor: inkColor(context, context.state.bkColor),
+        textColor: inkColor(context, context.state.textColor),
         mono: context.surface.mono === true,
+        oneBit: context.surface.bitCount !== 1 ? undefined : context.surface.mono === true
+            ? MONOCHROME : [context.state.textColor, context.state.bkColor].map(color=>
+                colorToPixel(inkColor(context, color))),
         origin: context.brushOrigin,
         paletteColors: ()=>{
             const palette = objects.get(context.state.palette ?? 0);

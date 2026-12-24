@@ -64,6 +64,7 @@
  *           Its pixels as words, a row `pitch / 4` words apart from the first
  *           stored one, when each word is the pixel itself; null or absent
  *           when it is not.
+ * @property {number} [depth]  How deep the picture is it was read from, where that is not its own.
  * @property {() => boolean} [stands]  Whether its bytes still are the pixels' (`rows.js`).
  * @property {(pixel: number) => number} [toWord]  The word the surface holds for a pixel.
  * @property {(y: number, x: number, count: number, into: Uint32Array, at: number) => void

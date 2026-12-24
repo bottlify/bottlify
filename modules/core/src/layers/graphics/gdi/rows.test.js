@@ -159,5 +159,5 @@ test('a surface by rows gives way to a view once its memory lies together', ()=>
     assert.equal(looks, 1);
     epoch = 6;
     together = true;
-    assert.equal(surface.stands(), false);
+    assert.deepEqual([surface.stands(), surface.stands()], [false, false], 'whoever asks');
 });

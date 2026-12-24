@@ -101,8 +101,12 @@ export function surfaceByRows(memory, bits, attributes){
             {
                 return true;
             }
+            if (memory.contiguous(bits, pitch * height) !== null)
+            {
+                return false;
+            }
             laid = now;
-            return memory.contiguous(bits, pitch * height) === null;
+            return true;
         },
         read(x, y){
             load(y, x, 1);
