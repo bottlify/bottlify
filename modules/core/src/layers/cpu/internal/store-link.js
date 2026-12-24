@@ -50,14 +50,13 @@ import { errorText } from '../../../system/error-text.js';
 /** @typedef {{ take: (bytes: number) => boolean, give: (bytes: number) => void }} Charge */
 /**
  * Cork's holder of compiled modules for a store and a charge (`sharedModulesOf`).
- *
  * @typedef {(store: object, cap: number, charge: Charge | null) => ({
  *     get: (key: string, now?: number) => { module: WebAssembly.Module, bytes: number }
  *         | undefined, retire: (key: string) => void,
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
  *     sweep: (now: number, age?: number) => number,
- *     stats: () => { held: number, bytes: number, hits: number, added: number,
- *         dropped: number } } | null)} HolderOf
+ *     stats: () => Record<'held' | 'bytes' | 'hits' | 'added' | 'dropped', number> } | null)
+ * } HolderOf
  */
 
 /**
