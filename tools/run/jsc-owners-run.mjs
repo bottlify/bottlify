@@ -110,7 +110,9 @@ app.run({ maxTurns: Infinity }).then((/** @type {number} */ code)=>{
 });
 /** @param {any[]} tables @param {string} name */
 const metricsOf = (tables, name)=>tables.find(table=>table.name === name).metrics;
-const calls = ()=>metricsOf(app.diagnostics(), 'bridge').calls;
+// One layer's table, twice a second: all of them make half a megabyte of garbage an ask, and
+// asked at each 50 ms were half of what this tool found.
+const calls = ()=>metricsOf(app.diagnostics('bridge'), 'bridge').calls;
 while (calls() < asked.calls)
 {
     if (ended !== '' || performance.now() - from > asked.minutes * 60_000)
@@ -119,7 +121,7 @@ while (calls() < asked.calls)
             ended || 'time is up'}`);
         process.exit(1);
     }
-    await sleep(50);
+    await sleep(500);
 }
 app.pause();
 await sleep(1000);
