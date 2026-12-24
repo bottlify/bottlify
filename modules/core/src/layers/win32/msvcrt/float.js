@@ -124,10 +124,7 @@ export function leaveResult(fpu, value, nan, single = false){
 }
 
 /**
- * Builds a cdecl entry whose result is a double.
- *
- * EAX is left at zero, which is what a compiler's own call sequence expects:
- * it reads the result off the FPU stack and never looks at EAX at all.
+ * Builds a cdecl entry whose result is a double. EAX is zero: a caller never looks at it.
  *
  * @param {FloatHost} fpu
  * @param {string} sig  `RET Name(params)`

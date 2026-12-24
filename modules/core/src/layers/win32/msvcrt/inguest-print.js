@@ -55,8 +55,9 @@ const digitByte = (/** @type {number} */ d)=>(d < 10 ? (48 + d) | 0 : (87 + d) |
 
 /**
  * Where 2013's runtime, which sets errno for a text without room for its terminator, is told of
- * one written already: whose list it was, on its thread's stack, and the answer. Its handler
- * has no more to do than that. None in the others'.
+ * one written already: whose list it was, on its thread's stack, and in its lowest bit whether
+ * the text was longer than the room. One word, so of two threads at once one is told whole and
+ * the other's call is done again. None in the others'.
  */
 export const CUT_SHORT = new Uint32Array(1);
 
@@ -711,8 +712,7 @@ export function _vsnprintf({ u8, u32, ptr, setU8, setU32, host, pointerBytes }, 
     {
         return total > count ? -1 : total | 0;
     }
-    setU32(CUT_SHORT[0], list >>> 0);
-    setU32(CUT_SHORT[0] + 4, total > count ? 0xffffffff : total);
+    setU32(CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
     return host();
 }
 
@@ -1515,8 +1515,7 @@ export function _vsnwprintf({ u16, u32, ptr, setU16, setU32, host, pointerBytes 
     {
         return total > count ? -1 : total | 0;
     }
-    setU32(CUT_SHORT[0], list >>> 0);
-    setU32(CUT_SHORT[0] + 4, total > count ? 0xffffffff : total);
+    setU32(CUT_SHORT[0], (list | (total > count ? 1 : 0)) >>> 0);
     return host();
 }
 

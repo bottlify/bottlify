@@ -457,19 +457,21 @@ export function createMsvcrtFunctions(host){
     /** A form of 2013's, which has only errno to set where the code has written the text. */
     const cutShort = (/** @type {any} */ form)=>({ ...form,
         tables: ()=>{
-            cut ||= host.allocate?.(8) ?? 0;
-            guest.fill(cut, 0, 8);
+            cut ||= host.allocate?.(4) ?? 0;
+            guest.fill(cut, 0, 4);
             return { CUT_SHORT: cut };
         },
         handler: (/** @type {number[]} */ args)=>{
             const list = args[args.length - 1] >>> 0;
-            if (cut === 0 || list === 0 || guest.u32(cut) !== list)
+            const told = cut === 0 ? 0 : guest.u32(cut);
+            if (list === 0 || (list & 1) !== 0 || (told & ~1) >>> 0 !== list)
             {
                 return form.handler(args);
             }
             guest.set32(cut, 0);
             errno(ERANGE);
-            return guest.i32(cut + 4);
+            // The room is what a text that only lacks its terminator is as long as.
+            return (told & 1) !== 0 ? -1 : args[1];
         } });
 
     /**
