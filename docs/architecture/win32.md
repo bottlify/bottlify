@@ -431,7 +431,7 @@ flowchart TD
   them, through its installer's DirectX setup, which puts them in `C:\WINDOWS\system32\`, or as DLLs
   beside its `.exe`. A copy beside the `.exe` is loaded as the real DLL; for every other the
   engine's table answers `d3dx9_*`, `d3dx10_*` and `d3dx11_42`/`_43`, the copy in `system32`
-  included. D3DX 10 and 11 are one library over two devices: the image loaders make their
+  included, whether the search, PATH, the current folder or a `LoadLibraryEx` flag names it. D3DX 10 and 11 are one library over two devices: the image loaders make their
   textures through the device's own creates, the compiles go to `D3DCompile`.
 - **Where an engine library stands as a file:** in the system folder, as a file a setup or a
   program can find, read and replace (`withSystemLibraries`). The programs the engine runs in

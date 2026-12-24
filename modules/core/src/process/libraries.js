@@ -18,6 +18,7 @@ import { imageLayout } from '../layers/loader/internal/image.js';
 import { bodiesFile } from '../system/laid-image.js';
 import { mangledCall } from '../layers/loader/internal/mangling.js';
 import { Level } from '../layers/log/internal/journal.js';
+import { pathKey } from './module-table.js';
 
 /**
  * One event's payload as a line.
@@ -362,6 +363,12 @@ export const ISOLATIONAWARE_MANIFEST = 2;
 /** Where Windows looks for a bare library name after the program's own directory. */
 export const SYSTEM_LIBRARY_DIRECTORIES = ['C:\\WINDOWS\\system32\\', 'C:\\WINDOWS\\'];
 
+/** A directory as another spelling of it compares. @param {string} directory */
+const plain = directory=>pathKey(directory).replace(/\\$/, '');
+/** The system's directories, a 32-bit process's on a 64-bit Windows among them. */
+const SYSTEM_DIRECTORIES = new Set([...SYSTEM_LIBRARY_DIRECTORIES, 'C:\\WINDOWS\\SysWOW64']
+    .map(plain));
+
 /**
  * Every place a LoadLibrary at run time looks, in order: beside the
  * executable first, then the system directories -- which is where an
@@ -371,7 +378,8 @@ export const SYSTEM_LIBRARY_DIRECTORIES = ['C:\\WINDOWS\\system32\\', 'C:\\WINDO
  * name that fixes its place (`fixedLibraryPath`) is looked for nowhere else; a
  * relative one with a directory in it is searched for as a bare one is.
  *
- * `ours` drops the system directories: for a name the engine's own table
+ * `ours` drops the system directories, whichever road names them - PATH, the current
+ * directory, a flag: for a name the engine's own table
  * already answers, the system's copy is the engine's, and a runtime an
  * installer put there is not loaded beside it. Two of one library in a process
  * -- the installed D3DX compiling an effect our D3DX is then asked to read --
@@ -397,16 +405,20 @@ export function libraryCandidates(name, imagePath, currentDirectory, how = {}){
     }
     /** @param {string} directory */
     const inside = directory=>`${directory.replace(/[\\/]+$/, '')}\\${name}`;
+    const own = imagePath.slice(0, imagePath.lastIndexOf('\\') + 1);
+    /** @param {string} directory */
+    const allowed = directory=>!how.ours || plain(directory) === plain(own)
+        || !SYSTEM_DIRECTORIES.has(plain(directory));
     if (how.only)
     {
-        return how.only.map(inside);
+        return how.only.filter(allowed).map(inside);
     }
-    const first = `${imagePath.slice(0, imagePath.lastIndexOf('\\') + 1)}${name}`;
-    const places = [how.from ? inside(how.from) : first,
-        ...how.ours ? [] : SYSTEM_LIBRARY_DIRECTORIES.map(directory=>directory + name)];
-    for (const directory of [currentDirectory, ...how.path ?? []])
+    /** @type {string[]} */
+    const places = [];
+    for (const directory of [how.from ?? own, ...SYSTEM_LIBRARY_DIRECTORIES, currentDirectory,
+        ...how.path ?? []])
     {
-        const place = directory ? inside(directory) : null;
+        const place = directory && allowed(directory) ? inside(directory) : null;
         if (place && !places.some(known=>known.toLowerCase() === place.toLowerCase()))
         {
             places.push(place);

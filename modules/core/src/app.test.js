@@ -720,6 +720,13 @@ test('a bare name is looked for beside the executable, then where the system kee
     // wins, the system's is the engine's.
     assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true }),
         ['C:\\App\\d3dx9_24.dll']);
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, 'C:\\Windows\\System32', { ours: true,
+        path: ['c:/windows/system32/', 'C:\\WINDOWS', 'C:\\windows\\syswow64', 'D:\\Tools'] }),
+    ['C:\\App\\d3dx9_24.dll', 'D:\\Tools\\d3dx9_24.dll'], 'whichever road names its folder');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', IMAGE, undefined, { ours: true,
+        only: ['C:\\App', 'C:\\WINDOWS\\system32\\'] }), ['C:\\App\\d3dx9_24.dll'], 'a flag too');
+    assert.deepEqual(libraryCandidates('d3dx9_24.dll', 'C:\\WINDOWS\\system32\\tool.exe', undefined,
+        { ours: true }), ['C:\\WINDOWS\\system32\\d3dx9_24.dll'], 'but beside the program');
 });
 
 test('a LOAD_LIBRARY_SEARCH_* search looks in its places alone, in the documented order', ()=>{
