@@ -18,9 +18,7 @@ import { REPO_ROOT, isMain } from '../lib/common.mjs';
 
 /** Files still wide, and why; one that no longer is fails until it is taken out. */
 export const KNOWN = new Map([
-    ['modules/core/src/layers/graphics/opengl/arb-program.js',
         'an ellipsis in two of its error messages'],
-    ['modules/core/src/layers/graphics/opengl/gpu.js', 'arrows in three comments'],
 ]);
 
 /**
