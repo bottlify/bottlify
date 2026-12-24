@@ -140,6 +140,17 @@ export function enterRegion(fn, label, budget, view, layout, range = undefined){
         view.getInt32(regs + 8, true), range ?? view.getInt32(regs + 12, true));
 }
 
+/**
+ * A region's mark in the code a way out answers, above its kind and its vector of 8 bits: its
+ * entry folded to 15 bits, never 0. Two entries alike in it are told apart by the instruction
+ * they left at.
+ *
+ * @param {number} entry
+ */
+export const regionMark = entry=>((entry ^ entry >>> 15) & 0x7fff) || 1;
+/** Where the mark begins. */
+export const MARK_SHIFT = 16;
+
 /** The import object entries for `MATH_IMPORTS`. */
 export function mathImports(){
     return {
@@ -537,6 +548,8 @@ const NO_BLOCKS = [];
  * @property {boolean} [watchWrites]  Test each store at its own EIP.
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
  * @property {number} shut  the page flags that close a page to this code (`shutTo`)
+ * @property {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the layout
+ *     asked for, which `layout` is but for flat code's RAM (`flatLayout`)
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
@@ -737,7 +750,7 @@ export function prepareModule(m, given, features, memory = {},
     m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
-        shut: shutTo(layout, flat),
+        shut: shutTo(layout, flat), given,
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
         leaveOut, ...bases, ...helpers,
     };
@@ -1341,6 +1354,28 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
  */
 
 /**
+ * What a region may no longer take for granted of the frames, one bit each: the stack in one
+ * run of them, the frames its code addresses fixed, or its memory in the space's one run
+ * (`inRun`), whose region reads the frame table.
+ */
+export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4 });
+
+/** Each flat module's context for the regions of it that read the frame table.
+ * @type {WeakMap<ModuleContext, ModuleContext>} */
+const tabledOf = new WeakMap();
+/** @param {ModuleContext} context @returns {ModuleContext} */
+const tabled = context=>{
+    let made = tabledOf.get(context);
+    if (made === undefined)
+    {
+        made = { ...context, flat: false, layout: context.given,
+            shut: shutTo(context.given, false) };
+        tabledOf.set(context, made);
+    }
+    return made;
+};
+
+/**
  * Adds a region's function to the module.
  *
  * @param {ModuleContext} context
@@ -1801,7 +1836,12 @@ export class RegionEmitter {
     {
         // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
         this.frameFallback = frameFallback;
-        this.stackRebased = (frameFallback & 1) !== 0;
+        this.stackRebased = (frameFallback & FrameFallback.STACK) !== 0;
+        if (context.flat === true && frameFallback & FrameFallback.TABLE)
+        {
+            // Its accesses kept missing the run: this one reads the table, in the same module.
+            context = tabled(context);
+        }
         this.context = context;
         /** The region as formed, and the options, for the function of its copies. */
         this.formed = formed;
@@ -1948,7 +1988,7 @@ export class RegionEmitter {
         }
         if (this.stackRebased && context.looseStacks === true)
         {
-            this.context = { ...context, looseStacks: false };
+            this.context = { ...this.context, looseStacks: false };
         }
         /** By block start, its index in the region as formed, for a diagnostic build's marks. */
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
