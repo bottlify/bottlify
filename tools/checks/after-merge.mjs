@@ -49,6 +49,7 @@ export const BASELINES = {
     'tools/checks/method-signatures-baseline.json': 'tools/checks/check-method-signatures.mjs',
     'tools/checks/no-room-baseline.json': 'tools/checks/check-no-room.mjs',
     'tools/checks/signatures-baseline.json': 'tools/checks/check-signatures.mjs',
+    'tools/checks/out-widths-unreached.json': 'tools/checks/check-out-widths.mjs',
     'tools/checks/pointer-outs-baseline.json': 'tools/checks/check-pointer-outs.mjs',
     'tools/checks/struct-tables-baseline.json': 'tools/checks/check-struct-tables.mjs',
     'tools/checks/text-pairs-baseline.json': 'tools/checks/check-text-pairs.mjs',
