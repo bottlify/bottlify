@@ -568,7 +568,7 @@ const bind = (listen, send)=>{
         const serving = channel.serve();
         return Promise.race([running, serving.then(()=>running)]).then(
             report=>publishResult(channel, report),
-            (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e),
+            (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e), reason: e?.reason,
                 memoryRefused: starting && memoryRefused(e),
                 diagnostics: e?.diagnostics ?? null })).finally(async()=>{
             channel.close();

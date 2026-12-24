@@ -1296,9 +1296,9 @@ export function scalars(layers){
 }
 
 /**
- * Asks the processes for their diagnostics until every executor has answered once: they answer
+ * Asks the processes for their diagnostics until no executor's answer is still out: they answer
  * between slices, which on a busy game took longer than a moment, and one that had not was
- * missing from the run's report.
+ * missing from the run's report, or in it with what it had said as the run began.
  *
  * @param {() => Promise<(any[] | null)[]>} ask  each process's layer tables, asked anew
  * @param {{ forMs?: number, everyMs?: number }} [limits]
@@ -2106,7 +2106,7 @@ export function createHarness(canvas, how = {}){
                 endRun = ()=>done(-1);
             });
             result.exitCode = await Promise.race([app.run({
-                maxTurns: request.maxTurns ?? 200000,
+                maxTurns: request.maxTurns,
                 timeoutMs: request.maxMs ?? null,
             }), stopped]);
             result.stopped = `exited with ${result.exitCode}`;
@@ -2268,6 +2268,7 @@ export function createHarness(canvas, how = {}){
                     said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
                     // Why its last report was not answered, where it was not.
                     answer: one.answer ?? null, unanswered: one.unanswered ?? null,
+                    answeredMsAgo: one.answeredMsAgo ?? null,
                     // Its own translator's account, less the lists a profile run fills.
                     cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
                         : null })),

@@ -1860,18 +1860,13 @@ a region's prologue uses the delta only where the stack's window of accesses lie
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
-**B14. A 64-bit process's first thread begins a frame, 64 KiB, below its stack's top.** Windows
-leaves it a few hundred bytes, and so do we at 32 bits, where one run needs no frame table. The
-stack's last frame is followed by none of its own, so its frame table entry has SEAM, and each
-access to it by a pointer takes the slow branch: a decompressor whose window lay there ran 15.0
-machine instructions a guest instruction of its translated code, 8.1 a frame lower. The thread block
-names the same base, the stack is reserved a frame larger, so all a program's header asks for lies
-below its start, and an access past the top faults as before (`stack-edge.itest.js`). The frame is
-the stack's to a program: committed to VirtualQuery with the rest, and zeros to one that reads from
-its stack pointer up to the base, as a collector does. What it can see is the distance, 64 KiB more,
-and a reserve as much larger. The price is 64 KiB of RAM a process. The threads it makes later begin
-at their top still, with the same bit up there.
-*2026-12-23.*
+**B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
+day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
+process lies in one run at both widths now (A288), whose code looks at no SEAM, and a program can
+see how far its stack pointer is from its thread block's StackBase, where a packed one's loader may
+look. What reads the table still pays, a process with no run or a region gone from it: 15.0 machine
+instructions for 8.1 where a decompressor's window lies in that frame
+([`long-space-runs.md`](long-space-runs.md)).
 
 ## C. Process model and porting
 
@@ -2860,7 +2855,10 @@ because the host reads some by a dword: a size past it is refused as memory it d
 reservation, a view and a copy between processes take theirs whole (`wholeSizes`). A 16 GiB space's tables take
 29 MiB of the bottle (a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
 (Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
-*2026-11-24, 2026-12-07, 2026-12-22.*
+Since 2026-12-23 what lies below 2 GiB has its home in the run's window as a 32-bit process's has
+(`flatSpace`), found at a constant with no entry read; a region that keeps reaching past it, or a
+frame off its home, reads the table as above, that region alone (`runMissed`).
+*2026-11-24, 2026-12-07, 2026-12-22, 2026-12-23.*
 
 **A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
 had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler
