@@ -29,10 +29,9 @@
 - A program is told it has one processor for each of its executors
   ([`cpu.cores`](../configuration.md#cpu)), and a thread's affinity mask keeps it to those executors.
   Not done: a child process does not inherit its parent's narrowed process mask; a process handle
-  other than the caller's own reads and sets the caller's mask;
-  `NtSetInformationProcess(ProcessAffinityMask)` is accepted and ignored;
-  `NtQueryInformationThread`/`NtSetInformationThread` know no affinity; GetActiveProcessorCount,
-  GetLogicalProcessorInformationEx and the processor-group calls are not exported.
+  other than the caller's own reads and sets the caller's mask, and a thread made in another
+  process by `CreateRemoteThreadEx` starts on that process's processors whatever the attribute list
+  names.
 - The instructions a thread retired (the kernel's `byThread`) are the same on any number of
   executors for the same path through the program, and the cpu's `instructions` are every
   executor's together. A call that blocks retires its stub up to the call into the host; its

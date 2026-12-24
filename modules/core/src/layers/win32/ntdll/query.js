@@ -126,6 +126,7 @@ const STATUS_PORT_NOT_SET = 0xc0000353;
 /** The debug classes: answered from the debugger's record. */
 const DEBUG_CLASSES = new Set([PROCESS_DEBUG_PORT, PROCESS_DEBUG_OBJECT_HANDLE,
     PROCESS_DEBUG_FLAGS]);
+const PROCESS_AFFINITY_MASK = 21;
 const PROCESS_EXECUTE_FLAGS = 0x22;
 /** The image's path, a UNICODE_STRING and the characters after it: native, Win32. */
 const PROCESS_IMAGE_FILE_NAME = 27;
@@ -1241,19 +1242,29 @@ export function createQueryFunctions(host){
         },
 
         /**
-         * The execute flags are permanent, so changing them is refused as
-         * Windows refuses a permanent policy. Every other class is taken and
-         * kept nowhere, and says so.
+         * The affinity is SetProcessAffinityMask's. The execute flags are
+         * permanent, so changing them is refused as Windows refuses a permanent
+         * policy. Every other class is taken and kept nowhere, and says so.
          */
         NtSetInformationProcess: {
             sig: 'NTSTATUS NtSetInformationProcess(HANDLE ProcessHandle, '
                 + 'PROCESSINFOCLASS ProcessInformationClass, PVOID ProcessInformation, '
                 + 'ULONG ProcessInformationLength)',
             /** @param {number[]} args */
-            handler: ([, infoClass])=>{
+            handler: ([, infoClass, information, length])=>{
                 if (wholeAddress(infoClass) === PROCESS_EXECUTE_FLAGS)
                 {
                     return STATUS.ACCESS_DENIED;
+                }
+                if (wholeAddress(infoClass) === PROCESS_AFFINITY_MASK)
+                {
+                    if ((length >>> 0) !== pointerBytes)
+                    {
+                        return STATUS.INFO_LENGTH_MISMATCH;
+                    }
+                    return processors.setProcessMask(guest.ptr(wholeAddress(information)))
+                        ? processors.answer('NtSetInformationProcess', STATUS.SUCCESS)
+                        : STATUS.INVALID_PARAMETER;
                 }
                 host.divergence?.('NtSetInformationProcess',
                     `information class ${wholeAddress(infoClass)} is taken and ignored`);

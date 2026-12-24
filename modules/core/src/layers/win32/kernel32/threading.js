@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { groupMaskAt } from './processor.js';
+import { PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY, attributeValue } from './spawn.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
 import {
@@ -130,6 +132,7 @@ const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
 
 /**
  * @typedef {Object} ThreadingHost
+ * @property {import('./processor.js').Processors} [processors]  The process's processors and masks.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {any} kernel                       The kernel layer's API.
@@ -2161,8 +2164,33 @@ export function createThreadingFunctions(host){
                 + 'DWORD dwCreationFlags, LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList, '
                 + 'LPDWORD lpThreadId)',
             /** @param {number[]} args */
-            handler: ([process, attributes, stack, start, parameter, flags, , threadId])=>
-                remoteThread(process, [attributes, stack, start, parameter, flags, threadId]),
+            handler: ([process, security, stack, start, parameter, flags, attributes, threadId])=>{
+                const { processors } = host;
+                const affinity = attributeValue(guest, wholeAddress(attributes),
+                    PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY);
+                const asked = affinity && processors
+                    ? groupMaskAt(guest, processors, affinity.at) : null;
+                if (asked && 'status' in asked)
+                {
+                    host.setLastError(ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                const made = remoteThread(process, [security, stack, start, parameter, flags,
+                    threadId]);
+                const thread = asked && typeof made === 'number' && made !== 0
+                    ? kernel.handles.resolve(made) : null;
+                if (thread && kernel.handles.typeOf(made) === 'thread')
+                {
+                    /** @type {import('./processor.js').Processors} */ (processors)
+                        .setGroupMask(thread, /** @type {{ mask: number }} */ (asked).mask);
+                }
+                else if (asked)
+                {
+                    host.divergence?.('CreateRemoteThreadEx',
+                        'the group affinity of a thread made in another process is not set');
+                }
+                return made;
+            },
         },
     };
 }

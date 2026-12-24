@@ -15,6 +15,7 @@
  * process's `Processors`, so the three spellings cannot disagree.
  */
 
+import { GROUP_AFFINITY, groupMaskAt } from './processor.js';
 import { guestFields, verifyGuestRange } from '../../../system/port.js';
 import { blockLayouts } from './teb.js';
 import { THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, allows } from './access.js';
@@ -63,8 +64,6 @@ export const threadBasic = struct([['EXIT_STATUS', 'i32'], ['TEB', 'ptr'], ['PRO
     ['THREAD', 'ptr'], ['AFFINITY', 'ptr'], ['PRIORITY', 'i32'], ['BASE_PRIORITY', 'i32']]);
 /** KERNEL_USER_TIMES: four LARGE_INTEGERs. */
 const TIMES_SIZE = 32;
-/** GROUP_AFFINITY. */
-const groupAffinity = struct([['MASK', 'ptr'], ['GROUP', 'u16'], [null, 'u16', 3]]);
 /** What a normal-class process's threads are based at. */
 const NORMAL_BASE_PRIORITY = 8;
 
@@ -114,7 +113,7 @@ export function createThreadInfoFunctions(host){
     const { guest } = host;
     const { kernel, processors } = host;
     const BASIC = threadBasic.at(guest.pointerSize);
-    const GROUP = groupAffinity.at(guest.pointerSize);
+    const GROUP = GROUP_AFFINITY.at(guest.pointerSize);
     // THREAD_NAME_INFORMATION is a UNICODE_STRING.
     const NAME = countedString.at(guest.pointerSize);
     const BLOCK = blockLayouts(guest.pointerSize).teb;
@@ -337,56 +336,6 @@ export function createThreadInfoFunctions(host){
         return STATUS_SUCCESS;
     };
 
-    /**
-     * The thread's affinity: a mask naming the process's processors, or 0 for
-     * the process's own again. A thread moved off the processor it runs on
-     * gives up its turn, as SetThreadAffinityMask's does.
-     *
-     * @param {any} thread @param {number} mask
-     * @param {number} result  What the call answers, a moved caller included.
-     */
-    const setAffinity = (thread, mask, result)=>{
-        if (mask === 0)
-        {
-            delete thread.affinityMask;
-        }
-        else
-        {
-            thread.affinityMask = mask;
-        }
-        const self = host.currentThread();
-        const on = processors.processorOf(self);
-        if (thread === self && (processors.threadMask(self) >>> on & 1) === 0)
-        {
-            kernel.block(self, 'NtSetInformationThread', {
-                deadline: kernel.clock.virtualTime(),
-                result,
-            });
-            return host.park();
-        }
-        return result;
-    };
-
-    /**
-     * The mask a GROUP_AFFINITY at `at` asks for, or the status refusing it.
-     * One group, and no every-processor shorthand here: a bit past the
-     * machine's processors is refused rather than dropped.
-     *
-     * @param {number} at
-     * @returns {{ mask: number } | { status: number }}
-     */
-    const groupMask = at=>{
-        const bytes = read(at, GROUP.SIZE);
-        if (!bytes)
-        {
-            return { status: STATUS_ACCESS_VIOLATION };
-        }
-        const mask = bytes.getUint32(0, true);
-        return bytes.getUint16(GROUP.GROUP, true) !== 0 || (mask & ~processors.systemMask()) !== 0
-            ? { status: STATUS_INVALID_PARAMETER }
-            : { mask };
-    };
-
     /** @param {number[]} args */
     const set = ([handle, infoClass, at, length])=>{
         const thread = threadOf(handle);
@@ -410,17 +359,25 @@ export function createThreadInfoFunctions(host){
                 // that is understood, beneath SetThreadAffinityMask.
                 const asked = guest.u32(at);
                 const wanted = processors.threadMaskFor(asked);
-                return wanted === 0 ? STATUS_INVALID_PARAMETER
-                    : setAffinity(thread, wanted, STATUS_SUCCESS);
+                if (wanted === 0)
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                thread.affinityMask = wanted;
+                return processors.answer('NtSetInformationThread', STATUS_SUCCESS, thread);
             }
             case THREAD_INFO.GROUP: {
                 if ((length >>> 0) !== GROUP.SIZE)
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
-                const asked = groupMask(at);
-                return 'status' in asked ? asked.status
-                    : setAffinity(thread, asked.mask, STATUS_SUCCESS);
+                const asked = groupMaskAt(guest, processors, wholeAddress(at));
+                if ('status' in asked)
+                {
+                    return asked.status;
+                }
+                processors.setGroupMask(thread, asked.mask);
+                return processors.answer('NtSetInformationThread', STATUS_SUCCESS, thread);
             }
             case THREAD_INFO.HIDE_FROM_DEBUGGER:
                 // No debugger is told of this process's threads to hide one
@@ -517,7 +474,7 @@ export function createThreadInfoFunctions(host){
                     host.setLastError?.(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                const asked = groupMask(wanted);
+                const asked = groupMaskAt(guest, processors, wholeAddress(wanted));
                 if ('status' in asked)
                 {
                     host.setLastError?.(errorOf(asked.status));
@@ -537,7 +494,8 @@ export function createThreadInfoFunctions(host){
                         return 0;
                     }
                 }
-                return setAffinity(thread, asked.mask, 1);
+                processors.setGroupMask(thread, asked.mask);
+                return processors.answer('SetThreadGroupAffinity', 1, thread);
             },
         },
 
