@@ -127,7 +127,7 @@ export function createXInput(){
         sig: 'DWORD XInputGetCapabilities(DWORD, DWORD flags, XINPUT_CAPABILITIES*)',
         /** @param {number[]} args */
         handler: ([index, flags, capabilities])=>slot(index,
-            ((flags >>> 0) & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
+            (flags & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
     };
 
     /** DWORD XInputGetDSoundAudioDeviceGuids(DWORD, GUID* render, GUID* capture) */
@@ -162,7 +162,7 @@ export function createXInput(){
         sig: 'DWORD XInputGetKeystroke(DWORD, DWORD reserved, XINPUT_KEYSTROKE*)',
         /** @param {number[]} args */
         handler: ([index, , keystroke])=>slot(
-            (index >>> 0) === XUSER_INDEX_ANY ? 0 : index, given(keystroke)),
+            index === XUSER_INDEX_ANY ? 0 : index, given(keystroke)),
     };
 
     return {
@@ -199,7 +199,7 @@ export function createXInput(){
                         + 'XINPUT_CAPABILITIES_EX*)',
                     /** @param {number[]} args */
                     handler: ([, index, flags, capabilities])=>slot(index,
-                        ((flags >>> 0) & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
+                        (flags & ~XINPUT_FLAG_GAMEPAD) === 0 && given(capabilities)),
                 },
                 /**
                  * A headset is found through the pad it is plugged into, and
