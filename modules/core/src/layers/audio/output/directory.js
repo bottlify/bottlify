@@ -6,7 +6,7 @@
 
 import { createSeqlockMemory, openSeqlock, openWords, seqlockBytes, wordsBytes }
     from '@bottlify/cellar';
-import { arenaBytesOf } from './mix.js';
+import { ARENA_BYTES } from './mix.js';
 
 // One publisher (the engine), one device. Each slot names an opening and a
 // byte offset in the run, including the high word on memory64. A slot stays
@@ -26,7 +26,7 @@ const COUNT = 3;
  */
 export function soundDirectory(run, fixed = null){
     // Each output made here holds a whole arena for its life.
-    const slots = Math.max(1, Math.floor(run.hot / arenaBytesOf(run.hot)));
+    const slots = Math.max(1, Math.floor(run.hot / ARENA_BYTES));
     const words = slots * ENTRY;
     const bytes = seqlockBytes({ words });
     const at = run.place(bytes + wordsBytes({ count: COUNT }));

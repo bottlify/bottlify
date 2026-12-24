@@ -7,7 +7,6 @@
 import { bufferReaching, createRingMemory, createSeqlockMemory, createTableMemory, openByteRing,
     openSeqlock, openTable, ringBytes, ringMemoryAt, seqlockBytes,
     tableBytes } from '@bottlify/cellar';
-import { ramShare } from '../../../system/ram-share.js';
 import { copyOf } from '../../../system/seqlock-copy.js';
 
 /**
@@ -149,15 +148,14 @@ export const GAIN_SCALE = 65536;
 
 /**
  * The table's own words: the engine's (its output rate, where its arena's spans
- * lie, where their first byte is, the identity of the thread that made it and how
- * long the arena is) and the device's (its counts).
+ * lie and where their first byte is, and the identity of the thread that made
+ * it) and the device's (its counts).
  */
 export const OUTPUT_RATE = 0;
 const ARENA_HEAD = 1;
 const ARENA_START = 2;
 const MAKER = 3;
-const ARENA_LENGTH = 4;
-const GLOBAL_ENGINE_WORDS = 5;
+const GLOBAL_ENGINE_WORDS = 4;
 /**
  * The unit the arena's places are written in: 512 bytes, the spans' grain, which
  * both their head (at a page) and their first byte are multiples of, so a word
@@ -187,16 +185,14 @@ export const SLOT_STRIDE = ENGINE_BYTES + DEVICE_BYTES + RING_BYTES;
 export const slotOffset = slot=>GLOBAL_BYTES + slot * SLOT_STRIDE;
 
 /**
- * The most an arena takes (`arenaBytesOf`): the DMA voices' mirrors, Cellar spans in a
- * run of the run's memory of their own (`run.spans`), which any process's mixer places
+ * The arena: the DMA voices' mirrors, Cellar spans of sixteen MiB in a run of
+ * the run's memory of their own (`run.spans`), which any process's mixer places
  * its voices in and gives back as they close; a thread said gone has its spans
- * given back by the run's repair. A generation's streaming buffers are a few hundred
- * KiB in all; a buffer that does not fit plays through the engine's queue.
+ * given back by the run's repair. It holds a generation's streaming buffers many
+ * times over (a sound library's is a few hundred KiB) and a good many whole
+ * sounds; a buffer that does not fit plays through the engine's queue as before.
  */
 export const ARENA_BYTES = 16 << 20;
-
-/** The arena of an output in a bottle of `ram` bytes. @param {number} ram */
-export const arenaBytesOf = ram=>ramShare(ram, ARENA_BYTES);
 
 /**
  * The table's bytes: its words and the slots. Placed in the run's memory for
@@ -307,18 +303,18 @@ function slotParts(table, slot){
 /**
  * Lays a new table out over `table` (`TABLE_BYTES`, at a multiple of 64): its
  * words, and each slot's words and ring, every word 0, and where its arena lies:
- * the place of its spans (`run.spans`), their first byte and how many, which the
- * table's buffer reaches; and `maker`, the identity of the thread making it.
+ * the place of its spans (`run.spans(ARENA_BYTES)`) and their first byte, which
+ * the table's buffer reaches; and `maker`, the identity of the thread making it.
  *
  * @param {Uint8Array} table @param {number} outputRate
- * @param {{ at: number, start: number, bytes: number }} arena @param {number} maker
+ * @param {{ at: number, start: number }} arena @param {number} maker
  */
 export function createTable(table, outputRate, arena, maker){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
-    const { at: head, start, bytes } = arena;
+    const { at: head, start } = arena;
     if (!(head > 0 && head % ARENA_UNIT === 0 && start % ARENA_UNIT === 0 && start > head
-        && bytes % ARENA_UNIT === 0 && start + bytes <= buffer.byteLength))
+        && start + ARENA_BYTES <= buffer.byteLength))
     {
         throw new RangeError(`sound: an arena at ${head} the table's memory does not reach`);
     }
@@ -335,7 +331,7 @@ export function createTable(table, outputRate, arena, maker){
         createRingMemory({ capacity: SLOT_BYTES, mode: 'bytes', memory: buffer,
             at: at + ENGINE_BYTES + DEVICE_BYTES });
     }
-    rate.write([outputRate, head / ARENA_UNIT, start / ARENA_UNIT, maker, bytes / ARENA_UNIT]);
+    rate.write([outputRate, head / ARENA_UNIT, start / ARENA_UNIT, maker]);
 }
 
 /**
@@ -359,7 +355,6 @@ export function tableViews(table, memory = null){
     const rate = openSeqlock({ buffer, at: byteOffset });
     const words = copyOf(rate).look();
     const arenaStart = words[ARENA_START] * ARENA_UNIT;
-    const arenaBytes = words[ARENA_LENGTH] * ARENA_UNIT;
     return {
         rate,
         counts: openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES }),
@@ -369,7 +364,7 @@ export function tableViews(table, memory = null){
         maker: words[MAKER],
         arenaStart,
         arena: new Uint8Array(memory === null ? buffer
-            : bufferReaching(memory, arenaStart + arenaBytes), arenaStart, arenaBytes),
+            : bufferReaching(memory, arenaStart + ARENA_BYTES), arenaStart, ARENA_BYTES),
     };
 }
 
