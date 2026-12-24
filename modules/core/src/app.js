@@ -3755,9 +3755,8 @@ const RUN_THREADS = 256;
  * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
  * once by the run and opened by every thread of it: the run's accounts, its cache and
  * its links, and every process's frames and tables. Cellar rounds the bottle to whole
- * frames. Only the CPU address window needs a power of two. The commit limit Windows
- * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
- * the disk has room for, or RAM alone when there is no disk.
+ * frames. The commit limit Windows answers (`GlobalMemoryStatusEx`): the RAM and a page
+ * file twice as large, within what the disk has room for, or RAM alone without a disk.
  *
  * @param {import('./app-options.js').AppOptions} options
  * @param {{ whole?: boolean }} [engine]
