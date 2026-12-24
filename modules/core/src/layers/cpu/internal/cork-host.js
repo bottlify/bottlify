@@ -4842,6 +4842,8 @@ export function createCorkHost(config){
         noteStack: (base, size)=>{
             runtime.noteStack(base, size);
         },
+        /** Every store through esp tested from now on. @param {string} said  why */
+        testStacks: said=>runtime.checkStackStores?.('stackLeft', said),
         /**
          * @param {number} address @param {number} length
          * @param {number[]} written  filled from its start
@@ -5765,6 +5767,8 @@ function twoBlockRuntime(image, low){
             image.noteStack(base, size);
             low.noteStack(base, size);
         },
+        // The image's follow it (`onStackChecks`).
+        checkStackStores: low.checkStackStores,
         /** @param {(address: number) => boolean} seen
          * @param {{ at: number, mask: number } | null} [place] */
         seenWith: (seen, place)=>{

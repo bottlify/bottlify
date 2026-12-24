@@ -2796,21 +2796,22 @@ and gave up ("Failed to synchronize with worker process because of timeout"). Su
 sat through in real time (`othersRunningWith` in kernel/module.js), which costs a waiter beside
 another process the shortcut a lone machine keeps. *2026-11-21.*
 
-**A285. A thread whose stack pointer leaves its stack for memory no stack of its own lies in stops
-its process.** Translated code writes through esp without testing the page (cork's `looseStacks`),
-so a thread's stack has no guard page a push can touch: a thread that ran out of stack pushed on
-through the stacks below it, the gap under the pool and the process's copy of the engine's tables,
-and the engine's thread hung in an entry hash the pushes had written over. The scheduler reads each
-thread's stack pointer before its turn (`watchStack`); one below the thread's stack that lies in
-nothing mapped, another thread's stack or memory the guest may not write stops the process on a
-`stack overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles. No
-handler of the program's sees it: there is no stack left to run one on. A stack the program made
-itself (a fiber's, in memory it allocated) runs on. The walk is seen a turn late, and a turn reaches
-no further than the gap above the engine's tables for a thread's stack in the pool; the main
-thread's stack, low in the space, is not covered, which wants an esp floor in cork's back edges.
-The engine's entry hash is probed at most once round (`insert`), so one written over fails with an
-error rather than holding the thread.
-*2026-11-21.*
+**A285. A thread that pushes past its stack stops its process, seen a turn late.** Translated
+code writes through esp without testing the page (cork's `looseStacks`), so a thread's stack has no
+guard page a push can touch: a thread that ran out of stack pushed on through the stacks below it,
+the gap under the pool and the process's copy of the engine's tables, and the engine's thread hung
+in an entry hash the pushes had written over. The scheduler reads each thread's stack pointer before
+its turn (`watchStack`). Below the thread's stack in no memory it may be a number the program keeps
+in esp, which Windows does not look at: every store through esp is tested from then on, for the
+process (`testStacks`), and a push there is an access violation with no stack to dispatch it on. In
+another thread's stack, or memory the guest may not write, the process stops at once on a `stack
+overflow` fault, as Windows ends a process whose STATUS_STACK_OVERFLOW nothing handles: a program
+whose esp is by chance such a number is stopped too. A stack the program made itself (a fiber's, in
+memory it allocated) runs on. A turn reaches no further than the gap above the engine's tables for a
+thread's stack in the pool; the main thread's stack, low in the space, is not covered, which wants
+an esp floor in cork's back edges. The engine's entry hash is probed at most once round (`insert`),
+so one written over fails with an error rather than holding the thread.
+*2026-11-21; a number in esp 2026-12-24.*
 
 **A286. A 32-bit machine can run over a 64-bit Windows's volume, saying it is a 32-bit Windows.**
 No Windows does this: a 32-bit one has no SysWOW64 and no Wow6432Node. It is here so a bottle laid

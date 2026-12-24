@@ -32,6 +32,7 @@ export const oneExecutorCpu = Object.freeze({
     playProcessor: ()=>{},
     noteUnbroken: ()=>{},
     noteStack: ()=>{},
+    testStacks: ()=>{},
     raiseFault: ()=>{},
     remoteFault: ()=>{},
     useGuestClock: ()=>{},

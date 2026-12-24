@@ -427,7 +427,7 @@ function isOpen(remotes, index){
  *        Sleep(0) could give its turn to, as that changes (`readyCount`).
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
  *        The guest memory's region holding an address: where a stack pointer past its
- *        thread's stack lies (`pastItsStack`). Without it no overflow is told.
+ *        thread's stack lies (`leftItsStack`). Without it no overflow is told.
  */
 export function createScheduler(options){
     const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
@@ -656,29 +656,35 @@ export function createScheduler(options){
     /** @type {Map<any, number>} */
     const lowWater = new Map();
     /**
-     * Whether a stack pointer below its thread's stack lies where no stack can:
-     * nothing mapped, another thread's stack, memory the guest may not write
-     * (the engine's tables among them). A stack the program made itself -- a
-     * fiber's, in memory it allocated -- is writable memory of another kind.
+     * What a stack pointer below its thread's stack is to be told of. Translated
+     * code writes through esp without testing the page (cork's `looseStacks`), so
+     * a thread whose stack runs out would push on through whatever lies below, the
+     * other stacks and the engine's own tables among it.
      *
-     * Translated code writes through esp without testing the page (cork's
-     * `looseStacks`), so a thread whose stack runs out has no guard page to
-     * touch: its pushes go on through whatever lies below, and the process's
-     * own copy of the engine's tables lies under the stacks. Windows raises
-     * STATUS_STACK_OVERFLOW at the guard page and ends the process when it
-     * cannot be handled; here the process stops on the overflow at the next
-     * turn (roadmap/decisions.md), before the walk reaches anything of the
-     * engine's.
+     * In no memory it may be a number the program keeps there, as Windows allows,
+     * which looks at esp only where it has something to dispatch: from then on
+     * every store through esp is tested, and one that is a push faults at once.
+     * In another thread's stack, or memory the guest may not write, a push may
+     * have been before anybody looked: the process stops on the overflow. A stack
+     * the program made itself -- a fiber's, in memory it allocated -- is writable
+     * memory of another kind (roadmap/decisions.md A285).
      *
-     * @param {number} esp
+     * @param {any} thread @param {number} esp
      */
-    const pastItsStack = esp=>{
+    const leftItsStack = (thread, esp)=>{
         if (options.regionAt === undefined)
         {
-            return false;
+            return;
         }
         const region = options.regionAt(esp);
-        return region === undefined || region.kind === 'stack' || !region.access.includes('w');
+        if (region === undefined)
+        {
+            cpu.testStacks(`${thread.name}'s stack pointer at 0x${esp.toString(16)}, in no memory`);
+        }
+        else if (region.kind === 'stack' || !region.access.includes('w'))
+        {
+            tellOverflow(thread, esp);
+        }
     };
     /** @type {Set<any>} */
     const overflowed = new Set();
@@ -768,9 +774,9 @@ export function createScheduler(options){
             noteEscape(thread, esp);
         }
         // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
-        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit && pastItsStack(esp))
+        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit)
         {
-            tellOverflow(thread, esp);
+            leftItsStack(thread, esp);
         }
     };
     /** A thread's first stack pointer outside its stack. @param {any} thread @param {number} esp */

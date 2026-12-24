@@ -2352,6 +2352,13 @@ export function createCpuModule(){
                     state.host?.noteStack?.(at, size);
                 },
                 /**
+                 * Has every store through esp tested from now on, on each executor:
+                 * one where no memory lies faults at once, as any other does.
+                 *
+                 * @param {string} said  why, for the report
+                 */
+                testStacks: said=>state.host?.testStacks?.(said),
+                /**
                  * Watch before reading so `take` includes later writes by the
                  * host and every executor. With no watch, read the whole range.
                  * @param {number} address @param {number} length

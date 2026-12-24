@@ -2493,7 +2493,6 @@ test('a stack pointer past its stack into memory no stack of its own holds stops
     // memory of another kind the program allocated, and runs on.
     /** @type {Record<string, any>} */
     const regions = {
-        gap: undefined,
         neighbour: { kind: 'stack', access: 'rw' },
         engine: { kind: 'reserved', access: 'none' },
         fiber: { kind: 'virtual', access: 'rw' },
@@ -2527,6 +2526,25 @@ test('a stack pointer past its stack into memory no stack of its own holds stops
         }
     }
 });
+
+test('a stack pointer below its stack in no memory is a number: the stores through it are tested',
+    ()=>{
+        /** @type {string[]} */
+        const tested = [];
+        let esp = 0xff000;
+        const cpu = { ...fakeCpu(), readReg32: ()=>esp,
+            raiseFault: ()=>assert.fail('stopped on a number'),
+            testStacks: (/** @type {string} */ said)=>tested.push(said) };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+            regionAt: ()=>undefined });
+        sched.create({ entry: 1, stackTop: 0x200000, stackLimit: 0x100000, tebAddress: 0xa000,
+            name: 'main' });
+        sched.runOnce();
+        assert.deepEqual(tested, ['main\'s stack pointer at 0xff000, in no memory']);
+        esp = 0x7;
+        sched.runOnce();
+        assert.equal(tested.length, 1, 'none lies below 64 KiB for a push to reach');
+    });
 
 test('a ready thread whose own executor is busy runs here before a thread it outranks', ()=>{
     // A game's sound thread, at a priority above the others and homed on an
