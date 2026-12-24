@@ -6,6 +6,6 @@
 
 /** Views of files where the run's own thread runs the program, on one executor and on two. */
 
-import { testViews } from './file-views.fixture.js';
+import { testViews } from '../../../../../../tools/fixtures/file-views.mjs';
 
 testViews(['one executor', 'two executors']);

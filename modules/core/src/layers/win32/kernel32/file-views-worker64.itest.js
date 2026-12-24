@@ -6,6 +6,6 @@
 
 /** Views of files of a 64-bit program in a worker of its own. */
 
-import { testViews } from './file-views.fixture.js';
+import { testViews } from '../../../../../../tools/fixtures/file-views.mjs';
 
 testViews(['a worker of its own'], [64]);

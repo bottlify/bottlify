@@ -6,6 +6,6 @@
 
 /** Views of files whose bytes are not in the bundle as they lie: compressed, or still to come. */
 
-import { testViews } from './file-views.fixture.js';
+import { testViews } from '../../../../../../tools/fixtures/file-views.mjs';
 
 testViews(['compressed blocks', 'a bundle that has to be waited for']);

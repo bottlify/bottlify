@@ -20,7 +20,7 @@ import {
 import {
     MAP_READ, MAP_WRITE, MIB, NEW, PAGE_READONLY, PAGE_READWRITE, READ, WRITE, error, machine, map,
     open, peek, poke, section, unmap, writeWord,
-} from './file-views.fixture.js';
+} from '../../../../../../tools/fixtures/file-views.mjs';
 
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
 

@@ -11,14 +11,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../../../app.js';
+import { createApp } from '../../modules/core/src/app.js';
 import {
     JOURNAL, countedBundle, patterned, programOf, wordAt, wordsOf,
-} from '../../../../../../tools/fixtures/file-programs.mjs';
-import { OTHER, randomPair, randomViews } from '../../../../../../tools/fixtures/random-views.mjs';
+} from './file-programs.mjs';
+import { OTHER, randomPair, randomViews } from './random-views.mjs';
 
-/** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Step} Step */
-/** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Operand} Operand */
+/** @typedef {import('./file-programs.mjs').Step} Step */
+/** @typedef {import('./file-programs.mjs').Operand} Operand */
 
 export const MIB = 1 << 20;
 export const READ = 0x80000000;
