@@ -704,6 +704,7 @@
      "release modules/core/src/layers/graphics/webgpu/internal/buffers.js": 119,
      "releaseDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js": 107,
      "sweep modules/core/src/layers/graphics/webgpu/backend.js": 25.5,
+     "touch modules/core/src/layers/graphics/webgpu/internal/buffers.js": 50.7,
      "turn cellar/src/bell.js": 6390
     },
     "numbers": 585

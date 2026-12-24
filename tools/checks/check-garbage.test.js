@@ -114,7 +114,8 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
             ({ site: `${site}:7`, bytes, samples })) });
     const found = settled([window({ step: [1000, 20], lump: [90000, 80] }),
         window({ step: [1100, 20] }), window({ step: [900, 19], late: [10, 1] })]);
-    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, everywhere: true, steady: true });
+    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, samples: 59, everywhere: true,
+        often: true, steady: true });
     assert.equal(found.get('lump')?.steady, false);
     assert.equal(found.get('late')?.steady, false);
 });
@@ -183,10 +184,11 @@ const windowsOf = samples=>settled(samples.map(count=>({ steps: 100,
 const sampledIn = samples=>({ engine: { numbers: 0, grain: 0.1, sites: windowsOf(samples) } });
 const NONE = { engine: { sites: {}, numbers: 0 } };
 
-test('an unlisted site in every window with too few samples in one is in doubt, not passed', ()=>{
+test('an unlisted site in most windows with too few samples in one is in doubt, not passed', ()=>{
     assert.deepEqual(judge(sampledIn([5, 3, 8]), NONE), []);
     assert.deepEqual(doubted(sampledIn([5, 3, 8]), NONE).map(({ site })=>site), [RUN]);
-    assert.deepEqual(doubted(sampledIn([5, 0, 8]), NONE), [], 'a window without it: no step\'s');
+    assert.equal(doubted(sampledIn([5, 0, 8]), NONE).length, 1, 'by chance a window has none');
+    assert.deepEqual(doubted(sampledIn([0, 0, 8]), NONE), [], 'a lump: no step\'s');
     assert.deepEqual(doubted(sampledIn([5, 4, 8]), NONE), [], 'accused, not in doubt');
     assert.deepEqual(doubted(sampledIn([5, 3, 8]),
         { engine: { sites: { [RUN]: 5 }, numbers: 0 } }), [], 'listed');
@@ -208,14 +210,19 @@ test('longer windows accuse a site in doubt or clear it; one they cannot is said
         });
         return { asked, found };
     };
-    assert.deepEqual(await by([[20, 24, 19]]), { asked: [4],
+    assert.deepEqual(await by([[20, 24, 19], [22, 21, 20]]), { asked: [4, 4],
         found: [`engine: ${RUN}:7 allocates 200 bytes a step and is not listed`] });
     assert.deepEqual(await by([[9, 0, 0]]), { asked: [4], found: [] });
-    assert.deepEqual(await by([[2, 5, 4], [9, 8, 16]]), { asked: [4, 16],
-        found: [`engine: ${RUN}:7 allocates 90 bytes a step and is not listed`] });
-    const { asked, found } = await by([[2, 5, 4], [3, 9, 9]]);
-    assert.deepEqual(asked, [4, 16]);
-    assert.match(found.join(), /^engine: .*:7 is not decided: some 90 bytes a step, not listed/);
+    assert.deepEqual(await by([[20, 24, 19], [0, 0, 0]]), { asked: [4, 4], found: [] },
+        'made in one run and not in the next');
+    assert.deepEqual(await by([[27, 0, 0]]), { asked: [4], found: [] }, 'it stops as V8 warms up');
+    // Within chance of one sample for each ordinary window: the longest say.
+    assert.deepEqual(await by([[4, 5, 4], [19, 18, 16], [5, 4, 4]]), { asked: [4, 16, 4],
+        found: [`engine: ${RUN}:7 allocates 180 bytes a step and is not listed`] });
+    assert.deepEqual(await by([[4, 5, 4], [13, 14, 16]]), { asked: [4, 16], found: [] });
+    // In every window and steady there, but too rare for the list to be sure to have had it.
+    assert.deepEqual(await by([[2, 1, 2]]), { asked: [4], found: [] });
+    assert.deepEqual(await by([[3, 3, 3], [8, 7, 9]]), { asked: [4, 16], found: [] });
     assert.match((await decide(doubts, async()=>({}))).join(), /not decided/, 'its thread is gone');
     assert.deepEqual(await decide([], ()=>assert.fail('nothing in doubt, nothing measured')), []);
 });

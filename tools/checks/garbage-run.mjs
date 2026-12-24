@@ -28,12 +28,11 @@ import { ENDLESS } from '../lib/endless-programs.mjs';
 import { listen } from '../lib/audio-thread.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';
 import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
-import { INTERVAL, seesWhatItMade } from './check-garbage.mjs';
+import { INTERVAL, WINDOWS, seesWhatItMade } from './check-garbage.mjs';
 
 /** Milliseconds a program runs before it is measured: translated, and its JS compiled. */
 const SETTLE_MS = 3500;
-/** The windows and the length of each, of a run not asked for longer ones. */
-const WINDOWS = 3;
+/** The length of a window, of a run not asked for longer ones. */
 const WINDOW_MS = 600;
 
 /** A layer's figures. @param {any} app @param {string} name */

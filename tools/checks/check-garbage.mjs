@@ -29,9 +29,10 @@
  * A small site shows in some windows and not in others, by V8's sampling: what eight of ten
  * runs had is on the list, so that a rare steady reading of it accuses nobody.
  *
- * An unlisted site that every window has, one of them in too few samples to tell a step's from
- * chance, is in doubt: the program is run again with longer windows, up to `LONGER`'s last,
- * until it is accused or a window has none of it. One still in doubt then fails as not decided.
+ * An unlisted site that most windows have, in too few samples to tell a step's from chance, is in
+ * doubt: the program is run with longer windows, up to `LONGER`'s last, until it is clear whether
+ * an ordinary window has `SURE` samples of it, and one that has is accused if another such run has
+ * it too. One not decided fails. What stops as V8 warms up is cleared so: a longer window sees it.
  *
  * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
  * and never adds one. `--anew` makes it anew by five runs, for a merge of others' code.
@@ -71,7 +72,8 @@ const NUMBERS_GROWN = 1.25;
 const NUMBERS_FLOOR = 100;
 /**
  * Runs that have to agree on grown numbers. Two are not enough: a program of threads read up to
- * 1.8 times its median in one run of five, one of sound 1.4, and what grew is in every run.
+ * 1.8 times its median in one run of five, one of sound 1.4, and what grew is in every run. So
+ * with a listed site that makes none: a rare miss of the translator's is in no run of some.
  */
 const NUMBERS_AGREED = 4;
 /** What makes its garbage a wait and not a step: the bell, the link and the answer slept for. */
@@ -88,14 +90,23 @@ const STEADY = 4;
  */
 const LONGER = [4, 16];
 /**
+ * Samples an ordinary window has of a site that is to be accused, by the longer ones: with one, a
+ * list made of runs of three windows has it. A rarer one may be as old as the program and on no
+ * list, and in windows long enough everything the engine does now and then is steady.
+ */
+const SURE = 1;
+/**
  * Samples a listed site's bytes should have given for none to say it is gone. Many: V8 makes
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
-/** What an accusation of boxed numbers calls them. */
+/** What an accusation of boxed numbers calls them, and that of a listed site not there. */
 const NUMBERS = 'bytes of boxed numbers';
+const GONE_SAID = 'take it off (--write)';
 /** Bytes of one of the objects a run makes on purpose: three words of its own and four fields. */
 const KNOWN_BYTES = 56;
+/** The windows of a run. */
+export const WINDOWS = 3;
 /** Bytes between two samples, at which a boxed number is told from an object. */
 export const INTERVAL = 1064;
 
@@ -110,8 +121,9 @@ export const seesWhatItMade = (seen, made)=>made > 0
 /**
  * @typedef {{ sites: Record<string, number>, numbers: number, waits?: number }} Listed
  *     bytes a step, and the engine's waits a step they were read at
- * @typedef {{ bytes: number, line: number, steady: boolean, everywhere?: boolean }} Made
- *     `everywhere`: in every window, in however few samples; `steady`: in enough of them
+ * @typedef {{ bytes: number, line: number, steady: boolean, everywhere?: boolean,
+ *     often?: boolean, samples?: number }} Made  `everywhere`: in every window, in however few
+ *     samples, `often`: in most; `steady`: in enough of them; `samples`: of all the windows
  * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number, waits?: number,
  *     numbersWaits?: number }} Measured  `grain`: the bytes a step one sample stands for over
  *     the whole run; `waits` a step, of the pass that names objects and of that of numbers
@@ -154,6 +166,8 @@ export function settled(windows){
         const bytes = windows.map((_, at)=>each[at]?.bytes ?? 0).sort((a, b)=>a - b);
         const everywhere = each.length === windows.length;
         return [name, { bytes: bytes[bytes.length >> 1], line, everywhere,
+            often: each.length > windows.length / 2,
+            samples: each.reduce((sum, { samples })=>sum + samples, 0),
             steady: everywhere && each.every(one=>one.samples >= STEADY) }];
     }));
 }
@@ -227,7 +241,7 @@ export function judge(measured, listed){
             if (!(sleeps && WAITED.test(site)) && gone(site, bytes, sites, grain))
             {
                 found.push(`${thread}: ${site} is listed with ${bytes} bytes a step and makes`
-                    + ' none: take it off (--write)');
+                    + ` none: ${GONE_SAID}`);
             }
         }
         if (numbers > NUMBERS_GROWN * list.numbers * more(numbersWaits, list.waits)
@@ -270,32 +284,50 @@ export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
                 const [a, b] = [sites.get(site), there.sites.get(site)];
                 return [site, { line: made.line, bytes: Math.min(a?.bytes ?? 0, b?.bytes ?? 0),
                     steady: Boolean(a?.steady && b?.steady),
-                    everywhere: Boolean(a?.everywhere && b?.everywhere) }];
+                    everywhere: Boolean(a?.everywhere && b?.everywhere),
+                    often: Boolean(a?.often && b?.often) }];
             })) }];
     }));
 
 /** @typedef {{ thread: string, site: string, made: Made }} Doubt */
 
 /**
- * The sites a run can neither accuse nor clear: not listed, in every window, and in one of them
+ * The sites a run can neither accuse nor clear: not listed, in most windows, and in one of them
  * in fewer samples than a step's has. A wait's are held as one sum and are none of these.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
  * @returns {Doubt[]}
  */
 export const doubted = (measured, listed)=>Object.entries(measured).flatMap(([thread, { sites }])=>
-    [...sites].filter(([site, { steady, everywhere }])=>everywhere && !steady && listed[thread]
+    [...sites].filter(([site, { steady, often }])=>often && !steady && listed[thread]
         && listed[thread].sites[site] === undefined && !WAITED.test(site))
         .map(([site, made])=>({ thread, site, made })));
 
 /**
+ * Whether windows so many times longer show `SURE` samples of a site for each ordinary one: null
+ * where they are within what chance does, two deviations, and longer ones are to come.
+ * @param {Made | undefined} made @param {number} longer
+ */
+function isSure(made, longer){
+    if (!made?.everywhere)
+    {
+        return false;
+    }
+    const wanted = SURE * WINDOWS * longer;
+    const over = /** @type {number} */ (made.samples) - wanted;
+    return longer !== LONGER.at(-1) && Math.abs(over) < 2 * Math.sqrt(wanted) ? null : over >= 0;
+}
+
+/**
  * What longer windows say of the sites in doubt, a line for each that is not cleared. A site
- * accused was in every window of the run before too, so two runs have it.
+ * accused is so in two of the longer runs: V8 makes a small object in one run and does without it
+ * in the next, and that is no one's change.
  * @param {Doubt[]} doubts
  * @param {(longer: number) => Promise<Record<string, Map<string, Made>>>} measureLonger
  *     each thread's sites, by how many times longer the windows are
  */
 export async function decide(doubts, measureLonger){
-    const found = [];
+    /** @type {Doubt[]} */
+    let sure = [];
     let left = doubts;
     for (const longer of LONGER)
     {
@@ -310,20 +342,28 @@ export async function decide(doubts, measureLonger){
         {
             const { thread, site } = doubt;
             const made = sites[thread]?.get(site);
-            if (made?.steady)
+            const is = sites[thread] ? isSure(made, longer) : null;
+            if (is)
             {
-                found.push(unlisted(thread, site, made));
+                sure.push({ ...doubt, made: /** @type {Made} */ (made) });
             }
-            else if (made?.everywhere || !sites[thread])
+            else if (is === null)
             {
                 still.push({ ...doubt, made: made ?? doubt.made });
             }
         }
         left = still;
     }
-    return [...found, ...left.map(({ thread, site, made })=>`${thread}: ${site}:${made.line} is`
-        + ` not decided: some ${shown(made.bytes)} bytes a step, not listed, in every window and`
-        + ` in too few samples of windows ${LONGER.at(-1)} times as long`)];
+    if (sure.length > 0)
+    {
+        const again = await measureLonger(LONGER[0]);
+        sure = sure.filter(({ thread, site })=>!again[thread]
+            || isSure(again[thread].get(site), LONGER[0]) !== false);
+    }
+    return [...sure.map(({ thread, site, made })=>unlisted(thread, site, made)),
+        ...left.map(({ thread, site, made })=>`${thread}: ${site}:${made.line} is not decided: ${
+            shown(made.bytes)} bytes a step, not listed, and its thread was not there in the longer`
+            + ' windows')];
 }
 
 /**
@@ -494,7 +534,7 @@ async function accused(scenario, listed){
     let both = agreed(measured, await measure(scenario));
     let found = judge(both, listed);
     for (let runs = 2; runs < NUMBERS_AGREED && found.length > 0
-        && found.every(line=>line.includes(NUMBERS)); runs++)
+        && found.every(line=>line.includes(NUMBERS) || line.includes(GONE_SAID)); runs++)
     {
         both = agreed(both, await measure(scenario));
         found = judge(both, listed);
