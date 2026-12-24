@@ -139,7 +139,7 @@ async function measure(kind, frames){
             heaps.stop();
         }
     }
-    const calls = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge')
+    const calls = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge')
         ?.metrics?.calls;
     await app.dispose();
     clearInterval(pace);

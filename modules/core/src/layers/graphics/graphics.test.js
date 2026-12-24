@@ -435,7 +435,8 @@ test('diagnostics report what a program asked for, not what was on offer', async
     assert.equal(diagnostics.status, 'ready');
     assert.deepEqual(metrics.created, ['ddraw', 'd3d9', 'ddraw'],
         'in order, and repeats kept: which API a program settled on is the question');
-    assert.equal(metrics.backend, null, 'nothing was drawn, so there is no backend');
+    assert.equal(/** @type {any} */ (diagnostics).whole().backend, null,
+        'nothing was drawn, so there is no backend');
 
     await graphicsModule.dispose();
     assert.equal(graphicsModule.diagnostics().status, 'created');
@@ -1107,7 +1108,7 @@ test('dispose releases this machine\'s backend and leaves the run\'s presenter u
         // The presenter coalesces onto a microtask; let it flush and build the
         // backend, which is what the machine's dispose has to release.
         await new Promise(resolve=>setImmediate(resolve));
-        const before = /** @type {any} */ (graphicsModule.diagnostics().metrics);
+        const before = /** @type {any} */ (graphicsModule.diagnostics()).whole();
         assert.ok(before.backend, 'the machine built its backend');
         assert.ok(presenter.diagnostics().presents >= 1, 'the frame went through the presenter');
 
