@@ -5,6 +5,7 @@
  */
 
 import { Access, RegionKind, createRegionMap } from './internal/regions.js';
+import { guestFault } from './internal/faults.js';
 import { createAccessors } from './internal/accessors.js';
 import { createPageHolds } from './internal/page-holds.js';
 import { DwordReader } from './internal/reader.js';
@@ -131,7 +132,8 @@ export function createMemoryModule(){
                 regions: null, accessors: null, reader: null, writers: null, holds: null,
                 disposed: false,
             };
-            state.regions = createRegionMap();
+            state.regions = createRegionMap({
+                backed: address=>/** @type {any} */ (cpu).backed(address) });
 
             // Who wrote what into the guest, by name.
             const account = createWriterAccount({ table: log.metrics.table('memory', 'writers',
@@ -164,6 +166,15 @@ export function createMemoryModule(){
                 },
             });
             machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
+            // A host write where an arena holds nothing: the pointer was the program's.
+            machine.onUnbacked?.((/** @type {number} */ address, /** @type {number} */ end)=>{
+                const region = state.regions.find(address);
+                if (region?.kind === RegionKind.ARENA)
+                {
+                    throw guestFault(`Nothing is held at 0x${address.toString(16)}`
+                        + ` of "${region.name}"`, address, end - address, 'write');
+                }
+            });
             state.holds = holds;
             /**
              * Gives back the RAM under the whole frames of [from, to) (the cpu layer's

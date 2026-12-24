@@ -72,6 +72,8 @@ import {
     isDashed,
 } from './structs.js';
 
+/** @typedef {import('../common/text.js').Text} Text */
+
 /**
  * iUsage of the DIB functions: a colour table of RGBQUADs, or of WORD
  * indices into the palette the DC has selected -- or, for the calls that draw
@@ -4108,13 +4110,13 @@ export function createDrawingFunctions(
         GetObjectA: {
             sig: 'int GetObjectA(HGDIOBJ h, int c, LPVOID pv)',
             /** @param {number[]} args */
-            handler: args=>getObject(args, false),
+            handler: args=>getObject(args, guest.A),
         },
 
         GetObjectW: {
             sig: 'int GetObjectW(HGDIOBJ h, int c, LPVOID pv)',
             /** @param {number[]} args */
-            handler: args=>getObject(args, true),
+            handler: args=>getObject(args, guest.W),
         },
 
         /**
@@ -4845,12 +4847,12 @@ export function createDrawingFunctions(
 
     /**
      * @param {number[]} args  The object, the room the caller has, its buffer.
-     * @param {boolean} wide
+     * @param {Text} text
      */
-    const getObject = ([handle, size, out], wide)=>{
+    const getObject = ([handle, size, out], text)=>{
         const record = objects.get(handle);
         const shape = record
-            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, wide,
+            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, text,
                 guest.pointerSize === 8)
             : null;
         if (!shape)
@@ -4976,12 +4978,12 @@ export function createDrawingFunctions(
  * @param {number} room  What the caller has space for. A DIB section is a
  *        DIBSECTION to a caller with room for one and a BITMAP to any other,
  *        a null buffer's question included.
- * @param {boolean} wide  GetObjectW: a font's face name is UTF-16.
+ * @param {Text} text  What a font's face name is written in.
  * @param {boolean} [long]  For a 64-bit process, whose BITMAP, DIBSECTION,
  *        LOGBRUSH and EXTLOGPEN have their pointer-sized fields eight bytes wide.
  * @returns {Uint8Array | null}
  */
-function describeObject(record, room, wide, long = false){
+function describeObject(record, room, text, long = false){
     const attributes = record.attributes ?? {};
     switch (record.type){
         // LOGPEN: style, POINT width, colour.
@@ -5025,7 +5027,7 @@ function describeObject(record, room, wide, long = false){
             return describeBitmap(attributes,
                 room >= (long ? DIBSECTION64 : DIBSECTION).SIZE, long);
         case 'font':
-            return logFontBytes(attributes, wide);
+            return logFontBytes(attributes, text);
         // A palette is the WORD count of its entries.
         case 'palette':
             return new Uint8Array([attributes.entries.length & 0xff,

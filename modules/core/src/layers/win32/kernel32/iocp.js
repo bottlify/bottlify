@@ -34,7 +34,7 @@ import { overlappedLayout, overlappedPosition, overlappedResult } from '../commo
 import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { TAKEN } from './named-objects.js';
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, wholeAddress } from '../common/pointers.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -85,10 +85,21 @@ const INVALID_HANDLE_VALUE = 0xffffffff;
 const HANG_AFTER_MS = 10_000;
 
 /**
+ * A pointer-sized integer argument as the program passed it, which comes back so:
+ * a number, or a bigint where a number would lose some of it.
+ *
+ * @param {number[] & { high?: number[] }} args @param {number} index
+ */
+const whole = (args, index)=>{
+    const value = /** @type {number | bigint} */ (forwarded(args, index));
+    return typeof value === 'bigint' ? value : wholeAddress(value);
+};
+
+/**
  * @typedef {Object} CompletionPacket
- * @property {number} transferred
- * @property {number} key
- * @property {number} overlapped
+ * @property {number | bigint} transferred  a ULONG_PTR where NtSetIoCompletion gave it
+ * @property {number | bigint} key         as given: a bigint where no number holds it
+ * @property {number | bigint} overlapped
  * @property {number} [error]  the Win32 error of an operation that did not
  *           succeed: GetQueuedCompletionStatus answers FALSE with it
  * @property {number} [status]  its NTSTATUS, which the native calls hand back
@@ -158,11 +169,11 @@ export function createIoCompletionPorts(host){
      * fileHandle -> the port its completions go to, and the key they carry.
      *
      * One table for the process rather than one per port: a completion is posted
-     * from the file's side, which knows a handle and nothing else.
+     * from the file's side, which knows a handle and nothing else. A thread pool
+     * I/O object takes its file's completions itself (`sink`).
      *
-     * A thread pool I/O object takes its file's completions itself (`sink`).
-     *
-     * @type {Map<number, { port: any, key: number, sink?: (packet: CompletionPacket) => void }>}
+     * @type {Map<number, { port: any, key: number | bigint,
+     *     sink?: (packet: CompletionPacket) => void }>}
      */
     const associations = new Map();
 
@@ -199,11 +210,11 @@ export function createIoCompletionPorts(host){
 
     /** A pointer-sized field - a key, an OVERLAPPED's address - whole. */
     const width = host.pointerSize === 8 ? 8 : 4;
-    /** @param {number} address @param {number} value */
+    /** @param {number} address @param {number | bigint} value */
     const writePointerIf = (address, value)=>{
         if (address !== 0)
         {
-            guest.setPtr(address, value);
+            guest.setIptr(address, value);
         }
     };
 
@@ -228,10 +239,10 @@ export function createIoCompletionPorts(host){
      * @param {number} at @param {CompletionPacket} packet
      */
     const writeEntry = (at, packet)=>{
-        guest.setPtr(at, packet.key);
-        guest.setPtr(at + width, packet.overlapped);
+        guest.setIptr(at, packet.key);
+        guest.setIptr(at + width, packet.overlapped);
         guest.setPtr(at + 2 * width, statusOf(packet) >>> 0);
-        guest.set32(at + 3 * width, packet.transferred);
+        guest.set32(at + 3 * width, lowDword(packet.transferred));
     };
 
     /** @param {CompletionOut} out @param {CompletionPacket | null} packet */
@@ -253,11 +264,11 @@ export function createIoCompletionPorts(host){
             if (packet)
             {
                 guest.set32(out.bytes, statusOf(packet));
-                guest.setPtr(out.bytes + width, packet.transferred);
+                guest.setIptr(out.bytes + width, packet.transferred);
             }
             return;
         }
-        writeDwordIf(out.bytes, packet ? packet.transferred : 0);
+        writeDwordIf(out.bytes, packet ? lowDword(packet.transferred) : 0);
     };
 
     /**
@@ -406,7 +417,7 @@ export function createIoCompletionPorts(host){
             handler: args=>{
                 const [file, existing] = args;
                 // The key comes back as it went in, all of a 64-bit caller's.
-                const key = pointerArg(args, 2);
+                const key = whole(args, 2);
                 reportHangs();
                 const bindable = (file >>> 0) !== INVALID_HANDLE_VALUE && file !== 0;
                 if ((existing >>> 0) !== 0)
@@ -458,7 +469,7 @@ export function createIoCompletionPorts(host){
                 }
                 post(port, {
                     transferred: transferred >>> 0,
-                    key: pointerArg(args, 2),
+                    key: whole(args, 2),
                     overlapped: wholeAddress(overlapped),
                 });
                 host.setLastError(ERROR_SUCCESS);
@@ -767,15 +778,13 @@ export function createIoCompletionPorts(host){
             sig: 'NTSTATUS NtSetIoCompletion(HANDLE, PVOID KeyContext, PVOID ApcContext, '
                 + 'NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
-            handler: ([handle, key, apc, status, information])=>
-                setCompletion(handle, key, apc, status, information),
+            handler: args=>setCompletion(args, 1),
         },
         NtSetIoCompletionEx: {
             sig: 'NTSTATUS NtSetIoCompletionEx(HANDLE, HANDLE ReserveObject, PVOID KeyContext, '
                 + 'PVOID ApcContext, NTSTATUS IoStatus, ULONG_PTR IoStatusInformation)',
             /** @param {number[]} args */
-            handler: ([handle, , key, apc, status, information])=>
-                setCompletion(handle, key, apc, status, information),
+            handler: args=>setCompletion(args, 2),
         },
         NtRemoveIoCompletion: {
             sig: 'NTSTATUS NtRemoveIoCompletion(HANDLE, PVOID *KeyContext, PVOID *ApcContext, '
@@ -851,19 +860,20 @@ export function createIoCompletionPorts(host){
     /**
      * A packet the caller made queued, as NtSetIoCompletion does.
      *
-     * @param {number} handle @param {number} key @param {number} apc
-     * @param {number} status @param {number} information
+     * @param {number[]} args  the handle, KeyContext, ApcContext, the status and its
+     *     information, the last four from `from` on
+     * @param {number} from
      */
-    const setCompletion = (handle, key, apc, status, information)=>{
-        const port = nativePort(handle);
+    const setCompletion = (args, from)=>{
+        const port = nativePort(args[0]);
+        const status = args[from + 2] >>> 0;
         if (typeof port === 'number')
         {
             return port;
         }
-        const error = (status >>> 0) >>> 30 === 3 ? toDosError(status >>> 0) : 0;
-        post(port, { transferred: information >>> 0, key: wholeAddress(key),
-            overlapped: wholeAddress(apc),
-            status: status >>> 0, ...error !== 0 ? { error } : {} });
+        const error = status >>> 30 === 3 ? toDosError(status) : 0;
+        post(port, { transferred: whole(args, from + 3), key: whole(args, from),
+            overlapped: whole(args, from + 1), status, ...error !== 0 ? { error } : {} });
         return STATUS.SUCCESS;
     };
     /** @type {any} */ (table.CreateIoCompletionPort).natives = natives;

@@ -1331,6 +1331,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-text-pairs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no A function and its W twin are written apart past the baseline",
+   "command": "node tools/checks/check-text-pairs.mjs [--write] [--list [library]]",
+   "tests": [
+    "tools/checks/check-text-pairs.test.js"
+   ],
+   "parts": [
+    "tools/checks/text-pairs-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-control-structs.mjs",
    "category": "checks",
    "kind": "check",
