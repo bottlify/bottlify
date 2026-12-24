@@ -148,15 +148,14 @@ export function createGuest(memory, pointerSize = 4, canWriteDirectly){
 const PAGE = 4096;
 
 /**
- * The guest's memory as the program itself may touch it: a page that is not there, or closed to
- * it, is its access violation, where the engine's own reads go through. For a handler that
- * answers a bad pointer rather than fault on it.
+ * The guest's memory as the program may touch it: a page that is not there, or closed to it, is
+ * its access violation, where the engine's own reads go through. For a handler that answers a
+ * bad pointer rather than fault on it, which calls `begin` first: pages may have changed since.
  *
  * @param {Guest} guest
  * @param {(address: number, length: number, write: boolean) => number} span  how many of the
  *     bytes from an address the program may read or write
- * @returns {Guest & { begin: () => void }}  `begin` before each call: what was asked in the last
- *     one may have changed since
+ * @returns {Guest & { begin: () => void }}
  */
 export function createProgramGuest(guest, span){
     // The last pages found open, for reading and for writing: a string is scanned and then read.
