@@ -568,6 +568,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Everything a device needs from outside itself. All of it is optional, and
  *     a device given none of it draws nothing while still answering every
  *     question about its own state.
+ * @property {() => void} [gone]  told as the object that makes devices is let go of for
+ *     good, by the program and by every device of it
  * @property {any} [backend]
  *     What draws. Its absence is what makes a headless build work.
  * @property {import('../../../system/port.js').Port} [guest]
@@ -675,7 +677,7 @@ export function createDirect3D9(options = {}){
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
-        ...caps
+        gone, ...caps
     } = options;
     /** @type {DeviceCaps} */
     const resolved = { ...DEFAULT_CAPS, ...caps, fullscreenGamma: gamma?.applies() === true };
@@ -694,7 +696,7 @@ export function createDirect3D9(options = {}){
         throw new Error('graphics/d3d9: a device that draws needs the guest\'s memory as well as a'
             + ' backend');
     }
-    const count = createReferenceCount();
+    const count = createReferenceCount({ onLastRef: ()=>gone?.() });
     /** The device made last, whose figures a live view reads (`figures.js`). @type {any} */
     let made = null;
     const root = {
