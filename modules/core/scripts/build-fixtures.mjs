@@ -269,6 +269,7 @@ const PROGRAMS = [
     { name: 'jit64', source: 'jit64.c', cxx: false, x64: true },
     { name: 'seh64', source: 'seh64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },
+    { name: 'beside64', source: 'beside64.c', cxx: false, x64: true },
     { name: 'routine-fault64', source: 'routine-fault64.c', cxx: false, x64: true },
     { name: 'consolidate64', source: 'consolidate64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },
