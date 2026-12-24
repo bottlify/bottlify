@@ -116,7 +116,7 @@ export function createMediaModule(){
                 state.binary = null;
                 state.issues.length = 0;
                 state.decoderInstance = built;
-                state.decoder = decoderSession(built, config?.run);
+                state.decoder = decoderSession(built);
                 return state.decoder;
             };
             if (given)
@@ -176,20 +176,27 @@ export function createMediaModule(){
             const live = ()=>!state.disposed;
 
             let generation = 0;
-            /** @param {Uint8Array | import('./internal/decoder.js').ReadContainer} source */
-            const open = async source=>{
-                if (!live())
+            /** @param {import('./internal/film-reading.js').FilmFile} file */
+            const open = async file=>{
+                let decoder;
+                try
                 {
-                    throw new Error('media: this build has no decoder binary');
+                    if (!live())
+                    {
+                        throw new Error('media: this build has no decoder binary');
+                    }
+                    const started = generation;
+                    decoder = await load();
+                    if (!live() || started !== generation)
+                    {
+                        throw new Error('media: closed during open');
+                    }
                 }
-                const started = generation;
-                const decoder = await load();
-                if (!live() || started !== generation)
-                {
-                    throw new Error('media: closed during open');
+                catch (e){
+                    file.close();
+                    throw e;
                 }
-                return typeof source === 'function' ? decoder.openFrom(source)
-                    : decoder.open(source);
+                return decoder.openFile(file);
             };
             current = state;
             return {
@@ -207,14 +214,11 @@ export function createMediaModule(){
                     : Promise.reject(new Error('media: this build has no decoder binary')),
 
                 /**
-                 * Opens a clip from the whole file in memory.
-                 *
-                 * @param {Uint8Array} bytes
-                 * @returns {Promise<any>}
+                 * Opens a clip from a film's file, read a piece at a time as
+                 * the film plays. The file is closed with the clip, and where
+                 * no clip is made.
                  */
                 open,
-
-                openFrom: open,
 
                 closeAll(){
                     if (live())

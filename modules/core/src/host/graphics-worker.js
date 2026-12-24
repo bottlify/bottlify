@@ -81,6 +81,35 @@ export async function openGraphicsWorker(run, options = {}){
     }
 }
 
+/** What a worker has to let go of a run whose processes are over. Chosen, generously. */
+const LEAVE_MS = 5000;
+
+/**
+ * Takes a worker that has the page's canvas out of a run that is over. One that does not come out
+ * is ended with it, and the canvas is lost: said, and null.
+ *
+ * @param {import('@bottlify/cellar').MemoryHandle} run @param {any} worker
+ */
+export async function leaveRun(run, worker){
+    const open = await run.leave(worker, { withinMs: LEAVE_MS }).catch(e=>
+        (e instanceof Error ? e.message : String(e)));
+    if (open === null)
+    {
+        return worker;
+    }
+    console.error('the graphics worker did not leave its run, and is ended with the canvas:'
+        + ` ${open}`);
+    try
+    {
+        await run.end(worker);
+    }
+    catch {
+        // It died before, and the run let go of it then.
+        await worker.terminate();
+    }
+    return null;
+}
+
 /**
  * Test pages and tools that explicitly request a worker need the run to fail
  * if it could only draw locally.

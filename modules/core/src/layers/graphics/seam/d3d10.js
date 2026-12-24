@@ -37,13 +37,6 @@ import { compiledAt } from '../../../system/guest-code.js';
 import { createDeviceRing } from './d3d10-ring.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
-
-/**
- * The routines a 64-bit process leaves to the trap: ClearDepthStencilView's
- * depth is a FLOAT by value, the fourth argument, which the x64 convention
- * passes in XMM3 where the routine reads R9.
- */
-const NARROW = new Set(['ClearDepthStencilView']);
 import { ID3D10DEVICE_SLOTS } from '../d3d10/slots.js';
 import { createEffectSeam } from './d3d10-effect.js';
 import { readGuid } from '../../../system/guid.js';
@@ -124,7 +117,7 @@ export const CONTEXT_RING = Object.freeze({
         'PSSetSamplers', 'GSSetSamplers', 'IASetVertexBuffers', 'IASetIndexBuffer',
         'OMSetRenderTargets', 'OMSetBlendState', 'OMSetDepthStencilState', 'RSSetScissorRects',
         'Draw', 'DrawIndexed', 'DrawInstanced', 'DrawIndexedInstanced', 'ClearRenderTargetView',
-        'ClearDepthStencilView'].map(name=>[name, name])),
+        'ClearDepthStencilView', 'UpdateSubresource'].map(name=>[name, name])),
     VSSetShader: 'ContextVSSetShader',
     PSSetShader: 'ContextPSSetShader',
     GSSetShader: 'ContextGSSetShader',
@@ -1044,14 +1037,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         : {};
     /** The device's methods that run in the guest, where a device has a ring. */
     const ringGuests = ringAllocate
-        ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name)
-            && !(long && NARROW.has(name))).map(name=>[name, guestOf(name)]))
+        ? Object.fromEntries(RING_METHODS.filter(name=>!traps.has(name))
+            .map(name=>[name, guestOf(name)]))
         : {};
     /** Direct3D 11's immediate context's, into its device's ring. */
     const contextGuests = ringAllocate
         ? Object.fromEntries(Object.entries(CONTEXT_RING)
-            .filter(([name, routine])=>!traps.has(`Context.${name}`)
-                && !(long && NARROW.has(routine))).map(([name, routine])=>[name,
+            .filter(([name])=>!traps.has(`Context.${name}`)).map(([name, routine])=>[name,
                 guestOf(routine)]))
         : {};
     /**

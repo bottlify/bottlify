@@ -423,6 +423,9 @@
   "src/layers/graphics/remote/ring.js": {
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/screen-there.js": {
+   "cloned to another thread (postMessage)": 2
+  },
   "src/layers/graphics/remote/wire.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 1
@@ -583,8 +586,7 @@
    "guest read use": 2
   },
   "src/layers/media/internal/decoder.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 2
+   "block copied (.slice)": 1
   },
   "src/layers/media/internal/encoded-image.js": {
    "block into block (.set)": 1

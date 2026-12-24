@@ -44,7 +44,7 @@ import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 import { joinGraphicsClient } from '../layers/graphics/remote/client-link.js';
-import { SHOWN_BYTES, openShown } from '../layers/graphics/remote/shown.js';
+import { sendFrames } from '../layers/graphics/remote/pictures.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
@@ -82,99 +82,6 @@ const heapNow = ()=>{
     return memory ? { measured: true, usedMb: mb(memory.usedJSHeapSize),
         totalMb: mb(memory.totalJSHeapSize), limitMb: mb(memory.jsHeapSizeLimit) }
         : { measured: false };
-};
-
-/**
- * The pictures of this process's surfaces, sent over the process link for the thread with
- * the GPU to show: each written into memory held in the run's cache (`hold`),
- * whose place the link carries for that thread to read in place, and let go
- * of once that thread says it took it (`shown.js`), read at the next frame -
- * this thread blocks while it idles.
- * A frame in flight is held under the lowest free `frame/<n>`, so a run of
- * frames names as many as are in flight at once, not one each; the room a
- * shown one let go of is the keeper's again at the next hold. One with no
- * room is not sent, and said once (`lost`).
- *
- * @param {import('@bottlify/cellar').Link} link
- * @param {WebAssembly.Memory} memory @param {number} at
- * @param {import('../layers/cache/scratch.js').Hold | null} hold  the process's frame names
- * @param {(detail: string) => void} lost
- */
-export const sendFrames = (link, memory, at, hold, lost)=>{
-    /**
-     * The frames sent and not yet seen shown, the oldest first.
-     *
-     * @type {{ slot: number, release: () => void, serial: number }[]}
-     */
-    const shown = [];
-    /** @type {{ slot: number, release: () => void, bytes: Uint8Array } | null} */
-    let writing = null;
-    let frameIndex = 0;
-    let refused = 0;
-    const shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        bufferReaching(memory, at + SHOWN_BYTES))), at);
-    const letGoShown = ()=>{
-        const taken = shownBy.serial();
-        while (shown.length && ((taken - shown[0].serial) | 0) >= 0)
-        {
-            shown.shift()?.release();
-        }
-    };
-    return {
-        /** @param {number} length @returns {Uint8Array | null} */
-        bytes: length=>{
-            writing?.release();
-            letGoShown();
-            let slot = 0;
-            while (shown.some(frame=>frame.slot === slot))
-            {
-                slot++;
-            }
-            const held = hold?.(`frame/${slot}`, length) ?? null;
-            writing = held && { slot, ...held };
-            if (held === null && refused++ === 0)
-            {
-                lost(`a picture of ${length} bytes found no room in the run's cache, and is`
-                    + ' not shown');
-            }
-            return held?.bytes ?? null;
-        },
-        /** @param {{ pixels: Uint8Array, width: number, height: number, bytesPerRow: number,
-         *     format: string }} frame */
-        send: frame=>{
-            frameIndex++;
-            const held = writing;
-            if (!held || frame.pixels.byteOffset !== held.bytes.byteOffset
-                || frame.pixels.buffer !== held.bytes.buffer
-                || frame.pixels.length > held.bytes.length)
-            {
-                throw new Error('a process frame must use its held pixels');
-            }
-            writing = null;
-            let sent = false;
-            try
-            {
-                sent = tellOpen(link, 'surfaces', 'frame', [frame.pixels.byteOffset,
-                    frame.pixels.length, frame.width, frame.height, frame.bytesPerRow,
-                    frame.format, frameIndex]);
-                if (sent)
-                {
-                    shown.push({ slot: held.slot, release: held.release, serial: frameIndex });
-                }
-            }
-            finally
-            {
-                if (!sent)
-                {
-                    held.release();
-                }
-            }
-        },
-        figures: ()=>{
-            letGoShown();
-            return { held: shown.length, refused };
-        },
-    };
 };
 
 /**

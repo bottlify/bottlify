@@ -55,6 +55,7 @@ export const BASELINES = {
 
 /** Not made here: what each needs of a person. @type {Record<string, string>} */
 export const JUDGED = {
+    'tools/checks/cellar-commit.json': 'written by hand: the later of the two sides\' commits',
     'tools/checks/control-structs-baseline.json': 'written by hand, a reason for each',
     'tools/checks/emit-density.json': 'check-emit-density.mjs --write, once the density is meant',
     'tools/checks/emit-digest.json': 'emit-digest.mjs --write, once the translation\'s change is'

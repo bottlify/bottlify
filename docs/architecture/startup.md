@@ -38,8 +38,7 @@ sequenceDiagram
   Note over E: the program's first instruction
   loop every frame
     E->>G: a batch of Direct3D and OpenGL calls
-    G-->>E: frame as ImageBitmap
-    E->>E: presenter: frame into the OffscreenCanvas
+    G->>G: frame into the OffscreenCanvas
   end
 ```
 

@@ -926,7 +926,7 @@
    "category": "gates",
    "kind": "gate",
    "browser": true,
-   "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI)",
+   "question": "Do vertex streams a stage pulls itself match WebGPU's own fetch, and is a normalised number the nearest float? (CI)",
    "command": "npm run cdp:pull",
    "tests": []
   },
@@ -942,6 +942,15 @@
     "tools/gates/arb-frames.html",
     "tools/gates/arb-frames-page.mjs"
    ]
+  },
+  {
+   "path": "tools/gates/player-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI)",
+   "command": "npm run cdp:player",
+   "tests": []
   },
   {
    "path": "tools/gates/high-address-gate.mjs",
@@ -1618,6 +1627,18 @@
    ]
   },
   {
+   "path": "tools/checks/check-cellar-commit.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does this tree stand with the commit of Cellar it needs (tools/checks/cellar-commit.json), or were its tests run over another?",
+   "command": "node tools/checks/check-cellar-commit.mjs",
+   "tests": [],
+   "parts": [
+    "tools/checks/cellar-commit.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-cork-settings.mjs",
    "category": "checks",
    "kind": "check",
@@ -1699,6 +1720,16 @@
    "browser": false,
    "question": "Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history)",
    "command": "node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js",
+   "tests": [],
+   "parts": []
+  },
+  {
+   "path": "tools/generators/films.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite the films the video decoder is held to, and what the reference build decodes them to (ffmpeg)",
+   "command": "node tools/generators/films.mjs --reference <checkout> --wasm <video-decoder.wasm>",
    "tests": [],
    "parts": []
   },
@@ -1943,6 +1974,17 @@
    ],
    "parts": [
     "tools/lib/qemu-count.c"
+   ]
+  },
+  {
+   "path": "tools/lib/cellar-commit.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How does the Cellar in node_modules stand to the commit this tree needs: right, wrong, or not measured?",
+   "command": "",
+   "tests": [
+    "tools/lib/cellar-commit.test.js"
    ]
   },
   {
@@ -2236,6 +2278,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/still-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, a GDI window over a device's picture, one that ends",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/sound-delivery-run.mjs",
    "category": "fixtures",
    "kind": "fixture",
@@ -2269,6 +2320,15 @@
    "browser": false,
    "question": "A Direct3D 9 program shaped like a game's frame: draws, a waited occlusion query and a present a frame, for measuring the graphics worker's transport",
    "command": "node tools/fixtures/d3d9-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [immediate]",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/d3d11-frames-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 11 program of either width shaped like a game's frame: draws that map and update constants, polled occlusion queries, the pipeline read back by the getters and a present a frame, for counting what each of its calls costs in crossings",
+   "command": "node tools/fixtures/d3d11-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [QUERIES] [SAVES] [64]",
    "tests": []
   },
   {
