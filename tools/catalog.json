@@ -2270,6 +2270,17 @@
    ]
   },
   {
+   "path": "tools/lib/indices-past.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "How many draws by index of a capture reach past their vertices, and how many good ones Safari drops after them (`graphics-replay.mjs --indices`)",
+   "command": "",
+   "tests": [
+    "tools/lib/indices-past.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/tab-account.mjs",
    "category": "lib",
    "kind": "library",
