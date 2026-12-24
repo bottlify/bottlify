@@ -433,6 +433,7 @@ export const VTABLE = {
     /** IEnumPins */
     EnumNext: 3,
     /** IPin */
+    PinConnect: 3,
     PinReceiveConnection: 4,
     PinDisconnect: 5,
     PinConnectedTo: 6,

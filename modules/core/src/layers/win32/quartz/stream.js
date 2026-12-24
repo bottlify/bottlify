@@ -62,6 +62,7 @@ const VFW_E_CANNOT_CONNECT = 0x80040217;
 const VFW_E_ALREADY_CONNECTED = 0x80040204;
 const VFW_E_INVALID_DIRECTION = 0x80040208;
 const VFW_E_NOT_CONNECTED = 0x80040209;
+const VFW_E_NO_AUDIO_HARDWARE = 0x80040256;
 const VFW_E_NO_TRANSPORT = 0x80040266;
 const VFW_E_SAMPLE_TIME_NOT_SET = 0x80040249;
 const VFW_E_MEDIA_TIME_NOT_SET = 0x80040251;
@@ -632,16 +633,10 @@ export function createStreaming(host){
         let result = S_OK;
         /** @param {number} pin @param {number} peer */
         const downstream = async(pin, peer)=>{
-            guest.setPtr(out + info.pFilter, 0);
-            if (failed(await call(thread, peer, VTABLE.PinQueryPinInfo, [out])))
+            const next = await ownerOf(thread, peer, out);
+            if (next && guest.u32(out + info.dir) === 0)
             {
-                return;
-            }
-            const next = guest.ptr(out + info.pFilter);
-            if (next)
-            {
-                const index = guest.u32(out + info.dir) === 0 ? filters.indexOf(next) : -1;
-                await call(thread, next, VTABLE.Release);
+                const index = filters.indexOf(next);
                 if (index >= 0 && index < count)
                 {
                     await visit(index);
@@ -656,7 +651,7 @@ export function createStreaming(host){
             }
             guest.set8(seen + index, 1);
             const filter = filters[index];
-            await connections(thread, filter, downstream);
+            await connections(thread, filter, out, downstream);
             const answer = await call(thread, filter, slot, args);
             // Preserve the first failure or an intermediate state from any renderer.
             result = failed(result) ? result
@@ -959,49 +954,38 @@ export function createStreaming(host){
     };
 
     /**
-     * IEnumPins::Next can construct a renderer's input pin on demand. Keep
-     * both references until the visitor returns, even on an early match.
-     *
-     * @param {any} thread @param {number} filter
-     * @param {(pin: number, scratch: number) => Promise<boolean>} visit
+     * A transform can expose new outputs when its input connects. Enumerate
+     * those separately and keep the original cursor alive until the attempt ends.
+     * @param {any} thread @param {number} filter @param {number} out
+     * @param {(pin: number, filter: number, output: number) => Promise<boolean>} visit
+     * @param {number} [output]
      */
-    const visitPins = async(thread, filter, visit)=>{
-        const { pointerSize } = guest;
-        const slot = host.allocate(pointerSize * 2);
-        if (!slot)
+    const pinsOf = async(thread, filter, out, visit, output = 0)=>{
+        guest.setPtr(out, 0);
+        if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [out])))
         {
             return false;
         }
-        const scratch = slot + pointerSize;
-        let pins = 0;
+        const pins = guest.ptr(out);
+        if (!pins)
+        {
+            return false;
+        }
         try
         {
-            guest.setPtr(slot, 0);
-            if (failed(await call(thread, filter, VTABLE.FilterEnumPins, [slot])))
-            {
-                return false;
-            }
-            pins = guest.ptr(slot);
-            if (!pins)
-            {
-                return false;
-            }
             for (;;)
             {
-                guest.setPtr(slot, 0);
-                if (await call(thread, pins, VTABLE.EnumNext, [1, slot, 0]) !== S_OK)
-                {
-                    break;
-                }
-                const pin = guest.ptr(slot);
+                // A renderer's input pin may be made by the asking.
+                guest.setPtr(out, 0);
+                const pin = await call(thread, pins, VTABLE.EnumNext, [1, out, 0]) === S_OK
+                    ? guest.ptr(out) : 0;
                 if (!pin)
                 {
                     break;
                 }
                 try
                 {
-                    guest.setPtr(scratch, 0);
-                    if (await visit(pin, scratch))
+                    if (await visit(pin, filter, output))
                     {
                         return true;
                     }
@@ -1015,72 +999,217 @@ export function createStreaming(host){
         }
         finally
         {
-            host.free(slot);
-            if (pins)
-            {
-                await call(thread, pins, VTABLE.Release);
-            }
+            await call(thread, pins, VTABLE.Release);
         }
     };
 
     /**
-     * Each connected pin of a filter with the one it is connected to, both held for the visit.
-     *
-     * @param {any} thread @param {number} filter
+     * @param {any} thread @param {number} filter @param {number} out
      * @param {(pin: number, peer: number) => Promise<void>} visit
      */
-    const connections = (thread, filter, visit)=>visitPins(thread, filter, async(pin, peerAt)=>{
-        const peer = await call(thread, pin, VTABLE.PinConnectedTo, [peerAt]) === S_OK
-            ? guest.ptr(peerAt) : 0;
-        if (peer !== 0)
+    const connections = (thread, filter, out, visit)=>pinsOf(thread, filter, out, async pin=>{
+        guest.setPtr(out, 0);
+        if (await call(thread, pin, VTABLE.PinConnectedTo, [out]) === S_OK)
         {
+            const peer = guest.ptr(out);
+            if (peer)
+            {
+                try
+                {
+                    await visit(pin, peer);
+                }
+                finally
+                {
+                    await call(thread, peer, VTABLE.Release);
+                }
+            }
+        }
+        return false;
+    });
+
+    /** @param {any} thread @param {number} pin @param {number} direction @param {number} out */
+    const available = async(thread, pin, direction, out)=>{
+        if (failed(await call(thread, pin, VTABLE.PinQueryDirection, [out]))
+            || guest.u32(out) !== direction)
+        {
+            return false;
+        }
+        guest.setPtr(out, 0);
+        const hr = await call(thread, pin, VTABLE.PinConnectedTo, [out]);
+        if (!failed(hr) && guest.ptr(out))
+        {
+            await call(thread, guest.ptr(out), VTABLE.Release);
+        }
+        if (hr !== VFW_E_NOT_CONNECTED)
+        {
+            return false;
+        }
+        // A leading tilde reserves the pin for an explicit connection.
+        const name = out + PIN_INFO.at(guest.pointerSize).achName;
+        guest.set16(name, 0);
+        await ownerOf(thread, pin, out);
+        return guest.u16(name) !== 0x7e;
+    };
+
+    /** @param {any} thread @param {number} pin @param {number} out */
+    const ownerOf = async(thread, pin, out)=>{
+        guest.setPtr(out, 0);
+        if (failed(await call(thread, pin, VTABLE.PinQueryPinInfo, [out])))
+        {
+            return 0;
+        }
+        const owner = guest.ptr(out + PIN_INFO.at(guest.pointerSize).pFilter);
+        if (owner)
+        {
+            await call(thread, owner, VTABLE.Release);
+        }
+        return owner;
+    };
+
+    /**
+     * Only the links made on this branch belong to the search. An existing
+     * connection is never torn down to make room for a different path.
+     * @param {any} thread @param {number[]} filters @param {number} from @param {number} into
+     */
+    const connectGraph = async(thread, filters, from, into)=>{
+        const direct = await call(thread, from, VTABLE.PinConnect, [into, 0]);
+        // Preserve the pin's success status on a direct connection.
+        if (!failed(direct) || direct === VFW_E_NOT_CONNECTED
+            || direct === VFW_E_NO_AUDIO_HARDWARE)
+        {
+            return direct;
+        }
+        const count = filters.length;
+        if (!count)
+        {
+            return VFW_E_CANNOT_CONNECT;
+        }
+        const info = PIN_INFO.at(guest.pointerSize);
+        const out = host.allocate(info.SIZE + count);
+        if (!out)
+        {
+            return E_OUTOFMEMORY;
+        }
+        const used = out + info.SIZE;
+        /** @param {number} next @returns {Promise<boolean>} */
+        const tryOutput = async next=>{
+            if (next === from || !await available(thread, next, PINDIR_OUTPUT, out))
+            {
+                return false;
+            }
+            const result = await call(thread, next, VTABLE.PinConnect, [into, 0]);
+            return !failed(result) || through(next);
+        };
+        /** @param {number} input @param {number} filter @param {number} output */
+        const tryInput = async(input, filter, output)=>{
+            if (input === into || !await available(thread, input, 0, out)
+                || failed(await call(thread, output, VTABLE.PinConnect, [input, 0])))
+            {
+                return false;
+            }
+            let keep = false;
             try
             {
-                await visit(pin, peer);
+                keep = await pinsOf(thread, filter, out, tryOutput);
+                return keep;
             }
             finally
             {
-                await call(thread, peer, VTABLE.Release);
+                if (!keep)
+                {
+                    await call(thread, input, VTABLE.PinDisconnect);
+                    await call(thread, output, VTABLE.PinDisconnect);
+                }
             }
-        }
-        return false;
-    });
-
-    /** @param {Source | null} source @param {number[]} filters @param {any} thread */
-    const renderTo = async(source, filters, thread)=>{
-        for (const filter of filters)
-        {
-            const attached = await visitPins(thread, filter, async(pin, slot)=>{
-                // IPin::QueryDirection, PINDIR_INPUT.
-                if (!source
-                    || await call(thread, pin, VTABLE.PinQueryDirection, [slot]) !== S_OK
-                    || guest.u32(slot) !== 0)
-                {
-                    return false;
-                }
-                guest.setPtr(slot, 0);
-                const result = await call(thread, pin, VTABLE.PinConnectedTo, [slot]);
-                if (result === S_OK && guest.ptr(slot))
-                {
-                    await call(thread, guest.ptr(slot), VTABLE.Release);
-                    return false;
-                }
-                return result === VFW_E_NOT_CONNECTED
-                    && await connect(source, pin, thread) === S_OK;
-            });
-            if (attached)
+        };
+        /** @param {number} output @returns {Promise<boolean>} */
+        const through = async output=>{
+            for (let i = count - 1; i >= 0; --i)
             {
-                return true;
+                const filter = filters[i];
+                if (!filter || guest.u8(used + i))
+                {
+                    continue;
+                }
+                guest.set8(used + i, 1);
+                if (await pinsOf(thread, filter, out, tryInput, output))
+                {
+                    return true;
+                }
+                guest.set8(used + i, 0);
             }
+            return false;
+        };
+        try
+        {
+            guest.fill(used, 0, count);
+            const first = await ownerOf(thread, from, out);
+            const last = await ownerOf(thread, into, out);
+            for (let i = 0; i < count; i++)
+            {
+                if (filters[i] === first || filters[i] === last)
+                {
+                    guest.set8(used + i, 1);
+                }
+            }
+            return await through(from) ? S_OK : VFW_E_CANNOT_CONNECT;
         }
-        return false;
+        finally
+        {
+            host.free(out);
+        }
     };
 
-    /** @param {any} thread @param {number} filter */
-    const disconnectPins = (thread, filter)=>connections(thread, filter, async(pin, peer)=>{
-        await call(thread, peer, VTABLE.PinDisconnect);
-        await call(thread, pin, VTABLE.PinDisconnect);
-    });
+    /**
+     * The source into the first free input of the program's own filters, none where no pin takes
+     * it.
+     *
+     * @param {Source | null} source @param {number[]} filters @param {any} thread
+     */
+    const renderTo = async(source, filters, thread)=>{
+        const out = source ? host.allocate(PIN_INFO.at(guest.pointerSize).SIZE) : 0;
+        if (!source || !out)
+        {
+            return false;
+        }
+        try
+        {
+            for (const filter of filters)
+            {
+                if (await pinsOf(thread, filter, out, async pin=>
+                    await available(thread, pin, 0, out)
+                        && await connect(source, pin, thread) === S_OK))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+        finally
+        {
+            host.free(out);
+        }
+    };
+
+    /** Connected pins hold their filters alive. @param {any} thread @param {number} filter */
+    const disconnectPins = async(thread, filter)=>{
+        const out = host.allocate(guest.pointerSize);
+        if (!out)
+        {
+            return;
+        }
+        try
+        {
+            await connections(thread, filter, out, async(pin, peer)=>{
+                await call(thread, peer, VTABLE.PinDisconnect);
+                await call(thread, pin, VTABLE.PinDisconnect);
+            });
+        }
+        finally
+        {
+            host.free(out);
+        }
+    };
 
     /** @param {number} filter @param {number} clock */
     const remove = async(filter, clock)=>{
@@ -1160,5 +1289,5 @@ export function createStreaming(host){
     };
 
     return { createSource, connect, renderTo, feed, restart, close, each, states, join, findByName,
-        leave, remove, teardown, connectedClock, setClock, call, later };
+        leave, remove, teardown, connectedClock, setClock, call, later, connectGraph };
 }
