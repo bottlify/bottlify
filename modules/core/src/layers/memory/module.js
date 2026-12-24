@@ -217,7 +217,7 @@ export function createMemoryModule(){
                     told = row + 1;
                 }
             };
-            // Nothing made on the way: a program that loads maps and lets go of views all along.
+            // Nothing made on the way: each library loaded and thread begun or ended asks it.
             const publish = ()=>{
                 told = 0;
                 state.regions.each(tell);
