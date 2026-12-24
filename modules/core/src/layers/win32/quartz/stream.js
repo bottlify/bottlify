@@ -618,7 +618,8 @@ export function createStreaming(host){
         }
         const info = PIN_INFO.at(guest.pointerSize);
         const out = host.allocate(info.SIZE + count);
-        if (!out)
+        // Stop must reach every filter even when we cannot order them.
+        if (!out && slot !== VTABLE.FilterStop)
         {
             return E_OUTOFMEMORY;
         }
@@ -638,13 +639,16 @@ export function createStreaming(host){
         };
         /** @param {number} index @returns {Promise<void>} */
         const visit = async index=>{
-            if (guest.u8(seen + index) || !filters[index])
+            const filter = filters[index];
+            if (!filter || (out && guest.u8(seen + index)))
             {
                 return;
             }
-            guest.set8(seen + index, 1);
-            const filter = filters[index];
-            await connections(thread, filter, out, downstream);
+            if (out)
+            {
+                guest.set8(seen + index, 1);
+                await connections(thread, filter, out, downstream);
+            }
             const answer = await call(thread, filter, slot, args);
             // Preserve the first failure or an intermediate state from any renderer.
             result = failed(result) ? result
@@ -652,7 +656,10 @@ export function createStreaming(host){
         };
         try
         {
-            guest.fill(seen, 0, count);
+            if (out)
+            {
+                guest.fill(seen, 0, count);
+            }
             for (let i = 0; i < count; i++)
             {
                 await visit(i);
@@ -661,7 +668,10 @@ export function createStreaming(host){
         }
         finally
         {
-            host.free(out);
+            if (out)
+            {
+                host.free(out);
+            }
         }
     };
 

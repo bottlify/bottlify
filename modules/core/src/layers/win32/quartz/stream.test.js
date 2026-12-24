@@ -997,6 +997,29 @@ testAtWidths('a failed clock read stops the paused filters before returning', as
     await releaseAll(graph);
 });
 
+for (const action of ['Stop', 'Pause', 'Run', 'Release'])
+{
+    testAtWidths(action + ' without ordering scratch stops every filter in list order',
+        async width=>{
+            const { m, graph, control, members, stopped, starts } = await timedGraph(width);
+            const { stream } = m.host;
+            const size = PIN_INFO.at(width).SIZE + members.length;
+            const setup = action === 'Run' ? 'Pause' : 'Run';
+            assert.equal(await m.invoke(control, setup), S_OK);
+            let refused = 0;
+            stream.allocate = bytes=>bytes === size ? (refused++, 0) : m.allocate(bytes);
+            if (action !== 'Release')
+            {
+                const expected = action === 'Stop' ? S_OK : 0x8007000e;
+                assert.equal(await m.invoke(control, action) >>> 0, expected);
+            }
+            await releaseAll(graph);
+            assert.ok(refused);
+            assert.deepEqual(stopped, members);
+            assert.equal(starts.length, action === 'Run' ? 0 : members.length);
+        });
+}
+
 testAtWidths('Pause chooses one clock for the graph unless the caller disabled it',
     async width=>{
         const m = machine(width);

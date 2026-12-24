@@ -252,6 +252,8 @@ sequenceDiagram
   disconnects both ends of each link it made on that route.
   The graph follows connected pins to pause, run and stop downstream filters
   first. A producer can send a segment and samples before Pause returns.
+  If there is no memory for that ordering, Pause and Run fail. Stop still
+  reaches every filter in list order, including during rollback and release.
   Both passes of Run stay on the calling thread. Before pausing its filters
   the graph selects a connected filter's reference clock or the system clock.
   An explicit SetSyncSource(NULL) disables that choice until SetDefaultSyncSource.
