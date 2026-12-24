@@ -138,18 +138,18 @@ test('environment parameters are per target, local parameters per object', ()=>{
     context.glProgramEnvParameter4fARB(VP, 3, [1, 2, 3, 4]);
     context.glProgramLocalParameter4fARB(VP, 2, [5, 6, 7, 8]);
     assert.equal(context.glGetError(), GL.NO_ERROR);
-    assert.deepEqual(context.glGetProgramEnvParameterfvARB(VP, 3), [1, 2, 3, 4]);
-    assert.deepEqual(context.glGetProgramLocalParameterfvARB(VP, 2), [5, 6, 7, 8]);
+    assert.deepEqual([...context.glGetProgramEnvParameterfvARB(VP, 3) ?? []], [1, 2, 3, 4]);
+    assert.deepEqual([...context.glGetProgramLocalParameterfvARB(VP, 2) ?? []], [5, 6, 7, 8]);
 
     // The environment of a target is shared by every program of that target;
     // the fragment target keeps its own file.
     context.glBindProgramARB(VP, 2);
-    assert.deepEqual(context.glGetProgramEnvParameterfvARB(VP, 3), [1, 2, 3, 4]);
-    assert.deepEqual(context.glGetProgramEnvParameterfvARB(FP, 3), [0, 0, 0, 0]);
+    assert.deepEqual([...context.glGetProgramEnvParameterfvARB(VP, 3) ?? []], [1, 2, 3, 4]);
+    assert.deepEqual([...context.glGetProgramEnvParameterfvARB(FP, 3) ?? []], [0, 0, 0, 0]);
     // Local parameters travelled with object 1, not with the binding.
-    assert.deepEqual(context.glGetProgramLocalParameterfvARB(VP, 2), [0, 0, 0, 0]);
+    assert.deepEqual([...context.glGetProgramLocalParameterfvARB(VP, 2) ?? []], [0, 0, 0, 0]);
     context.glBindProgramARB(VP, 1);
-    assert.deepEqual(context.glGetProgramLocalParameterfvARB(VP, 2), [5, 6, 7, 8]);
+    assert.deepEqual([...context.glGetProgramLocalParameterfvARB(VP, 2) ?? []], [5, 6, 7, 8]);
 
     context.glProgramEnvParameter4fARB(VP, PROGRAM_LIMITS.vertex.envParameters, [0, 0, 0, 0]);
     assert.equal(context.glGetError(), GL.INVALID_VALUE);
@@ -213,6 +213,13 @@ test('generic attribute current values, arrays and their queries', ()=>{
     assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_NORMALIZED_ARB),
         [1]);
     assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_STRIDE_ARB), [24]);
+    assert.deepEqual(context.glGetVertexAttribfvARB(3, GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),
+        [0], 'out of the program\'s memory');
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 5);
+    context.glVertexAttribPointerARB(4, 3, GL.FLOAT, 0, 24, 0);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 0);
+    assert.deepEqual(context.glGetVertexAttribfvARB(4, GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),
+        [5], 'the buffer bound when its pointer was given');
     assert.deepEqual(
         context.glGetVertexAttribPointervARB(3, GL.VERTEX_ATTRIB_ARRAY_POINTER_ARB), [0x100]);
     context.glEnableVertexAttribArrayARB(3);

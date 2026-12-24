@@ -144,6 +144,24 @@ export function installProgramCalls(context, kernel){
             env,
             attribValues,
             attribArrays,
+            /**
+             * A generic attribute's pointer as it is, with nothing refused.
+             *
+             * @param {number} index @param {number} size @param {number} type
+             * @param {number} normalised @param {number} stride @param {number} pointer
+             * @param {number} buffer  the buffer object it is an offset into, 0 for none
+             */
+            putAttribPointer(index, size, type, normalised, stride, pointer, buffer){
+                const array = kernel.side.arrayAlias?.record(index) ?? attribArrays[index];
+                array.size = size;
+                array.type = type;
+                array.normalised = normalised;
+                array.stride = stride;
+                array.pointer = pointer;
+                array.buffer = buffer;
+                array.integer = 0;
+                kernel.side.attribBinding?.fromPointer(index);
+            },
 
             /** @param {number} target @returns {number} */
             envVersion(target){
@@ -457,7 +475,7 @@ export function installProgramCalls(context, kernel){
         /**
          * @param {number} target
          * @param {number} index
-         * @returns {number[] | null}
+         * @returns {Float32Array | null}  its own copy, bits and all
          */
         glGetProgramEnvParameterfvARB(target, index){
             if (!enter('glGetProgramEnvParameterfvARB', target, index))
@@ -475,13 +493,13 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return null;
             }
-            return [...file.subarray(index * 4, index * 4 + 4)];
+            return file.slice(index * 4, index * 4 + 4);
         },
 
         /**
          * @param {number} target
          * @param {number} index
-         * @returns {number[] | null}
+         * @returns {Float32Array | null}  its own copy, bits and all
          */
         glGetProgramLocalParameterfvARB(target, index){
             if (!enter('glGetProgramLocalParameterfvARB', target, index))
@@ -499,7 +517,7 @@ export function installProgramCalls(context, kernel){
                 setError(GL.INVALID_VALUE);
                 return null;
             }
-            return [...program.local.subarray(index * 4, index * 4 + 4)];
+            return program.local.slice(index * 4, index * 4 + 4);
         },
 
         /**
@@ -671,17 +689,8 @@ export function installProgramCalls(context, kernel){
             }
             // An aliased index is the conventional array: the generic write
             // is another way of writing the same pointer record.
-            const array = /**
-             * @type {import('./arrays.js').ArrayPointer | GenericAttribArray}
-             */ (kernel.side.arrayAlias?.record(index) ?? attribArrays[index]);
-            array.size = size;
-            array.type = type;
-            array.normalised = normalised ? 1 : 0;
-            array.stride = stride;
-            array.pointer = pointer;
-            array.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
-            array.integer = 0;
-            kernel.side.attribBinding?.fromPointer(index);
+            kernel.side.programs.putAttribPointer(index, size, type, normalised ? 1 : 0, stride,
+                pointer, record(GL.ARRAY_BUFFER_BINDING).values[0]);
         },
 
         /**
@@ -889,6 +898,8 @@ export function installProgramCalls(context, kernel){
                     return [array.type];
                 case GL.VERTEX_ATTRIB_ARRAY_NORMALIZED_ARB:
                     return [array.normalised ?? 0];
+                case GL.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING:
+                    return [array.buffer];
                 case GL.VERTEX_ATTRIB_ARRAY_DIVISOR:
                     return [array.divisor ?? 0];
                 case GL.VERTEX_ATTRIB_ARRAY_INTEGER:
