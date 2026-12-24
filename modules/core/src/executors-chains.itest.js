@@ -18,19 +18,18 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMemoryDirectory } from './layers/cpu/internal/translation-store.js';
-import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 import { createApp } from './app.js';
-import { EXECUTORS_OPENED_KEY } from './layers/cpu/module.js';
 import { EXECUTORS_WAIT_MS } from './layers/kernel/internal/threads.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import * as recordFrames from '../../cork/src/runtime/record-frame.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ];
 
+/** An executor for each thread ready with none free: these tests need them open, not by need.
+ * @param {number} cores */
+const atOnce = cores=>({ cores, eager: false, executorNeed: { openAfter: 0 } });
 const WORKER_OFFSET = 0x200;
 /** CreateThread's flag: the thread made stopped, until ResumeThread. */
 const CREATE_SUSPENDED = 4;
@@ -211,7 +210,7 @@ test('a program of one thread on a machine of four opens no executor past the pr
             ],
             worker: [],
         }));
-        const app = await createApp({ executable, cpu: { cores: 4, eager: false } });
+        const app = await createApp({ executable, cpu: atOnce(4) });
         try
         {
             assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
@@ -268,7 +267,7 @@ test('two threads computing open the executor they want, and run at once on it',
                 ],
             };
         });
-    const app = await createApp({ executable, cpu: { cores: 4, eager: false } });
+    const app = await createApp({ executable, cpu: atOnce(4) });
     try
     {
         app.run({ timeoutMs: 60_000 }).catch(()=>{});
@@ -315,7 +314,7 @@ test('a process in a worker of its own opens the executors its threads want, as 
     });
     // Concurrency 2 puts the process in a worker that joined the run's memory, as
     // the launcher runs every process; the cores are what an unnamed count gives.
-    const app = await createApp({ executable, cpu: { cores: 3, eager: false },
+    const app = await createApp({ executable, cpu: atOnce(3),
         concurrency: 2 });
     try
     {
@@ -329,88 +328,6 @@ test('a process in a worker of its own opens the executors its threads want, as 
     {
         await app.dispose();
     }
-});
-
-test('a run keeps in its store how many executors its threads ran on at once, falling as well as'
-    + ' rising, and the next run of the bundle opens as many at its start', async t=>{
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened',
-        recordFrames);
-    t.after(()=>store.close());
-    // Two threads computing, each pinned to a processor of its own past the
-    // first: neither runs anywhere but on its own executor, so the run cannot
-    // end before both have opened, however long a busy machine takes to open
-    // them.
-    const twoComputing = buildProgram(['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
-        'WaitForSingleObject', 'ExitProcess'],
-    { first: [0, 0, 0, 0], second: [0, 0, 0, 0] }, ({ call, at, start })=>{
-        /** WaitForSingleObject([slot], INFINITE) @param {string} slot */
-        const wait = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
-            ...call('WaitForSingleObject')];
-        /**
-         * Made suspended, pinned to `processor`, and let go.
-         * @param {string} slot @param {number} processor
-         */
-        const pinned = (slot, processor)=>[...start(slot, CREATE_SUSPENDED),
-            0x6a, 1 << processor, 0xff, 0x35, ...u32(at(slot)), ...call('SetThreadAffinityMask'),
-            0xff, 0x35, ...u32(at(slot)), ...call('ResumeThread')];
-        return {
-            main: [...pinned('first', 1), ...pinned('second', 2), ...wait('first'),
-                ...wait('second'), 0x6a, 0x07, ...call('ExitProcess')],
-            worker: [
-                0xb9, ...u32(LOOPS), //            mov ecx, LOOPS
-                0x49, 0x75, 0xfd, //               L: dec ecx; jnz L
-                0x31, 0xc0, 0xc2, 0x04, 0x00, //   xor eax, eax; ret 4
-            ],
-        };
-    });
-    // One thread that wants no executor, alive long enough for the store's
-    // answer to have come at the start.
-    const oneSleeping = buildProgram(['Sleep', 'ExitProcess'], {}, ({ call })=>({
-        main: [0x68, ...u32(1500), ...call('Sleep'), 0x6a, 0x07, ...call('ExitProcess')],
-        worker: [],
-    }));
-    /**
-     * @param {Uint8Array} executable
-     * @returns {Promise<{ open: number, opening: number, ran: number }>} executors open,
-     *     and asked for and still opening, at the run's end; the most its threads ran on
-     */
-    const opened = async(/** @type {Uint8Array} */ executable, beside = false)=>{
-        const app = await createApp({ executable, cpu: { cores: 4, eager: false },
-            cork: { config: { store } }, ...beside ? { startedBeside: true } : {} });
-        try
-        {
-            assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
-            const tables = await app.diagnostics();
-            const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
-            return { open: cpu?.metrics?.executors?.length ?? 0,
-                opening: cpu?.metrics?.executorsOpening?.length ?? 0,
-                ran: cpu?.metrics?.executorsRanAtOnce ?? -1 };
-        }
-        finally
-        {
-            await app.dispose();
-        }
-    };
-    const kept = async()=>[...(await store.get(EXECUTORS_OPENED_KEY) ?? [])];
-    // An earlier run whose threads ran on three at once.
-    await store.put(EXECUTORS_OPENED_KEY, Uint8Array.of(3));
-    // Asked for at the start, before any thread wanted one: open, or still
-    // opening where the machine is slow to open a worker -- a run of a second
-    // and a half is no bound on that.
-    const next = await opened(oneSleeping);
-    assert.equal(next.open + next.opening, 3, 'opened at the start of the next run');
-    assert.equal(next.ran, 0);
-    assert.deepEqual(await kept(), [3], 'a run that ran no thread on them says nothing');
-    // Two threads, each pinned to a processor of its own past the first: on one
-    // or two at once, however the machine timed them, never three.
-    const two = await opened(twoComputing);
-    assert.ok(two.ran >= 1 && two.ran <= 2, `${two.ran} ran at once`);
-    assert.deepEqual(await kept(), [two.ran], 'kept as they ran, below the record before');
-    // A process started beside another -- a helper its program waits on --
-    // opens none ahead: its one thread wants none.
-    const helper = await opened(oneSleeping, true);
-    assert.equal(helper.open + helper.opening, 0, 'a helper opens none it was not asked for');
-    assert.deepEqual(await kept(), [two.ran], 'and leaves the record as it was');
 });
 
 test('no executor opens before the time a run gives them, asked for at the start or by its'
@@ -489,7 +406,7 @@ test('an executor that runs no thread for its span is closed, and the thread tha
         };
     });
     const app = await createApp({ executable,
-        cpu: { cores: 2, eager: false, executorIdleMs: 200 } });
+        cpu: { cores: 2, eager: false, executorNeed: { windowMs: 50, closeAfter: 4 } } });
     try
     {
         const ending = app.run({ timeoutMs: 60_000 });
@@ -636,7 +553,7 @@ test('a thread reads one time-stamp counter on every executor: never back, which
             worker: [...turn, 0xe9, ...u32(-(turn.length + 5) >>> 0)], // jmp turn
         };
     });
-    const app = await createApp({ executable, cpu: { cores: 2, eager: false } });
+    const app = await createApp({ executable, cpu: atOnce(2) });
     try
     {
         assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 0,
@@ -739,7 +656,7 @@ test('the process\'s first thread keeps the process\'s own executor when the exe
     // run in three put it on the other executor (13592 crossings), so three.
     for (let attempt = 0; attempt < 3; attempt++)
     {
-        const app = await createApp({ executable, cpu: { cores: 4, eager: false } });
+        const app = await createApp({ executable, cpu: atOnce(4) });
         try
         {
             assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
@@ -906,7 +823,7 @@ test('a process that pins itself to the second processor and sleeps runs on ther
             ],
             worker: [0xc3],
         }));
-    const app = await createApp({ executable, cpu: { cores: 2, eager: false } });
+    const app = await createApp({ executable, cpu: atOnce(2) });
     try
     {
         assert.equal(await app.run({ timeoutMs: 60_000 }), 7);
@@ -960,7 +877,7 @@ test('a launcher in a worker of its own whose executors fail under its threads s
             0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
     });
     const app = await createApp({ executable: launcher, imagePath: 'C:\\launcher.exe',
-        cpu: { cores: 3, eager: false, executorWorker: new URL(
+        cpu: { ...atOnce(3), executorWorker: new URL(
             './layers/cpu/internal/executor-failed.fixture.js', import.meta.url).href },
         concurrency: 2,
         storage: { load: async()=>({ files: [{ path: 'C:\\game.exe', bytes: game }] }) } });
