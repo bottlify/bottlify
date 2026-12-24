@@ -27,7 +27,7 @@ import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createCountCells, createPublisher } from './com.js';
 import { createGraphicsLibraries } from './exports.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { ADAPTER_GUID } from './adapter.js';
 import { BUFFER, SHADOW, SURFACE, TEXTURE } from './block.js';
 import * as inGuest from './inguest.js';
 import { FPU_SETUP } from './fpu.js';
@@ -55,6 +55,7 @@ import { D3DDEVTYPE, D3DFMT, D3DPOOL, D3DSBT, D3DTS, D3DTSS } from '../d3d8/cons
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { floatBits } from '../../../system/floats.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -271,7 +272,7 @@ function seamed(
                 return root;
             },
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         memory: box.services,
         publishInterface: box.publishInterface,
@@ -447,9 +448,6 @@ test('the adapter says who made it, in the shape a card database reads', ()=>{
     assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER8.VendorId), 0x10de);
     // The answer every generation gives, DirectDraw's GetDeviceIdentifier
     // included: a program asking through two compares them.
-    const shared = describeAdapter({ vendor: 'nvidia', architecture: 'ampere' });
-    assert.equal(text(D3DADAPTER_IDENTIFIER8.Description), shared.description);
-    assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER8.VendorId), shared.vendorId);
     assert.deepEqual([...h.box.services.readMemory(out + D3DADAPTER_IDENTIFIER8.DeviceIdentifier,
         16)], [...ADAPTER_GUID]);
     assert.equal(h.fields.readU32(out + D3DADAPTER_IDENTIFIER8.DeviceId), 0);

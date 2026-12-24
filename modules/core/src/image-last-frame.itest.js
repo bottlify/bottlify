@@ -46,7 +46,7 @@ const dllMain = bits=>[0xb8, 1, 0, 0, 0, ...bits === 64 ? [0xc3] : [0xc2, 12, 0]
 
 /** The space's frames read from a file: how many there are, and how many were read.
  * @param {any} app */
-const framesOf = app=>app.diagnostics().find((/** @type {any} */ table)=>table.name === 'cpu')
+const framesOf = app=>app.debug.tables().find((/** @type {any} */ table)=>table.name === 'cpu')
     .metrics.frames;
 
 test('a 64-bit program fixed past 4 GiB is mapped from its file', { timeout: 60000 }, async()=>{

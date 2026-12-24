@@ -147,8 +147,8 @@
 - A lost GPU device is not recovered: `Present` and `Reset` answer `D3DERR_DEVICELOST`
   (`D3DERR_DEVICEREMOVED` on 9Ex) and no new frames of the device
   arrive. What the program's windows draw themselves is still shown.
-- DXT textures are decoded on the CPU unless `graphics.compressedTextures` is on and the GPU has
-  `texture-compression-bc`.
+- DXT textures are decoded on the CPU where the GPU has no `texture-compression-bc`, or
+  `graphics.compressedTextures` is false.
 - Shaders and pipelines are cached in memory only; every run builds them again.
 - Direct3D 9 claims vertex and pixel shader model 3.0. A draw from a stream whose offset, past
   its whole vertices, is not a multiple of four bytes is refused (WebGPU binds a vertex buffer

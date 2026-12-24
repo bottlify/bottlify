@@ -532,7 +532,8 @@ const LIST_TYPES = new Map([
  *           Guest memory, for what must live there: the strings glGetString
  *           answers with, the frame SwapBuffers presents, a mapped buffer.
  * @property {(surface: import('../webgpu/internal/presenter.js').Picture,
- *     window?: number, exclusive?: boolean) => void} [present]
+ *     window?: number, exclusive?: boolean,
+ *     maker?: import('../seam/present-window.js').Maker) => void} [present]
  *     A swap presents guest pixels or the context handle of an already queued frame.
  * @property {(name: string) => number} [exportAddress]
  *           The guest address of one of this library's own exports. It is
@@ -1251,6 +1252,20 @@ export function createOpengl(services){
         return held;
     };
 
+    /** Each context as the maker of its pictures, which are gone with it. @type {WeakMap<object,
+     *     { destroyed: boolean }>} */
+    const makers = new WeakMap();
+    /** @param {any} context */
+    const makerOf = context=>{
+        let maker = makers.get(context);
+        if (!maker)
+        {
+            maker = { destroyed: false };
+            makers.set(context, maker);
+        }
+        return maker;
+    };
+
     /** @returns {number | Promise<number> | null} */
     const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
@@ -1282,7 +1297,7 @@ export function createOpengl(services){
             {
                 return held;
             }
-            services.present(handle, window, exclusive);
+            services.present(handle, window, exclusive, makerOf(context));
             return held;
         }
         if (!services.scratch)
@@ -1875,6 +1890,7 @@ export function createOpengl(services){
             // whatever was made next.
             contexts.delete(handle >>> 0);
             handles.delete(context);
+            makerOf(context).destroyed = true;
             return 1;
         },
 

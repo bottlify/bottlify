@@ -28,7 +28,8 @@ import { placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { enginePacing } from '../../../src/host/engine-pacing.js';
 import { openEngineEnd, openPageEnd, placePageLink } from '../../../src/host/page-link.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
-import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { losesReadback, requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { giveCanvas } from '../../../src/layers/graphics/remote/screen-there.js';
 import { executorsOut } from '../../../src/process/figures.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
@@ -322,12 +323,13 @@ export function guestSamples(sampler, layout){
  * @typedef {Object} GpuHandle
  * @property {boolean} available
  * @property {string} [reason]
- * @property {any} [device]
+ * @property {any} [device]  once `open` made it
+ * @property {() => Promise<any>} [open]  the device, made by the first who needs one here
  * @property {any} [adapter]
  */
 
 /**
- * The device, or the reason there is none.
+ * The adapter, or the reason there is none.
  *
  * A machine with no WebGPU is an answer rather than a failure of this page, so
  * it travels back the same way a run does.
@@ -335,7 +337,7 @@ export function guestSamples(sampler, layout){
  * @param {string[]} errors
  * @returns {Promise<GpuHandle>}
  */
-async function openDevice(errors){
+async function openGpu(errors){
     if (!navigator.gpu)
     {
         return { available: false, reason: 'navigator.gpu is not defined' };
@@ -345,16 +347,21 @@ async function openDevice(errors){
     {
         return { available: false, reason: 'no adapter answered requestAdapter' };
     }
-    // The product's device, so a run here draws as the launcher's does.
-    const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
-        requiredLimits: gpuLimitsOf(adapter) });
-    device.addEventListener('uncapturederror', (/** @type {any} */ event)=>{
-        errors.push(`gpu:${event.error.message}`);
-    });
+    /** @type {Promise<any> | null} */
+    let opening = null;
     const info = adapter.info ?? {};
-    return {
+    /** @type {GpuHandle} */
+    const handle = {
         available: true,
-        device,
+        // The product's device, so a run here draws as the launcher's does.
+        open: ()=>opening ??= adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
+            requiredLimits: gpuLimitsOf(adapter) }).then(device=>{
+            device.addEventListener('uncapturederror', (/** @type {any} */ event)=>{
+                errors.push(`gpu:${event.error.message}`);
+            });
+            handle.device = device;
+            return device;
+        }),
         adapter: {
             vendor: info.vendor ?? '',
             architecture: info.architecture ?? '',
@@ -362,6 +369,7 @@ async function openDevice(errors){
             fallback: adapter.isFallbackAdapter === true,
         },
     };
+    return handle;
 }
 
 /**
@@ -449,16 +457,26 @@ async function readBack(device, surface){
     device.queue.submit([encoder.finish()]);
 
     await staging.mapAsync(GPUMapMode.READ);
-    const mapped = new Uint8Array(staging.getMappedRange());
+    const image = tightRgba(new Uint8Array(staging.getMappedRange()), bytesPerRow, surface);
+    staging.unmap();
+    staging.destroy();
+    return image;
+}
+
+/**
+ * A picture's rows without what pads them, red first.
+ *
+ * @param {Uint8Array} padded @param {number} bytesPerRow
+ * @param {{ width: number, height: number, format: string }} surface
+ */
+function tightRgba(padded, bytesPerRow, surface){
     const pixels = new Uint8Array(surface.width * surface.height * 4);
     for (let row = 0; row < surface.height; row++)
     {
         pixels.set(
-            mapped.subarray(row * bytesPerRow, row * bytesPerRow + surface.width * 4),
+            padded.subarray(row * bytesPerRow, row * bytesPerRow + surface.width * 4),
             row * surface.width * 4);
     }
-    staging.unmap();
-    staging.destroy();
 
     if (surface.format.startsWith('bgra'))
     {
@@ -470,6 +488,57 @@ async function readBack(device, surface){
         }
     }
     return { width: surface.width, height: surface.height, pixels };
+}
+
+/**
+ * Reads what the graphics worker shows, which has the canvas (`remote/screen-watch.js`), and hears
+ * of each picture presented there.
+ *
+ * @param {{ worker: any, link: any }} drawing
+ * @param {(presents: number, frameIndex: number) => void} presented
+ */
+async function screenReader({ worker, link }, presented){
+    /** @type {Map<number, (image: any, reason?: string) => void>} */
+    const asked = new Map();
+    let asks = 0;
+    worker.addEventListener('message', (/** @type {{ data: any }} */ { data })=>{
+        if (data?.type !== 'seen')
+        {
+            return;
+        }
+        const { id, reason, pixels, bytesPerRow, width, height, format, frameIndex,
+            presents } = data;
+        asked.get(id)?.(pixels ? { ...tightRgba(pixels, bytesPerRow, { width, height, format }),
+            format, frameIndex, presents } : null, reason);
+    });
+    link.handlers.screen.presented = presented;
+    await link.link.call('graphics', 'screenWatch', []);
+    return {
+        /** The picture on the screen now. @returns {Promise<any>} */
+        now: ()=>new Promise((resolve, reject)=>{
+            const id = ++asks;
+            asked.set(id, (image, reason)=>{
+                asked.delete(id);
+                if (image)
+                {
+                    resolve(image);
+                    return;
+                }
+                reject(new Error(reason));
+            });
+            link.link.tell('graphics', 'screenRead', [id, 0]);
+        }),
+        /**
+         * The next pictures, each as it is shown; null for one that could not be read.
+         *
+         * @param {number} count @param {(image: any) => void} take
+         */
+        next(count, take){
+            const id = ++asks;
+            asked.set(id, take);
+            link.link.tell('graphics', 'screenRead', [id, count]);
+        },
+    };
 }
 
 /**
@@ -953,7 +1022,7 @@ function seriesRow(app, count, at){
         host += frame.byKind.host + frame.sampled.host;
         guest += frame.byKind.guest + frame.sampled.guest;
     }
-    const layers = Object.fromEntries(app.diagnostics()
+    const layers = Object.fromEntries(app.debug.tables()
         .map((/** @type {any} */ layer)=>[layer.name, layer.metrics ?? {}]));
     const counters = layers.graphics?.backend?.counters ?? {};
     const per = frames.length > 0 ? 1 / frames.length : 0;
@@ -1037,7 +1106,7 @@ export function presentFrame(app, request, state, frame){
         // log's averages cover: what those frames retired, left for the host
         // by and transferred through, a frame.
         const counters = ()=>{
-            const cpu = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'cpu');
+            const cpu = app.debug.tables().find((/** @type {any} */ one)=>one.name === 'cpu');
             const cork = cpu?.metrics?.cork;
             return cork ? { retired: cork.retired, transfers: cork.transfers, exits: cork.exits }
                 : null;
@@ -1048,7 +1117,7 @@ export function presentFrame(app, request, state, frame){
         }
         if (!state.steady && state.sinceStall === request.steadyFrames)
         {
-            const diagnostics = app.diagnostics();
+            const diagnostics = app.debug.tables();
             const log = diagnostics.find((/** @type {any} */ one)=>one.name === 'log');
             const { averageFrameMs, averageGuestMs, averageHostMs } = log?.metrics ?? {};
             state.steady = { frames: request.steadyFrames, averageFrameMs, averageGuestMs,
@@ -1527,6 +1596,7 @@ function filesUnder(app, directory){
  *     Drops what the call log holds, so a window measured after it is the
  *     window's own calls rather than whatever filled the cap getting there.
  * @property {() => string} frameReport
+ * @property {() => import('../../../../../tools/lib/tab-account.mjs').TabHeld | null} tabHeld
  * @property {() => Promise<{ width: number, height: number, format: string,
  *     pixels: string, frameIndex: number, presents: number } | null>} frameShot
  *     Where a frame's time goes, asked while the run is still going. A report
@@ -1652,9 +1722,14 @@ export function createHarness(canvas, how = {}){
     const errors = [];
     /** @type {string[]} */
     const callLog = [];
-    const opened = openDevice(errors);
+    const opened = openGpu(errors);
     /** @type {(() => string) | null} */
     let frameReport = null;
+    /** What the run holds, for the tab's account (`tools/lib/tab-account.mjs`).
+     * @type {(() => import('../../../../../tools/lib/tab-account.mjs').TabHeld | null) | null} */
+    let tabHeld = null;
+    /** The memory of the run going on. @type {any} */
+    let theRun = null;
     /** @type {any} */
     let running = null;
     /** Ends the run being made now, as though its time were up. @type {(() => void) | null} */
@@ -1678,6 +1753,9 @@ export function createHarness(canvas, how = {}){
      * @type {{ left: number, ready: any[], reading: number } | null}
      */
     let series = null;
+    /** What is seen where the graphics worker shows it, by asking there; null where it does not.
+     * @type {Awaited<ReturnType<typeof screenReader>> | null} */
+    let screenRead = null;
     /** @type {PresentState} */
     const presentState = {
         presented: null, pointerDown: false, pointerAt: { x: 0, y: 0 },
@@ -1693,7 +1771,7 @@ export function createHarness(canvas, how = {}){
      *           commandLine?: string,
      *           concurrency?: import('../../../src/concurrency.js').Concurrency,
      *           windows?: 'win2000' | 'winxp' | 'win7' | 'win10',
-     *           gpuProfile?: 'sm1' | 'sm2' | 'sm3' | 'sm4' | 'host',
+     *           gpuProfile?: 'sm1' | 'sm2' | 'sm3' | 'sm4' | 'sm5' | 'host',
      *           sidecarHooks?: { spec: any, source: string },
      *           logCategories?: Record<string, string>,
      *           logCapacity?: number, logBytes?: number, journalLines?: number,
@@ -1745,6 +1823,33 @@ export function createHarness(canvas, how = {}){
                 ? requireGraphicsWorker({ capture: captureGraphics,
                     frames: request.graphicsWorker === 'pixels' ? 'pixels' : 'bitmap' })
                 : null;
+        // The player's way: the worker has the canvas and nothing comes back but what is asked.
+        // `snapFrame` names a frame by what the page counts, so its frames are sent here.
+        const onCanvas = [true, 'canvas'].includes(request.graphicsWorker) && !request.fakeGpu
+            && !request.snapFrame && typeof OffscreenCanvas === 'function'
+            && canvas instanceof OffscreenCanvas;
+        /** @param {any} memory  the run's */
+        const openWorker = async memory=>{
+            const answer = await /** @type {any} */ (graphicsWorker)(memory);
+            if (onCanvas && (request.graphicsWorker === 'canvas'
+                || !losesReadback(answer.adapter))
+                && await giveCanvas(answer.worker, answer.link, canvas, null, {
+                    shown(){},
+                    failed: message=>errors.push(`present:${message}`),
+                }))
+            {
+                screenRead = await screenReader(answer, (presents, frameIndex)=>
+                    presentFrame(app, request, presentState, { surface: null, frameIndex }));
+                return { ...answer, shows: true };
+            }
+            const device = handle.device ?? await handle.open?.();
+            return { ...answer, device, queue: device.queue };
+        };
+        screenRead = null;
+        if (!graphicsWorker)
+        {
+            await handle.open?.();
+        }
         // A run without a cinematic never needs the decoder. Pass a URL
         // through worker startup, so the first clip loads it in its own process.
         const decoder = request.video === false ? null
@@ -1762,13 +1867,43 @@ export function createHarness(canvas, how = {}){
         const collected = { failures: [], missing: [], output: [], events: [], shaders: [],
             divergences: [] };
 
+        tabHeld = ()=>{
+            if (!running || !theRun)
+            {
+                return null;
+            }
+            const layers = Object.fromEntries(running.diagnostics()
+                .map((/** @type {any} */ layer)=>[layer.name, layer.metrics ?? {}]));
+            const { pages, places } = theRun.figures();
+            const cache = running.runCache();
+            // The first program's names: a child's in a worker of its own are not among them.
+            const named = [['program\'s side', layers.cache?.scratch?.byName],
+                ['drawing side', layers.graphics?.worker?.gpuMemory?.scratch?.byName]]
+                .flatMap(([side, byName])=>Object.entries(byName ?? {}).map(([name, one])=>
+                    [`${side}, ${name}`, one.bytes]));
+            // The names above are all of the space `scratch`; the other spaces are whole.
+            const spaces = Object.entries(cache.spaces ?? {}).map(([name, one])=>[
+                name === 'scratch' ? 'scratch, nobody\'s above' : `the space ${name}`,
+                name === 'scratch' ? Math.max(0, one.placedBytes
+                    - named.reduce((sum, [, bytes])=>sum + bytes, 0)) : one.placedBytes]);
+            const { cork } = layers.cpu ?? {};
+            return { length: theRun.memory.buffer.byteLength, touchedPages: pages.touched,
+                freePages: pages.touchedFree, programPages: pages.held,
+                places: places.runBytes + places.small.bytes,
+                cache: { placed: cache.placedBytes, segments: cache.segmentBytes,
+                    index: cache.indexBytes },
+                byName: Object.fromEntries([...named, ...spaces]),
+                wasm: cork ? { held: cork.heldBytes, adopted: cork.adoptedBytes ?? 0 } : null,
+                gpu: layers.graphics?.worker?.gpuMemory ?? null,
+                d3d10: layers.graphics?.d3d10Held ?? null };
+        };
         frameReport = ()=>{
             if (!running)
             {
                 return JSON.stringify({ ready: false });
             }
             const seen = running.log.profile(8);
-            const layers = Object.fromEntries(running.diagnostics()
+            const layers = Object.fromEntries(running.debug.tables()
                 .map((/** @type {any} */ layer)=>[layer.name, layer.metrics ?? {}]));
             return JSON.stringify({
                 ready: true,
@@ -1904,6 +2039,7 @@ export function createHarness(canvas, how = {}){
         let player = null;
         /** @type {NonNullable<import('../../../src/app-options.js').AppOptions['onRunMemory']>} */
         const onRunMemory = (memory, turn)=>{
+            theRun = memory;
             player = asPlayed({ run: memory, turn,
                 concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
             return player.options;
@@ -1976,8 +2112,11 @@ export function createHarness(canvas, how = {}){
             onRunMemory: typeof window === 'undefined' ? onRunMemory : undefined,
             device: {
                 device: handle.device,
-                queue: handle.device.queue,
-                ...graphicsWorker ? { openWorker: graphicsWorker } : {},
+                queue: handle.device?.queue,
+                // For a program that draws on this thread though the worker shows.
+                openDevice: ()=>handle.open?.() ?? handle.device,
+                own: ()=>handle.device ?? null,
+                ...graphicsWorker ? { openWorker } : {},
                 // Who made the hardware, for the program that asks before deciding
                 // how much to ask of it.
                 adapter: handle.adapter,
@@ -2033,7 +2172,7 @@ export function createHarness(canvas, how = {}){
                     // it was presented: a defect that comes and goes for a
                     // few frames is in the series, and a shot now and then
                     // falls between its frames.
-                    if (series && series.left > 0)
+                    if (series && series.left > 0 && !screenRead)
                     {
                         const taking = series;
                         taking.left--;
@@ -2119,7 +2258,7 @@ export function createHarness(canvas, how = {}){
 
         /** @type {any} */
         const result = { ok: false, gpu: true, adapter: handle.adapter };
-        const loaded = app.diagnostics()
+        const loaded = app.debug.tables()
             .find((/** @type {any} */ layer)=>layer.name === 'loader');
         result.unresolved = loaded?.metrics?.unresolved ?? app.image?.unresolved ?? [];
 
@@ -2179,16 +2318,21 @@ export function createHarness(canvas, how = {}){
         // A device lost by now (the GPU process gone) has no last frame to
         // give, and the run's account -- its series above all -- is not lost
         // with it: the report says the frame was not read.
-        const image = presentState.presented?.surface
-            ? await readBack(handle.device, presentState.presented.surface).catch(e=>{
+        const last = presentState.presented?.surface ?? null;
+        /** @type {any} */
+        const image = last || screenRead
+            ? await (screenRead ? screenRead.now() : readBack(handle.device, last)).catch(e=>{
                 result.frameError = String(e?.message ?? e);
                 return null;
             })
             : null;
-        if (presentState.presented?.surface && image)
+        // Which way the frames took: numbers of one are not compared with another's.
+        result.framesShown = screenRead ? 'by the graphics worker, on the canvas'
+            : graphicsWorker ? 'sent back to the engine\'s thread' : 'on the engine\'s thread';
+        if (image)
         {
             // A live canvas is WebGPU's already and has the frame; a 2D context cannot be had.
-            if (!showsLive(request))
+            if (!showsLive(request) && !screenRead)
             {
                 show(canvas, image);
             }
@@ -2196,7 +2340,7 @@ export function createHarness(canvas, how = {}){
                 index: presentState.presented.frameIndex,
                 width: image.width,
                 height: image.height,
-                format: presentState.presented.surface.format,
+                format: last?.format ?? image.format,
             };
             result.colours = census(image);
             result.opacity = opacity(image);
@@ -2220,14 +2364,14 @@ export function createHarness(canvas, how = {}){
         // A first ask, and a moment for the answers, so what is read is of the run's end; then
         // until every executor has answered.
         // The process the report is of may be another than the facade's: each is asked.
-        app.diagnostics();
+        app.debug.tables();
         await app.standing().catch(()=>[]);
         await new Promise(resolve=>setTimeout(resolve, 500));
         // A failed look at the processes is said below, where it is read.
-        await executorsAnswered(async()=>[app.diagnostics(),
+        await executorsAnswered(async()=>[app.debug.tables(),
             ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
                 one.diagnostics)]);
-        const facadeLayers = app.diagnostics();
+        const facadeLayers = app.debug.tables();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
         // A failed look at the processes is said in the report, not turned into
@@ -2531,6 +2675,7 @@ export function createHarness(canvas, how = {}){
             callLog.length = 0;
             return true;
         },
+        tabHeld: ()=>tabHeld?.() ?? null,
         frameReport: ()=>frameReport ? frameReport() : JSON.stringify({ ready: false }),
         // What a driver sends while the run goes on (`game.mjs --control`):
         // a pointer move, a button or a key, as the page's own input sends it.
@@ -2549,6 +2694,12 @@ export function createHarness(canvas, how = {}){
         // compared at the same one. The pixels are the surface's own bytes,
         // in its format, as base64.
         frameShot: async()=>{
+            if (running && screenRead)
+            {
+                const image = await screenRead.now().catch(()=>null);
+                return image && { ...image, pixels: toBase64(image.pixels),
+                    frameIndex: presentState.presented?.frameIndex ?? -1 };
+            }
             if (!running || !presentState.presented?.surface)
             {
                 return null;
@@ -2581,8 +2732,17 @@ export function createHarness(canvas, how = {}){
         // frames it hands the page, which it replaces while the page is behind.
         /** @param {number} count */
         frameSeries: count=>{
-            series = { left: Math.max(0, count | 0), ready: [], reading: 0 };
-            return series.left;
+            const taking = { left: Math.max(0, count | 0), ready: /** @type {any[]} */ ([]),
+                reading: 0 };
+            series = taking;
+            screenRead?.next(taking.left, image=>{
+                taking.left--;
+                if (image)
+                {
+                    taking.ready.push({ ...image, pixels: toBase64(image.pixels) });
+                }
+            });
+            return taking.left;
         },
         /** @param {number} [most] */
         takeFrames: (most = 2)=>(series

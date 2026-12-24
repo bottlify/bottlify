@@ -71,7 +71,7 @@ export function answeredByRenderer(target, name, args){
     }
     if (name === 'LockRect' || name === 'GetDC')
     {
-        return isRenderTarget(target);
+        return isRenderTarget(target) && target.pixelsAsked !== false;
     }
     return name === 'CopyRects' && args[COPIED]?.readBack === true;
 }
@@ -217,7 +217,8 @@ export function playedDirect3D(factory, services){
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
     }), { write: services.writeBack, borrower: services.borrower,
-        pointerSize: services.pointerSize, takesIn: true });
+        pointerSize: services.pointerSize, takesIn: true,
+        lose: services.divergence && (detail=>services.divergence('Direct3D', detail, 'loss')) });
     const { root } = played;
     return {
         ...played,

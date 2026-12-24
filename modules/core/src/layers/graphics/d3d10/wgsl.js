@@ -541,7 +541,8 @@ export const HELPERS = Object.freeze({
  * @property {number} temps
  * @property {{ index: number, size: number }[]} indexableTemps
  * @property {number[][]} immediateConstants       The icb, one vec4 per row.
- * @property {(string | { ret: true })[]} body     Statements; `ret` is filled at link.
+ * @property {string} body                        Statements, one text of lines; a line that is
+ *           `RETURN` is filled at link.
  * @property {number} inputRegisters               How many `v` registers the body reads.
  * @property {number} outputRegisters              How many `o` registers the body writes.
  * @property {boolean} writesDepth
@@ -590,6 +591,9 @@ export const HELPERS = Object.freeze({
  * @property {Set<string>} [atomicOps]
  */
 
+/** The line of a body where the shader returns: what it returns is its linker's to say. */
+export const RETURN = '\u0001';
+
 /**
  * The pixel stage of a draw with no pixel shader bound. Direct3D still
  * rasterises such a draw -- a depth pre-pass or a shadow map is drawn this way
@@ -611,7 +615,7 @@ export const NO_PIXEL_SHADER = Object.freeze({
     indexableTemps: [],
     immediateConstants: [],
     // A pixel stage the link may still give outputs (a depth bias it applies).
-    body: [Object.freeze({ ret: /** @type {true} */ (true) })],
+    body: RETURN,
     inputRegisters: 0,
     outputRegisters: 0,
     writesDepth: false,
@@ -708,7 +712,7 @@ export function translateShader(container, options = {}){
         temps: 0,
         indexableTemps: [],
         immediateConstants: [],
-        body: [],
+        body: '',
         inputRegisters: 0,
         outputRegisters: 0,
         writesDepth: false,
@@ -736,9 +740,11 @@ export function translateShader(container, options = {}){
     // hide the texture from every instruction after it in the block.
     const held = ()=>`held${nextTemp++}`;
 
+    /** @type {string[]} */
+    const lines = [];
     /** @param {string} line */
     const emit = line=>{
-        result.body.push(`${'    '.repeat(depth)}${line}`);
+        lines.push(`${'    '.repeat(depth)}${line}`);
     };
 
     /** @param {number} slot */
@@ -1589,7 +1595,7 @@ export function translateShader(container, options = {}){
         depth++;
         if (frame.main)
         {
-            result.body.push({ ret: true });
+            lines.push(RETURN);
         }
         else
         {
@@ -2253,7 +2259,7 @@ export function translateShader(container, options = {}){
             case OPCODE.RET:
                 if (frame.main)
                 {
-                    result.body.push({ ret: true });
+                    lines.push(RETURN);
                 }
                 else
                 {
@@ -3019,6 +3025,7 @@ export function translateShader(container, options = {}){
 
     translateBlock(firstLabel < 0 ? instructions : instructions.slice(0, firstLabel),
         { returned: null, main: true });
+    result.body = lines.join('\n');
     return result;
 }
 
@@ -3531,10 +3538,10 @@ function registerDeclarations(shader){
  * @returns {string[]}
  */
 function bodyText(shader, returnExpression, beforeReturn = ''){
-    return shader.body.map(line=>(typeof line === 'string'
-        ? line
-        : `    ${beforeReturn ? `{ ${beforeReturn} ` : ''}return${returnExpression === null ? ''
-            : ` ${returnExpression}`};${beforeReturn ? ' }' : ''}`));
+    const { body } = shader;
+    return body === '' ? [] : [body.replaceAll(RETURN, ()=>
+        `    ${beforeReturn ? `{ ${beforeReturn} ` : ''}return${returnExpression === null ? ''
+            : ` ${returnExpression}`};${beforeReturn ? ' }' : ''}`)];
 }
 
 /** @param {import('./dxbc.js').SignatureElement} element */
@@ -4261,12 +4268,13 @@ export const HULL_BINDING = Object.freeze({
  */
 export function linkHull(container){
     const program = /** @type {import('./dxbc.js').ShaderProgram} */ (container.shader);
-    const instructions = decodeSm4(program.tokens);
+    const { tokens: read } = program;
+    const instructions = decodeSm4(read);
     /** @type {string[]} */
     const unsupported = [];
     /** @type {{ kind: number, from: number, to: number }[]} */
     const phases = [];
-    let globalsEnd = program.tokens.length;
+    let globalsEnd = read.length;
     let at = 0;
     const stage = { domain: /** @type {'isoline' | 'tri' | 'quad'} */ ('tri'), partitioning: 0,
         output: 0, inputPoints: 0, outputPoints: 0 };
@@ -4287,7 +4295,7 @@ export function linkHull(container){
                     phases[phases.length - 1].to = at;
                 }
                 phases.push({ kind: instruction.opcode, from: at + instruction.length,
-                    to: program.tokens.length });
+                    to: read.length });
                 break;
             case OPCODE.DCL_INPUT_CONTROL_POINT_COUNT:
                 stage.inputPoints = control & 0x3f;
@@ -4310,7 +4318,7 @@ export function linkHull(container){
         }
         at += instruction.length;
     }
-    const globals = program.tokens.subarray(0, globalsEnd);
+    const globals = read.subarray(0, globalsEnd);
     /** @param {import('./dxbc.js').SignatureElement[]} elements */
     const registersOf = elements=>Math.max(1, ...elements.map(element=>element.register + 1));
     const patchConstants = patchConstantsOf(container.chunks);
@@ -4334,7 +4342,7 @@ export function linkHull(container){
     phases.forEach((phase, index)=>{
         const tokens = new Uint32Array(globals.length + phase.to - phase.from);
         tokens.set(globals);
-        tokens.set(program.tokens.subarray(phase.from, phase.to), globals.length);
+        tokens.set(read.subarray(phase.from, phase.to), globals.length);
         const isControlPoint = phase.kind === OPCODE.HS_CONTROL_POINT_PHASE;
         const shader = translateShader(container, { tokens,
             outputName: isControlPoint ? 'cpo' : 'pc' });
@@ -4363,7 +4371,7 @@ export function linkHull(container){
         lines.push(...bodyText(shader, null).map(line=>line.replace(/\bicb\[/g, `${icb}[`)));
         lines.push('}');
         functions.push(lines.join('\n'));
-        const instances = decodeSm4(program.tokens.subarray(phase.from, phase.to))
+        const instances = decodeSm4(read.subarray(phase.from, phase.to))
             .find(one=>one.opcode === OPCODE.DCL_HS_FORK_PHASE_INSTANCE_COUNT
                 || one.opcode === OPCODE.DCL_HS_JOIN_PHASE_INSTANCE_COUNT)?.extra[0] ?? 1;
         if (isControlPoint)
@@ -4418,7 +4426,7 @@ export function linkHull(container){
     // Every phase's resources, declared once.
     /** @type {TranslatedShader} */
     const merged = { ...translated[0] ?? translateShader(container, { tokens: globals,
-        outputName: 'pc' }), immediateConstants: [], body: [] };
+        outputName: 'pc' }), immediateConstants: [], body: '' };
     for (const shader of translated.slice(1))
     {
         for (const key of /** @type {const} */ (['constantBuffers', 'textures', 'samplers',
@@ -4571,7 +4579,7 @@ export function geometryStage(container, gs){
  */
 export function passThroughGeometry(vs, vertices){
     const registers = Math.max(1, vs.outputRegisters);
-    /** @type {TranslatedShader['body']} */
+    /** @type {string[]} */
     const body = [];
     for (let vertex = 0; vertex < vertices; vertex++)
     {
@@ -4581,10 +4589,11 @@ export function passThroughGeometry(vs, vertices){
         }
         body.push('    gsEmit(0u);');
     }
-    body.push({ ret: true });
+    body.push(RETURN);
     return {
         shader: { ...NO_PIXEL_SHADER, kind: SHADER_KIND.GEOMETRY, inputs: vs.outputs,
-            outputs: vs.outputs, body, inputRegisters: registers, outputRegisters: registers },
+            outputs: vs.outputs, body: body.join('\n'),
+            inputRegisters: registers, outputRegisters: registers },
         stage: { inputVertices: vertices, outputVertices: vertices, maxOut: vertices,
             instances: 1, streams: [0], inputRegisters: registers, outputRegisters: registers },
     };
@@ -4788,8 +4797,8 @@ export function linkGeometryDraw(gs, stage, stream, ps, options = {}){
         body: [
             ...Array.from({ length: outputs }, (_, index)=>
                 `    o${index} = gsVertices[gsVertex * ${outputs}u + ${index}u];`),
-            { ret: true },
-        ],
+            RETURN,
+        ].join('\n'),
     };
     return linkProgram(drawn, ps, { ...options, vertexLoad: {
         text: [`@group(2) @binding(${GEOMETRY_DRAW_BINDING.vertices}) var<storage, read> `

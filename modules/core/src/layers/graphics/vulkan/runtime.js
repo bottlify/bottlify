@@ -36,6 +36,8 @@ import { createDeviceCommands } from './device.js';
  *           Has the GPU device made, where none is yet; null, it is there.
  * @property {() => { width: number, height: number }} screen
  * @property {(width: number, height: number) => void} [resolution]
+ * @property {import('../seam/present-window.js').ShownIn} [shownIn]
+ *           Hears each picture presented, with its window.
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {boolean} [compressedTextures]
  * @property {() => { vendor?: string, description?: string } | null} [adapter]
@@ -67,6 +69,7 @@ export function createVulkan(services){
         openDevice: services.openDevice ?? (()=>null),
         screen: services.screen,
         resolution: services.resolution,
+        shownIn: services.shownIn,
         compressedTextures: services.compressedTextures === true,
         adapter: services.adapter ?? (()=>null),
     };

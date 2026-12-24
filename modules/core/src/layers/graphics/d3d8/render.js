@@ -38,6 +38,7 @@
 import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { wordsOf } from '../internal/buffer-words.js';
+import { bufferKind, createHeldBy, inGuestAlone } from '../internal/held-by.js';
 import { writeRange } from '../../../system/port.js';
 import { floatBits } from '../../../system/floats.js';
 import { createFrameHistory } from './frame-history.js';
@@ -87,6 +88,7 @@ import {
 import { FOG_SOURCE, fogSourceOf, pipelineKey } from '../webgpu/internal/pipeline.js';
 import { createWordTable } from '../webgpu/internal/word-table.js';
 import { createPipelineWaits } from '../webgpu/internal/pipeline-waits.js';
+import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import { bitsFloat, fromHalf, toHalf } from '../../../system/floats.js';
 import { toBase64 } from '../../../system/base64.js';
 import { fnv1a } from '../../../system/hash.js';
@@ -963,6 +965,7 @@ const DEPTH_FORMAT = Object.freeze({
     [D3DFMT.D16]: 'depth16unorm',
     [D3DFMT.D24X8]: 'depth24plus',
     [D3DFMT.D24S8]: 'depth24plus-stencil8',
+    [D3DFMT.INTZ]: 'depth24plus-stencil8',
 });
 
 /**
@@ -3001,6 +3004,15 @@ function knownStates(diverge){
 }
 
 /**
+ * Whether a draw made with this state may change its depth buffer, the stencil in it too.
+ *
+ * @param {any} state  A pipeline's.
+ */
+const writesDepth = ({ depthWrite, stencil })=>depthWrite === true || (!!stencil
+    && (stencil.writeMask & 0xff) !== 0 && [stencil.fail, stencil.zfail, stencil.pass,
+    stencil.ccwFail, stencil.ccwZfail, stencil.ccwPass].some(op=>op !== D3DSTENCILOP.KEEP));
+
+/**
  * The stencil test the render states ask for. Unset states read as their
  * defaults: KEEP, ALWAYS, masks of all ones and a reference of zero. A
  * function or operation outside Direct3D's is its default, and said.
@@ -3725,6 +3737,8 @@ export function createRenderer(options){
     const dirtyTargets = new WeakSet();
     /** @type {WeakMap<object, any>} d3d8 buffer -> { gpu, held } */
     const buffers = new WeakMap();
+    /** What was made for each on the GPU and is not given back, for the report. @type {Set<any>} */
+    const madeBuffers = new Set();
     /** @type {WeakMap<object, any>} d3d8 texture -> { gpu, dirty, ... } */
     const textures = new WeakMap();
     /**
@@ -5506,7 +5520,7 @@ export function createRenderer(options){
             guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
                 rewriteDraw, gpu);
         }
-        // A managed buffer has no copy here: a later draw of the run may read it again.
+        // One in guest memory alone has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
         {
             tookIn?.(source.base, source.length);
@@ -5821,6 +5835,22 @@ export function createRenderer(options){
     };
 
     /**
+     * A colour target there is none of (D3DFMT NULL), by the size a pass takes from it.
+     *
+     * @param {number} width @param {number} height
+     */
+    const noTarget = (width, height)=>({ width, height, label: 'none', format: undefined,
+        texture: null, view: null });
+
+    /**
+     * Whether nothing a draw does can be seen: no colour target, and no depth buffer beside it.
+     *
+     * @param {RenderModel} model
+     */
+    const drawsNowhere = model=>!model.depthStencil && !model.extraTargets?.length
+        && surfaceFor(model.renderTarget).view === null;
+
+    /**
      * The one backend texture behind a d3d8 surface, made on first use.
      *
      * A texture's level is a view of the texture's own backend texture: a
@@ -5832,6 +5862,12 @@ export function createRenderer(options){
      */
     const surfaceFor = surface=>{
         const record = textures.get(surface);
+        if (record && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            const level = surfaceLevels.get(surface) ?? 0;
+            return (record.none ??= [])[level] ??= noTarget(levelExtent(record.width, level),
+                levelExtent(record.height, level));
+        }
         if (record)
         {
             uploadIfDirty(record.texture);
@@ -5858,6 +5894,12 @@ export function createRenderer(options){
                     + ' has no GPU format');
             }
             const depth = info.depth;
+            if (info.driver === 'NULL')
+            {
+                made = noTarget(desc.Width, desc.Height);
+                surfaces.set(surface, made);
+                return made;
+            }
             const format = gpuFormatOf(desc.Format, desc.Width, desc.Height, compressedTextures,
                 float32);
             made = backend.createSurface({
@@ -6230,6 +6272,17 @@ export function createRenderer(options){
         return out;
     };
 
+    /** What the backend keeps beside the program's memory for the buffers made now. */
+    const shadowsHeld = ()=>{
+        const by = createHeldBy();
+        for (const { kind, gpu } of madeBuffers)
+        {
+            const { shadow } = gpu.held;
+            shadow > 0 && by.took(kind, shadow);
+        }
+        return by.line(false);
+    };
+
     /** @param {any} buffer a d3d8 vertex or index buffer */
     const bufferFor = buffer=>buffers.get(buffer) ?? madeBuffer(buffer);
     /**
@@ -6239,14 +6292,14 @@ export function createRenderer(options){
      */
     const madeBuffer = buffer=>{
         const index = buffer.format !== undefined;
-        // A managed buffer's bytes are guest memory's alone, where Direct3D keeps the system
-        // copy: what a draw's processor reads of them it is sent (`drawn.js`
-        // reportProcessorReads), and a strip's restart values are noted as they go up. A
-        // buffer with no watch says of a large unlock only by comparing what changed.
-        const system = buffer.pool === D3DPOOL.MANAGED && options.watchWrites
+        // Bytes that are guest memory's alone: what a draw's processor reads of them it is sent
+        // (`drawn.js` reportProcessorReads), and a strip's restart values are noted as they go
+        // up. A buffer with no watch says of a large unlock only by comparing what changed.
+        const system = inGuestAlone(buffer) && options.watchWrites
             && typeof buffer.base === 'number';
         const made = {
             system,
+            kind: bufferKind(buffer.pool, buffer.usage),
             gpu: backend.createDynamicBuffer({
                 size: buffer.length,
                 usage: (index ? BufferUsage.INDEX : BufferUsage.VERTEX) | BufferUsage.COPY_DST
@@ -6255,13 +6308,14 @@ export function createRenderer(options){
                 ...(system ? { source: ()=>rooms.managed.bytes(buffer.length) } : {}),
             }),
             held: null,
-            /** Where a managed index buffer names WebGPU's restart value, in order. @type {number[]} */
+            /** Where such an index buffer names WebGPU's restart value, in order. @type {number[]} */
             restarts: [],
             // A managed or system-memory buffer: what Direct3D first copies
             // where the GPU reads it is the whole of its system copy.
             fresh: buffer.pool === D3DPOOL.MANAGED || buffer.pool === D3DPOOL.SYSTEMMEM,
         };
         buffers.set(buffer, made);
+        madeBuffers.add(made);
         // The last release gives the buffer's GPU memory back, as a texture's
         // does: once no stream binds it and the frames that drew from it are
         // replayed. A program that loads a level makes and drops buffers by
@@ -6283,7 +6337,7 @@ export function createRenderer(options){
     };
 
     /**
-     * `[from, to)` of a managed buffer out of guest memory, laid at its place in the
+     * `[from, to)` of a buffer out of guest memory, which alone has it, laid at its place in the
      * room all such buffers are sent from, in the whole words the queue takes.
      *
      * @param {any} buffer @param {number} from @param {number} to
@@ -6333,7 +6387,7 @@ export function createRenderer(options){
         }
     };
     /**
-     * Whether an index of `[first, last)` of a managed buffer is a restart value.
+     * Whether an index of `[first, last)` of such a buffer is a restart value.
      *
      * @param {{ restarts: number[] }} entry @param {number} first @param {number} last
      */
@@ -6370,7 +6424,7 @@ export function createRenderer(options){
             : indicesFrom(entry.gpu.bytes(from, length), size);
     };
     /**
-     * Sends `[from, to)` of a managed buffer now. The backend's lock is of what is
+     * Sends `[from, to)` of such a buffer now. The backend's lock is of what is
      * sent and no longer: a draw not yet submitted that reads any of it keeps what it read.
      *
      * @param {any} buffer @param {any} gpu @param {number} from @param {number} to
@@ -6535,19 +6589,12 @@ export function createRenderer(options){
     const scratchIndices = ring('scratch-indices',
         BufferUsage.INDEX | BufferUsage.COPY_DST, 1 << 18);
 
-    /**
-     * The one hardware sampler. What the stage asked for is in the block; the
-     * descriptor of the request is kept on the sampler for a probe.
-     *
-     * @param {Map<number, number>} states
-     */
-    const samplerFor = states=>{
-        const descriptor = { ...HARDWARE_SAMPLER };
+    /** One sampler for each description. @param {Record<string, any>} descriptor */
+    const samplerLike = descriptor=>{
         const key = Object.values(descriptor).join('|');
         const existing = samplers.get(key);
         if (existing)
         {
-            existing.probeDescriptor = samplerDescriptorOf(states, mipsApplied);
             return existing;
         }
         if (!createSampler)
@@ -6556,10 +6603,21 @@ export function createRenderer(options){
                 'graphics/d3d8: a textured draw needs a sampler factory and none was supplied');
         }
         const made = createSampler({ label: `sampler:${key}`, ...descriptor });
-        // Kept on the object for a probe that wants one just like it.
-        made.probeDescriptor = samplerDescriptorOf(states, mipsApplied);
         samplers.set(key, made);
         return made;
+    };
+
+    /**
+     * The one hardware sampler. What the stage asked for is in the block; the
+     * descriptor of the request is kept on the sampler for a probe.
+     *
+     * @param {Map<number, number>} states
+     */
+    const samplerFor = states=>{
+        const sampler = samplerLike(HARDWARE_SAMPLER);
+        // Kept on the object for a probe that wants one just like it.
+        sampler.probeDescriptor = samplerDescriptorOf(states, mipsApplied);
+        return sampler;
     };
 
     /**
@@ -6645,6 +6703,14 @@ export function createRenderer(options){
         if (!record)
         {
             throw new Error('graphics/d3d8: a texture from another device was bound');
+        }
+        if (!record.gpu && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            // Sampled all the same, it is one empty texel: there is nothing in it to read.
+            record.gpu = backend.createSurface({ width: 1, height: 1, format: COLOR_FORMAT,
+                label: 'placeholder',
+                usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
+            return record;
         }
         if (!record.gpu)
         {
@@ -6968,8 +7034,8 @@ export function createRenderer(options){
 
     /**
      * The depth attachment for the model's targets: the bound depth surface
-     * when it is at least the target's size, a stand-in of the target's
-     * size when it is smaller either way, and none when there is none.
+     * when it is at least the target's size, or the target is none; a stand-in
+     * of the target's size when it is smaller either way, and none when there is none.
      *
      * @param {RenderModel} model
      * @param {import('../webgpu/contract.js').Surface} target
@@ -6980,7 +7046,8 @@ export function createRenderer(options){
             return null;
         }
         const depth = surfaceFor(model.depthStencil);
-        if (depth.width >= target.width && depth.height >= target.height)
+        if ((depth.width >= target.width && depth.height >= target.height)
+            || (target.view === null && !model.extraTargets?.length))
         {
             return depth;
         }
@@ -7130,7 +7197,7 @@ export function createRenderer(options){
         const extra = extraSurfacesOf(model, target);
         const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
             clear: clearColor !== undefined, clearValue: clearColor,
-            depthStencilAttachment: undefined,
+            depthStencilAttachment: undefined, readsDepth: false,
             targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
         frame.commands.push(pass);
         frame.pass = pass;
@@ -7138,15 +7205,17 @@ export function createRenderer(options){
         frame.scissor = null;
     };
 
-    /** @param {RenderModel} model */
-    const ensurePass = model=>{
+    /** @param {RenderModel} model @param {boolean} readsDepth */
+    const ensurePass = (model, readsDepth)=>{
         const frame = ensureFrame();
         const target = surfaceFor(model.renderTarget);
         const depth = depthFor(model, target);
         if (!frame.pass || frame.pass.target !== target || frame.pass.depth !== depth
+            || frame.pass.readsDepth !== readsDepth
             || !sameExtras(frame.pass.extra, extraSurfacesOf(model, target)))
         {
             beginPass(model);
+            frame.pass.readsDepth = readsDepth;
         }
         return frame;
     };
@@ -7219,9 +7288,10 @@ export function createRenderer(options){
      * the scissor has to come after this, not before.
      *
      * @param {RenderModel} model
+     * @param {boolean} [readsDepth]  The draw samples the depth buffer it is tested against.
      */
-    const ensureViewport = model=>{
-        const frame = ensurePass(model);
+    const ensureViewport = (model, readsDepth = false)=>{
+        const frame = ensurePass(model, readsDepth);
         if (frame.viewport !== model.viewport)
         {
             frame.commands.push({ kind: 'viewport', rect: drawnDepthRange(model.viewport.rect) });
@@ -7233,10 +7303,10 @@ export function createRenderer(options){
 
     /**
      * The scissor a draw runs under: under D3DRS_SCISSORTESTENABLE the
-     * scissor rectangle cut to the viewport, which is what the draw may
-     * touch; otherwise the viewport's own, which setting the viewport set.
-     * The recording remembers which is in force (null for the viewport's),
-     * so a run of draws under one scissor sets it once.
+     * scissor rectangle cut to the viewport, otherwise the viewport's own, which
+     * setting it set. Beside a depth buffer larger than the target a draw ends at the
+     * target's edges, its depth too (Wine's d3d9 test_null_format). The recording
+     * remembers which is in force (null for the viewport's), to set each once.
      *
      * @param {RenderModel} model
      * @param {any} frame  the recording, with the model's viewport applied
@@ -7247,7 +7317,11 @@ export function createRenderer(options){
             && (model.renderStates.get(D3DRS9.SCISSORTESTENABLE) ?? 0) !== 0;
         const view = model.viewport.rect;
         const last = frame.scissor;
-        if (!on)
+        const { target, depth } = frame.pass;
+        const past = depth !== null && target.view !== null
+            && ((depth.width > target.width && view.x + view.width > target.width)
+                || (depth.height > target.height && view.y + view.height > target.height));
+        if (!on && !past)
         {
             if (last !== null)
             {
@@ -7258,10 +7332,14 @@ export function createRenderer(options){
             }
             return;
         }
-        const x = Math.max(view.x, scissor.left);
-        const y = Math.max(view.y, scissor.top);
-        const width = Math.max(0, Math.min(view.x + view.width, scissor.right) - x);
-        const height = Math.max(0, Math.min(view.y + view.height, scissor.bottom) - y);
+        const x = on ? Math.max(view.x, scissor.left) : view.x;
+        const y = on ? Math.max(view.y, scissor.top) : view.y;
+        const right = Math.min(view.x + view.width, on ? scissor.right : Infinity,
+            past ? target.width : Infinity);
+        const bottom = Math.min(view.y + view.height, on ? scissor.bottom : Infinity,
+            past ? target.height : Infinity);
+        const width = Math.max(0, right - x);
+        const height = Math.max(0, bottom - y);
         // Asked at every draw, and mostly the one set: compared before anything is made.
         if (last !== null && last.x === x && last.y === y && last.width === width
             && last.height === height)
@@ -7283,20 +7361,37 @@ export function createRenderer(options){
     const translations = new WeakMap();
     /** @type {Map<string, any>} the fixed vertex stages of hybrids, by declaration and shapes */
     const hybridStages = new Map();
-    /** @type {Map<string, any>} real samplers for the program path, by descriptor */
-    const programSamplers = new Map();
     /** What has been reported once already about a program. */
     const programReports = new Set();
 
-    /** The shaders drawn with so far by the id a dump names them ('ps585'), for `app.debug.shader`. */
+    /**
+     * The shaders drawn with by the id a dump names them ('ps585'), for `app.debug.shader`: held
+     * weakly, since one the program released would be kept with all that was made of it.
+     * @type {Map<string, WeakRef<any>>}
+     */
     const liveShaders = new Map();
+    const shadersGone = new FinalizationRegistry((/** @type {string} */ id)=>{
+        // The number may be another shader's by now.
+        if (liveShaders.get(id)?.deref() === undefined)
+        {
+            liveShaders.delete(id);
+        }
+    });
+    /** @param {string} id @param {any} shader */
+    const nameShader = (id, shader)=>{
+        if (liveShaders.get(id)?.deref() !== shader)
+        {
+            liveShaders.set(id, new WeakRef(shader));
+            shadersGone.register(shader, id);
+        }
+    };
     /**
      * A drawn shader's bytecode and every translation made of it, or null.
      *
      * @param {string} id
      */
     const shaderText = id=>{
-        const shader = liveShaders.get(id);
+        const shader = liveShaders.get(id)?.deref();
         if (!shader)
         {
             return null;
@@ -7304,13 +7399,18 @@ export function createRenderer(options){
         return {
             tokens: Array.from(shader.tokens ?? []),
             translations: [...translations.get(shader) ?? new Map()].map(([tag, made])=>({
-                tag, wgsl: made.wgsl ?? '', error: made.error ?? null,
+                tag, wgsl: made.text.read(), error: made.error ?? null,
             })),
         };
     };
 
+    const shaderTexts = createShaderTexts(detail=>divergence?.('Direct3D', detail, 'loss'));
     /**
-     * @param {object} shader @param {string} tag @param {() => any} make
+     * A shader's translation under `tag`, its WGSL as a text (`shader-text.js`). `make` is
+     * asked again for the text alone, long after the draw: it is given the shader, and reads
+     * nothing a later draw writes in place.
+     *
+     * @param {any} shader @param {string} tag @param {(shader: any) => any} make
      */
     const translationOf = (shader, tag, make)=>{
         let held = translations.get(shader);
@@ -7322,9 +7422,16 @@ export function createRenderer(options){
         let made = held.get(tag);
         if (!made)
         {
-            made = make();
+            const { wgsl, ...rest } = make(shader);
+            made = { ...rest, text: shaderTexts.of(wgsl, shader, one=>make(one).wgsl) };
             held.set(tag, made);
         }
+        return made;
+    };
+    /** A vertex shader's translation for what it reads and writes: never drawn with. @param {any} shader */
+    const plainTranslationOf = shader=>{
+        const made = translationOf(shader, 'vs', one=>translateShader(one.read()));
+        made.text.letGo();
         return made;
     };
 
@@ -7350,21 +7457,7 @@ export function createRenderer(options){
      * @param {number} [lod]  The bound texture's own level of detail.
      */
     const programSamplerFor = (states, lod = 0)=>{
-        const descriptor = samplerDescriptorOf(states, mipsApplied, lod);
-        const key = Object.values(descriptor).join('|');
-        const existing = programSamplers.get(key);
-        if (existing)
-        {
-            return existing;
-        }
-        if (!createSampler)
-        {
-            throw new Error(
-                'graphics/d3d8: a textured draw needs a sampler factory and none was supplied');
-        }
-        const made = createSampler({ label: `sampler:${key}`, ...descriptor });
-        programSamplers.set(key, made);
-        return made;
+        return samplerLike(samplerDescriptorOf(states, mipsApplied, lod));
     };
 
     /**
@@ -7376,8 +7469,36 @@ export function createRenderer(options){
      * @returns {boolean}
      */
     const comparedTexture = texture=>!!texture
-        && FORMAT_INFO[textures.get(texture)?.format]?.depth === true;
-    const { samplingOf } = createSamplings({ onesOf: onesOfTexture, compared: comparedTexture });
+        && FORMAT_INFO[textures.get(texture)?.format]?.depth === true
+        && !depthReadTexture(texture);
+    /**
+     * Whether a texture is a depth buffer whose depth is read as it is (D3DFMT INTZ).
+     *
+     * @param {any} texture
+     * @returns {boolean}
+     */
+    const depthReadTexture = texture=>!!texture
+        && FORMAT_INFO[textures.get(texture)?.format]?.driver === 'INTZ';
+    const { samplingOf } = createSamplings({ onesOf: onesOfTexture, compared: comparedTexture,
+        depthRead: depthReadTexture });
+
+    /**
+     * The sampler of a depth read as it is: the stage's addressing and no filter, which WebGPU
+     * gives no depth; one asked for is said.
+     *
+     * @param {Map<number, number>} states
+     */
+    const depthSamplerFor = states=>{
+        const { addressModeU, addressModeV } = samplerDescriptorOf(states, false);
+        if ([D3DTSS.MAGFILTER, D3DTSS.MINFILTER].some(one=>(states.get(one) ?? 0)
+            > D3DTEXF.POINT))
+        {
+            divergence?.('Direct3D', 'a depth buffer read through a linear filter (INTZ) is'
+                + ' read at one point');
+        }
+        return samplerLike({ addressModeU, addressModeV, magFilter: 'nearest',
+            minFilter: 'nearest', mipmapFilter: 'nearest' });
+    };
 
     /**
      * A shadow map's sampler: the stage's filter and addressing, comparing
@@ -7388,21 +7509,7 @@ export function createRenderer(options){
      * @param {Map<number, number>} states
      */
     const comparisonSamplerFor = states=>{
-        const descriptor = { ...samplerDescriptorOf(states, mipsApplied), compare: 'less-equal' };
-        const key = Object.values(descriptor).join('|');
-        const existing = programSamplers.get(key);
-        if (existing)
-        {
-            return existing;
-        }
-        if (!createSampler)
-        {
-            throw new Error(
-                'graphics/d3d8: a textured draw needs a sampler factory and none was supplied');
-        }
-        const made = createSampler({ label: `sampler:${key}`, ...descriptor });
-        programSamplers.set(key, made);
-        return made;
+        return samplerLike({ ...samplerDescriptorOf(states, mipsApplied), compare: 'less-equal' });
     };
 
     /**
@@ -7432,7 +7539,7 @@ export function createRenderer(options){
      */
     const stageViewOf = (texture, model, stage)=>{
         const surface = uploadIfDirty(texture);
-        return comparedTexture(texture) ? depthViewOf(surface)
+        return comparedTexture(texture) || depthReadTexture(texture) ? depthViewOf(surface)
             : sampledView(surface, model, stage);
     };
 
@@ -8007,7 +8114,7 @@ export function createRenderer(options){
                 + (srgbWrite ? '|srgb' : '') + (luminance ? '|lum' : '')
                 + (rectangleBump ? '|rb' : '')
                 + (discards ? `|k${planes.count}` : ''),
-            ()=>translateShader(program.pixelShader.read(), {
+            shader=>translateShader(shader.read(), {
                 ...(fog.source === FOG_SOURCE.NONE
                     ? {} : { fog: fog.mode, fogSource: fog.source }),
                 flatColours: flat,
@@ -8024,10 +8131,10 @@ export function createRenderer(options){
             }));
         if (liveDump)
         {
-            liveShaders.set(`ps${program.pixelId}`, pixelShader);
+            nameShader(`ps${program.pixelId}`, pixelShader);
             if (program.vertex)
             {
-                liveShaders.set(`vs${program.vertexId}`, program.vertexShader);
+                nameShader(`vs${program.vertexId}`, program.vertexShader);
             }
         }
         if (pixel.error)
@@ -8041,8 +8148,7 @@ export function createRenderer(options){
         let wanted;
         if (program.vertex)
         {
-            const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(program.vertexShader.read()));
+            const base = plainTranslationOf(program.vertexShader);
             if (base.error)
             {
                 skip('program');
@@ -8081,8 +8187,7 @@ export function createRenderer(options){
         // no vertex output fails the pipeline, where Direct3D reads whatever
         // was left in the register.
         const written = program.vertex
-            ? translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(program.vertexShader.read()))
+            ? plainTranslationOf(program.vertexShader)
                 .outputs
             : wanted
                 .filter(element=>element.usage === D3DDECLUSAGE.COLOR
@@ -8132,7 +8237,7 @@ export function createRenderer(options){
                     + (sampling.vertexOnes ? `|o${onesKey(sampling.vertexOnes)}` : '')
                     + (sampling.vertexVariants ? `|s${variantsKey(sampling.vertexVariants)}` : '')
                     + clipKey + (tableFogOverDepth ? '|zfog' : ''),
-                ()=>translateShader(program.vertexShader.read(),
+                shader=>translateShader(shader.read(),
                     { inputs: layout.shapes, alsoWrite: missing, flatColours: flat,
                         fogSource: fog.source, ...(points ? { points } : {}),
                         ...(tableFogOverDepth ? { tableFogOverDepth } : {}),
@@ -8167,9 +8272,10 @@ export function createRenderer(options){
                 binding,
                 dimension: samplerDimension(entry.type),
                 lod,
-                compared: entry.compared === true,
+                compared: entry.compared === true || entry.depthValue === true,
                 sampler: entry.compared === true ? comparisonSamplerFor(model.stageStates(stage))
-                    : programSamplerFor(model.stageStates(stage), lod),
+                    : entry.depthValue === true ? depthSamplerFor(model.stageStates(stage))
+                        : programSamplerFor(model.stageStates(stage), lod),
             };
         };
         const samplerPlan = [
@@ -8314,8 +8420,7 @@ export function createRenderer(options){
      * @param {ProgramState} program
      */
     const mixedPiecesOf = (model, stride, topology, program)=>{
-        const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-            ()=>translateShader(program.vertexShader.read()));
+        const base = plainTranslationOf(program.vertexShader);
         if (base.error)
         {
             skip('program');
@@ -8357,7 +8462,7 @@ export function createRenderer(options){
                 ? `|p${points.sprite ? 's' : ''}w${spriteSets.join(',')}` : ''}`
                 + (planes ? `|k${planes.count}${planes.distances ? 'd' : 'v'}` : '')
                 + (table ? `|f${FOG_SOURCE.TABLE}${tableFogOverDepth ? '|zfog' : ''}` : ''),
-            ()=>translateShader(program.vertexShader.read(),
+            shader=>translateShader(shader.read(),
                 { inputs: layout.shapes, flatColours: flat,
                     ...(points ? { points, alsoWrite: spriteSets } : {}),
                     ...(planes ? { clip: planes } : {}),
@@ -8984,8 +9089,8 @@ export function createRenderer(options){
             intoTexture.push(offscreen);
             // The constants as the draw's own blocks hold them: what reached
             // the GPU, not the device's file at some other moment.
-            const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`);
-            const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`);
+            const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`)?.deref();
+            const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`)?.deref();
             const blocks = command.program
                 ? ` vc=${describeConstants(vertexShader?.read?.() ?? null,
                     command.program.vertexBlocks[0]?.floats ?? new Float32Array(0))}`
@@ -9154,7 +9259,7 @@ export function createRenderer(options){
      */
     const record = (model, prepared, geometry, scissored = true, bias = 0, span = undefined)=>{
         const cut = maxDrawsNow();
-        if (cut >= 0 && kept >= cut)
+        if ((cut >= 0 && kept >= cut) || drawsNowhere(model))
         {
             return;
         }
@@ -9187,6 +9292,8 @@ export function createRenderer(options){
         // result a stage at every draw, which this function is too large for
         // the compiler to take away.
         const stageBindings = prepared.stageBindings;
+        const depthRecord = model.depthStencil ? textures.get(model.depthStencil) : undefined;
+        let readsDepth = false;
         for (let index = 0; index < stageBindings.length; index++)
         {
             const binding = stageBindings[index];
@@ -9207,9 +9314,12 @@ export function createRenderer(options){
                 // A preparation served again samples without asking for an
                 // upload, and a later write has to know this frame reads it.
                 sampled.usedIn = counters.frames;
+                readsDepth ||= sampled === depthRecord && depthReadTexture(
+                    /** @type {any} */ (binding).texture)
+                    && !writesDepth(prepared.state);
             }
         }
-        const frame = ensureViewport(model);
+        const frame = ensureViewport(model, readsDepth);
         if (scissored)
         {
             ensureScissor(model, frame);
@@ -9258,7 +9368,7 @@ export function createRenderer(options){
         command.pipeline = build.index;
         command.state = prepared.state;
         command.uniforms = prepared.uniforms;
-        const bindings = unsampledTargets(model, prepared.stageBindings);
+        const bindings = unsampledTargets(model, prepared.stageBindings, prepared.state);
         command.stageBindings = bindings;
         command.program = null;
         if (prepared.program)
@@ -9312,15 +9422,17 @@ export function createRenderer(options){
      * pixel, works on every card. WebGPU refuses a pass that samples a texture
      * it renders into, and with it the whole frame's command buffer. So the
      * target is copied, just before the draw, into a snapshot the stage reads
-     * instead -- the hardware's answer, at one copy a draw. A target with more
-     * than one level, and a depth buffer, read the placeholder (what an
-     * unbound stage reads), and that is said once.
+     * instead -- the hardware's answer, at one copy a draw. A depth buffer read as it is
+     * (INTZ) is copied for a draw that writes it, and read in place by one that only tests
+     * against it. A target with more than one level, and a shadow map, read the placeholder
+     * (what an unbound stage reads), and that is said once.
      *
      * @param {RenderModel} model
      * @param {{ view: any, sampler: any, placeholder?: boolean, record?: any,
      *     texture?: any }[]} bindings  a preparation's, which other draws share
+     * @param {any} state  the draw's pipeline's
      */
-    const unsampledTargets = (model, bindings)=>{
+    const unsampledTargets = (model, bindings, state)=>{
         const target = model.renderTarget ? textures.get(model.renderTarget) ?? null : null;
         const depth = model.depthStencil ? textures.get(model.depthStencil) ?? null : null;
         // Direct3D 9's targets past the first are drawn into as the first is.
@@ -9340,15 +9452,21 @@ export function createRenderer(options){
             {
                 continue;
             }
+            const depthRead = !drawnInto && depthReadTexture(bindings[index].texture);
+            if (depthRead && !writesDepth(state))
+            {
+                continue;
+            }
             if (safe === bindings)
             {
                 safe = bindings.slice();
             }
-            if (drawnInto && sampled.gpu && sampled.gpuLevels === 1 && sampled.faces === 1
-                && !sampled.volume)
+            if ((drawnInto || depthRead) && sampled.gpu && sampled.gpuLevels === 1
+                && sampled.faces === 1 && !sampled.volume)
             {
                 safe[index] = { ...bindings[index], record: null,
-                    view: targetSnapshot(sampled.gpu).view };
+                    view: depthRead ? depthViewOf(targetSnapshot(sampled.gpu))
+                        : targetSnapshot(sampled.gpu).view };
                 continue;
             }
             safe[index] = { ...bindings[index], record: null, placeholder: true,
@@ -11583,7 +11701,7 @@ export function createRenderer(options){
         clear(model, rects, flags, color, z, stencil, count = rects?.length ?? 0, scissor){
             const target = describe(model.renderTarget);
             const rect = model.viewport.rect;
-            if (!rects?.length && !(rect.width > 0 && rect.height > 0))
+            if ((!rects?.length && !(rect.width > 0 && rect.height > 0)) || drawsNowhere(model))
             {
                 return;
             }
@@ -12199,6 +12317,7 @@ export function createRenderer(options){
                     {
                         releasedBuffers.delete(buffer);
                         buffers.delete(buffer);
+                        madeBuffers.delete(entry);
                         const gpu = entry.gpu;
                         chain = chain.then(()=>backend.releaseDynamicBuffer?.(gpu))
                             .catch(failure);
@@ -12340,11 +12459,15 @@ export function createRenderer(options){
                 mipsGenerated: counters.mipsGenerated,
                 prepared: { ...counters.prepared },
                 sampled: { ...counters.sampled },
+                // The shaders' translations alive, and the characters of WGSL they hold.
+                shaderTexts: shaderTexts.stats(),
                 preparedDropped: counters.preparedDropped,
                 pipelineWaits: pipelineWaits.report(),
                 ...verify ? { verifyDynamic: verify.figures() } : {},
                 // What the uploads waiting for their frames keep, and where.
                 keptTexels: texelStore.figures(),
+                // The copies kept beside the program's own memory, by the buffers' kind.
+                shadows: shadowsHeld(),
                 statesNamed: counters.statesNamed,
                 programs: programs.stats(),
                 // The fixed-function pipelines the backend built, and the GPU's
@@ -12877,6 +13000,10 @@ export function createRenderer(options){
      * @param {any} target @param {any} depth
      */
     function standInOf(target, depth){
+        if (target.view === null)
+        {
+            return noTarget(depth.width, depth.height);
+        }
         let sizes = colourStandIns.get(target);
         if (!sizes)
         {
@@ -12945,7 +13072,7 @@ export function createRenderer(options){
         {
             const standIn = index ? opened.extra[index - 1] : opened.target;
             const real = index ? opened.extraWithin?.[index - 1] : opened.within;
-            if (standIn && real)
+            if (standIn?.texture && real)
             {
                 copyCorner(frame, into ? real : standIn, into ? standIn : real, real);
             }
@@ -13505,6 +13632,11 @@ export function createRenderer(options){
 
     /** @param {any} command a pass command with a depth target @param {boolean} load */
     function depthAttachment(command, load){
+        if (command.readsDepth)
+        {
+            return { view: command.depth.view, depthReadOnly: true,
+                ...hasStencil(command.depth.format) ? { stencilReadOnly: true } : {} };
+        }
         const depth = load ? undefined : command.clearDepth;
         const stencil = load ? undefined : command.clearStencil;
         /** @type {any} */

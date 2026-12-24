@@ -53,14 +53,16 @@ import { writeRecords } from '../../../system/records.js';
 import { transformGuestRecords } from '../../../system/port.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { TEXTURES_BY_POOL, bufferKind } from '../internal/held-by.js';
 import { E_OUTOFMEMORY, createRoom, makeWhole } from '../internal/room.js';
+import { TargetPictures } from '../internal/target-pictures.js';
 import {
     D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET, D3DERR_DEVICEREMOVED, D3DERR_INVALIDCALL,
     S_PRESENT_OCCLUDED,
     D3DERR_NOTAVAILABLE,
     D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE, D3DOK_NOAUTOGEN, D3DPOOL, D3DRS, D3DRTYPE, D3DUSAGE,
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
-    surfaceBytes, surfacePitch, videoPoolAllowed,
+    surfaceBytes, surfacePitch, videoPoolAllowed, holdsStencil,
 } from './constants.js';
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
@@ -356,6 +358,7 @@ export function createPalettes(holds){
  * @property {number} maxSimultaneousTextures
  * @property {number} maxVertexBlendMatrices
  * @property {number} maxVertexW
+ * @property {readonly string[]} driverFormats  The drivers' own formats it has (`FORMAT_INFO`).
  * @property {boolean} [fullscreenGamma]
  *     Whether a full-screen device's gamma ramp reaches the picture, which
  *     D3DCAPS2_FULLSCREENGAMMA claims. Decided by the display, not asked for.
@@ -364,6 +367,7 @@ export function createPalettes(holds){
 /** @type {DeviceCaps} */
 export const DEFAULT_CAPS = Object.freeze({
     maxPointSize: 64.0,
+    driverFormats: Object.freeze(['INTZ', 'NULL']),
     // A shadow map: a depth texture drawn into as the depth buffer and
     // sampled as the comparison of a reference with what it holds (Wine's
     // d3d9 visual.c shadow_test), in the depth formats the table knows: D16,
@@ -756,6 +760,17 @@ export function createDirect3D9(options = {}){
             if (!info || info.video)
             {
                 return D3DERR_NOTAVAILABLE;
+            }
+            // A driver's own format is one kind of resource, on a card that has it: INTZ a
+            // depth texture, which no sampler filters, NULL a target, a texture's or its own
+            // (Wine's d3d9 test_surface_format_null).
+            if (info.driver)
+            {
+                const kind = resourceType === D3DRTYPE.TEXTURE
+                    || (!info.depth && resourceType === D3DRTYPE.SURFACE);
+                const as = info.depth ? D3DUSAGE.DEPTHSTENCIL : D3DUSAGE.RENDERTARGET;
+                return resolved.driverFormats.includes(info.driver) && kind && usage === as
+                    ? D3D_OK : D3DERR_NOTAVAILABLE;
             }
             // D3DUSAGE_QUERY_SRGBREAD and _SRGBWRITE: the eight-bit and DXT
             // formats, whose GPU surface has an sRGB twin a stage reads
@@ -1245,6 +1260,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     // Made before the device's surfaces, which may find no room.
     storage.ifRefused(()=>renderer?.dispose?.());
 
+    const pictures = new TargetPictures();
+    /** Every target bound may be written on the GPU. */
+    const drewTargets = ()=>{
+        pictures.drew(renderTargets.get(0));
+        for (let index = 0; index < extraTargets.length; index++)
+        {
+            pictures.drew(extraTargets[index]);
+        }
+    };
+
     /**
      * How a lockable render target reaches its pixels: read back off the GPU
      * before the lock, uploaded after the unlock. Absent when the renderer
@@ -1254,18 +1279,28 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      */
     const targetPixels = ()=>{
         const { guest } = services;
+        const asked = (/** @type {any} */ surface)=>pictures.asked(surface);
+        const lost = (/** @type {any} */ surface)=>pictures.lost(surface);
+        if (services.renderedElsewhere === true)
+        {
+            // The played device reads it back where `asked` says so.
+            return { readBack: surface=>pictures.bring(surface, ()=>null), asked, lost,
+                written(){} };
+        }
         if (!renderer?.readSurface || !guest)
         {
             return undefined;
         }
         return {
-            readBack: surface=>renderer.readSurface(surface).then(
+            asked,
+            lost,
+            readBack: surface=>pictures.bring(surface, ()=>renderer.readSurface(surface).then(
                 (/** @type {{ data: Uint8Array } | null} */ pixels)=>{
                     if (pixels)
                     {
                         writePixels(surface, pixels.data, guest);
                     }
-                }),
+                })),
             written: surface=>renderer.markDirty?.(surface),
         };
     };
@@ -1279,15 +1314,23 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * of four targets, 22 MB, every frame of a view toward the sea, and the
      * program's thread cleared all of them each time.
      *
-     * @param {number} usage @param {boolean} [lockable]
+     * @param {number} usage @param {number} pool @param {boolean} [lockable]
      * @returns {(bytes: number) => number}
      */
-    const storageFor = (usage, lockable = false)=>(!lockable
-        && (usage & D3DUSAGE.RENDERTARGET) !== 0
-        && (services.renderedElsewhere === true || services.drawsNothing === true)
-        ? unread : allocate);
+    const storageFor = (usage, pool, lockable = false)=>{
+        if ((usage & D3DUSAGE.RENDERTARGET) === 0)
+        {
+            return TEXTURE_STORAGE[pool] ?? TEXTURE_STORAGE[0];
+        }
+        return !lockable && (services.renderedElsewhere === true || services.drawsNothing === true)
+            ? unread : cleared;
+    };
+    const TEXTURE_STORAGE = TEXTURES_BY_POOL.map(kind=>(/** @type {number} */ bytes)=>
+        allocate(bytes, true, kind));
     /** @param {number} bytes */
-    const unread = bytes=>allocate(bytes, false);
+    const cleared = bytes=>allocate(bytes, true, 'target');
+    /** @param {number} bytes */
+    const unread = bytes=>allocate(bytes, false, 'target');
 
     /** What a surface answers `describe` in. @type {{ desc?: any }} */
     const described = {};
@@ -1613,7 +1656,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const createBuffer = options=>{
         // Its storages go back when the last reference does, the program's or
         // the device's binding, whichever is later.
-        const storages = [allocate(options.length)];
+        const storages = [allocate(options.length, true, bufferKind(options.pool, options.usage))];
         const bufferCount = explicitCount(options.pool, ()=>storages.forEach(free),
             options.length);
         const locks = createBufferLocks({
@@ -1687,8 +1730,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
-            { allocate: bytes=>storage.whole(()=>allocate(bytes), 0), renderer,
-                left: services.leftStorage }));
+            { allocate: bytes=>storage.whole(()=>allocate(bytes, true,
+                bufferKind(options.pool, options.usage)), 0), renderer,
+            left: services.leftStorage }));
         return buffer;
     };
 
@@ -2460,12 +2504,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      *        memory of the device's own.
      */
     const makeTexture = spec=>{
+        // One of the NULL format is only drawn into: it has no pixels, and its levels, which
+        // nobody can lock, no memory.
+        const none = spec.format === D3DFMT.NULL;
+        const kept = storageFor(spec.usage, spec.pool);
         const texture = createTexture({
             ...spec,
-            count: ()=>textureCount(spec.pool, spec.usage,
+            count: ()=>textureCount(spec.pool, spec.usage, none ? 0 :
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
-            allocate: spec.allocate ?? storageFor(spec.usage),
+            allocate: spec.allocate ?? (none ? ()=>kept(4) : kept),
             free: spec.free ?? free,
             // This version refuses a lock rectangle that is not one.
             rejectsMalformedRects: true,
@@ -2540,6 +2588,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         if (backBuffers.length > 1)
         {
             renderer?.rotateSurfaces?.(backBuffers);
+            // Another picture in each, with nothing drawn.
+            backBuffers.forEach(surface=>pictures.drew(surface));
         }
     };
 
@@ -2886,7 +2936,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         figures: ()=>renderer?.figures() ?? null,
 
         diagnostics(){
-            return renderer ? renderer.diagnostics() : null;
+            return renderer
+                ? Object.assign(renderer.diagnostics(), { held: storage.held() }) : null;
         },
 
         /**
@@ -2952,7 +3003,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
                 | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
                 | (depthStencil ? 16 : 0)
-                | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0);
+                | (depthStencil && holdsStencil(describe(depthStencil).Format) ? 32 : 0);
             write.draw(drawable, size?.Width ?? 0, size?.Height ?? 0, caps.maxUserClipPlanes,
                 device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
                 services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
@@ -3911,7 +3962,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
                 if ((flags & D3DCLEAR.STENCIL) !== 0
-                    && describe(depthStencil).Format !== D3DFMT.D24S8)
+                    && !holdsStencil(describe(depthStencil).Format))
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -3919,6 +3970,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             if (rects && rectCount === 0)
             {
                 return D3D_OK;
+            }
+            if ((flags & D3DCLEAR.TARGET) !== 0)
+            {
+                drewTargets();
             }
             const cut = (renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
             renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
@@ -3942,6 +3997,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             noteUndrawable();
+            drewTargets();
             if (services.drawsFrom)
             {
                 reportDynamicReads(services.drawsFrom, drawnStreams(), startVertex,
@@ -3983,6 +4039,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             noteUndrawable();
+            drewTargets();
             baseVertexIndex = base + bias;
             if (services.drawsFrom)
             {
@@ -4021,6 +4078,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             noteUndrawable();
+            drewTargets();
             renderer?.drawPrimitiveUp(model, type, primitiveCount, vertexData, stride);
             unbindStreamZero();
             return D3D_OK;
@@ -4052,6 +4110,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             noteUndrawable();
+            drewTargets();
             renderer?.drawIndexedPrimitiveUp(model, type, reach, primitiveCount, indexData,
                 indexFormat, vertexData, stride);
             unbindStreamZero();
@@ -4532,7 +4591,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
                 count: ()=>textureCount(pool, usage,
-                    chainBytes(format, width, height, depth, chain)), allocate, free,
+                    chainBytes(format, width, height, depth, chain)),
+                allocate: storageFor(0, pool), free,
             });
             renderer?.trackTexture?.(texture,
                 { width, height, depth, format, levels: chain, usage });
@@ -4555,7 +4615,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateRenderTarget(width, height, format, lockable, out, usage = 0){
             const info = FORMAT_INFO[format];
+            // A target of the NULL format holds no pixels; one made to be locked has memory all
+            // the same, which a lock hands out and nothing else reads.
+            const none = info?.driver === 'NULL';
             if (!info || info.depth || info.signed || isCompressed(format)
+                || (none && !caps.driverFormats.includes('NULL'))
                 || !(width > 0) || !(height > 0))
             {
                 return D3DERR_INVALIDCALL;
@@ -4568,13 +4632,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 pool: D3DPOOL.DEFAULT,
                 usage: D3DUSAGE.RENDERTARGET | usage,
                 lockable,
-                base: storageFor(D3DUSAGE.RENDERTARGET, lockable)(
-                    surfaceBytes(format, width, height)),
+                base: storageFor(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT, lockable)(
+                    none && !lockable ? 4 : surfaceBytes(format, width, height)),
                 count: explicitCount(D3DPOOL.DEFAULT, ()=>retireSurface(surface),
-                    surfaceBytes(format, width, height)),
+                    none ? 0 : surfaceBytes(format, width, height)),
                 rejectsMalformedRects: true,
                 divergence: services.divergence ?? null,
-                pixels: targetPixels(),
+                pixels: none ? undefined : targetPixels(),
             });
             out.surface = surface;
             return D3D_OK;
@@ -4589,7 +4653,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateDepthStencilSurface(width, height, format, out, usage = 0){
             const info = FORMAT_INFO[format];
-            if (!info || !info.depth || !(width > 0) || !(height > 0))
+            if (!info || !info.depth || info.driver || !(width > 0) || !(height > 0))
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -4621,7 +4685,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          */
         CreateOffscreenPlainSurface(width, height, format, pool, out, usage = 0, userMemory = 0){
             const info = FORMAT_INFO[format];
-            if (!info || pool === D3DPOOL.MANAGED || (info.depth && !caps.depthPlain)
+            if (!info || info.driver || pool === D3DPOOL.MANAGED
+                || (info.depth && !caps.depthPlain)
                 // A packed video surface needs the driver's support in system
                 // memory as in video memory; only scratch holds one without it
                 // (test_surface_blocks).
@@ -4747,6 +4812,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
             }
+            pictures.drew(destination);
             deliverMoves([rectMove(source, rect, destination, at)], out);
             renderer?.markDirty?.(destination);
             return D3D_OK;
@@ -4901,6 +4967,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             deliverMoves(moves, out);
             for (const { other } of carried)
             {
+                pictures.drew(other);
                 renderer?.markDirty?.(other);
             }
             return D3D_OK;
@@ -5060,6 +5127,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             const from = describe(source);
             const to = describe(destination);
+            pictures.drew(destination);
             // Every refusal says why: a program told INVALIDCALL here carries on without the
             // copy, and the picture it meant to show is simply not there.
             const refuse = (/** @type {string} */ key, /** @type {string} */ why)=>{
@@ -5079,6 +5147,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             if (toKind === 'texture' || (toKind === 'plain' && fromKind !== 'plain'))
             {
                 return refuse('kind', `a ${fromKind} surface into a ${toKind} one`);
+            }
+            if (from.Format === D3DFMT.NULL || to.Format === D3DFMT.NULL)
+            {
+                return refuse('none', 'a NULL target holds no pixels');
             }
             const depth = FORMAT_INFO[from.Format].depth;
             if (depth !== FORMAT_INFO[to.Format].depth || (depth && from.Format !== to.Format))
@@ -5198,11 +5270,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const desc = describe(surface);
             const info = FORMAT_INFO[desc.Format];
             const plain = surface.kind === SURFACE_TYPE.PLAIN;
-            if (desc.Pool !== D3DPOOL.DEFAULT || !info || info.depth
+            if (desc.Pool !== D3DPOOL.DEFAULT || !info || info.depth || info.driver
                 || (!plain && (desc.Usage & D3DUSAGE.RENDERTARGET) === 0))
             {
                 return D3DERR_INVALIDCALL;
             }
+            pictures.drew(surface);
             const area = rect ?? wholeOf(desc);
             if (!rectWithin(area, desc))
             {
@@ -5787,6 +5860,13 @@ function checkTextureArguments(usage, format, pool, caps, cube){
     if (info.video)
     {
         return usage === 0 && videoPoolAllowed(pool, false) ? D3D_OK : D3DERR_INVALIDCALL;
+    }
+    // INTZ is a depth texture alone and NULL a target's, on a card whose driver has them.
+    if (info.driver && (cube || !caps.driverFormats.includes(info.driver)
+        || (usage & (info.depth ? D3DUSAGE.DEPTHSTENCIL : D3DUSAGE.RENDERTARGET)) === 0
+        || (usage & D3DUSAGE.AUTOGENMIPMAP) !== 0))
+    {
+        return D3DERR_INVALIDCALL;
     }
     // A write-only texture is a contradiction the API rejects outright.
     if ((usage & D3DUSAGE.WRITEONLY) !== 0)

@@ -59,7 +59,8 @@ import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createCursorTeller } from './cursor.js';
 import { fpuSetupCode } from './fpu.js';
-import { ADAPTER_GUID, describeAdapter } from './adapter.js';
+import { writeCard } from './adapter.js';
+import { VIDEO_ADAPTER_NAME, videoCard } from '../../win32/devices.js';
 import { createPresentQueue, createRaster, rasterStatus } from './raster.js';
 import { createPresentWindows } from './present-window.js';
 import { PRESENTATION_INTERVALS, TEXTURE_OP_CAPS } from '../d3d8/validity.js';
@@ -360,7 +361,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  *          ) => void} [deps.resolution]
  *        Told the resolution a device is created at, to report as the screen --
  *        and which window it presents into, so a fullscreen one can be placed.
- * @param {() => import('./adapter.js').AdapterIdentity | null} [deps.identity]
+ * @param {import('./adapter.js').VideoCard} [deps.card]
  * @param {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [deps.callGuest]  A call into the program: its own objects' AddRef and
  *     Release, which private data holds them by.
@@ -376,7 +377,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {() => number} [deps.now]  The clock the display's raster runs on, in milliseconds.
  * @param {() => number} [deps.refresh]  The display's rate, in hertz: its raster's and its
@@ -391,9 +392,9 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  */
 export function createDirect3D8Seam(
     { focus: focusWindows = null, publisher, memory, screen, allocate, allocateCode, privateHeap,
-        divergence, cursor, placeCursor, cursorAt, resolution, identity, callGuest, currentThread,
-        windowClientSize, windowExists, windowShown, shownIn, now = ()=>performance.now(),
-        waitUntil, presented, refresh = ()=>REFRESH_HZ,
+        divergence, cursor, placeCursor, cursorAt, resolution, card = videoCard(), callGuest,
+        currentThread, windowClientSize, windowExists, windowShown, shownIn,
+        now = ()=>performance.now(), waitUntil, presented, refresh = ()=>REFRESH_HZ,
         traps = new Set(), phases, ringBytes },
 )
 {
@@ -803,8 +804,10 @@ export function createDirect3D8Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * A target or depth-stencil asked for with samples is made with one, and
@@ -2739,7 +2742,6 @@ export function createDirect3D8Seam(
      * @param {number} address @param {number} flags D3DENUM_*
      */
     const writeAdapterIdentifier = (address, flags)=>{
-        const { vendorId, deviceId, description } = describeAdapter(identity?.() ?? null);
         const block = new Uint8Array(D3DADAPTER_IDENTIFIER8_FIELDS);
         /** @param {string} text @param {number} at */
         const ascii = (text, at)=>{
@@ -2749,14 +2751,9 @@ export function createDirect3D8Seam(
             }
         };
         ascii(DISPLAY_DRIVER.file, D3DADAPTER_IDENTIFIER8.Driver);
-        ascii(description, D3DADAPTER_IDENTIFIER8.Description);
+        ascii(VIDEO_ADAPTER_NAME, D3DADAPTER_IDENTIFIER8.Description);
         const view = new DataView(block.buffer);
-        // A version of 1.0.0.0: the product word of the LARGE_INTEGER is its
-        // high dword, and a program that prints it prints something sane.
-        view.setUint32(D3DADAPTER_IDENTIFIER8.DriverVersion + 4, 0x00010000, true);
-        view.setUint32(D3DADAPTER_IDENTIFIER8.VendorId, vendorId, true);
-        view.setUint32(D3DADAPTER_IDENTIFIER8.DeviceId, deviceId, true);
-        block.set(ADAPTER_GUID, D3DADAPTER_IDENTIFIER8.DeviceIdentifier);
+        writeCard(block, D3DADAPTER_IDENTIFIER8.DriverVersion, card);
         // Certified unless the caller said not to ask: the flag exists because
         // asking took seconds on real Windows, and a program that passes it
         // expects a zero rather than an answer.

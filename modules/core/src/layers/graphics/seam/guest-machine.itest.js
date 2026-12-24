@@ -54,6 +54,7 @@ import { commandObjects as commandObjects9 } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 
 /** The out-parameters and the GUIDs a call is handed. */
 export const OUT = 0x10000;
@@ -376,6 +377,7 @@ export function machine(version, guestCode, options = {}){
                 return root;
             },
             available: ()=>false,
+            card: ()=>videoCard(),
             adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
         },
         only: [version.library],

@@ -425,9 +425,9 @@ test('a resource\'s held bytes go back to the cache with its last holder, withou
         assert.equal(now(), 0);
         // A view outlives the program's last reference to what it is of.
         const made = /** @type {any} */ ({});
-        assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
-            BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 },
-        { pSysMem: new Uint8Array(4096) }, made), S_OK);
+        assert.equal(device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DYNAMIC,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE,
+            MiscFlags: 0 }, null, made), S_OK);
         const seen = /** @type {any} */ ({});
         assert.equal(device.CreateShaderResourceView(made.resource, { Format: DXGI_FORMAT.R32_FLOAT,
             ViewDimension: 1, FirstElement: 0, NumElements: 4 }, seen), S_OK);
@@ -462,7 +462,7 @@ test('a resource\'s held bytes go back to the cache with its last holder, withou
     /** @type {{ resource?: any }} */
     const out = {};
     device.CreateBuffer({ ByteWidth: 4096, Usage: D3D10_USAGE.DEFAULT,
-        BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
+        BindFlags: D3D10_BIND.CONSTANT_BUFFER, CPUAccessFlags: 0, MiscFlags: 0 },
     { pSysMem: new Uint8Array(4096) }, out);
     assert.equal(cache.keeper.under('scratch/').bodies, 1);
     scratches.releaseAll();
@@ -591,17 +591,18 @@ test('a resource nobody maps holds its bytes from the first call that looks at t
                 losses.push(detail);
             }
         });
-        /** @param {number} BindFlags */
-        const texture = BindFlags=>{
+        /** @param {number} BindFlags @param {number} [Format] */
+        const texture = (BindFlags, Format = DXGI_FORMAT.R8G8B8A8_UNORM)=>{
             const out = /** @type {any} */ ({});
             assert.equal(device.CreateTexture2D({ Width: 64, Height: 64, MipLevels: 1,
-                ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
+                ArraySize: 1, Format, Usage: D3D10_USAGE.DEFAULT,
                 SampleDesc: { Count: 1, Quality: 0 }, BindFlags, CPUAccessFlags: 0,
                 MiscFlags: 0 }, null, out), S_OK);
             return out.resource;
         };
         const target = texture(D3D10_BIND.RENDER_TARGET);
-        const sampled = texture(D3D10_BIND.SHADER_RESOURCE);
+        const sampled = texture(D3D10_BIND.SHADER_RESOURCE, DXGI_FORMAT.R32_FLOAT);
+        const plain = texture(D3D10_BIND.SHADER_RESOURCE);
         const view = /** @type {any} */ ({});
         assert.equal(device.CreateRenderTargetView(target, null, view), S_OK);
         context.ClearRenderTargetView(view.view, [1, 0, 0, 1]);
@@ -611,9 +612,13 @@ test('a resource nobody maps holds its bytes from the first call that looks at t
         context.UpdateSubresource(sampled, 0, null, texels, 256, 0);
         assert.deepEqual(held, [64 * 64 * 4], `${api}: held once, when written`);
         assert.equal(device.diagnostics().held, 'texture-later 1: 0.02 MiB (most 0.02)');
+        // The GPU has the plain one's texels whole: the room they pass through goes back.
+        context.UpdateSubresource(plain, 0, null, texels, 256, 0);
+        assert.equal(held.length, 2);
+        assert.equal(device.diagnostics().held, 'texture-later 1: 0.02 MiB (most 0.02)');
         // With no room left it is that call's loss, and the program goes on.
         refuse = true;
-        const late = texture(D3D10_BIND.SHADER_RESOURCE);
+        const late = texture(D3D10_BIND.SHADER_RESOURCE, DXGI_FORMAT.R32_FLOAT);
         context.UpdateSubresource(late, 0, null, texels, 256, 0);
         context.CopyResource(late, sampled);
         assert.equal(losses.length, 2, `${api}: ${losses}`);

@@ -11,7 +11,7 @@ import { Worker } from 'node:worker_threads';
 import { HOST, corpus } from '../../../../tools/lib/emit-corpus.mjs';
 import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
-import { compileFunctions } from './compiled-ahead.js';
+import { compileFunctions, copiesOf, firstCallsOf } from './compiled-ahead.js';
 import { emitBatch } from './emit-built.js';
 import { inRun, ownLayout, placedLayout, sharedLayout } from './layout.js';
 
@@ -33,7 +33,7 @@ const ENGINE_THREAD = `
     const { exports } = new WebAssembly.Instance(module, imports);
     const uncompiled = new Function('fn', 'return %IsUncompiledWasmFunction(fn)');
     parentPort.postMessage(Object.keys(exports)
-        .filter(name=>/^r\\d+$/.test(name) && uncompiled(exports[name])));`;
+        .filter(name=>/^r\\d+(-copies)?$/.test(name) && uncompiled(exports[name])));`;
 
 /**
  * The region functions of a module another thread would compile at their first call.
@@ -45,6 +45,8 @@ const leftToCompile = (module, memory)=>new Promise((resolve, reject)=>{
         .once('message', resolve).once('error', reject);
 });
 
+/** What the corpus has regions both under and over. */
+const LARGE = 4096;
 const RANGE = 64 << 20;
 const GIB = 2 ** 30;
 
@@ -73,7 +75,7 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
         const { module: made } = emitBatch(jobs, layout, HOST, { hash: true, callReturn: true,
             memory: { shared: true, maxPages: 65536 }, ...options });
         const module = new WebAssembly.Module(/** @type {any} */ (made));
-        const functions = await leftToCompile(module, memory);
+        const functions = (await leftToCompile(module, memory)).filter(one=>/^r\d+$/.test(one));
         assert.ok(functions.length >= 20, `${functions}: none compiled by the engine yet`);
         const [ahead, rest] = [functions.filter((_, at)=>at % 3 === 0),
             functions.filter((_, at)=>at % 3 !== 0)];
@@ -81,6 +83,36 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
         assert.equal(compileFunctions(module, memory, layout, HOST, [...ahead, 'r999']),
             ahead.length);
         assert.ok(bytes.every(one=>one === 0xa5), 'nothing written');
-        assert.deepEqual(await leftToCompile(module, memory), rest, 'left to another thread');
+        assert.deepEqual((await leftToCompile(module, memory)).filter(one=>/^r\d+$/.test(one)),
+            rest, 'left to another thread');
     });
+}
+
+for (const [name, bits, layoutOf, options] of LAYOUTS)
+{
+    test(`once the regions named large are compiled, no large function is left: ${name}`,
+        async()=>{
+            const layout = placedLayout(layoutOf());
+            const memory = new WebAssembly.Memory({ initial: 2048, maximum: 65536, shared: true });
+            const jobs = [...corpus(bits, 60, 60)].map(({ code, at, entry })=>({
+                region: formRegion(address=>code[address - at] ?? 0xf4, entry,
+                    { maxBlocks: 128, ...bits === 64 ? { mode: MODE_64 } : {} }),
+                entryTop: 0, checked: true, copies: true }));
+            const { module: made, bodies = [] } = emitBatch(jobs, layout, HOST, { hash: true,
+                callReturn: true, memory: { shared: true, maxPages: 65536 },
+                firstCallBytes: LARGE, ...options });
+            const module = new WebAssembly.Module(/** @type {any} */ (made));
+            const sized = new Map(bodies.map(one=>[one.name, one.bytes]));
+            const [done] = [...sized.keys()].filter(one=>sized.has(copiesOf(one))
+                && /** @type {number} */ (sized.get(copiesOf(one))) >= LARGE);
+            const { large, firstCalls } = firstCallsOf(bodies, [done], LARGE);
+            assert.ok(large.length >= 3 && !large.includes(done), `${large}`);
+            assert.ok(large.some(one=>(sized.get(copiesOf(one)) ?? 0) >= LARGE), 'copies too');
+            const compiled = compileFunctions(module, memory, layout, HOST, [done, ...large]);
+            // What V8 says another thread would compile yet, by their names.
+            const left = await leftToCompile(module, memory);
+            assert.deepEqual(left.filter(one=>/** @type {number} */ (sized.get(one)) >= LARGE), []);
+            assert.equal(firstCalls.functions + compiled, bodies.length, 'each in one count');
+            assert.ok(firstCalls.largest < LARGE);
+        });
 }

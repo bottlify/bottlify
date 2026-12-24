@@ -32,8 +32,18 @@ export const AF = 1 << 4;
 export const ZF = 1 << 6;
 export const SF = 1 << 7;
 export const DF = 1 << 10;
+/** The trap flag: one instruction runs, then a debug exception. No tier but the host steps by it. */
+export const TF = 1 << 8;
 export const OF = 1 << 11;
+/** What `popf` and `iret` change in user mode: the status flags, TF, DF, NT, AC and ID. */
+export const USER_FLAGS = CF | PF | AF | ZF | SF | TF | DF | OF | 1 << 14 | 1 << 18 | 1 << 21;
 export const ARITH_FLAGS = CF | PF | AF | ZF | SF | OF;
+
+/** The code and the stack segment's index. */
+export const CS = 1;
+export const SS = 2;
+/** The selector values the flat segments carry, by segment index. */
+export const SELECTORS = [0x10, 0x08, 0x10, 0x10, 0x18, 0x10];
 
 /**
  * @typedef {Object} Flags
@@ -340,7 +350,7 @@ ONE_BYTE[0xcb] = SYS; // retf
 ONE_BYTE[0xcc] = I('int3', '', 'none', 'trap');
 ONE_BYTE[0xcd] = I('int', 'Ib', 'none', 'trap');
 ONE_BYTE[0xce] = I('into', '', 'into', 'trap');
-ONE_BYTE[0xcf] = SYS; // iret
+ONE_BYTE[0xcf] = I('iret', '', 'popf');
 ONE_BYTE[0xd0] = group2('Eb,1');
 ONE_BYTE[0xd1] = group2('Ev,1');
 ONE_BYTE[0xd2] = group2('Eb,CL');

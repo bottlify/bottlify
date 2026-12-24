@@ -28,14 +28,14 @@
  *                                  [--placement spread|concentrate]
  *                                  [--graphics-worker] [--fake-gpu] [--journal-calls]
  *                                  [--command-line STRING] [--args STRING] [--windows NAME]
- *                                  [--gpu sm1|sm2|sm3|sm4|host]
+ *                                  [--gpu sm1|sm2|sm3|sm4|sm5|host]
  *                                  [--file HOST=GUEST] [--save-files] [--session opfs]
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
  *                                  [--heap-walk [SECONDS]]
  *                                  [--allocations]
- *                                  [--memory-dump S[,S...]] [--memory-pressure]
+ *                                  [--memory-dump S[,S...]] [--memory-pressure] [--tab S]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -71,11 +71,12 @@ import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
     from '../lib/memory-dump.mjs';
+import { takeTab } from '../lib/take-tab.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeRelinked, describeShare,
-    describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
+    describeRelinked, describeReturns, describeRunCache, describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
     describeTabMemory, describeWriteWatch,
@@ -83,7 +84,7 @@ import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
-import { GPU_PROFILES } from '../../modules/core/src/layers/graphics/seam/adapter.js';
+import { VIDEO_CARDS } from '../../modules/core/src/layers/win32/devices.js';
 import { disassemble } from '../../modules/core/src/layers/win32/d3dx9/d3d9-machine.fixture.js';
 import { disassembleShader } from '../../modules/core/src/layers/win32/d3dx9/shader-asm.js';
 import { modeOf } from './play/modes.js';
@@ -398,6 +399,9 @@ function parse(argv){
         heapSnapshots: argv.includes('--heap-snapshot')
             ? argv[argv.indexOf('--heap-snapshot') + 1].split(',').map(Number) : [],
         memoryPressure: argv.includes('--memory-pressure'),
+        // At this second the whole tab in one table that adds up: the dump, the bottle by who has
+        // room in it, both threads' heaps by module, what is left unnamed (`tab-account.mjs`).
+        tab: number('--tab', 0),
         // At SECONDS into the run, the renderer's live malloc and PartitionAlloc by the
         // native code that holds it, sampled from the page's load (`native-heap.mjs`); its
         // frames have names in the Electron build of tools/run/electron-sym.mjs.
@@ -663,19 +667,17 @@ function parse(argv){
         fog: !argv.includes('--no-fog'),
         mips: !argv.includes('--no-mips'),
         // Fields of the graphics layer's configuration, as `createApp` takes
-        // them: `--graphics-config {"compressedTextures":true}`. Generic, so a
-        // run can turn on any switch the layer has without a flag of its own.
+        // them: `--graphics-config {"compressedTextures":false}`. Generic, so a
+        // run can turn any switch the layer has without a flag of its own.
         graphics: argv.includes('--graphics-config')
             ? JSON.parse(argv[argv.indexOf('--graphics-config') + 1])
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
-        // frames to keep marked during the run (`captureFrames(n)`); with
-        // `--capture-memory` the program's memory the calls read as well, and it
-        // stops at `--capture-limit` megabytes before compression.
+        // frames to keep marked during the run (`captureFrames(n)`); it stops
+        // at `--capture-limit` megabytes before compression.
         graphicsCapture: argv.includes('--graphics-capture') ? {
             file: argv[argv.indexOf('--graphics-capture') + 1],
-            memory: argv.includes('--capture-memory'),
             limit: number('--capture-limit', 4096) * 2 ** 20,
         } : null,
         // A stretch of the run to run again without the engine: `--stretch FILE`, begun
@@ -723,11 +725,14 @@ function parse(argv){
         placement: argv.includes('--placement') ? argv[argv.indexOf('--placement') + 1] : null,
         // Direct3D and OpenGL drawn in a graphics worker, the program's thread
         // keeping only their state, as the player runs them.
-        // Its frames come back as pictures, as the player's do; as bytes only
-        // on SwiftShader, which loses `mapAsync` once a worker holds a WebGPU
-        // canvas. Bytes cost the program's thread a texture upload a frame.
+        // It has the canvas and shows there, as the player's does; on SwiftShader, which
+        // loses `mapAsync` beside a canvas but for some flags, its frames are sent back as
+        // bytes. `canvas`, `bitmap` or `pixels` after the flag names the way.
         graphicsWorker: argv.includes('--graphics-worker')
-            && (argv.some(arg=>/--use-webgpu-adapter=swiftshader/.test(arg)) ? 'pixels' : true),
+            && (/^(canvas|bitmap|pixels)$/.exec(argv[argv.indexOf('--graphics-worker') + 1]
+                ?? '')?.[0]
+                ?? (argv.some(arg=>/--use-webgpu-adapter=swiftshader/.test(arg)) ? 'pixels'
+                    : true)),
         // A GPU that takes every call and draws nothing, the devices played in
         // a graphics worker over it: what measures the engine alone, with no
         // software rasteriser taking the machine's cores and holding it for frames.
@@ -1006,6 +1011,14 @@ function describeCork(cork, say){
             + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
                 `${n} ${why}`).join(', ')}`);
     }
+    if (cork.firstCalls)
+    {
+        const { functions, bytes, largest, left } = cork.firstCalls;
+        say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
+            + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
+                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
+            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
+    }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
@@ -1022,7 +1035,7 @@ function describeCork(cork, say){
         + `; not entered for coldMs: ${cork.coldMs > 0
             ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
             : 'none let go (no coldMs)'}`
-        + `; brought back ${cork.broughtBack ?? 0}; kept for other runtimes`
+        + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
@@ -1449,6 +1462,7 @@ function describe(result, context, calls, symbols){
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
+        say(`    ${describeHeldTwice(corks)}`);
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
@@ -1677,6 +1691,27 @@ function describe(result, context, calls, symbols){
                     + ` ${lent.noSlot ?? 'not measured'}, a frame that would not pin`
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
+            }
+            const long = lent?.longWaits;
+            if (lent)
+            {
+                say(`      waits for room or an answer over 20 ms: ${long?.long
+                    ?? 'not measured'}`);
+            }
+            for (const wait of [...long?.longest ?? []].sort((a, b)=>b.ms - a.ms).slice(0, 10))
+            {
+                const mb = (/** @type {any} */ size)=>(Number(size) / 2 ** 20).toFixed(1);
+                const stash = Object.entries(wait.stash)
+                    .sort((a, b)=>Number(b[1]) - Number(a[1]))
+                    .map(([kind, held])=>`${kind} ${mb(held)}`).join(', ');
+                say(`        ${wait.ms} ms for ${wait.for}${wait.bytes === 0 ? ''
+                    : `, a copy of ${wait.bytes} bytes; the stash held ${mb(wait.stashed)} MB:`
+                        + ` ${stash || 'nothing unread'}`}`);
+                for (const one of wait.worker)
+                {
+                    say(`          ${String(one.ms).padStart(5)} ms  ${one.did}${one.short > 0
+                        ? `, after ${one.short} under 1 ms` : ''}`);
+                }
             }
             if (graphics.callsToWorker)
             {
@@ -2034,7 +2069,7 @@ function describe(result, context, calls, symbols){
         say('');
     }
 
-    say(`  frames presented: ${result.presents ?? 0}`);
+    say(`  frames presented: ${result.presents ?? 0}, shown ${result.framesShown ?? 'not said'}`);
     if ((result.inputs ?? []).length > 0)
     {
         // What the route sent and on which present, so a click that did not
@@ -2226,6 +2261,15 @@ function describe(result, context, calls, symbols){
             say(`  ${line}`);
         }
     }
+    if (result.tab)
+    {
+        say('');
+        say(`the tab at ${result.tab.at} s, in MB of 2^20 bytes:`);
+        for (const line of result.tab.lines)
+        {
+            say(`  ${line}`);
+        }
+    }
     const dumps = result.memoryDumps ?? [];
     const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
     if (spoiled)
@@ -2371,9 +2415,9 @@ export async function game(options){
     // A profile the adapter does not know would be shown as the browser's
     // card without a word: refused here instead.
     const gpuProfile = options.gpu ?? manifest.gpuProfile ?? undefined;
-    if (gpuProfile !== undefined && gpuProfile !== 'host' && !(gpuProfile in GPU_PROFILES))
+    if (gpuProfile !== undefined && gpuProfile !== 'host' && !(gpuProfile in VIDEO_CARDS))
     {
-        throw new Error(`--gpu ${gpuProfile}: not one of ${Object.keys(GPU_PROFILES).join(', ')}`
+        throw new Error(`--gpu ${gpuProfile}: not one of ${Object.keys(VIDEO_CARDS).join(', ')}`
             + ', host');
     }
 
@@ -2606,7 +2650,7 @@ export async function game(options){
             fog: options.fog,
             graphics: options.graphics,
             captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
-                memory: options.graphicsCapture.memory, limit: options.graphicsCapture.limit,
+                limit: options.graphicsCapture.limit,
                 commit: commitHere() } : undefined,
             graphicsApi: options.graphicsApi ?? undefined,
             audio: options.audio ?? undefined,
@@ -2693,6 +2737,15 @@ export async function game(options){
         }, at * 1000));
         // One dump at a time: each collects every isolate, and two at once would mix.
         let dumping = Promise.resolve();
+        /** @type {Promise<string[] | string> | null} */
+        let tabTaken = null;
+        const tabTimer = options.tab > 0 ? setTimeout(()=>{
+            const taken = dumping.then(()=>takeTab({ cdp: /** @type {CdpEndpoint} */ (cdp),
+                sessionId, page, path: memoryTrace().replace(/-memory\.json$/, '-tab') }))
+                .catch(e=>`not measured: ${e?.message ?? e}`);
+            dumping = taken.then(()=>undefined);
+            tabTaken = taken;
+        }, options.tab * 1000) : null;
         const memoryTimers = options.memoryDumps.map(at=>setTimeout(()=>{
             const dumped = dumping.then(()=>dumpMemory(cdp, memoryTrace(), page))
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3095,6 +3148,12 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            if (tabTimer !== null)
+            {
+                clearTimeout(tabTimer);
+                const taken = await (tabTaken ?? 'not measured: the run ended first');
+                result.tab = { at: options.tab, lines: [taken].flat() };
+            }
             clearInterval(footprintTimer);
             result.footprint = footprint;
             result.browser = browser.browser;
@@ -3133,9 +3192,9 @@ export async function game(options){
                 console.log(counts
                     ? `graphics capture: ${file} (${(statSync(file).size / 1048576).toFixed(1)}`
                         + ` MB; ${counts.batches} batches, ${counts.presents} presents, ${
-                            mb(counts.sent)} MB sent${options.graphicsCapture.memory
-                            ? `, ${counts.ranges} ranges of memory, ${mb(counts.rangeBytes)} MB`
-                            : ''}${counts.left < 0 ? '; never marked: the whole run' : ''}${
+                            mb(counts.sent)} MB sent, ${counts.ranges} ranges of memory, ${
+                            mb(counts.rangeBytes)} MB${
+                            counts.left < 0 ? '; never marked: the whole run' : ''}${
                             counts.failed ? `; it stopped: ${counts.failed}` : ''})`
                     : `graphics capture: ${file} is not known to be whole (${
                         capture.notAnswered ?? 'the graphics worker made none'})`);

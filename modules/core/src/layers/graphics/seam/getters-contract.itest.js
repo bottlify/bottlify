@@ -59,6 +59,7 @@ import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 
 const ENTRY = 0x7000;
 const PROGRAM = 0x8000;
@@ -276,7 +277,7 @@ function machine(version, options){
                     spaceLending(space, host.framesAt(), services.writeMemory))
                 : version.factory({ divergence })),
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         only: [version.dll],
         memory: services,

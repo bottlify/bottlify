@@ -720,6 +720,7 @@ export function createDrawingFunctions(
             }
             if (holdsPixels(dest) && holdsPixels(source) && holdsPixels(mask))
             {
+                dcOf(source)?.targetDraws?.copiedOut();
                 return interfaces;
             }
         }
@@ -795,8 +796,9 @@ export function createDrawingFunctions(
             services.presentDesktop?.(dc);
         }
         const other = (source >>> 0) === 0 ? null : dcOf(source);
-        return mapped && (mapsAway(dc) || (other ? mapsAway(other) : false))
+        const drawn = mapped && (mapsAway(dc) || (other ? mapsAway(other) : false))
             ? mappedView(dc, interfaces) : interfaces;
+        return dc.targetDraws ? dc.targetDraws.around(drawn) : drawn;
     };
 
     /**

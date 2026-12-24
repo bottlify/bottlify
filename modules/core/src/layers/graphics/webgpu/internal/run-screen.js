@@ -6,6 +6,9 @@
 
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
 
+/** Milliseconds on the clock every thread of the run reads alike. */
+const sharedNow = ()=>performance.timeOrigin + performance.now();
+
 /**
  * The run's screen: each process's newest picture, the windows over it, the display's gamma
  * and the canvas. One a run, on the thread that has the canvas; what each process shows on it
@@ -343,6 +346,9 @@ export function createRunScreen(options){
         }
     };
 
+    /** When the program presented each process's picture shown, on the clock its threads share.
+     * @type {Map<number, number>} */
+    const shownFrom = new Map();
     /**
      * Each process's newest picture, by process, kept in a texture of its own:
      * what it drew into is drawn over again by its next frame.
@@ -462,7 +468,7 @@ export function createRunScreen(options){
     };
 
     /**
-     * The screen of every process's picture, by the run's windows, shown.
+     * The screen of every process's picture, by the run's windows.
      *
      * @param {import('./compose.js').WindowOrder} windows @param {any} frame
      */
@@ -471,8 +477,7 @@ export function createRunScreen(options){
         const under = base === null ? undefined : layers.get(base);
         if (base === null || !under)
         {
-            showNow(frame);
-            return;
+            return frame;
         }
         const screenSize = { width: under.width, height: under.height };
         if (!composed || composed.width !== under.width || composed.height !== under.height
@@ -511,31 +516,36 @@ export function createRunScreen(options){
         }
         /** @type {any} */ (queue).submit([encoder.finish()]);
         counters.composed++;
-        showNow({ ...frame, surface: { texture: target.texture, width: target.width,
-            height: target.height, format: target.format, label: 'composed' } });
+        return { ...frame, surface: { texture: target.texture, width: target.width,
+            height: target.height, format: target.format, label: 'composed' } };
     };
 
     /**
      * The screen from the pictures kept, with no new frame: composed while
-     * more than one process has a window showing, else the base picture.
+     * more than one process has a window showing, else the base picture. Null for none.
      */
-    const reshow = ()=>{
+    const standing = ()=>{
         if (!options.windows || !gpu || !queue || layers.size === 0)
         {
-            return;
+            return null;
         }
         const windows = options.windows();
         const frame = { frameIndex: -1 };
         if (visibleProcess(windows) === -1)
         {
-            compose(windows, frame);
-            return;
+            const all = compose(windows, frame);
+            return all.surface ? all : null;
         }
         const base = baseOf(windows, layers, options.foreground?.() ?? null);
         const layer = base === null ? undefined : layers.get(base);
-        if (base !== null && layer)
+        return base !== null && layer
+            ? { ...frame, surface: { ...pictureOf(base, layer), label: 'layer' } } : null;
+    };
+    const reshow = ()=>{
+        const frame = standing();
+        if (frame)
         {
-            showNow({ ...frame, surface: { ...pictureOf(base, layer), label: 'layer' } });
+            showNow(frame);
         }
     };
 
@@ -561,13 +571,18 @@ export function createRunScreen(options){
             return;
         }
         const source = frame.source >>> 0;
+        // One uploaded by `uploadLayer` said when it was presented; any other is presented now.
+        if (layers.get(source) !== frame.surface)
+        {
+            shownFrom.set(source, sharedNow());
+        }
         keep(source, frame.surface);
         counters.layered++;
         const windows = options.windows();
         const showing = visibleProcess(windows);
         if (showing === -1)
         {
-            compose(windows, frame);
+            showNow(compose(windows, frame));
             return;
         }
         // Keep a background process's frame until its windows show.
@@ -587,6 +602,8 @@ export function createRunScreen(options){
         keeps: Boolean(gpu && queue),
 
         show,
+
+        standing,
 
         /** Black until something is shown: a canvas with nothing on it lets the page through. */
         blank(){
@@ -658,6 +675,14 @@ export function createRunScreen(options){
                 return undefined;
             }
             const id = source >>> 0;
+            // Its way here may be longer than that of what the process showed after it.
+            const at = frame.at || sharedNow();
+            if (at < (shownFrom.get(id) ?? 0))
+            {
+                counters.unshown++;
+                return null;
+            }
+            shownFrom.set(id, at);
             const previous = layers.get(id);
             // A layer copied from the local backend need not have the
             // render attachment usage an external image requires.
@@ -686,6 +711,7 @@ export function createRunScreen(options){
             }
             layer.texture.destroy?.();
             layers.delete(source >>> 0);
+            shownFrom.delete(source >>> 0);
             reshow();
         },
 
