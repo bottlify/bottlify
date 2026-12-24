@@ -241,7 +241,8 @@ async function run(profiler = null, capture = null){
         const rings = placeRings(shared.run);
         let captured = 0;
         const { borrower } = shared;
-        borrower.reading = capture ? inPlace=>capture.reading(()=>captured, inPlace) : undefined;
+        borrower.reading = capture
+            ? (/** @type {any} */ inPlace)=>capture.reading(()=>captured, inPlace) : undefined;
         const played = playedDirect3D(createDirect3D9, { ...services, borrower,
             writeBack: shared.raw.setBytes });
         captured = capture?.root({ api: 'd3d9', options: {}, lending: true,

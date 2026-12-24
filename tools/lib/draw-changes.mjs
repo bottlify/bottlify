@@ -102,7 +102,7 @@ export function createDrawChanges(){
         count.readsBools += bools ? 1 : 0;
         count.registersBound += read.count;
         count.registersRead += read.registers.length;
-        count.notZero += floats.some(word=>word !== 0) ? 1 : 0;
+        count.notZero += floats.some((/** @type {number} */ word)=>word !== 0) ? 1 : 0;
         const was = before.byShader.get(module);
         let changed = 0;
         for (const register of read.registers)

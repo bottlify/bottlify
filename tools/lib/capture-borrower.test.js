@@ -190,6 +190,7 @@ async function live(seed, keeps){
             const lends = [];
             for (let count = next(4); count > 0; count--)
             {
+                /** @type {{ at: number, length: number }} */
                 const one = lends.length > 0 && next(3) === 0 ? lends[0]
                     : waiting.length > 0 && next(3) === 0
                         ? { at: waiting[0].at, length: Math.ceil(waiting[0].length / 2) }
@@ -363,7 +364,8 @@ test('a read the capture has no bytes for is counted, beside ones it has as well
             guest.u32(base + RAM + 64 * FRAME);
         });
         const steps = log.filter(entry=>typeof entry[0] === 'number' || entry.length === 0).length;
-        assert.ok(missing.reads > 0 && missing.reads <= steps, `${missing.reads} of ${steps}`);
+        const { reads = 0 } = missing;
+        assert.ok(reads > 0 && reads <= steps, `${reads} of ${steps}`);
         assert.match(missing.first ?? '', /^4 bytes at 0x/);
 
         // All of the memory, of which each call read a little: near, so nothing else says it.

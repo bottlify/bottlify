@@ -258,6 +258,7 @@ function pageRunner(){
                     plan.texels[index % plan.texels.length].variant?.lodBias ?? 0;
             }
         }
+        /** @type {number[]} */
         const bools = [];
         for (const b of plan.bools)
         {
