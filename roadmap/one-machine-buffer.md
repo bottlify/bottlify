@@ -270,7 +270,7 @@ caller's thread runs. "Task" is the plan task above that moves the site. SAB is
 | `layers/graphics/remote/wire.js:194` `new ArrayBuffer(n)` | graphics: the wire encoder's batch buffer, grown | from 64 KiB, doubled | engine | 7 |
 | `layers/graphics/seam/structs.js:284,594` `new ArrayBuffer(n)` | graphics: the struct staging buffer, the outgoing dwords | grown to the largest asked | engine | 7 |
 | `layers/graphics/webgpu/internal/buffers.js:167` `ownedBuffer` | graphics: a dynamic buffer's CPU shadow | the buffer's size | engine / graphics worker | 7 |
-| `layers/graphics/webgpu/internal/fake-device.js:372,792,1025` `ownedBuffer` | graphics: the fake (test) device's texture and buffer bytes | texture or buffer size | tests' thread | 8 (not a run's memory; the owner decides) |
+| `layers/graphics/webgpu/internal/fake-device.fixture.js:372,792,1025` `ownedBuffer` | graphics: the fake (test) device's texture and buffer bytes | texture or buffer size | tests' thread | 8 (not a run's memory; the owner decides) |
 | `layers/kernel/module.js:35` SAB | kernel: the module fence | 4 bytes | engine | 6 |
 | `layers/log/internal/journal.js:155` `createJournalMemory` | log: a journal's memory (through `shared-journal.js`) | `bytes`, 1 MiB by default | any layer's thread | 6 |
 | `layers/log/internal/metrics.js:64` `createTableMemory` | log: a layer's published metrics table | rows x columns | any layer's thread | 6 |

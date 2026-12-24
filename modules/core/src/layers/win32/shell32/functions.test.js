@@ -118,12 +118,12 @@ test('a special folder is answered as a list that turns back into its path', ()=
 
 test('a folder this machine does not have is refused, with the pointer and the path cleared', ()=>{
     const m = machineWithFolders();
-    const CSIDL_NETWORK = 0x12;
+    const CSIDL_FONTS = 0x14;
 
-    assert.equal(m.shell.SHGetSpecialFolderLocation.handler([0, CSIDL_NETWORK, 0x100]) | 0,
+    assert.equal(m.shell.SHGetSpecialFolderLocation.handler([0, CSIDL_FONTS, 0x100]) | 0,
         0x80070057 | 0);
     assert.equal(new DataView(m.memory.buffer).getUint32(0x100, true), 0);
-    assert.equal(m.shell.SHGetSpecialFolderPathA.handler([0, 0x200, CSIDL_NETWORK, 0]), 0);
+    assert.equal(m.shell.SHGetSpecialFolderPathA.handler([0, 0x200, CSIDL_FONTS, 0]), 0);
     assert.equal(m.memory[0x200], 0);
     assert.equal(argBytesOf(m.shell.SHGetSpecialFolderLocation), 12);
 });
@@ -982,14 +982,14 @@ test('SHGetKnownFolderPath answers a known folder\'s path in a block of the task
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]), 0);
         assert.equal(wideAt(view.getUint32(0x120, true)), 'C:\\Program Files');
 
-        // FOLDERID_Fonts: a folder this machine's table does not hold.
+        // FOLDERID_Fonts: a folder this machine does not have.
         putGuid(0x100, 'fd228cb7-ae11-4ae3-864c-16f3910ab8fe');
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]) | 0,
-            0x80070057 | 0);
+            0x80070002 | 0);
         assert.equal(view.getUint32(0x120, true), 0, 'and NULL where the path would go');
         putGuid(0x100, '00000000-0000-0000-0000-000000000001');
         assert.equal(await m.shell.SHGetKnownFolderPath.handler([0x100, 0, 0, 0x120]) | 0,
-            0x80070057 | 0);
+            0x80070002 | 0);
     });
 
 test('IsUserAnAdmin is shell32\'s ordinal 680 and says the one user is the administrator', ()=>{

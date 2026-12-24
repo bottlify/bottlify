@@ -68,6 +68,9 @@ const RPC_E_INVALID_OBJREF = 0x8001011d | 0;
 export const REGCLS_MULTIPLEUSE = 1;
 export const REGCLS_SUSPENDED = 4;
 
+/** How many objects of each kind a report names. */
+const LISTED = 32;
+
 /** The message that tells an apartment a call is waiting for it. */
 const WM_OLE_CALL = 0x0400;
 
@@ -2297,6 +2300,16 @@ export function createRemoting(host){
                 exported: exported.size,
                 proxies: proxies.size,
                 registered: registered.size,
+                // Who keeps whom: a server that does not leave is held through one of
+                // its objects by the process whose `holds` names this endpoint and it, or
+                // by none, which is a reference nobody gave back.
+                endpoint: endpointId,
+                heldBy: [...exported.values()].slice(0, LISTED).map(entry=>({ object: entry.id,
+                    refs: entry.refs, classObject: entry.borrowed === true,
+                    interfaces: [...entry.interfaces.keys()] })),
+                holds: [...proxies.values()].slice(0, LISTED).map(proxy=>({
+                    endpoint: proxy.endpoint, object: proxy.object, refs: proxy.remote,
+                    local: proxy.local, interfaces: [...proxy.records.keys()] })),
                 // Calls from other processes not yet run here: one waiting long is
                 // a caller stuck on this process.
                 queuedCalls: queued.length,

@@ -56,7 +56,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { commandCode } from '../seam/routines/command.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { GL_COMMANDS } from './commands.js';

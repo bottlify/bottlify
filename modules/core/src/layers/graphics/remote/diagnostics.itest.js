@@ -17,7 +17,7 @@ import { createDirect3D10 } from '../d3d10/root.js';
 import { GL } from '../opengl/constants.js';
 import { createOpenglRoot } from '../opengl/root.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';

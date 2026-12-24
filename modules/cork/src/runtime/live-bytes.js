@@ -18,6 +18,53 @@ const RUN = 256;
 const KEPT = 64;
 
 /**
+ * Bytes another thread may be writing, each read once: what decodes a region, what its hash is
+ * taken over and the copy kept of it are then of one text, torn or not.
+ *
+ * @param {(address: number) => number} read  the byte there now
+ * @param {Int16Array[]} [chunks]  runs kept from an earlier use, of one reader at a time
+ */
+export function observedBytes(read, chunks = []){
+    // Small runs of what was observed: a jump to a distant page need not copy a page, and
+    // an unread byte (-1) may still change.
+    /** @type {Map<number, Int16Array>} */
+    const runs = new Map();
+    let lastRun = NaN;
+    /** @type {Int16Array} */
+    let bytes;
+    return {
+        /** The byte first read there since `forget`. @param {number} address */
+        stable(address){
+            const run = Math.floor(address / RUN);
+            if (run !== lastRun)
+            {
+                let held = runs.get(run);
+                if (!held)
+                {
+                    const index = runs.size;
+                    held = chunks[index] ?? new Int16Array(RUN);
+                    if (index < KEPT)
+                    {
+                        chunks[index] = held;
+                    }
+                    runs.set(run, held.fill(-1));
+                }
+                bytes = held;
+                lastRun = run;
+            }
+            const offset = address & RUN - 1;
+            const byte = bytes[offset];
+            return byte < 0 ? bytes[offset] = read(address) : byte;
+        },
+        /** What was observed is let go. */
+        forget(){
+            runs.clear();
+            lastRun = NaN;
+        },
+    };
+}
+
+/**
  * @param {import('./emit-built.js').RelinkPages} ram
  * @param {{ has(page: number): boolean } | null} given  the pages that may be read, or all
  * @param {Int16Array[]} [chunks]  runs kept from an earlier use
@@ -45,38 +92,10 @@ export function createLiveBytes(ram, given, chunks = []){
         }
         return lastAt < 0 ? 0 : memory[lastAt + (address & 0xfff)];
     };
-    // Small runs of what was observed: a jump to a distant page need not copy a page, and
-    // an unread byte (-1) may still change.
-    /** @type {Map<number, Int16Array>} */
-    const runs = new Map();
-    let lastRun = NaN;
-    /** @type {Int16Array} */
-    let bytes;
+    const observed = observedBytes(read, chunks);
     return {
         read,
-        /** The byte first read there since `forget`. @param {number} address */
-        stable(address){
-            const run = Math.floor(address / RUN);
-            if (run !== lastRun)
-            {
-                let held = runs.get(run);
-                if (!held)
-                {
-                    const index = runs.size;
-                    held = chunks[index] ?? new Int16Array(RUN);
-                    if (index < KEPT)
-                    {
-                        chunks[index] = held;
-                    }
-                    runs.set(run, held.fill(-1));
-                }
-                bytes = held;
-                lastRun = run;
-            }
-            const offset = address & RUN - 1;
-            const byte = bytes[offset];
-            return byte < 0 ? bytes[offset] = read(address) : byte;
-        },
+        stable: observed.stable,
         /** The frames are asked for again. */
         again(){
             lastPage = -1;
@@ -84,8 +103,7 @@ export function createLiveBytes(ram, given, chunks = []){
         /** What was observed is let go. */
         forget(){
             lastPage = -1;
-            runs.clear();
-            lastRun = NaN;
+            observed.forget();
         },
     };
 }

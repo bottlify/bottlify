@@ -327,7 +327,7 @@ const MAX_RESOURCE_NAME = 256;
  * @property {(dialog: any, focused: number) => void} [markDefault]
  *           Styles the push button Enter would press as the default, as the
  *           dialog manager does when it moves the focus.
- * @property {(key: number) => boolean} keyDown
+ * @property {(key: number, thread?: unknown) => boolean} keyDown  for the message handled
  * @property {{ clientOrigin: (record: any) => { x: number, y: number } }} geometry
  * @property {{ baseUnits?: () => { width: number, height: number } | null,
  *     fontUnits?: (font: number) => { width: number, height: number } | null,
@@ -1008,7 +1008,7 @@ export function createDialogFunctions(options){
             }
             if (key === VK_TAB)
             {
-                const next = nextTabStop(record, focused, !host.keyDown(VK_SHIFT));
+                const next = nextTabStop(record, focused, !host.keyDown(VK_SHIFT, thread));
                 if (!next)
                 {
                     return 1;

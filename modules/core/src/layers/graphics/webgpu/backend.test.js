@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { createBackend } from './backend.js';
-import { createFakeDevice } from './internal/checked-device.js';
+import { createFakeDevice } from './internal/checked-device.fixture.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
