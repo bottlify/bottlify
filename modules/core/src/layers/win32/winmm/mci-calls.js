@@ -358,7 +358,6 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
      * @param {boolean} wide
      */
     const sendCommand = wide=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: ([id, message, flags, at])=>{
             const what = message >>> 0;
@@ -462,8 +461,10 @@ export function createMciCalls({ guest, drivers, post, writeText, divergence }){
     });
 
     return {
-        mciSendCommandA: sendCommand(false),
-        mciSendCommandW: sendCommand(true),
+        mciSendCommandA: signed('MCIERROR mciSendCommandA(MCIDEVICEID IDDevice, UINT uMsg, '
+            + 'DWORD_PTR fdwCommand, DWORD_PTR dwParam)', sendCommand(false)),
+        mciSendCommandW: signed('MCIERROR mciSendCommandW(MCIDEVICEID IDDevice, UINT uMsg, '
+            + 'DWORD_PTR fdwCommand, DWORD_PTR dwParam)', sendCommand(true)),
         mciSendStringA: signed('MCIERROR mciSendStringA(LPCSTR lpszCommand, '
             + 'LPSTR lpszReturnString, UINT cchReturn, HWND hwndCallback)', sendString(false)),
         mciSendStringW: signed('MCIERROR mciSendStringW(LPCWSTR lpszCommand, '

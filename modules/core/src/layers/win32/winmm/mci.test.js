@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
 import { createWinmmFunctions } from './functions.js';
 import { MCIERR, mciInteger } from './mci-words.js';
 
@@ -274,7 +274,11 @@ test('mciSendCommand is the string form, its answers in the block, at either wid
             MCIERR.NULL_PARAMETER_BLOCK);
         assert.equal(await mciSendCommandA.handler([1, CLOSE, 0, 0]), 0);
         assert.equal(m.live.size, 0);
-        assert.equal(argBytesOf(mciSendCommandA), 16);
+        for (const spec of [mciSendCommandA, m.table.mciSendCommandW])
+        {
+            assert.equal(argBytesOf(spec), 16);
+            assert.equal(shapeOf(spec).numbers?.[3], 'uptr', 'a block past 4 GiB is read there');
+        }
     }
 });
 
