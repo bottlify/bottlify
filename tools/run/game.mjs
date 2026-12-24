@@ -1361,6 +1361,11 @@ function describe(result, context, calls, symbols){
             {
                 say(`    e${one.index}: its last report ${one.unanswered}; the one before:`);
             }
+            else if (one.agedMs > 10_000)
+            {
+                say(`    e${one.index}: not measured at the run's end: it answered last what it was`
+                    + ` asked ${seconds(one.agedMs)} before the report:`);
+            }
             const computing = spent.slicesMs - spent.answerWaitMs;
             // Where this executor's interpreter spent its instructions (`timings`).
             const from = (one.interpretedFrom ?? []).slice(0, 12).map((/** @type {any} */ at)=>
@@ -3365,10 +3370,10 @@ the run as it stands: ${path}`;
         {
             const path = join(REPORTS_DIR, `game-${stamp}-regions.json`);
             const rows = [{ index: 0, cork: result.cork }, ...result.executors?.remotes ?? []]
-                .filter(({ cork })=>cork?.regionRows).map(({ index, cork })=>{
+                .filter(({ cork })=>cork?.regionRows).map(({ index, cork, agedMs = 0 })=>{
                     const { regionRows } = cork;
                     delete cork.regionRows;
-                    return { index, cork: { regionRows } };
+                    return { index, agedMs, cork: { regionRows } };
                 });
             writeFileSync(path, JSON.stringify(rows));
             console.log(`regions of executors ${rows.map(({ index })=>index).join(', ')}: ${path}`);

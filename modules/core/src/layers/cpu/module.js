@@ -333,10 +333,11 @@ export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
  * Another executor's row of the process's account, as its translator answered last, and
  * the next report asked of it, unless one is out; it answers between its slices. One refused is
  * said in the row and counted (`executorReportsRefused`); one still out says since when it was
- * asked and whether a slice is out.
+ * asked and whether a slice is out, and an answer how long ago it was asked for (`agedMs`).
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>,
- *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
+ *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
+ *     remoteAnswered: Map<number, number> }} instance
  * @param {any} remote
  */
 export function executorRow(instance, remote){
@@ -346,10 +347,12 @@ export function executorRow(instance, remote){
     if (asked === undefined)
     {
         instance.figures?.add(0, EXECUTOR_REPORTS, 1);
-        remoteAsked.set(remote.index, performance.now());
+        const at = performance.now();
+        remoteAsked.set(remote.index, at);
         remote.diagnostics().then((/** @type {any} */ value)=>{
             remoteAsked.delete(remote.index);
             instance.remoteFigures.set(remote.index, value);
+            instance.remoteAnswered.set(remote.index, at);
             instance.remoteUnanswered.delete(remote.index);
         }, (/** @type {any} */ e)=>{
             remoteAsked.delete(remote.index);
@@ -370,6 +373,7 @@ export function executorRow(instance, remote){
     return figures ? {
         index: remote.index,
         instructions,
+        agedMs: Math.round(performance.now() - (instance.remoteAnswered.get(remote.index) ?? 0)),
         retired: figures.retired,
         translatedShare: figures.translatedShare,
         regions: figures.regions,
@@ -518,6 +522,7 @@ export function createCpuModule(){
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
+             *          remoteAnswered: Map<number, number>,
              *          remoteAsked: Map<number, number>, closedRows: Map<number, any>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
@@ -576,6 +581,8 @@ export function createCpuModule(){
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
                 remoteFigures: new Map(),
+                // By its index, when the answer there was asked for.
+                remoteAnswered: new Map(),
                 // Why the last report asked of each was not answered, where it was not.
                 remoteUnanswered: new Map(),
                 // When the first report still out was asked of each.
@@ -943,6 +950,7 @@ export function createCpuModule(){
                 state.retiredClosed += remote.retired();
                 state.closedRows.set(index, closedRow(state, remote));
                 state.remoteFigures.delete(index);
+                state.remoteAnswered.delete(index);
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{

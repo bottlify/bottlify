@@ -1295,22 +1295,28 @@ export function scalars(layers){
     });
 }
 
+/** How long before a run's time is up its executors are asked for their regions. */
+const ASK_BEFORE_MS = 4000;
+
 /**
  * Asks the processes for their diagnostics until every executor has answered once: they answer
  * between slices, which on a busy game took longer than a moment, and one that had not was
- * missing from the run's report.
+ * missing from the run's report. With `since`, until each has answered what it was asked from
+ * then on.
  *
  * @param {() => Promise<(any[] | null)[]>} ask  each process's layer tables, asked anew
- * @param {{ forMs?: number, everyMs?: number }} [limits]
- * @returns {Promise<number>}  the executors still without an answer
+ * @param {{ forMs?: number, everyMs?: number, since?: number | null }} [limits]
+ * @returns {Promise<number>}  the executors still without such an answer
  */
-export async function executorsAnswered(ask, { forMs = 5000, everyMs = 250 } = {}){
+export async function executorsAnswered(ask, { forMs = 5000, everyMs = 250, since = null } = {}){
     const until = performance.now() + forMs;
     for (;;)
     {
         const waiting = (await ask()).flatMap(tables=>(tables ?? [])
             .find((/** @type {any} */ one)=>one.name === 'cpu')?.metrics?.executors ?? [])
-            .filter((/** @type {any} */ one)=>one.waiting === true).length;
+            .filter((/** @type {any} */ one)=>one.waiting === true
+                || since !== null && !one.unanswered
+                    && one.agedMs > performance.now() - since).length;
         if (waiting === 0 || performance.now() >= until)
         {
             return waiting;
@@ -2096,6 +2102,20 @@ export function createHarness(canvas, how = {}){
         /** @type {any} */ (globalThis).__bottlifyPointer__ = request.pointer ?? null;
 
         const started = performance.now();
+        // The process a report is of may be another than the facade's: each is asked.
+        const askAll = async()=>[app.diagnostics(),
+            ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
+                one.diagnostics)];
+        // An executor cut off in a slice by the run's time answers nothing after it. Its regions
+        // are asked for shortly before the end, and in no other run: the look takes a frame's time.
+        /** @type {number | null} */
+        let askedSince = null;
+        const nearEnd = request.cork?.config?.regionRows === true && request.maxMs > ASK_BEFORE_MS
+            ? setTimeout(()=>{
+                askedSince = performance.now();
+                executorsAnswered(askAll, { forMs: ASK_BEFORE_MS, since: askedSince })
+                    .catch(()=>{});
+            }, request.maxMs - ASK_BEFORE_MS) : null;
         const stretched = request.stretch
             ? recordStretch(app, request.stretch, ()=>endRun?.()) : null;
         try
@@ -2121,6 +2141,7 @@ export function createHarness(canvas, how = {}){
             // trace: its stack says where it was thrown.
             result.trace = failure.traceText ?? failure.stack;
         }
+        clearTimeout(nearEnd ?? undefined);
         result.elapsedMs = Math.round(performance.now() - started);
         result.stretch = stretched?.() ?? null;
         if (request.exportTranslations)
@@ -2191,14 +2212,11 @@ export function createHarness(canvas, how = {}){
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then
         // until every executor has answered.
-        // The process the report is of may be another than the facade's: each is asked.
         app.diagnostics();
         await app.standing().catch(()=>[]);
         await new Promise(resolve=>setTimeout(resolve, 500));
         // A failed look at the processes is said below, where it is read.
-        await executorsAnswered(async()=>[app.diagnostics(),
-            ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
-                one.diagnostics)]);
+        await executorsAnswered(askAll, { since: askedSince });
         const facadeLayers = app.diagnostics();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
@@ -2268,6 +2286,8 @@ export function createHarness(canvas, how = {}){
                     said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
                     // Why its last report was not answered, where it was not.
                     answer: one.answer ?? null, unanswered: one.unanswered ?? null,
+                    // How long before now the figures were asked for.
+                    agedMs: one.agedMs ?? null,
                     // Its own translator's account, less the lists a profile run fills.
                     cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
                         : null })),

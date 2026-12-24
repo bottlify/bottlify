@@ -59,10 +59,15 @@ export function rowsOf(report){
     return found;
 }
 
+/** How long before the report each executor's rows were asked for, by its index.
+ * @param {any} report @returns {[number, number][]} */
+const agesOf = report=>(Array.isArray(report) ? report : report.executors ?? [])
+    .filter((/** @type {any} */ one)=>one.agedMs !== undefined)
+    .map((/** @type {any} */ one)=>[one.index, one.agedMs]);
+
 /** @param {number} first @param {number} later @param {Row[]} one @param {Row[]} other */
 export function tell(first, later, one, other){
     const { total, kinds, why, copied } = compareRows(one, other);
-    const { all, live, twice, modules, whole } = cutsOf(one, other);
     const kb = (/** @type {number} */ bytes)=>(bytes / 1024).toFixed(0).padStart(7);
     const share = (/** @type {number} */ part)=>
         `${(100 * part / Math.max(1, total.later.wasm)).toFixed(1).padStart(5)} %`;
@@ -79,12 +84,21 @@ export function tell(first, later, one, other){
             .sort((a, b)=>b[1].wasm - a[1].wasm).map(([name, sum])=>line(`  ${name}`, sum))]),
         line('all', total.later),
         `  for guest code executor ${first} holds:${kb(copied)} KB, ${share(copied).trim()}`,
-        `  cut out of stored modules:${kb(all.wasm)} KB, ${all.regions} regions`,
-        `    of modules executor ${first} runs whole now:${kb(live.wasm)} KB, ${
-            live.regions} regions; the modules: ${modules},${kb(whole)} KB there`,
-        `    of modules executor ${later} runs whole itself:${kb(twice.wasm)} KB, ${
-            twice.regions} regions, held twice`,
     ].join('\n');
+}
+
+/** What each executor holds cut out of stored modules. @param {Map<number, Row[]>} rows */
+export function tellCuts(rows){
+    const kb = (/** @type {number} */ bytes)=>`${(bytes / 1024).toFixed(0)} KB`;
+    return ['cut out of stored modules into modules of their own:', ...cutsOf(rows).flatMap(
+        ({ index, own, all, live, twice, modules, whole })=>[
+            `  executor ${index}: ${kb(all.wasm)} of its ${kb(own.wasm)}, ${all.regions} regions`,
+            ...all.regions === 0 ? [] : [
+                `    of modules another executor runs whole: ${kb(live.wasm)}, ${
+                    live.regions} regions; the modules: ${modules}, ${kb(whole)} there`,
+                `    of modules it runs whole itself: ${kb(twice.wasm)}, ${
+                    twice.regions} regions`]])]
+        .join('\n');
 }
 
 /**
@@ -139,6 +153,13 @@ if (isMain(import.meta.url))
     }
     const rows = rowsOf(report);
     const all = [...rows.keys()].sort((a, b)=>a - b);
+    // Of a report that kept an old answer the later's code would look like the first's alone.
+    const old = agesOf(report).filter(([, ms])=>ms > 10_000);
+    if (old.length > 0)
+    {
+        throw new Error('not measured: rows asked for long before the report, of executors '
+            + old.map(([index, ms])=>`${index} (${(ms / 1000).toFixed(0)} s)`).join(', '));
+    }
     const pairs = values.pair ? [values.pair.split(',').map(Number)]
         : all.slice(1).map(later=>[all[0], later]);
     if (pairs.length === 0 || pairs.some(pair=>!pair.every(index=>rows.has(index))))
@@ -148,5 +169,6 @@ if (isMain(import.meta.url))
     }
     pairs.forEach(([first, later])=>console.log(tell(first, later,
         /** @type {Row[]} */ (rows.get(first)), /** @type {Row[]} */ (rows.get(later)))));
+    console.log(tellCuts(rows));
     process.exit(0);
 }
