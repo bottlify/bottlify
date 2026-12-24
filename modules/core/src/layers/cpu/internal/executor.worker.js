@@ -151,7 +151,9 @@ async function takeAhead(keys){
     const runtime = running.cork();
     running.catchUp();
     const taking = runtime.takeAhead(keys);
-    while (!taking.settled() && performance.now() - began < TAKE_AHEAD_MS)
+    // Its process closing it ends the taking: the space may be let go of between two turns.
+    const closed = ()=>running === null || opened?.closed() !== false;
+    while (!taking.settled() && performance.now() - began < TAKE_AHEAD_MS && !closed())
     {
         running.catchUp();
         running.formPending();

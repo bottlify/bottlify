@@ -408,6 +408,18 @@ test('a hot address becomes a region after translatePending, and runs under a bu
     assert.ok(d.translateMs > 0 && d.moduleBytes > 100, 'the cost of translating is reported');
 });
 
+test('a runtime that ended still answers its diagnostics, with nothing of its regions', async()=>{
+    const m = machine();
+    m.write(CODE, COUNTDOWN);
+    m.runtime.noteHot(CODE);
+    assert.equal(await m.runtime.translatePending(), 1);
+    assert.equal(m.runtime.diagnostics().entered.regions.never, 1);
+    m.runtime.releaseModules();
+    // Asked by whoever watches a run, while its process is put away.
+    const { entered, heldModules } = m.runtime.diagnostics();
+    assert.deepEqual([entered, heldModules], [undefined, 1]);
+});
+
 test('the translator reads the clock for its own account only when asked (timings)', async()=>{
     // A shipped build leaves the timings off: its milliseconds stay 0 and no
     // long hold is recorded. A diagnostic run asks for both.

@@ -520,7 +520,8 @@ export function createCpuModule(){
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
-             *          opening: Map<number, Promise<void>>, unopened: Set<number>,
+             *          opening: Map<number, Promise<void>>, taking: Set<any>,
+             *          unopened: Set<number>,
              *          bell: ReturnType<typeof createBell> | null,
              *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
@@ -563,6 +564,8 @@ export function createCpuModule(){
                 // wants one (`wantExecutor`), not all at the start.
                 openExecutor: null,
                 opening: new Map(),
+                // Those open that take the process's code yet (`takeAhead`), given no thread.
+                taking: new Set(),
                 unopened: new Set(),
                 // Those closed while idle (`closeExecutor`) whose workers are still going:
                 // one is opened again at its index only once its worker is gone.
@@ -885,7 +888,12 @@ export function createCpuModule(){
                 state.opening.set(index, closing.then(()=>open(index)).then(async remote=>{
                     // Its worker gone meanwhile is found as any other loss is, below.
                     const walk = state.cork?.enteredLately?.();
-                    await (walk && remote.takeAhead?.(walk)?.catch(()=>{}));
+                    if (walk && remote.takeAhead && state.openExecutor === open)
+                    {
+                        state.taking.add(remote);
+                        await remote.takeAhead(walk).catch(()=>{});
+                        state.taking.delete(remote);
+                    }
                     state.closedRows.delete(index);
                     state.opening.delete(index);
                     if (state.openExecutor !== open)
@@ -2722,6 +2730,8 @@ export function createCpuModule(){
                 // Every executor's worker gone before the machine is. One still
                 // opening closes itself once open.
                 current.openExecutor = null;
+                // One still taking the process's code is not waited for.
+                current.taking.forEach((/** @type {any} */ remote)=>void remote.close());
                 clearInterval(current.idleWatch);
                 current.idleWatch = null;
                 await Promise.allSettled([...current.opening.values(),
