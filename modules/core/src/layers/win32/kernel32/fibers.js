@@ -275,8 +275,8 @@ export function createFiberFunctions(host){
 
         /**
          * FIBER_FLAG_FLOAT_SWITCH asks for the floating-point state to be
-         * switched too; it is not: the x87 state and MXCSR stay the thread's.
-         * Switch them in SwitchToFiber when a program is seen to rely on it.
+         * switched too; it is not (ponytail: the x87 state and MXCSR stay the thread's,
+         * switch them in SwitchToFiber when a program is seen to rely on it).
          */
         CreateFiberEx: {
             sig: 'LPVOID CreateFiberEx(SIZE_T dwStackCommitSize, SIZE_T dwStackReserveSize, '
