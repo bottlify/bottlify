@@ -488,7 +488,8 @@ export function createDirect3D8(options = {}){
         rectangleBump, renderedElsewhere, watchWrites, lastWrite, indexReads, tookIn,
         verifyDynamic, keepConstantBlocks, texelCache,
         scratches, holds,
-        storage: createRoom({ allocate: guestMemory, free: giveBack }),
+        storage: createRoom({ allocate: guestMemory, free: giveBack,
+            lost: detail=>divergence?.('Direct3D 8', detail, 'loss') }),
     };
     if (backend && !guest)
     {
@@ -926,6 +927,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             compressedTextures: caps.compressedTextures,
         })
         : null;
+    // Made before the device's surfaces, which may find no room.
+    storage.ifRefused(()=>renderer?.dispose?.());
 
     /**
      * Render targets read back off the GPU for a lock, the back buffers apart,
@@ -2135,9 +2138,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3DERR_DEVICELOST;
             }
             // Beside the surfaces there are: a Reset with no room for its own keeps those,
-            // and is to be asked for again.
+            // and is to be asked for again (A316).
             const wanted = next ? normalisePresentParameters(next) : presentParameters;
-            const made = storage.whole(()=>makeImplicitResources(wanted), null);
+            const made = storage.whole(()=>makeImplicitResources(wanted), null, 'Reset');
             if (made === null)
             {
                 deviceState = DEVICE_STATE.NOT_RESET;

@@ -11,7 +11,9 @@ import { createRoom } from './room.js';
 test('with no heap at all every allocation has an address of its own, and none is given back',
     ()=>{
         const room = createRoom({ free: ()=>assert.fail('nothing of a heap to give back') });
-        const all = [1, 5000, 4096, 0].map(bytes=>[room.allocate(bytes), bytes]);
+        // Past 2 GiB and 4 GiB too, which are no numbers of 32 bits.
+        const all = [1, 5000, 2 ** 31, 2 ** 33 + 1, 4096, 0].map(bytes=>
+            [room.allocate(bytes), bytes]);
         all.forEach(([at, bytes], index)=>{
             assert.ok(at > 0 && (index === 0 || at >= all[index - 1][0] + all[index - 1][1]));
             room.free(at);
@@ -42,10 +44,36 @@ test('a heap that refuses is never made up for: the call is refused, and gives b
             return room.allocate(16);
         }, 0), 0);
         assert.deepEqual(given, [0x1000, 0x2000]);
+        // What the call gave back itself is not given back again; what is no address is let go.
+        given.length = 0;
+        left = 2;
+        /** @type {string[]} */
+        const order = [];
+        assert.equal(room.whole(()=>{
+            const first = room.allocate(16);
+            room.ifRefused(()=>order.push(`beside ${given.length}`));
+            room.free(first);
+            room.allocate(16);
+            return room.allocate(16);
+        }, 0), 0);
+        assert.deepEqual([given, order], [[0x2000, 0x1000], ['beside 2']]);
         assert.throws(()=>room.whole(()=>{
             throw new RangeError('another fault');
         }, 0), RangeError, 'no other fault is taken for it');
     });
+
+test('a refusal is told once of a kind, with the bytes there was no room for', ()=>{
+    /** @type {string[]} */
+    const lost = [];
+    const room = createRoom({ allocate: ()=>0, lost: detail=>lost.push(detail) });
+    for (const what of ['CreateTexture', 'CreateTexture', 'Reset', undefined])
+    {
+        assert.equal(room.whole(()=>room.allocate(4096), 0, what), 0);
+    }
+    assert.equal(lost.length, 2);
+    assert.match(lost[0], /^CreateTexture refused: .* no room for 4096 bytes/);
+    assert.match(lost[1], /^Reset refused/);
+});
 
 test('a length past what a number says whole is refused before the heap is asked', ()=>{
     const room = createRoom({ allocate: bytes=>assert.fail(`asked for ${bytes}`) });

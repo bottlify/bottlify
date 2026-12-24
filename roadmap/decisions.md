@@ -3175,3 +3175,12 @@ it is given, else `lpstrInitialDir`, else where a file was last chosen, else the
 Windows 7 and later look at the program's history first, which is not kept from run to run. A
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
+
+**A316. A Reset makes its surfaces beside the ones it replaces, so it needs room for both.**
+Windows lets the old ones go first. Here a Reset the heap has no room for answers E_OUTOFMEMORY,
+keeps the surfaces there are and leaves the device to be reset again, said once as a loss. Given
+back first, they could not always be had again when the second try is refused too: storage a read
+back is still coming to is held until it has come, and another thread may take what is free. A
+device without surfaces, or with addresses no longer its own, would be written through by the
+program all the same. It takes a moment's 6 to 25 MB; a program in a bottle with less left than
+that is refused a mode Windows would have set. *2026-12-24.*

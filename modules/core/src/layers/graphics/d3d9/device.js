@@ -697,7 +697,8 @@ export function createDirect3D9(options = {}){
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, lastWrite, indexReads, tookIn,
         keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
-        storage: createRoom({ allocate: guestMemory, free: giveBack }),
+        storage: createRoom({ allocate: guestMemory, free: giveBack,
+            lost: detail=>divergence?.('Direct3D 9', detail, 'loss') }),
     };
     if (backend && !guest)
     {
@@ -1235,6 +1236,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             keepConstantBlocks: services.keepConstantBlocks,
         })
         : null;
+    // Made before the device's surfaces, which may find no room.
+    storage.ifRefused(()=>renderer?.dispose?.());
 
     /**
      * How a lockable render target reaches its pixels: read back off the GPU
@@ -3002,9 +3005,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             // Beside the surfaces there are: a Reset with no room for its own keeps those,
-            // and is to be asked for again.
+            // and is to be asked for again (A316).
             const wanted = next ? normalisePresentParameters(next) : presentParameters;
-            const made = storage.whole(()=>makeImplicitSurfaces(wanted), null);
+            const made = storage.whole(()=>makeImplicitSurfaces(wanted), null, 'Reset');
             if (made === null)
             {
                 deviceState = DEVICE_STATE.NOT_RESET;

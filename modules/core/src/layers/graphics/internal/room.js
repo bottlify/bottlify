@@ -15,7 +15,13 @@
 export const E_OUTOFMEMORY = 0x8007000e;
 
 /** The heap had no room: thrown by `allocate`, met by the call's `whole`. */
-class NoRoom extends Error {}
+class NoRoom extends Error {
+    /** @param {number} bytes */
+    constructor(bytes){
+        super(`no room for ${bytes} bytes`);
+        this.bytes = bytes;
+    }
+}
 
 /** Where the addresses of a device given no heap start: nothing lies there to write to. */
 const NOWHERE = 0x40000000;
@@ -27,13 +33,27 @@ const MOST = Number.MAX_SAFE_INTEGER;
  * @param {(bytes: number, cleared?: boolean) => number} [heap.allocate]  0 where it has no
  *     room; absent in a build with no guest memory, whose devices keep and answer state alone
  * @param {(address: number) => void} [heap.free]
+ * @param {(detail: string) => void} [heap.lost]  told of what a program was refused, the first
+ *     of each kind
  */
-export function createRoom({ allocate: take, free: giveBack }){
+export function createRoom({ allocate: take, free: giveBack, lost }){
     let nowhere = NOWHERE;
-    /** What the call being made took, given back if it is refused. @type {number[] | null} */
+    /**
+     * What the call being made took, given back if it is refused: an address, or how to give
+     * back what is none.
+     *
+     * @type {(number | (() => void))[] | null}
+     */
     let taken = null;
+    /** The kinds a refusal was told of. @type {Set<string>} */
+    const told = new Set();
     /** @param {number} address */
     const free = address=>{
+        const at = taken === null ? -1 : taken.lastIndexOf(address);
+        if (at >= 0)
+        {
+            taken?.splice(at, 1);
+        }
         if (take && address !== 0)
         {
             giveBack?.(address);
@@ -45,13 +65,14 @@ export function createRoom({ allocate: take, free: giveBack }){
         if (!take)
         {
             const address = nowhere;
-            nowhere += (length + 0x1fff) & ~0xfff;
+            // Not in 32 bits: a length may be past them.
+            nowhere += Math.ceil(length / 0x1000) * 0x1000 + 0x1000;
             return address;
         }
         const address = length <= MOST ? take(length, cleared) : 0;
         if (address === 0)
         {
-            throw new NoRoom(`no room for ${length} bytes`);
+            throw new NoRoom(length);
         }
         taken?.push(address);
         return address;
@@ -59,15 +80,21 @@ export function createRoom({ allocate: take, free: giveBack }){
     return {
         allocate,
         free,
+        /** Has `letGo` called if the call being made is refused after this. @param {() => void} letGo */
+        ifRefused(letGo){
+            taken?.push(letGo);
+        },
         /**
          * What `make` answers, or `refused` where the heap has no room for all of it.
          *
          * @template T @template R
-         * @param {() => T} make @param {R} refused @returns {T | R}
+         * @param {() => T} make @param {R} refused
+         * @param {string} [what]  what the program asked for and does without, for the report
+         * @returns {T | R}
          */
-        whole(make, refused){
+        whole(make, refused, what){
             const outer = taken;
-            /** @type {number[]} */
+            /** @type {NonNullable<typeof taken>} */
             const mine = [];
             taken = mine;
             try
@@ -81,7 +108,22 @@ export function createRoom({ allocate: take, free: giveBack }){
                 {
                     throw e;
                 }
-                mine.reverse().forEach(free);
+                // Each off the list first: giving one back may give others of it back.
+                for (let last = mine.pop(); last !== undefined; last = mine.pop())
+                {
+                    if (typeof last === 'function')
+                    {
+                        last();
+                        continue;
+                    }
+                    free(last);
+                }
+                if (what && !told.has(what))
+                {
+                    told.add(what);
+                    lost?.(`${what} refused: the program's memory has no room for ${e.bytes}`
+                        + ' bytes of it');
+                }
                 return refused;
             }
             finally
@@ -103,6 +145,6 @@ export function makeWhole(room, device, names){
     {
         const make = device[name];
         device[name] = (/** @type {any[]} */ ...args)=>
-            room.whole(()=>make.apply(device, args), E_OUTOFMEMORY);
+            room.whole(()=>make.apply(device, args), E_OUTOFMEMORY, name);
     }
 }

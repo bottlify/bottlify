@@ -28,6 +28,7 @@ import { playedAtOnce, playedDirect3D, recordedDirect3D } from './remote/direct3
 import { sharedGuest } from './remote/lending.fixture.js';
 import { createBackend } from './webgpu/backend.js';
 import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { portOver } from '../memory/pointers.fixture.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 
 /**
@@ -175,11 +176,60 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
         });
 }
 
+for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
+    [9, createDirect3D9]]))
+{
+    test(`Direct3D ${version}: a device that draws, refused for its surfaces, leaves nothing of its`
+        + ' renderer, and the refusal is said once', async()=>{
+        const heap = smallHeap();
+        const gpu = createFakeDevice();
+        const rooms = deviceRooms();
+        const holding = new Set();
+        /** @param {string} name @param {number} bytes */
+        const holds = (name, bytes)=>{
+            const held = rooms.holds(name, bytes);
+            holding.add(held);
+            return { ...held, release(){
+                assert.ok(holding.delete(held), `${name} let go of once`);
+                held.release();
+            } };
+        };
+        /** @type {string[]} */
+        const lost = [];
+        const root = /** @type {any} */ (create({ ...rooms, holds, allocate: heap.allocate,
+            free: heap.free, guest: portOver(new Uint8Array(0x10000)),
+            createSampler: ()=>({ kind: 'sampler' }),
+            divergence: (_, detail, severity)=>void (severity === 'loss' && lost.push(detail)),
+            backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+                presentTo: ()=>{}, now: ()=>0 }) }));
+        for (let n = 1; n <= 3; n++)
+        {
+            heap.refuse = n;
+            assert.equal(root.CreateDevice({ ...PARAMETERS }, {}) >>> 0, E_OUTOFMEMORY);
+        }
+        // What it holds on the GPU goes once what it queued is submitted.
+        for (let turn = 0; turn < 8; turn++)
+        {
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+        const count = (/** @type {string} */ op)=>gpu.calls.filter(
+            (/** @type {any} */ call)=>call.op === op).length;
+        assert.ok(count('createBuffer') > 0);
+        assert.equal(count('destroy'), count('createBuffer'), 'every buffer of it destroyed');
+        assert.equal(holding.size, 0, 'nor anything of the run\'s cache');
+        assert.equal(lost.length, 1, lost.join('; '));
+        assert.match(lost[0], /^CreateDevice refused/);
+    });
+}
+
 test('DirectDraw and Direct3D 7: what the heap has no room for is refused, and nothing of it kept',
     ()=>{
         const heap = smallHeap();
+        /** @type {string[]} */
+        const lost = [];
         const ddraw = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
-            allocate: heap.allocate, free: heap.free });
+            allocate: heap.allocate, free: heap.free,
+            divergence: (_, detail)=>void lost.push(detail) });
         ddraw.setCooperativeLevel(0x00010044, DDSCL_NORMAL);
         const SIZED = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
         const pixelFormat = { size: 0x20, flags: DDPF_RGB | DDPF_ALPHAPIXELS, fourCC: 0,
@@ -226,6 +276,7 @@ test('DirectDraw and Direct3D 7: what the heap has no room for is refused, and n
         const lock = {};
         assert.equal(buffers(100).buffer.Lock(0, lock), D3D_OK, 'and a smaller one is made');
         assert.ok(heap.live.get(Number(lock.data)) === 1600);
+        assert.deepEqual(lost.map(detail=>detail.split(' refused')[0]), ['a surface', 'a buffer']);
     });
 
 for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],

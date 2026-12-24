@@ -598,6 +598,8 @@ function sameRect(a, b){
  * @property {() => { width: number, height: number }} [registryMode]
  *           The mode RestoreDisplayMode goes back to: the registry's, read
  *           when it is called. Absent, the screen this object was made on.
+ * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]  told of
+ *     what the heap had no room for
  * @property {(bytes: number) => number} [allocate]
  *           Where a surface's pixels live. Injected so the model is testable
  *           with no backend; the default hands out distinct, page-aligned
@@ -666,7 +668,8 @@ export function createDirectDraw(options = {}){
     const screenWidth = options.screenWidth ?? 640;
     const screenHeight = options.screenHeight ?? 480;
 
-    const storage = createRoom({ allocate: options.allocate, free: options.free });
+    const storage = createRoom({ allocate: options.allocate, free: options.free,
+        lost: detail=>options.divergence?.('DirectDraw', detail, 'loss') });
     const { allocate, free } = storage;
 
     let nextDc = 0x1000;
@@ -2477,7 +2480,7 @@ export function createDirectDraw(options = {}){
         try
         {
             return storage.whole(()=>createSurfaceAs(request, callOptions, version),
-                { hr: DDERR_OUTOFMEMORY, surface: null });
+                { hr: DDERR_OUTOFMEMORY, surface: null }, 'a surface');
         }
         finally
         {
@@ -3146,7 +3149,7 @@ export function createDirectDraw(options = {}){
          * @returns {number} 0 where the heap has no room
          */
         allocateStorage(bytes){
-            return storage.whole(()=>allocate(bytes), 0);
+            return storage.whole(()=>allocate(bytes), 0, 'a buffer');
         },
 
         /** @param {number} address  What allocateStorage handed out. */
