@@ -204,6 +204,27 @@ export function describeSpoiled({ memoryDumps, cpuProfile, heapSnapshots }){
 }
 
 /**
+ * What mapping files (images, views) held the program's thread for, and what its waits for
+ * pages of memory did, in one line.
+ *
+ * @param {{ mappings: { count: number, ms: number, most: number, left: number },
+ *     roomWaits: { count: number, ms: number, most: number, refused: number } } | null
+ *     | undefined} told  the cpu layer's `frames`
+ * @returns {string}
+ */
+export function describeMappings(told){
+    if (!told)
+    {
+        return 'files mapped: not measured';
+    }
+    const { mappings, roomWaits } = told;
+    return `files mapped: ${mappings.count}, ${mappings.ms.toFixed(0)} ms in all, the longest`
+        + ` ${mappings.most.toFixed(0)} ms, ${mappings.left} left to their first access; the`
+        + ` thread waited for pages ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
+        + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.

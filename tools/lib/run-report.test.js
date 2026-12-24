@@ -10,7 +10,8 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
-    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
+    describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint,
+    describeMappings, describeTabMemory,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
@@ -331,4 +332,12 @@ test('a full disk is answered with the option that gives room, by its code alone
     assert.equal(describeNoRoom(/** @type {any} */ ({ detail: 'no room to hold 1 bytes' }),
         { memory: 0, machine: 0 }), null);
     assert.equal(describeNoRoom(undefined, { memory: 0, machine: 0 }), null);
+});
+
+test('the mappings line says what mapping files held the thread for, and its waits for pages', ()=>{
+    assert.equal(describeMappings({ mappings: { count: 4, ms: 63.3, most: 40.6, left: 1 },
+        roomWaits: { count: 2, ms: 1100, most: 1000.4, refused: 0 } }),
+    'files mapped: 4, 63 ms in all, the longest 41 ms, 1 left to their first access; the thread'
+        + ' waited for pages 2 times, 1100 ms in all, the longest 1000 ms, 0 refused');
+    assert.equal(describeMappings(null), 'files mapped: not measured');
 });
