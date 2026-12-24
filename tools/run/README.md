@@ -561,6 +561,26 @@ and goes on. On iOS 27 (Safari 27.0.1) every tail call into another instance cra
 cork with the workaround ran (WebKit PR 76671); run it again when an iOS release carries the
 fix, before the workaround goes.
 
+## `../webkit-probe/buffer-order.html`: does a write after a submit change what that submit draws
+
+Any static server over `tools/run/webkit-probe/` (`?rounds=N`, 60 by default). WebGPU's queue works in
+order, so the engine uses a buffer again as soon as the frame that read it is submitted, and does
+not wait for the GPU. The page draws 256 costly cells, writes their buffer dark at once in each way
+the engine does, and counts the frames with a dark cell, on the page and in a worker. The two
+rows named CHECK say whether it can answer: the first is bad in every frame, the second in none.
+Any other bad frame is the browser's, and its first dark cell says how far the GPU had come.
+
+## `../webkit-probe/index-order.html`: do draws by index go missing as their buffer is written
+
+One file, opened as it is or served (`?frames=N`, 600 by default). 400 draws by index a frame, the
+index buffer written between the encoding and the submit, before the encoding, or a new one each
+frame; every frame read back, its missing draws counted and its time beside them, on the page and
+in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each of these orders,
+so a missing draw in any other row is the browser's. Safari 26.6.2 is WRONG in d and in e, a larger
+mesh written over a smaller one's indices after it is encoded, and right in e2, the same written
+before; Chrome 159 is right in all. The engine writes before it encodes for that (A331), and may
+stop once Safari is right in e.
+
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 
 Served the same way (`/probe/storage.html`): what `navigator.storage.estimate()` says is used and
