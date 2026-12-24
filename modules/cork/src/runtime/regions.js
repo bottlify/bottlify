@@ -155,6 +155,7 @@ export function createRegions(state){
             }
             copiesWanted.delete(record);
             regions.delete(record);
+            /** @type {any} */ (state).skeleton?.tried.delete(record.entry);
             rt.facts.drop(record);
         }
         for (const p of touched)
