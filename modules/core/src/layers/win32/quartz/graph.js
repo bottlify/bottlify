@@ -40,7 +40,7 @@ import {
     CLSID_SYSTEM_DEVICE_ENUM, CLSID_DEVICE_MONIKER, createDeviceEnumeration,
 } from '../devenum/devenum.js';
 import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK } from './interfaces.js';
-import { createFilterBase } from './filter.js';
+import { createFilterBase, IID_IENUM_FILTERS } from './filter.js';
 import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
 import { createRenderers } from './renderers.js';
@@ -206,6 +206,7 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  * @property {number} version   IGraphVersion's: one more each time a filter joins or leaves.
  * @property {number} syncSource  The reference clock IMediaFilter was given, one reference held.
  * @property {number} site        The site IObjectWithSite was given, one reference held.
+ * @property {number} sourceAt  Where the decoded source joined the list.
  * @property {number[]} filters
  *           Filters the program added itself, one reference held on each: a
  *           renderer it wrote, which the graph starts and stops with itself.
@@ -289,6 +290,7 @@ function newGraphState(){
         startedAt: null,
         finished: false,
         filters: [],
+        sourceAt: 0,
         source: null,
         version: 0,
         eventHandle: 0,
@@ -1036,6 +1038,8 @@ function createQuartz(host, base){
                 return stream.publish(self, IID_IFILTER_GRAPH);
             });
             graph.source = source;
+            graph.sourceAt = graph.filters.length;
+            graph.version++;
             graph.loaded = true;
             graph.video.width = clip.width;
             graph.video.height = clip.height;
@@ -1117,6 +1121,10 @@ function createQuartz(host, base){
             {
                 return VFW_E_NOT_FOUND;
             }
+            if (graph.source && at < graph.sourceAt)
+            {
+                graph.sourceAt--;
+            }
             graph.filters.splice(at, 1);
             graph.version++;
             return streaming.remove(filter);
@@ -1126,7 +1134,47 @@ function createQuartz(host, base){
         ConnectDirect: (graph, [out, into, type])=>connectPins(graph, out, into, type),
 
         /** HRESULT EnumFilters(IEnumFilters **ppEnum) */
-        EnumFilters: (graph, [out])=>refuse(out, E_NOTIMPL),
+        EnumFilters: (graph, [out], self)=>{
+            if (!out)
+            {
+                return E_POINTER;
+            }
+            const stream = host.stream;
+            if (!base || !stream)
+            {
+                return refuse(out, E_NOTIMPL);
+            }
+            // The most recent filter comes first. The decoded source is driven
+            // separately, but retains its place among the graph's filters.
+            const list = {
+                get version(){ return graph.version; },
+                get length(){ return graph.filters.length + Number(!!graph.source); },
+                at(/** @type {number} */ index){
+                    let pos = this.length - 1 - index;
+                    if (graph.source && pos >= graph.sourceAt)
+                    {
+                        if (pos === graph.sourceAt)
+                        {
+                            return graph.source.filter;
+                        }
+                        pos--;
+                    }
+                    return graph.filters[pos];
+                },
+            };
+            /** @param {number | import('../ole32/objects.js').ComObject} filter */
+            const give = async filter=>{
+                if (typeof filter === 'number')
+                {
+                    await base.addRef(filter);
+                    return filter;
+                }
+                await filter.addRef(IID_IBASE_FILTER);
+                return stream.publish(filter, IID_IBASE_FILTER);
+            };
+            return answerPointer(out, base.enumerator(IID_IENUM_FILTERS, ()=>list, give,
+                list, 0, self));
+        },
 
         /** HRESULT FindFilterByName(LPCWSTR pName, IBaseFilter **ppFilter) */
         FindFilterByName: (graph, [, out])=>refuse(out, VFW_E_NOT_FOUND),
@@ -1170,6 +1218,7 @@ function createQuartz(host, base){
             const clip = source.clip;
             source.clip = null;
             graph.source = null;
+            graph.version++;
             streaming?.close(source);
             return present(graph)(clip);
         },

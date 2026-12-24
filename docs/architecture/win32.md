@@ -237,6 +237,9 @@ sequenceDiagram
   over msvfw32, the ACM Wrapper over msacm32, the Color Space Converter, the renderers) are one base, `quartz/filter.js`: pins, media type
   negotiation, allocators. If `IEnumPins::Skip` asks for more pins than remain, it returns
   `S_FALSE` and leaves the cursor in place for a retry.
+  IEnumFilters holds the graph and returns referenced filters, newest first.
+  After the graph changes, Next and Skip give VFW_E_ENUM_OUT_OF_SYNC until
+  Reset. A clone shares the graph but has its own cursor.
   The AVI Splitter uses the stream header's sample size. Its buffer hint affects
   allocation only. For 32-bit RGB it offers ARGB32 first, then RGB32.
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own
