@@ -749,6 +749,10 @@ export async function openRunCache(opened = {}){
          * (`spacesPeak`, with `spacesPeakAt` bytes placed).
          */
         figures: ()=>({ ...look(), spaces: weighSpaces(),
+            // What came back from the disk, each space's by how long before it was read: null
+            // for a space past those counted.
+            spacesBack: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.broughtBackUnder(`${space}/`)])),
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()
