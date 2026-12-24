@@ -96,12 +96,11 @@ const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
  * the rate (`perMs`) of the last thread measured here, given to one not measured yet; when
  * the last shared turn returned;
  * since when this executor has had nothing of its own while another ran a thread it could
- * run (`RECALL_MS`), below zero for not; when the slice running here began; the processor
- * time left of the boost a starved thread has (`raised`); and the least a ready thread has had
- * (`leastHad`), as it was last.
+ * run (`RECALL_MS`), below zero for not; when the slice running here began; and the processor
+ * time left of the boost a starved thread has (`raised`).
  */
-const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, LEAST_HAD, TIMES] =
-    [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
+    [0, 1, 2, 3, 4, 5, 6, 7];
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -958,24 +957,50 @@ export function createScheduler(options){
         threadFields.numbers(thread)[QUANTUM_USED] = 0;
         moveTo(threads, threads.indexOf(thread), threads.length - 1);
     };
+    /** @param {any} thread */
+    const takesPart = thread=>thread.state === ThreadState.RUNNING || isReady(thread);
     /**
-     * The least that a ready or running thread, `thread` left out and those below `priority`,
-     * has had of the processors; with none, what it was last. It never goes back: one that was
-     * suspended or waited for the host has saved nothing up.
-     * @param {any} thread @param {number} priority  Absolute.
+     * The least that a ready or running thread of `thread`'s priority or above, other than it,
+     * has had of the processors; where there is none, the most that any such thread has had.
+     * @param {any} thread
      */
-    const leastHad = (thread, priority)=>{
+    const leastHad = thread=>{
+        const priority = absolutePriority(thread.priority);
         let least = Infinity;
+        let most = 0;
         for (let i = 0; i < threads.length; i++)
         {
             const other = threads[i];
-            if (other !== thread && (other.state === ThreadState.RUNNING || isReady(other))
-                && absolutePriority(other.priority) >= priority)
+            if (other === thread || other.state === ThreadState.TERMINATED
+                || absolutePriority(other.priority) < priority)
             {
-                least = Math.min(least, threadFields.numbers(other)[HAD]);
+                continue;
+            }
+            const had = threadFields.numbers(other)[HAD];
+            most = Math.max(most, had);
+            if (!other.away && takesPart(other))
+            {
+                least = Math.min(least, had);
             }
         }
-        return least === Infinity ? times[LEAST_HAD] : Math.max(least, times[LEAST_HAD]);
+        return least === Infinity ? most : least;
+    };
+    /**
+     * A thread that waited, was suspended or stood in a host call has saved nothing up: back, it
+     * has had as much as the least of its equals. Looked for at each slice's end and wait's end,
+     * as the ways back are many and some are not the scheduler's.
+     */
+    const settleReturned = ()=>{
+        for (let i = 0; i < threads.length; i++)
+        {
+            const thread = threads[i];
+            if (thread.away && takesPart(thread))
+            {
+                const row = threadFields.numbers(thread);
+                row[HAD] = Math.max(row[HAD], leastHad(thread));
+            }
+            thread.away = !takesPart(thread);
+        }
     };
     /**
      * The place of a thread whose wait has ended: before those that compute, as Windows'
@@ -995,10 +1020,9 @@ export function createScheduler(options){
             threadFields.numbers(thread)[QUANTUM_USED] = 0;
             return;
         }
+        settleReturned();
         const row = threadFields.numbers(thread);
-        const least = leastHad(thread, absolutePriority(thread.priority));
-        row[HAD] = Math.max(row[HAD], least);
-        row[QUANTUM_USED] = row[HAD] - least;
+        row[QUANTUM_USED] = Math.max(0, row[HAD] - leastHad(thread));
         if (row[QUANTUM_USED] >= leadMs)
         {
             giveWay(thread);
@@ -1360,8 +1384,8 @@ export function createScheduler(options){
         next.boosted = false;
         next.takesTurn = false;
         row[QUANTUM_USED] += held;
-        row[HAD] = Math.max(row[HAD], times[LEAST_HAD]) + held;
-        times[LEAST_HAD] = leastHad(null, 0);
+        row[HAD] += held;
+        settleReturned();
         // What visits may still cost it, earned by what it runs, wherever (`waitsHere`).
         next.patience = Math.min(VISIT_MS, next.patience + held * VISIT_SHARE);
         if (staying !== null && staying !== next && remote === undefined)
@@ -3147,9 +3171,10 @@ export function createScheduler(options){
                 blockedAt: 0,
                 /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
                 quantumUsed: 0,
-                /** Host ms it has had of the processors, at least as the ready threads when it
-                 * began or woke (`leastHad`). */
-                had: times[LEAST_HAD],
+                /** Host ms it has had of the processors, and no less than its equals when it began
+                 * or came back; and whether it is to come back yet (`settleReturned`). */
+                had: 0,
+                away: false,
                 /** Host ms it ran since its last wait, and mostly runs between two; below 0
                  * before the first (`waitsHere`). */
                 sinceWait: 0,
@@ -3202,6 +3227,7 @@ export function createScheduler(options){
             }
             waitingThreads[thread.waitId] = thread;
             threads.push(thread);
+            threadFields.numbers(thread)[HAD] = leastHad(thread);
             noteReady(thread);
             return thread;
         },

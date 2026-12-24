@@ -3161,7 +3161,9 @@ look, a thread was cut in half between two calls that belong together, a file's 
 A thread whose wait ends goes before its equals, behind those woken earlier, unless it has had 5 ms
 of the processors more than the ready thread, of its priority or above, that has had the least;
 `Sleep(0)` and `SwitchToThread` put it behind them. Time slept, suspended or spent waiting for the
-host is not saved up. A305's raise is above all this. The 3 ms are chosen, not Windows' (some 30 ms
+host is not saved up: a thread back from it has had as much as the least of those of its priority or
+above. One above them all, a sound's at time-critical priority, never stood longer than the 0.25 ms
+turn it woke in, before or now. A305's raise is above all this. The 3 ms are chosen, not Windows' (some 30 ms
 there): at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians
 of five runs, the lookups of three, Node 24.24.0, 4 cores:
 
