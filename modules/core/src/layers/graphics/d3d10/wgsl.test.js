@@ -20,9 +20,10 @@ import assert from 'node:assert/strict';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
 import { MODIFIER, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.js';
 import {
-    BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, STAGE, layoutKey, linkCompute,
-    linkProgram, translateShader,
+    BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, layoutKey,
+    linkCompute, linkProgram, normalized, translateShader, vertexFetch,
 } from './wgsl.js';
+import { VERTEX_FORMAT } from './gpuformats.js';
 import { DXGI_FORMAT } from './constants.js';
 import {
     add, addSat, and, assemble, breakOut, breakcNz, call, callcNz, caseOf, cb,
@@ -692,6 +693,42 @@ test('ld from a buffer view reads storage, checked against the view and decoded 
     ]);
 });
 
+test('a normalised number is read as the nearest float, whether the card fuses the sum or not',
+    ()=>{
+        const { fround } = Math;
+        for (const bits of [2, 7, 8, 10, 15, 16])
+        {
+            const most = 2 ** bits - 1;
+            const parts = /^fma\(n, ([^ ]+), n \* ([^ ]+)\)$/.exec(normalized('n', bits));
+            assert.ok(parts, normalized('n', bits));
+            const [high, low] = [Number(parts[1]), Number(parts[2])];
+            assert.deepEqual([fround(high), fround(low)], [high, low], 'floats as written');
+            // A signed channel's lowest value is one past its largest, and held at -1 after.
+            for (let n = 0; n <= most + 1; n++)
+            {
+                assert.equal(fround(n * high), n * high, `${n} of ${most}: an exact product`);
+                const nearest = fround(n / most);
+                if (n <= most && (fround(n * high + fround(n * low)) !== nearest
+                    || fround(n * high + n * low) !== nearest))
+                {
+                    assert.fail(`${n} of ${most}`);
+                }
+            }
+        }
+    });
+
+test('no normalised number is unpacked or divided by the card', ()=>{
+    const texts = [...HELPERS.bufferElement.text,
+        ...Object.values(PACKED_TEXELS).map(({ unpack })=>unpack),
+        ...Object.values(VERTEX_FORMAT).map(format=>
+            vertexFetch(format)?.register(['a', 'b', 'c', 'd']) ?? '')];
+    assert.ok(texts.length > 60, `${texts.length} readings`);
+    for (const text of texts)
+    {
+        assert.doesNotMatch(text, /unpack\dx\d+[us]norm| \/ /);
+    }
+});
+
 test('a buffer element is decoded by the view\'s format', ()=>{
     const text = HELPERS.bufferElement.text.join('\n');
     const FORMAT = DXGI_FORMAT;
@@ -702,8 +739,8 @@ test('a buffer element is decoded by the view\'s format', ()=>{
     assert.match(clauseOf(FORMAT.R32_FLOAT), /vec4<u32>\(w\.x, 0u, 0u, 0x3f800000u\)/,
         'a missing component is zero and a missing alpha one');
     assert.match(clauseOf(FORMAT.R32_UINT), /vec4<u32>\(w\.x, 0u, 0u, 1u\)/);
-    assert.match(clauseOf(FORMAT.R8G8B8A8_UNORM), /unpack4x8unorm\(w\.x\)/);
-    assert.match(clauseOf(FORMAT.B8G8R8A8_UNORM), /unpack4x8unorm\(w\.x\)\.zyxw/);
+    assert.match(clauseOf(FORMAT.R8G8B8A8_UNORM), /extractBits\(w\.x, 24u, 8u\)\)\)/);
+    assert.match(clauseOf(FORMAT.B8G8R8A8_UNORM), /\)\.zyxw\)/);
     assert.match(clauseOf(FORMAT.R16_UINT), /\(\(w\.x >> s\) & 0xffffu\)/,
         'a narrow element from the bit it starts at');
     for (const format of [FORMAT.R32G32B32A32_FLOAT, FORMAT.R32G32B32_UINT,

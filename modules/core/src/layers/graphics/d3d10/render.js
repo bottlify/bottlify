@@ -65,7 +65,7 @@ import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
     layoutKey, linkCompute,
-    linkDomain, linkGeometryDraw, linkProgram, ownEntries, translateShader,
+    linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
 import { GEOMETRY_DRAW_ENTRIES, createGeometry } from './geometry.js';
@@ -476,7 +476,8 @@ const DEPTH_READBACK = Object.freeze({
 const depthWriteShader = format=>{
     const depth = {
         depth32float: 'bitcast<f32>(words[1u + i])',
-        depth16unorm: 'f32(extractBits(words[1u + i / 2u], (i & 1u) * 16u, 16u)) / 65535.0',
+        depth16unorm: normalized(
+            'f32(extractBits(words[1u + i / 2u], (i & 1u) * 16u, 16u))', 16),
         'depth24plus-stencil8': 'f32(words[1u + i] & 0xffffffu) / 16777215.0',
         'depth32float-stencil8': 'bitcast<f32>(words[1u + 2u * i])',
     }[format];
