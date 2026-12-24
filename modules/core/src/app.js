@@ -86,6 +86,7 @@ import { createSystemModules } from './process/system-modules.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
+import { runPlaces } from './process/run-places.js';
 import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace, ownedSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
@@ -3768,7 +3769,7 @@ export async function runMemoryOf(options){
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
     const window = options.cork?.config?.flatSpace === false ? 0 : flatBytesOf(hot);
     const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
-        diskRoom: disk ? undefined : 0 });
+        diskRoom: disk ? undefined : 0, watchLeft: options.watchLeft === true });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }
@@ -4175,6 +4176,10 @@ async function startApp(options, onFailure){
         runFolder: ()=>openRunFolderOf(options, events),
         account: options.memoryBudget?.machine,
         onLoss: detail=>events.emit('loss', { api: 'cache', detail }),
+        ...options.watchLeft ? { watchLeft: write=>console.error('cache: a room of'
+            + ` ${write.name} was written after it was given back, ${write.ms} ms before at the`
+            + ` most: ${write.length} bytes from its byte ${write.at}, found at a ${write.seen}: ${
+                write.bytes.map(byte=>byte.toString(16)).join(' ')}`) } : {},
         // The person is told there is no room, once; the store lets its least
         // recently used packs go for what comes next (Cellar), and what is
         // kept of the layouts before it and of other bundles' translations
@@ -5070,6 +5075,11 @@ async function startApp(options, onFailure){
          */
         runCacheHeldFor: ()=>runCache?.heldFor()
             ?? `${NOT_MEASURED}: the run's cache is kept where the run is, not here`,
+        /**
+         * What the run's memory holds beside the frames and the cache, each range and how much
+         * of it was ever written (`run-places.js`). A read of every byte of them.
+         */
+        runPlaces: ()=>runPlaces(run),
         /**
          * The compiled modules this thread keeps alive for the run's processes
          * (`withHeldModules`), including how many it dropped on a runtime's
