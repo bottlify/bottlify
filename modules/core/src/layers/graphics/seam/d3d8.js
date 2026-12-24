@@ -376,7 +376,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {() => number} [deps.now]  The clock the display's raster runs on, in milliseconds.
  * @param {() => number} [deps.refresh]  The display's rate, in hertz: its raster's and its
@@ -803,8 +803,10 @@ export function createDirect3D8Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * A target or depth-stencil asked for with samples is made with one, and

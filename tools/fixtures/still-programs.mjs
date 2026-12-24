@@ -13,6 +13,7 @@ import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
 } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { callProgram, le } from './call-program.mjs';
+import { GDI, PICTURE, onceProgram } from './once-programs.mjs';
 import { vulkanProgram } from './vulkan-program.mjs';
 
 const WIDTH = 640;
@@ -220,6 +221,18 @@ const WINDOW_OVER = {
 };
 
 /**
+ * One picture in a window that owes a paint, `small` or the screen's size; with `letsGo` its
+ * maker released and GDI in the window after it.
+ *
+ * @param {string} api @param {{ small?: boolean, letsGo?: boolean, concurrency?: number }} [how]
+ */
+const once = (api, { small = false, letsGo = false, concurrency = 1 } = {})=>({
+    // Let go at once: a picture that stood a while would be taken for the last.
+    program: ()=>onceProgram(api, { letsGo, lingers: 100, ...small ? { width: 320, height: 240 }
+        : { width: WIDTH, height: HEIGHT } }),
+    samples: [{ x: 5, y: 5, rgb: letsGo ? GDI : PICTURE }], concurrency });
+
+/**
  * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
  * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's.
  *
@@ -239,4 +252,14 @@ export const STILL = {
     ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', BRIEFLY) }), samples: DRAWN,
         ends: true },
     'gl-ends': { program: ()=>openGl(BRIEFLY), samples: DRAWN, ends: true },
+    // Each drawing API's one picture, and GDI's once that API is gone.
+    'once-gl': once('gl', { small: true }),
+    'once-gl-apart': once('gl', { small: true, concurrency: 2 }),
+    'once-d3d9': once('d3d9'),
+    'once-d3d9-apart': once('d3d9', { concurrency: 2 }),
+    'once-d3d7': once('d3d7'),
+    'once-ddraw7': once('ddraw7', { concurrency: 2 }),
+    'gone-gl': once('gl', { letsGo: true }),
+    'gone-gl-small': once('gl', { small: true, letsGo: true }),
+    'gone-d3d9': once('d3d9', { letsGo: true, concurrency: 2 }),
 };

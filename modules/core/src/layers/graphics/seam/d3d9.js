@@ -251,7 +251,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
- * @param {(window: number, fullscreen: boolean) => void} [deps.shownIn]  Hears each
+ * @param {import('./present-window.js').ShownIn} [deps.shownIn]  Hears each
  *     picture shown, with its window (`present-window.js`).
  * @param {import('../d3d9/resources.js').SurfaceGdi} [deps.gdi]
  *     Device contexts over a surface's pixels, for GetDC; absent, none is handed out.
@@ -512,8 +512,10 @@ export function createDirect3D9Seam(
      * a full-screen device.
      *
      * @param {any} device @param {number} window  Where it goes.
+     * @param {any} [maker]  the swap chain, where it is not the device's own
      */
-    const shows = (device, window)=>presentWindows(window, fullScreen.has(device));
+    const shows = (device, window, maker = device)=>
+        presentWindows(window, fullScreen.has(device), maker);
 
     /**
      * Each device's block (`shadow.js`): its command ring, the buffers its
@@ -1577,7 +1579,7 @@ export function createDirect3D9Seam(
         Present: (chain, [sourceRect, destinationRect, window])=>{
             presentRects(sourceRect, destinationRect);
             const shown = shows(owners.get(chain),
-                (window >>> 0) || chainWindows.get(chain) || deviceWindow);
+                (window >>> 0) || chainWindows.get(chain) || deviceWindow, chain);
             if (shown)
             {
                 showScreen(chainOwners.get(chain));

@@ -866,7 +866,7 @@ export const ID3D10DEVICE1_SLOTS = [
  *     [callGuest]   Into the program, for the ID3DInclude a compile is given.
  * @property {() => any} [currentThread]  The thread a compile's include calls run on.
  * @property {() => void} [presented]  Told of every frame a swap chain presents.
- * @property {(window: number, fullscreen: boolean) => void} [shownIn]  Hears each frame a
+ * @property {import('./present-window.js').ShownIn} [shownIn]  Hears each frame a
  *     swap chain shows, with its window: the seam's one record across the APIs.
  * @property {{ create: (options: { manualReset: boolean, signalled: boolean }) => number,
  *     set: (handle: number) => void }} [events]  Kernel events by handle: a swap chain's
@@ -2250,7 +2250,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (hr >= 0 && (flags & DXGI_PRESENT_TEST) === 0 && swapChain.GetDesc?.(held) >= 0
                 && held.desc)
             {
-                picture.shownIn(held.desc.outputWindow, !held.desc.windowed);
+                picture.shownIn(held.desc.outputWindow, !held.desc.windowed, swapChain);
             }
         };
         if (answer instanceof Promise)

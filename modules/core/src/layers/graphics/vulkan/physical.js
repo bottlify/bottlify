@@ -74,8 +74,9 @@ import { VkPhysicalDeviceLimits } from './structs.js';
  *           Has the GPU device it draws on made; null where that is there.
  * @property {() => { width: number, height: number }} screen
  * @property {(width: number, height: number) => void} [resolution]
- * @property {(window: number, fullscreen: boolean) => void} [shownIn]
  *           Told the extent a swapchain is created at, which becomes the screen.
+ * @property {import('../seam/present-window.js').ShownIn} [shownIn]
+ *           Hears each picture presented, with its window.
  * @property {boolean} compressedTextures
  * @property {() => { vendor?: string, description?: string } | null} adapter
  */
