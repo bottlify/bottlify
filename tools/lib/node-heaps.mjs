@@ -56,11 +56,20 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
         session.post('NodeWorker.sendMessageToWorker', { sessionId: worker,
             message: JSON.stringify({ id, method, params }) }).catch(reject);
     });
-    session.on('NodeWorker.receivedMessageFromWorker', ({ params })=>{
+    /**
+     * Node hands an event over in the midst of the code that runs, its own as well, and a
+     * handler that clears a timer there breaks node's queue of them: handled once that code
+     * has ended, in the order they came.
+     *
+     * @param {any} event @param {(message: any) => void} handle
+     */
+    const on = (event, handle)=>session.on(event, message=>
+        queueMicrotask(()=>handle(message)));
+    on('NodeWorker.receivedMessageFromWorker', ({ params })=>{
         const answer = JSON.parse(params.message);
         asked.get(answer.id)?.(answer);
     });
-    session.on('NodeWorker.attachedToWorker', ({ params })=>{
+    on('NodeWorker.attachedToWorker', ({ params })=>{
         const { sessionId, workerInfo } = params;
         // One opened without a name is titled WorkerThread, and known by its script.
         const title = workerInfo.title.replace(/^\[worker \d+\] ?/, '');
@@ -73,7 +82,7 @@ export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
         }
         ask(sessionId, 'Runtime.runIfWaitingForDebugger').catch(()=>{});
     });
-    session.on('NodeWorker.detachedFromWorker', ({ params })=>{
+    on('NodeWorker.detachedFromWorker', ({ params })=>{
         if (open)
         {
             ended.push(workers.get(params.sessionId) ?? params.sessionId);
