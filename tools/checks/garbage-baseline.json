@@ -660,6 +660,74 @@
     },
     "numbers": 394
    }
+  },
+  "gl-lists": {
+   "engine": {
+    "sites": {
+     "(no JS caller)": 749,
+     "add modules/core/src/layers/graphics/opengl/kept-ranges.js": 4550,
+     "answered modules/core/src/layers/bridge/internal/callback.js": 116,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 56.6,
+     "called modules/core/src/layers/graphics/remote/channel.js": 219,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 207,
+     "enterRegion modules/cork/src/emit/region.js": 65,
+     "fault modules/cork/src/interp.js": 702,
+     "fill modules/core/src/layers/memory/internal/accessors.js": 42.3,
+     "finish modules/core/src/layers/bridge/internal/callback.js": 71.8,
+     "forcedStep modules/cork/src/runtime/diagnostics.js": 263,
+     "heldWindow modules/cork/src/runtime/variants.js": 389,
+     "hold modules/core/src/layers/memory/internal/page-holds.js": 1840,
+     "keep modules/core/src/layers/graphics/opengl/kept-ranges.js": 11500,
+     "lookAsync cellar/src/bell.js": 241,
+     "lookAt modules/core/src/layers/memory/internal/page-holds.js": 4360,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 24.9,
+     "moveFrom cellar/src/lending.js": 83.6,
+     "readClosed modules/cork/src/interp.js": 747,
+     "run modules/core/src/process/controller.js": 2750,
+     "runSliceInside modules/core/src/layers/cpu/internal/cork-host.js": 1010,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 188,
+     "serveLoop cellar/src/link.js": 91.3,
+     "sleepOver cellar/src/bell.js": 149,
+     "sleptAsync cellar/src/bell.js": 175,
+     "suspend modules/core/src/layers/bridge/module.js": 279,
+     "sweepRecords cellar/src/keeper.js": 28.2,
+     "turn cellar/src/bell.js": 274,
+     "woken cellar/src/bell.js": 82.7
+    },
+    "numbers": 3840,
+    "waits": 3.32
+   },
+   "graphics": {
+    "sites": {
+     "(no JS caller)": 4640,
+     "Lease modules/core/src/layers/graphics/webgpu/internal/buffers.js": 102,
+     "add modules/core/src/layers/graphics/opengl/kept-ranges.js": 4530,
+     "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 78,
+     "byBytes modules/core/src/layers/graphics/internal/index-bounds.js": 394,
+     "createDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js": 89.8,
+     "createDynamicBuffer modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1250,
+     "end modules/core/src/layers/graphics/webgpu/backend.js": 152,
+     "follow modules/core/src/layers/graphics/webgpu/ledger.js": 77,
+     "holderOf modules/core/src/layers/graphics/webgpu/ledger.js": 23.5,
+     "indexBounds modules/core/src/layers/graphics/opengl/gpu-layout.js": 2950,
+     "keep modules/core/src/layers/graphics/opengl/kept-ranges.js": 8910,
+     "keptCopy modules/core/src/layers/graphics/opengl/gpu.js": 24.9,
+     "lookAsync cellar/src/bell.js": 101,
+     "mark cellar/src/stamps.js": 74.7,
+     "on modules/core/src/layers/graphics/opengl/context-scene.js": 31,
+     "playRun modules/core/src/layers/graphics/d3d8/commands.js": 21.3,
+     "present modules/core/src/layers/graphics/remote/channel.js": 51,
+     "record modules/core/src/layers/graphics/opengl/context.js": 75.3,
+     "recordingOf modules/core/src/layers/graphics/opengl/gpu.js": 231,
+     "release modules/core/src/layers/graphics/webgpu/internal/buffers.js": 123,
+     "releaseDynamicBuffer modules/core/src/layers/graphics/webgpu/backend.js": 72.4,
+     "serve modules/core/src/layers/graphics/remote/ring.js": 5950,
+     "sweep modules/core/src/layers/graphics/webgpu/backend.js": 21.4,
+     "touch modules/core/src/layers/graphics/webgpu/internal/buffers.js": 34.2,
+     "turn cellar/src/bell.js": 6550
+    },
+    "numbers": 788
+   }
   }
  }
 }
