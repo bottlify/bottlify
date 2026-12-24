@@ -18,8 +18,9 @@ import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
-import { compileFunctions } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
+import { createScanJobs } from './scan-job.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -156,12 +157,17 @@ function connection(send, loan = null){
             doorbell.bell.ring();
         }
     };
+    /** The images scanned behind the batches. */
+    const scans = createScanJobs(answer=>{
+        send(answer, []);
+        ring();
+    }, ()=>loan === null || loan.load(STATE) === SERVING);
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
-     *     from?: StoredWanted, first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
-     *     storeVersion?: number, frames?: boolean,
+     *     scan?: number, from?: StoredWanted, storeVersion?: number, frames?: boolean,
+     *     first?: Omit<Parameters<typeof formBatch>[0], 'form'>,
      *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
@@ -185,6 +191,11 @@ function connection(send, loan = null){
             // Loaded: the runtime sends batches from here on.
             send(setup ? { ready: true, indexed: true, progress } : { ready: true }, []);
             ring();
+            return;
+        }
+        if (data.scan !== undefined)
+        {
+            scans(/** @type {import('./scan-job.js').ScanAsk} */ (data));
             return;
         }
         const { id, storeVersion, frames } = data;
@@ -247,6 +258,10 @@ function connection(send, loan = null){
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
                 ? aheadHere(compiled, workspace.memory, layout, features,
                     data.ahead.slice(0, batch.results.length)) : {};
+            // Those of its functions a first call would be felt of: the engine's thread asks for
+            // each apart (`publishCompiled`), so what is small does not wait for them here.
+            const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
+                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -268,8 +283,8 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
-                ...formed === null ? {}
+            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
+                packMs, ...formed === null ? {}
                     : { formed: { firsts: formed.firsts, stops: formed.stops } },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)

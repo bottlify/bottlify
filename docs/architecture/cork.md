@@ -113,11 +113,17 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
+  most `relinkCold` per module, so a loop need not keep code used once during loading. An old
+  module goes with its last region, so its rest follows as soon as its busy ones have moved
+  (`relinkChunks`): old and new are held side by side for a part of a relink, not for all of it
+  (`relinkWave`). The worker compiles
   the functions a program entered lately before it hands such a module over
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
-  The others stay so: half of what a game holds is not entered again. A stored
+  The others stay so: half of what a game holds is not entered again. A new region with a
+  function so large that its first call would be felt (`firstCallBytes`), its copies' too, is
+  published once a translator has compiled it, apart (`publishCompiled`); the rest of its batch
+  and the next do not wait. The report counts what is left to first calls (`firstCalls`). A stored
   batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
   (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
@@ -185,6 +191,15 @@ for the access keeps testing one window for several (`closedReached`).
   waits till those sent before have formed theirs, and gives way where they have its address. The
   engine's thread forms where there is no translator, no memory shared with one, a block profile
   is taken, or `formsApart` is `false`.
+- **An image is scanned once a process, behind the program's code.** Sixteen regions formed in an
+  image mapped from its file, on any executor, raise a word of the image's in the process's memory
+  (`MAP_WORD`, `cork-host.js`); the process's own executor then has it scanned
+  (`runtime/image-scans.js`) by a translator, begun while no batch is out. The scan
+  (`runtime/scan-job.js`) goes 3 ms or one step at a time, so a batch posted meanwhile goes next;
+  it works in pages lent of the run's free ones, given back at its end, and with none to spare it is
+  tried again later. The map of functions, blocks and loops (`runtime/code-map.js`) is one body in
+  the run's cache, named by the file's place there, and the next start finds it. No region is formed
+  by it yet.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the

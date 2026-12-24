@@ -17,6 +17,7 @@ import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
+import { relinkBatch } from './emit-built.js';
 import { keyOf } from './entries.js';
 
 /** The most a test here makes. */
@@ -616,9 +617,11 @@ test('a window of the entered bytes is one executor\'s to end, once it is over',
  * region at `entry`.
  *
  * @param {32 | 64} bits @param {object[]} configs  each runtime's own settings
+ * @param {boolean} [placed]  its code made for a range placed anywhere
  */
-const executorPair = (bits, configs)=>{
-    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
+const executorPair = (bits, configs, placed = false)=>{
+    const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits,
+        ...placed ? { ramBase: 0, stateAt: 16 << 20, processors: 2 } : {} });
     const at = pagesFor(layout, tablesSize(layout)) * PAGE;
     const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
     const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
@@ -954,3 +957,54 @@ for (const bits of /** @type {const} */ ([32, 64]))
         }
     });
 }
+
+test('a relink is the executor\'s till its last region has moved, one that waits for its large'
+    + ' function too', async()=>{
+    const { a, at, ram, place } = executorPair(32,
+        [{ worker: true, translators: 0 }, {}], true);
+    const other = createSharedCode(ram, at, 1);
+    /** @type {any[]} */
+    const posts = [];
+    /** @type {(data: any) => void} */
+    let answer = ()=>{};
+    a.attachTranslator?.({ post: (/** @type {any} */ message)=>posts.push(message),
+        terminate: ()=>{}, onLost: ()=>{}, onMessage: on=>{
+            answer = on;
+        } });
+    answer({ ready: true });
+    const entries = [0x100000, 0x100040, 0x100080];
+    entries.forEach(place);
+    /** @type {any} */
+    let asked = null;
+    /** Turns until `done`, each batch answered; of a relink, its first region is large.
+     * @param {() => boolean} done */
+    const turnsUntil = async done=>{
+        for (let turn = 0; turn < 500 && !done(); turn++)
+        {
+            entries.filter(entry=>a.entryOf(entry) < 0).forEach(entry=>a.noteHot(entry, 0, 64));
+            await a.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 1));
+            for (const { id, compile, relink, layout, features, options, ahead } of posts.splice(0))
+            {
+                if (compile !== undefined)
+                {
+                    asked = compile;
+                    continue;
+                }
+                const batch = relink && relinkBatch(relink, layout, features, options);
+                relink && answer({ id, batch, large: ahead === undefined ? [] : ['r0'],
+                    compiled: new WebAssembly.Module(batch.module) });
+            }
+        }
+        assert.ok(done());
+    };
+    const relinked = ()=>a.diagnostics().relinked ?? 0;
+    await turnsUntil(()=>asked !== null && relinked() === entries.length - 1);
+    await a.translatePending();
+    assert.equal(other.claimRelink(), false, 'one has not moved yet');
+    answer({ compile: asked, compiledAhead: 1 });
+    await turnsUntil(()=>relinked() === entries.length);
+    await a.translatePending();
+    assert.equal(other.claimRelink(), true);
+    await a.flush?.();
+});

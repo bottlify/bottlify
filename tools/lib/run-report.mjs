@@ -101,6 +101,21 @@ export function describeShare(cork){
 }
 
 /**
+ * The relink that had the most held at once: what was held as it began, at the most with old and
+ * new modules side by side, and after; and how many of the old it could let go of only once hot
+ * and cold regions alike had moved.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeRelinkWave({ relinkWave: wave }){
+    return wave ? `the relink that held the most: ${mib(wave.from)} MiB as it began,`
+        + ` ${mib(wave.most)} at the most, ${mib(wave.after)} after; ${wave.regions} regions of`
+        + ` ${wave.modules} modules, ${wave.mixed} of them with hot and cold both`
+        : `the relink that held the most: ${wave === null ? 'none was made' : 'not measured'}`;
+}
+
+/**
  * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
  * the run's free pages, or in arrays of their own.
  *

@@ -149,6 +149,12 @@ function nanFirst(view, layout){
 /** The most a turn of the engine's thread is to spend on translation: a fifth of a frame. */
 const HELD_MS = 3;
 
+/** The top a region was compiled for and how, for `copiesOf`.
+ * @param {import('./state.js').RegionRecord} record */
+const formOf = record=>({ top: record.entryTop,
+    form: /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat', 'checked',
+        'copies', 'ownWindows']).filter(name=>record[name]).join('+') });
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -211,7 +217,7 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, formedOther: 0,
+        formedApart: 0, formedOther: 0, absorbed: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
@@ -244,6 +250,9 @@ export function createDiagnostics(state){
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
         formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
+        // no translator was there to compile; regions that waited for theirs to be compiled.
+        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -264,6 +273,7 @@ export function createDiagnostics(state){
         // The relinks held back for records on the run's disk: the chunks, their records not
         // there and still out when each went, and how long it was held.
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
+        relinkWave: { from: 0, most: 0, after: 0, regions: 0, modules: 0, mixed: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -644,6 +654,10 @@ export function createDiagnostics(state){
             relinkBytes: counts.relinkBytes,
             relinkHow: { ...counts.relinkHow },
             relinkWaits: { ...counts.relinkWaits },
+            // The relink whose modules grew the most over what was held as it began: the bytes
+            // held then, at the most with old and new side by side, and once it was over; and
+            // the old modules its regions left, those with hot and cold both among them.
+            relinkWave: counts.relinks > 0 ? { ...counts.relinkWave } : null,
             // Where batches' bytes were made (`batch-rooms.js`).
             batchRooms: rt.batchRooms.figures(),
             merges: counts.merges,
@@ -772,6 +786,8 @@ export function createDiagnostics(state){
             ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
+            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
+            waitedCompiled: counts.waitedCompiled,
             // Stored modules a translator read, cut and compiled (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
@@ -854,6 +870,8 @@ export function createDiagnostics(state){
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
+            // Regions that gave way to a larger one with all of their entries.
+            absorbed: counts.absorbed,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.
@@ -866,7 +884,9 @@ export function createDiagnostics(state){
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
+                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
+            new Map((blocks || []).map(([start, count])=>[start, count])),
+            [...rt.regions].map(formOf)) }
                 : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.
@@ -944,6 +964,7 @@ export function createDiagnostics(state){
             worker: /** @type {'ready' | 'loading' | 'none'} */ (rt.translatorReady() ? 'ready'
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
+            imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };

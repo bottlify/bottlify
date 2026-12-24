@@ -173,6 +173,10 @@ test('a relink puts the regions entered lately in one module and the rest in sma
             const d = diagnostics(m);
             assert.equal(d.relinks, 1);
             assert.equal(d.heldModules, 4, 'the two that ran in one, the stubs in three');
+            await until(m, ()=>diagnostics(m).relinkWave.regions > 0);
+            const { from, most, after, ...left } = diagnostics(m).relinkWave;
+            assert.deepEqual(left, { regions: 8, modules: 4, mixed: 2 });
+            assert.ok(from > 0 && most > from && after < most, `${from} ${most} ${after}`);
             const before = d.crossingsAll;
             m.setReg(2, 0);
             m.setReg(4, 0x80000);

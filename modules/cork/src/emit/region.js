@@ -52,7 +52,8 @@ import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
-import { addSlowCall, emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
+import { CallStack, addGuestCall, answerCall, backToCall, countReturn } from './calls.js';
+import { emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
@@ -218,30 +219,6 @@ export const Exit = Object.freeze({
     RETURNED: 7, WATCH: 8,
 });
 
-/**
- * Where a module with `callReturn` keeps the return addresses its wasm calls
- * wait at, in the executor's state page from its start (`layout.regs`), past
- * the interrupt word: a depth, then a stack of addresses. There every load and
- * store of a call and its `ret` holds its address in the instruction; in the
- * tables, a megabyte past guest RAM, arm64 built each in a register first:
- * 4 % of what Crysis's rendering code ran. Past the state block,
- * so a thread's context does not carry it: no wasm call waits when one is
- * switched.
- */
-export const CallStack = Object.freeze({
-    DEPTH: 2560,
-    // What a returning call left of the budget, for its caller to go on with.
-    BUDGET: 2564,
-    // How many calls fewer than `LIMIT` this thread's native stack holds, written by
-    // its runtime (`callDepth`): read, not compiled in, so a translation is the same
-    // on every executor whatever stack its thread has.
-    SHORT: 2568,
-    STACK: 2576,
-    // Deeper calls leave as any call does, so the wasm stack stays bounded: the
-    // most the stack holds, less `SHORT`.
-    LIMIT: 256,
-});
-
 /** @typedef {import('../wasm/local-set.js').LocalSet} LocalSet */
 
 /**
@@ -267,7 +244,7 @@ export const CallStack = Object.freeze({
 /**
  * A place that writes registers back to the state block without a call: a way
  * out through the shared epilogue (`exit`), a `ret` back to its call
- * (`returnedEpilogue`), or a trap's whole store. `written` and `must` as a
+ * (`returnOut`), or a trap's whole store. `written` and `must` as a
  * call site's; `stores` what `planPaths` has it store.
  *
  */
@@ -522,11 +499,9 @@ const NO_BLOCKS = [];
  * @property {number} [undo]           the undo helper's function index, in a differential build
  * @property {boolean} [callReturn] a call out of a region is a wasm call the matching `ret`
  *     returns from (`CallStack`), where the region goes on after it
- * @property {boolean} [linkedCalls] with `callReturn`, a direct call reads its target's first
- *     slot of the entry hash and calls the function there itself where the transfer would
- *     at its first look (`linkedCall`); false: through the transfer
- * @property {number} [slowCall]  with linked calls, the module's function a linked call
- *     goes to when the slot does not hold its target for any top (`addSlowCall`)
+ * @property {number} [guestCall]  with `callReturn`, the module's function a call out of a region
+ *     goes by (`addGuestCall`)
+ * @property {number} [sampledCall]  with a call profile, an indirect call's
  * @property {boolean} [crossTailCalls] false: a transfer to a region of another module leaves
  *     for the host's loop rather than tail-calling into the other instance (`finishModule`)
  * @property {boolean} [countTransfers] each transfer through the hash adds one to the
@@ -638,17 +613,22 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
     {
         math[name] = m.importFunction('env', name, types[name] ?? unary);
     }
-    const regionType = m.type({
-        params: [ValType.i32, ValType.i32, ...width.carried.map(()=>width.regType),
-            ...width.range === undefined ? [] : [layout.address === 'i64' ? ValType.i64
-                : ValType.i32]],
-        results: [ValType.i32],
-    });
+    const regionType = m.type({ params: regionParams(layout, width), results: [ValType.i32] });
     const helpers = importHelpers(m, width.bits === 64, layout.space !== undefined,
         layout.address === 'i64');
     return { prefix: m.preparedImports(), bases, trap, rdtsc, math: Object.freeze(math),
         regionType, helpers };
 }
+
+/**
+ * What a region function takes: its label, the budget, the registers a transfer carries and,
+ * where the process's range is placed, where.
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {import('./width.js').Width} width
+ */
+export const regionParams = (layout, width)=>[ValType.i32, ValType.i32,
+    ...width.carried.map(()=>width.regType),
+    ...width.range === undefined ? [] : [layout.address === 'i64' ? ValType.i64 : ValType.i32]];
 
 /**
  * Prepares a module for region functions: the memory import, the flag
@@ -662,7 +642,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  * @param {{ undoLog?: boolean, hash?: boolean, trapPort?: number, leaveOut?: Set<string>,
  *     checkTransfers?: boolean, countTransfers?: boolean, wide?: boolean, narrow?: boolean,
  *     blockProfile?: boolean, precise?: boolean, place?: number, profileCalls?: boolean,
- *     resume?: boolean, callReturn?: boolean, linkedCalls?: boolean,
+ *     resume?: boolean, callReturn?: boolean,
  *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean, flat?: boolean,
  *     watchWrites?: boolean,
  *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
@@ -695,7 +675,7 @@ export function prepareModule(m, given, features, memory = {},
     { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
         wide = false, narrow = false, blockProfile = false, precise = false,
         place = 0, profileCalls = false, resume = false, callReturn = false,
-        linkedCalls = true, looseStacks = false, atomic = false,
+        looseStacks = false, atomic = false,
         checkReads = false, watchWrites = false, flat = false, expansion = null,
         markBlocks = false, crossTailCalls = true, checkTransfers = false } = {})
 {
@@ -777,10 +757,6 @@ export function prepareModule(m, given, features, memory = {},
     if (callReturn && hashed && !undoLog)
     {
         context.callReturn = true;
-        if (!linkedCalls)
-        {
-            context.linkedCalls = false;
-        }
     }
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && countTransfers)
     {
@@ -869,9 +845,13 @@ export function prepareModule(m, given, features, memory = {},
         m.exportGlobal('crossings', crossings).exportGlobal('crossedTo', crossedTo);
         context.placed = { base, arms: place, crossings, crossedTo };
     }
-    if (context.callReturn && context.linkedCalls !== false && context.placed === undefined)
+    if (context.callReturn)
     {
-        context.slowCall = addSlowCall(context);
+        context.guestCall = addGuestCall(context, false);
+        if (context.profileCalls)
+        {
+            context.sampledCall = addGuestCall(context, true);
+        }
     }
     return context;
 }
@@ -942,6 +922,10 @@ export function finishModule(context, functions){
             b.localGet(local);
         }
     };
+    if (context.callReturn === true)
+    {
+        backToCall(context, b, eip, index);
+    }
     b.block(EMPTY); // miss
     b.block(EMPTY); // found
     // An empty slot's key is 0, so EIP 0 -- a call through a null pointer --
@@ -1002,26 +986,6 @@ export function finishModule(context, functions){
         atTables(context, atTables(context, b)).loadAt('i32', at).i32const(1)
             .op(I32.add).storeAt('i32', at);
     }
-    /** The registers, EIP and count written back as the region's epilogue writes them. */
-    const writeBack = ()=>{
-        // As the region's epilogue writes it (`storeCarriedState`): the
-        // registers the parameters carry -- the rest, the record and the flags
-        // word the region left in the block -- EIP and the count, the run's
-        // budget restarting from here for a resume that goes on.
-        const origin = /** @type {number} */ (layout.origin);
-        const { width } = context;
-        width.carried.forEach((r, i)=>{
-            atState(context, b).localGet(Local.reg + i)
-                .storeAt(width.bits === 64 ? 'i64' : 'i32', layout.regs + r * width.slot);
-        });
-        storeIp(context, b, eip);
-        atState(context, b);
-        atState(context, b).loadAt('i32', layout.counter);
-        atState(context, b).loadAt('i32', origin).op(I32.add)
-            .localGet(Local.budget).op(I32.sub);
-        b.storeAt('i32', layout.counter);
-        atState(context, b).localGet(Local.budget).storeAt('i32', origin);
-    };
     /** What left the module through the table, for the runtime's merges. */
     const crossed = ()=>{
         if (placed !== undefined)
@@ -1045,7 +1009,7 @@ export function finishModule(context, functions){
             b.if(EMPTY);
         }
         crossed();
-        writeBack();
+        writeCarried(context, b, eip);
         b.i32const(Exit.UNTRANSLATED).return();
         if (placed !== undefined)
         {
@@ -1108,7 +1072,7 @@ export function finishModule(context, functions){
     tableIndex();
     b.returnCallIndirect(regionType, 0);
     b.end(); // miss
-    writeBack();
+    writeCarried(context, b, eip);
     if (context.resume !== undefined)
     {
         b.localGet(Local.budget).returnCall(context.resume);
@@ -1118,6 +1082,30 @@ export function finishModule(context, functions){
         b.i32const(Exit.UNTRANSLATED);
     }
     m.function(regionType, locals, b, { hints: b.hints, at: transfer });
+}
+
+/**
+ * What a region's parameters carry, into the state block as its epilogue writes it
+ * (`storeCarriedState`): the registers - the rest, the record and the flags word the region
+ * left there - EIP and the count, the run's budget restarting from here for a resume that
+ * goes on.
+ *
+ * @param {ModuleContext} context @param {Body} b @param {number} eip  the i32 local
+ */
+export function writeCarried(context, b, eip){
+    const { layout, width } = context;
+    const origin = /** @type {number} */ (layout.origin);
+    width.carried.forEach((r, i)=>{
+        atState(context, b).localGet(Local.reg + i)
+            .storeAt(width.bits === 64 ? 'i64' : 'i32', layout.regs + r * width.slot);
+    });
+    storeIp(context, b, eip);
+    atState(context, b);
+    atState(context, b).loadAt('i32', layout.counter);
+    atState(context, b).loadAt('i32', origin).op(I32.add)
+        .localGet(Local.budget).op(I32.sub);
+    b.storeAt('i32', layout.counter);
+    atState(context, b).localGet(Local.budget).storeAt('i32', origin);
 }
 
 /**
@@ -1155,7 +1143,7 @@ function storeIp(context, b, eip){
  * slot's byte 11): that function's `ret`, done here when it returns to the wasm call waiting
  * at the top of the call stack (`callAndReturn`) -- the return address the call pushed read
  * back from the guest's stack, on pages the program can read, and found to be the one the
- * call waits at. Then as `returnToCall` and `returnToCaller` leave it: the call taken off the
+ * call waits at. Then as `answerCall` leaves it: the call taken off the
  * stack, `esp` past the address and the bytes the `ret` pops, the registers the parameters
  * carry in the state block beside the rest the caller left there, and the budget less the
  * instructions run (the jumps and the `ret`) where the caller reads it. The flags, the x87
@@ -1215,18 +1203,11 @@ function emptyReturn(context, b, slotAt, code){
         atTables(context, atTables(context, b)).loadAt('i64', at).i64const(1n)
             .op(I64_ADD).storeAt('i64', at);
     }
-    atState(context, b).localGet(depth).i32const(1).op(I32.sub)
-        .storeAt('i32', layout.regs + CallStack.DEPTH);
     // The low six bits are the dwords popped plus one: the return address's and the rest.
     atState(context, b).localGet(esp).localGet(code).i32const(63).op(I32.and).i32const(2)
         .op(I32.shl).op(I32.add).storeAt('i32', layout.regs + 16);
-    context.width.carried.forEach((r, i)=>{
-        atState(context, b).localGet(Local.reg + i).storeAt('i32', layout.regs + r * 4);
-    });
-    atState(context, b).localGet(Local.budget).localGet(code).i32const(6).op(I32.shrU)
-        .i32const(1).op(I32.add).op(I32.sub)
-        .storeAt('i32', layout.regs + CallStack.BUDGET);
-    b.i32const(Exit.RETURNED).return();
+    answerCall(context, b, depth, ()=>b.localGet(Local.budget).localGet(code).i32const(6)
+        .op(I32.shrU).i32const(1).op(I32.add).op(I32.sub));
     b.end();
     b.end();
     b.end();
@@ -1890,8 +1871,6 @@ export class RegionEmitter {
         this.callReturn = context.callReturn === true && !this.use.hasMmx;
         /** Whether the block's call returned here and went on. */
         this.returned = false;
-        /** Whether a `ret` returns to a waiting call through the shared epilogue. */
-        this.returnsToCall = false;
         /** The emitting order and its loops, in a structured region (`planStructure`). */
         this.structure = planned !== null ? planned.structure
             : layoutBlocks(region, this.returns, this.callReturn);
@@ -2774,12 +2753,6 @@ export class RegionEmitter {
             memoryPlan?.resetLocals();
         }
         this.prologue();
-        // Long mode's `ret` back to the call waiting for it leaves through the epilogue
-        // every other exit shares (`returnToCaller`): inline at every `ret`, its stores
-        // cost a hot loop its registers (vm-x64 2.2x slower). 32-bit code keeps them
-        // inline: through the shared one, switch-x87 ran 7-11 % slower on the stand.
-        this.returnsToCall = this.context.callReturn === true && this.width.bits === 64
-            && this.use.ret;
         this.deferred.push(b.length, FIX_OPEN);
         this.open('out', EMPTY);
         // The ways out that hand on an empty record (`exitWithKind`) empty it
@@ -3193,19 +3166,6 @@ export class RegionEmitter {
             // here, before the transfer, and past it only what the parameters carry.
             this.storeMemoryState();
             this.storeUncarriedState(undefined, this.pathStores);
-            if (this.returnsToCall)
-            {
-                // A `ret` back to its call (`returnToCaller`): what the parameters
-                // carry, the budget left beside the calls waiting, and back to it.
-                const { b, layout } = this;
-                b.localGet(Local.t0).i32const(Exit.RETURNED).op(I32.eq);
-                this.openIf('returned');
-                this.deferred.push(b.length, FIX_STORE, ALL_REGS | WITH_RECORD | CHAINED);
-                atState(this.context, b).localGet(Local.budget)
-                    .storeAt('i32', layout.regs + CallStack.BUDGET);
-                b.i32const(Exit.RETURNED).return();
-                this.close();
-            }
             this.transfer();
             this.storeCarriedState(true);
         }
@@ -3331,13 +3291,18 @@ export class RegionEmitter {
     }
 
     /**
-     * A `ret` back to a call that made this run a wasm call (`callReturn`):
-     * the registers, the record, the flags word and the vector registers
-     * written into the state block, the count left alone, what is left of the
-     * budget beside the calls waiting (`CallStack.BUDGET`), and the function
-     * returning `RETURNED`.
+     * A `ret` out of the region, `eip` its target: the module's transfer, which looks first at
+     * the call waiting for it (`backToCall`). At 32 bits its stores are its own, not the shared
+     * epilogue's, through which switch-x87 ran 7-11 % slower on the stand; long mode's go
+     * there, as inline they cost a hot loop its registers (vm-x64 2.2x slower).
      */
-    returnToCaller(){
+    returnOut(){
+        countReturn(this.context, this.b);
+        if (this.context.callReturn !== true || this.width.bits === 64)
+        {
+            this.exitDynamic(Exit.UNTRANSLATED);
+            return;
+        }
         this.charge();
         if (this.x87.active)
         {
@@ -3345,27 +3310,12 @@ export class RegionEmitter {
             // top and the mask the plain forms keep in locals written.
             x87Normalise(this);
         }
-        if (this.returnsToCall)
-        {
-            // A way out like any other, its code `RETURNED` (`epilogue`).
-            this.b.i32const(Exit.RETURNED).localSet(Local.t0);
-            this.b.br(this.depthOf('out'));
-            return;
-        }
-        this.returnedEpilogue();
-    }
-
-    /** What a 32-bit `returnToCaller` leaves through, its stores its own. */
-    returnedEpilogue(){
-        const { b, layout } = this;
         this.storeMemoryState();
         // Under `planPaths`, of what the parameters do not carry, what a way
         // here wrote since the state block last held it.
-        this.deferred.push(b.length, FIX_STORE, ALL_REGS | WITH_RECORD, undefined,
+        this.deferred.push(this.b.length, FIX_STORE, UNCARRIED | WITH_RECORD, undefined,
             this.pathStores ? this.notePoint('ret') : -1);
-        atState(this.context, b).localGet(Local.budget)
-            .storeAt('i32', layout.regs + CallStack.BUDGET);
-        b.i32const(Exit.RETURNED).return();
+        this.passOn();
     }
 
     /**
@@ -4591,18 +4541,23 @@ export class RegionEmitter {
             .localGet(Local.budget).i32const(0).op(I32.gtS).op(I32.and);
         this.openIf('transfer');
         this.rejoinAt();
+        this.passOn();
+        this.close();
+    }
+
+    /** The module's transfer tail-called for `eip`, all but the parameters' in the state block. */
+    passOn(){
+        const { b } = this;
         if (this.context.check)
         {
             b.i32const(this.region.entry).globalSet(this.context.check.caller);
         }
         b.localGet(Local.eip);
-        b.localGet(Local.budget);
-        for (let local = Local.budget + 1; local < STATE_PARAMS; local++)
+        for (let local = Local.budget; local < STATE_PARAMS; local++)
         {
             b.localGet(local);
         }
         b.returnCall(/** @type {number} */ (this.context.transfer));
-        this.close();
     }
 
     /** Mark on insertion so the walk holds at most one entry per interior block. */
@@ -5099,7 +5054,8 @@ export class RegionEmitter {
      * @returns {number}  how many `tails` are shared
      */
     exitTails(){
-        if (this.returnsToCall)
+        // Long mode's `ret` leaves through the epilogue too (`returnOut`).
+        if (this.context.callReturn === true && this.width.bits === 64 && this.use.ret)
         {
             return 0;
         }

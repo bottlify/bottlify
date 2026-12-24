@@ -18,7 +18,8 @@
  * line the docs give it.
  */
 
-import { CallStack } from '../emit/region.js';
+import { FIRST_CALL_BYTES } from './compiled-ahead.js';
+import { CallStack } from '../emit/calls.js';
 import { measuredCallDepth } from './stack-probe.js';
 import { COLD_REACH, FORM_DEPTH, LEAF_BYTES, REGION_BLOCKS } from '../region.js';
 
@@ -268,10 +269,7 @@ export const SETTINGS = {
             + ' the transfer.' },
     // Where the entry in the target's first slot is the one the transfer would
     // take at its first look, the transfer's hashing, probe and checks are not
-    // run (`linkedCall` in emit/integer.js).
-    linkedCalls: { kind: 'debug', value: true,
-        doc: '`false` sends every direct call through the transfer rather than calling the'
-            + ' function its first hash slot holds.' },
+    // run (`addGuestCall` in emit/calls.js).
     // Far Cry in Chromium ran 4-6% more instructions a second with it, cold
     // and warm, once the regions it forms again were formed under the credit
     // (`holdMs`); formed in one call they had frozen frames, and with
@@ -299,6 +297,10 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    firstCallBytes: { kind: 'test', value: FIRST_CALL_BYTES,
+        doc: 'The wasm body from which on a new region waits for a translator to compile it,'
+            + ' rather than its first call on the engine\'s thread; the rest of its batch'
+            + ' does not wait.' },
     enteredMs: { kind: 'debug', value: 20_000,
         doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
             + ' known, so a relink has the functions of those that run compiled ahead, and'
@@ -436,6 +438,8 @@ export const SETTINGS = {
     mergeAfter: { kind: 'test', value: 1 << 16,
         doc: 'Transfers between two modules before they are merged on the translation worker'
             + ' (0: never).' },
+    absorb: { kind: 'test', value: true,
+        doc: 'A region with every entry of a running one takes them, and that one goes.' },
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',

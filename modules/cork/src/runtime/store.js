@@ -85,7 +85,6 @@ export function createStore(state){
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
-        + (settings.linkedCalls !== false ? 'L' : '')
         + (settings.crossTailCalls === false ? 'X' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
@@ -718,7 +717,9 @@ export function createStore(state){
             return -1;
         }
         const at = Math.floor(owner / 16);
-        if (entries.entryOf(at, owner % 16) >= 0 || inFlight.has(owner) || !translatable(at)
+        // Its start may be a block of another region that lacks this one.
+        if (rt.recordOf.get(entries.entryOf(at, owner % 16))?.entry === at
+            || inFlight.has(owner) || !translatable(at)
             || sentToOwner.has(keyOf(eip, top)))
         {
             return -1;
@@ -733,6 +734,9 @@ export function createStore(state){
         }
         return owner;
     };
+    /** The owner was not taken after all: a candidate may be sent to it again.
+     * @param {number} key  the candidate's */
+    const notSent = key=>sentToOwner.delete(key);
 
     /** What asks a translator to digest and pack the module it answers with, where it is to be
      * stored, and to frame it for the run's store. @param {any} store */
@@ -1510,6 +1514,7 @@ export function createStore(state){
         accepted,
         storeHere,
         storedOwner,
+        notSent,
         storeVersionFor,
         storeModule,
         settle,

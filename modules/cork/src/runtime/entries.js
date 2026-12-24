@@ -19,7 +19,7 @@ import { PAGE_MASK, PAGE_SHIFT, PAGE_WORDS, createPagedWords } from './paged-wor
 export const ANY_TOP = 8;
 
 /** The route chosen by the emitted code, before the diagnostic probes independently. */
-export const TransferPath = Object.freeze({ linked: 0, slow: 1, tail: 2, empty: 3, predicted: 4 });
+export const TransferPath = Object.freeze({ linked: 0, tail: 1, empty: 2, predicted: 3 });
 
 /** The key of an address at an x87 top (`ANY_TOP` included) the entries and the
  * runtime's queue, misses, barren addresses and records are kept by. Every "has an entry"
@@ -335,7 +335,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         view().setUint32(at, REMOVED, true);
         // No top an entry has, and no empty code: translated calls test
         // the top and empty code as one halfword for `ANY_TOP`
-        // (`linkedCall`), which a call to address all ones must not
+        // (`addGuestCall`), which a call to address all ones must not
         // find in a removed slot.
         view().setUint16(at + 10, REMOVED_TOP, true);
         inHash--;
@@ -442,6 +442,18 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             lastTop = top;
             lastEntry = indexOf(row);
             return lastEntry;
+        },
+        /** An entry the address has now, whatever top it is for, or -1. @param {number} eip */
+        heldAtSomeTop(eip){
+            for (let top = 0; specialised.has(eip) && top < 8; top++)
+            {
+                const row = rowAt(eip, top, ANY_TOP);
+                if (row >= 0)
+                {
+                    return indexOf(row);
+                }
+            }
+            return -1;
         },
         /** Whether some entry at the address was compiled for a top. @param {number} eip */
         isSpecialised(eip){

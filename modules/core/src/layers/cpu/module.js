@@ -1235,7 +1235,9 @@ export function createCpuModule(){
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
-                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
+                        cacheSpace: (/** @type {string} */ name, /** @type {any} */ options)=>
+                            cache.space(name, options), warmBody,
+                        cacheIndex: ()=>cache.join()?.shared,
                         bringBody });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
                     {

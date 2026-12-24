@@ -238,6 +238,9 @@ export function engineContractProblem(engineModule, url){
  *           counts start over.
  * @property {boolean} [copyCauses]  A diagnostic: the guest code held more than once, by what
  *     brought each copy (`copies` in the figures).
+ * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
+ *     translator to compile it, rather than its first call on the engine's thread; the rest of
+ *     its batch does not wait. Default 16384.
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
@@ -339,6 +342,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [relinkQuiet]  Instructions of translated code since the last batch
  *     module before the running regions are gathered. Default 2^30.
  * @property {number} [relinkRegions]  Regions in each gathered module. Default 512.
+ * @property {boolean} [absorb]  A region with every entry of a running one takes them, and that
+ *     one goes.
  * @property {number} [mergeAfter]  Transfers between two modules' regions before the two are
  *     gathered into one on the translation worker (0: never). Default 2^16.
  * @property {number} [relinkCold]  Regions in each module a relink builds of those no entry
@@ -373,9 +378,6 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [emptyCalls]  A call to a function that does nothing -- a `ret` or
  *     `ret imm16`, after at most three direct jumps -- returns without entering a region.
  *     Default true.
- * @property {boolean} [linkedCalls]  A direct call out of a region reads its target's first slot
- *     and, where the entry there is the one the transfer would take at its first look, calls
- *     its function itself, without the transfer's hashing and probe. Default true.
  * @property {boolean} [exactNaN]  A NaN a float operation makes carries x86's sign on every
  *     host: on an arm64 one each x87 and SSE operation is followed by a compare and a branch
  *     that set it. Default false: the host's own NaN, which programs do not read.
@@ -925,6 +927,16 @@ export function engineContractProblem(engineModule, url){
  * @property {(records: [string, Uint8Array][], nameOf: (key: string) => string)
  *     => [string, Uint8Array][]} [seedRecords]  Of a store's records (name, bytes), the ones
  *     a seed for this translator needs: its region records and the modules they name.
+ * @property {(image: { from: number, end: number, words: Int32Array, at: number,
+ *     live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
+ *     place?: import('../../system/laid-image.js').BodiesPlace,
+ *     maps?: { look: (key: string) => 'hot' | 'cold' | null,
+ *         put: (key: string, map: Uint8Array) => boolean },
+ *     bring?: (key: string) => Promise<boolean> }) => void} [imageMapped]  An image the
+ *     process mapped from its file: its addresses, its word all executors share (`words` at
+ *     `at`, 0 as it is mapped) and whether it is mapped still. The executor told the rest too -
+ *     where the file lies in the run's cache (`shared`), a space of it to keep what a
+ *     translator finds there, and what brings a block of the file back - may have it scanned.
  * @property {(adapter: TranslatorPort) => void} [attachTranslator]  A translation worker lent
  *     by the host's pool: it takes batches of its own once it has answered its first message.
  * @property {(adapter: TranslatorPort) => void} [detachTranslator]  The same worker asked
