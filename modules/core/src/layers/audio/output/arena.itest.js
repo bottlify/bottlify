@@ -20,7 +20,8 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { createMixer, outputMemory } from './mixer.js';
-import { BASE, mixBlock, playedTable, resampleInto, tableViews, wordsOf } from './mix.js';
+import { BASE, mixBlock, playedTable, resampleInto, tableViews } from './mix.js';
+import { copyOf } from '../../../system/seqlock-copy.js';
 
 const WORKER = new URL('./arena.worker.fixture.js', import.meta.url);
 const VOICE = { sampleRate: 48000, channels: 2, bitsPerSample: 16, bytes: 64 << 10 };
@@ -71,7 +72,7 @@ test('a worker ended holding voices leaves them to the table\'s maker, which giv
 
     const next = [0, 1, 2].map(()=>/** @type {any} */ (maker.openVoice(VOICE)));
     const nextAt = next.map(voice=>views.arenaStart
-        + wordsOf(views.slots[voice.slot].engine).look()[BASE]);
+        + copyOf(views.slots[voice.slot].engine).look()[BASE]);
     assert.ok(nextAt.some(at=>placed.some((/** @type {{ at: number }} */ one)=>one.at === at)),
         'a voice placed in the bytes of one of the worker\'s');
     for (const voice of next)

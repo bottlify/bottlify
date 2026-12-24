@@ -171,11 +171,9 @@ export function recordedDirect3D(factory, services, transport){
         transport,
         answered: answeredByRenderer,
         answers: CANDIDATES,
-        // Written here only: the played side made the same copies in its own
-        // memory when it answered.
         // Each row is read where it lies and written at once, before the
         // guest runs again: no copy of it is kept.
-        applyMoves: (/** @type {any[]} */ moves)=>{
+        applyMoves: (/** @type {readonly any[]} */ moves)=>{
             for (const move of moves)
             {
                 for (let row = 0; row < move.rows; row++)
