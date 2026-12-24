@@ -7,7 +7,7 @@
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
-- **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs and the form to build (a plan).
+- **[`long-space-runs.md`](long-space-runs.md):** a 64-bit program's memory with no table look-up: what the table costs, the one run built in its place, and what is left for large reservations (a plan).
 - **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
 - **[`direct3d.md`](direct3d.md):** Direct3D 11 and 12.
 - **[`opengl.md`](opengl.md):** OpenGL 2.0 to 4.6.
