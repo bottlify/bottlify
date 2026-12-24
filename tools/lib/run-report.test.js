@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
     describeShare,
     describeLinks,
-    describeModuleLives, describeProcesses, describeReturns, describeRunCache, describeStoreModules,
+    describeHeldTwice, describeModuleLives, describeProcesses, describeReturns, describeRunCache,
+    describeStoreModules,
     describeCodeDrops, describePageFile, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint,
     describeMappings, describeTabMemory,
@@ -222,6 +223,20 @@ test('the share line is of what its own executor retired, no share of more than 
     assert.equal(describeShare({ translatedShare: 0, retired: 0, allRetired: 0 }),
         'share not measured (retired 0 of 0)');
     assert.equal(describeShare({}), 'share not measured (retired 0 of not measured)');
+});
+
+test('what two executors hold alike is told by module and by region', ()=>{
+    const MB = 1048576;
+    /** @typedef {[string, number][]} Named */
+    const first = { heldDigests: /** @type {{ modules: Named, regions: Named }} */ ({ modules: [['a', 4 * MB], ['b', 2 * MB], ['', MB], ['', MB]],
+        regions: [['1/x/8', 3 * MB], ['2/x/8', 2 * MB], ['3/x/8', 2 * MB]] }) };
+    const second = { heldDigests: /** @type {{ modules: Named, regions: Named }} */ ({ modules: [['b', 2 * MB], ['c', 3 * MB], ['', MB]],
+        regions: [['1/x/8', 2 * MB], ['2/y/8', MB], ['3/x/8', 3 * MB]] }) };
+    assert.equal(describeHeldTwice([first, second]), 'held alike by 2 executors: the same bytes'
+        + ' 1 modules again, 2.0 MB of 14.0; the same regions, whatever module they lie in:'
+        + ' 2 regions again, 4.0 MB of 13.0');
+    assert.match(describeHeldTwice([first]), /not measured/);
+    assert.match(describeHeldTwice([first, {}]), /not measured/);
 });
 
 test('the regions brought back are told by how long they were gone', ()=>{

@@ -673,6 +673,8 @@ export function createDiagnostics(state){
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
+            ...settings.heldDigests ? { heldDigests: heldDigests(rt.heldModules.values(),
+                rt.keyOfInstance, record=>rt.facts.spans(record.facts)) } : {},
             ...spanned ? heldWeight(rt.heldModules.values(),
                 record=>rt.facts.spans(record.facts)) : {},
             entered: rt.entered.report(),
@@ -985,6 +987,40 @@ export function heldKinds(held){
         kind.regions += records.size;
     }
     return kinds;
+}
+
+/**
+ * The held modules by their bytes' digest and the regions by entry, guest bytes' hash and x87
+ * top, each with its wasm bytes (`heldDigests`): a region's share of its module's is by guest
+ * code.
+ *
+ * @param {Iterable<import('./state.js').Held>} held
+ * @param {(instance: WebAssembly.Instance) => string | undefined} keyOfInstance
+ * @param {(record: RegionRecord) => Iterable<[number, number]>} spansOf
+ * @returns {{ modules: [string, number][], regions: [string, number][] }}
+ */
+export function heldDigests(held, keyOfInstance, spansOf){
+    /** @type {[string, number][]} */
+    const modules = [];
+    /** @type {[string, number][]} */
+    const regions = [];
+    for (const { instance, bytes, functions, records } of held)
+    {
+        modules.push([keyOfInstance(instance) ?? '', bytes]);
+        const sizes = [...records].map(record=>{
+            let size = 0;
+            for (const [start, end] of spansOf(record))
+            {
+                size += end - start;
+            }
+            return size;
+        });
+        const live = functions > 0 ? bytes * Math.min(1, records.size / functions) : bytes;
+        const total = sizes.reduce((sum, size)=>sum + size, 0) || 1;
+        [...records].forEach(({ entry, hash, entryTop }, i)=>regions.push([
+            `${entry.toString(16)}/${hash}/${entryTop}`, Math.round(live * sizes[i] / total)]));
+    }
+    return { modules, regions };
 }
 
 /**

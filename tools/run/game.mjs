@@ -74,7 +74,7 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describePageFile, describeRelinked, describeShare,
+    describePageFile, describeRelinked, describeShare, describeHeldTwice,
     describeLinks, describeModuleLives, describeProcesses, describeReturns, describeRunCache,
     describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
@@ -1448,6 +1448,7 @@ function describe(result, context, calls, symbols){
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
         say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
+        say(`    ${describeHeldTwice(corks)}`);
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
