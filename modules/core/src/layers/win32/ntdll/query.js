@@ -1256,22 +1256,23 @@ export function createQueryFunctions(host){
                 + 'ULONG ProcessInformationLength)',
             /** @param {number[]} args */
             handler: ([, infoClass, information, length])=>{
-                if (wholeAddress(infoClass) === PROCESS_EXECUTE_FLAGS)
+                const wanted = wholeAddress(infoClass);
+                if (wanted === PROCESS_EXECUTE_FLAGS)
                 {
                     return STATUS.ACCESS_DENIED;
                 }
-                if (wholeAddress(infoClass) === PROCESS_AFFINITY_MASK)
+                if (wanted === PROCESS_AFFINITY_MASK)
                 {
-                    if ((length >>> 0) !== pointerBytes)
+                    if (length !== pointerBytes)
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    return processors.setProcessMask(guest.ptr(wholeAddress(information)))
+                    return processors.setProcessMask(guest.ptr(information))
                         ? processors.answer('NtSetInformationProcess', STATUS.SUCCESS)
                         : STATUS.INVALID_PARAMETER;
                 }
                 host.divergence?.('NtSetInformationProcess',
-                    `information class ${wholeAddress(infoClass)} is taken and ignored`);
+                    `information class ${wanted} is taken and ignored`);
                 return STATUS.SUCCESS;
             },
         },

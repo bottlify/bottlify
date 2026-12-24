@@ -21,7 +21,7 @@ import {
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
-import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
+import { SKIP_THREAD_ATTACH, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
     from './kernel32/files.js';
@@ -651,21 +651,19 @@ export function createWin32Module(){
                 // waiting for the answer (`debug-events.js`).
                 debuggerNow()?.report({ code: DEBUG_EVENT.CREATE_THREAD,
                     threadId: thread?.id >>> 0,
-                    start: (thread?.start ?? thread?.entry ?? 0) >>> 0 });
+                    start: wholeAddress(thread?.start ?? thread?.entry ?? 0) });
             };
             /**
              * A debugger's break into this process: a thread of its own that
              * runs DbgUiRemoteBreakin, whose DbgBreakPoint the debugger hears
              * from it and whose frame ends the thread when the debugger
-             * declines it (DebugBreakProcess, and the last of an attach). A
-             * 64-bit process's thread runs DbgBreakPoint itself.
+             * declines it (DebugBreakProcess, and the last of an attach).
              *
              * @returns {number}
              */
             const breakIn = ()=>{
                 const kernel32 = libraries['KERNEL32.dll'];
-                const at = modules.find('ntdll.dll')?.addressOf?.(pointerSize === 8
-                    ? 'DbgBreakPoint' : 'DbgUiRemoteBreakin') ?? 0;
+                const at = modules.find('ntdll.dll')?.addressOf?.('DbgUiRemoteBreakin') ?? 0;
                 const made = at === 0 ? 0
                     : kernel32.CreateThread.handler([0, 0, at, 0, 0, 0]) >>> 0;
                 if (made === 0)
@@ -2713,6 +2711,10 @@ export function createWin32Module(){
                 commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
                     libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
             };
+            /** The debugger both dispatchers tell of an exception (`debug-stop.js`). */
+            const hearsDebugger = config?.debugger ? { debugged: ()=>debuggerNow() !== null,
+                debugReport: (/** @type {any} */ report)=>
+                    /** @type {any} */ (debuggerEar).report(report) } : {};
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2741,9 +2743,7 @@ export function createWin32Module(){
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
-                ...config?.debugger ? { debugReport: (/** @type {any} */ report)=>
-                    /** @type {any} */ (debuggerEar).report(report), debugged: ()=>debuggerNow() !== null }
-                    : {},
+                ...hearsDebugger,
                 // What Windows does once nothing handled an exception and the
                 // last-chance filter declined it: the process ends, with the
                 // exception's code as its exit code.
@@ -2795,6 +2795,7 @@ export function createWin32Module(){
                 ? createSeh64({
                     guest,
                     unwinder,
+                    ...hearsDebugger,
                     longState: ()=>cpuRegisters.long(),
                     drive: steps=>bridge.drive(steps),
                     vectored: seh.vectored,
@@ -3874,20 +3875,17 @@ export function createWin32Module(){
                 breakIn,
                 terminateChild: (/** @type {any} */ child, /** @type {number} */ code)=>
                     config?.terminate?.(child, code) === true,
-                // DbgSsReserved[1] of the calling thread's block; a 64-bit
-                // thread's has no slot here yet, and keeps none.
+                // DbgSsReserved[1] of the calling thread's block.
                 threadDebugObject: {
                     get: ()=>{
-                        const block = pointerSize === 8 ? 0
-                            : kernel.currentThread()?.tebAddress ?? 0;
-                        return block === 0 ? 0 : guest.u32(block + TEB.DEBUG_OBJECT);
+                        const block = kernel.currentThread()?.tebAddress ?? 0;
+                        return block === 0 ? 0 : guest.u32(block + blocks.teb.DEBUG_OBJECT);
                     },
                     set: (/** @type {number} */ handle)=>{
-                        const block = pointerSize === 8 ? 0
-                            : kernel.currentThread()?.tebAddress ?? 0;
+                        const block = kernel.currentThread()?.tebAddress ?? 0;
                         if (block !== 0)
                         {
-                            guest.set32(block + TEB.DEBUG_OBJECT, handle);
+                            guest.setPtr(block + blocks.teb.DEBUG_OBJECT, handle);
                         }
                     },
                 },
@@ -7208,6 +7206,7 @@ export function createWin32Module(){
                 dllNotifications: modules.dllNotifications,
                 processShutdown,
                 crt: libraries['msvcrt.dll'],
+                guardedCall: callGuarded,
                 exportAddress: (/** @type {string} */ library, /** @type {string} */ name)=>
                     /** @type {any} */ (modules.find(library))?.addressOf?.(name) ?? 0,
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,

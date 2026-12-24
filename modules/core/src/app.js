@@ -3101,7 +3101,7 @@ async function buildApp(options){
     // (`debug-events.js`), as Windows' loader does: the process, every library
     // mapped with it, then the loader's breakpoint - an int3 of its own, not
     // DbgBreakPoint - each waited on until the debugger continues it.
-    const debugStart = debuggerNow() && !long ? bridge.register('<debug start>', {
+    const debugStart = debuggerNow() ? bridge.register('<debug start>', {
         argBytes: 0,
         handler: async()=>{
             const report = /** @type {NonNullable<typeof options.debugger>} */ (

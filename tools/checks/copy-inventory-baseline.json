@@ -1586,7 +1586,6 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/ntdll/debug.js": {
-   "block copied (.slice)": 1,
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
