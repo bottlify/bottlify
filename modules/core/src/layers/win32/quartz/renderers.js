@@ -5,7 +5,7 @@
  */
 
 /**
- * A renderer holds its paused sample until run, stop or flush. The graph
+ * A renderer holds a paused presentation sample until run, stop or flush. The graph
  * counts EC_COMPLETE once per renderer, including one with no samples.
  */
 
@@ -36,6 +36,7 @@ const IQUAL_PROP_SLOTS = [
 const CLSID_SYSTEM_CLOCK = '{E436EBB1-524F-11CE-9F53-0020AF0BA770}';
 const IID_IMEDIA_EVENT_SINK = '{56A868A2-0AD4-11CE-B03A-0020AF0BA770}';
 const EC_COMPLETE = 0x01;
+const IS_PREROLL = 9;
 /** IMediaEventSink::Notify's slot. */
 const NOTIFY = 3;
 
@@ -242,7 +243,7 @@ export function createRenderers(base, host, passThru){
         clsid: spec.clsid,
         state: ()=>/** @type {RendererState} */ ({ sample: false, ended: false, told: false,
             held: [], waiting: [], drawn: 0, clock: 0, audio: audioControls(),
-            generation: 0, pointer: [0, 0], length: [0] }),
+            generation: 0, pointer: [0, 0], self: [0] }),
         interfaces: filter=>faces(spec, filter),
         destroy: filter=>{
             const state = stateOf(filter);
@@ -272,23 +273,31 @@ export function createRenderers(base, host, passThru){
                 const state = stateOf(owner);
                 const generation = state.generation;
                 state.sample = true;
-                state.drawn++;
                 wake(state);
-                if (owner.state === base.STATE_PAUSED)
-                {
-                    await waitForFilter(state.held, 0xffffffff);
-                }
-                if (!spec.audio || generation !== state.generation)
-                {
-                    return S_OK;
-                }
                 try
                 {
-                    return await playSample(host, owner.pins[0], sample, state);
+                    if (spec.audio)
+                    {
+                        // Preroll makes the stream ready but lies outside the segment.
+                        state.self[0] = sample;
+                        const preroll = await host.callGuest(guest.method(sample, IS_PREROLL),
+                            state.self, host.currentThread());
+                        if (preroll === S_OK || generation !== state.generation)
+                        {
+                            return S_OK;
+                        }
+                    }
+                    state.drawn++;
+                    if (owner.state === base.STATE_PAUSED)
+                    {
+                        await waitForFilter(state.held, 0xffffffff);
+                    }
+                    return spec.audio && generation === state.generation
+                        ? await playSample(host, owner.pins[0], sample, state) : S_OK;
                 }
                 finally
                 {
-                    state.pointer[0] = state.pointer[1] = state.length[0] = 0;
+                    state.pointer[0] = state.pointer[1] = state.self[0] = 0;
                 }
             }),
             endOfStream: async pin=>{

@@ -116,7 +116,7 @@ test('a renderer takes its media type, refuses samples while stopped, and ends w
         assert.equal(await m.invoke(pin, IID_IPIN, 'ReceiveConnection', [upstream, audio]),
             0x80040204 | 0, 'VFW_E_ALREADY_CONNECTED');
 
-        const sample = m.guestObject({});
+        const sample = m.guestObject({ 9: ()=>1 });
         assert.equal(await m.invoke(pin, IID_IMEM_INPUT_PIN, 'Receive', [sample]),
             0x80040227 | 0, 'VFW_E_WRONG_STATE: stopped');
         // Connected and paused with no sample yet: still on its way.
@@ -244,7 +244,9 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         const sample = 64;
         guest.setPtr(sample, table);
         guest.setPtr(table + 3 * width, 3);
+        guest.setPtr(table + 9 * width, 9);
         guest.setPtr(table + 11 * width, 11);
+        let preroll = false;
         const track = {
             balance: [1, 1], closed: false, at: 0,
             room: ()=>4,
@@ -276,6 +278,10 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
                 held = false;
             },
             callGuest: (/** @type {number} */ slot, /** @type {number[]} */ args)=>{
+                if (slot === 9)
+                {
+                    return preroll ? 0 : 1;
+                }
                 if (slot === 11)
                 {
                     return 8;
@@ -309,6 +315,17 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         assert.deepEqual([...pcm], [1, 2, 3, 4, 5, 6, 7, 8]);
         assert.equal(put.invoke(object, [10000]), 0);
         assert.deepEqual(track.balance, [0, 1]);
+        preroll = true;
+        object.state.state = 1;
+        const skipped = pin.spec.receive(pin, sample);
+        await new Promise(done=>setImmediate(done));
+        assert.equal(object.state.state2.held.length, 0, 'preroll never waits for Run');
+        assert.equal(await skipped, 0);
+        assert.equal(track.at, 8);
+        object.state.state = 2;
+        assert.equal(await pin.spec.receive(pin, sample), 0);
+        assert.equal(track.at, 8, 'preroll never reaches the loudspeaker');
+        preroll = false;
         failure = 0x80004005;
         assert.equal(await pin.spec.receive(pin, sample), failure);
         assert.equal(held, false);
