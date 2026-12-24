@@ -652,12 +652,11 @@ export function createRenderer(services){
     /** @type {WeakMap<object, any>} resource -> backing */
     const backings = new WeakMap();
     /**
-     * Where a resource's bytes are held: memory of the run's cache, zero as
-     * new memory is. They are let go of when nothing can reach the backing any more -
-     * not at the program's last reference, which a view, a share's other
-     * device, a copy or a read-back in flight outlive, and only the collector
-     * knows when the last of those went; the owner's going (the root, the
-     * process) takes back what is still held before then (`Held.until`).
+     * Where a resource's bytes are held: memory of the run's cache, zero as new memory is.
+     * They go back with its GPU objects (`retire`): when its last holder went - not at the
+     * program's last reference, which a view or a share's other device outlives - and the
+     * frames it may lie in are done, a read-back in flight with them. The collector is the
+     * net below that (`Held.until`), and the owner's going (the root, the process) takes the rest.
      */
     const holds = services.holds;
     if (!holds)
@@ -685,6 +684,7 @@ export function createRenderer(services){
     /** @param {any} backing  one nothing holds and no frame to come reads */
     const retire = backing=>{
         const { maker, gpu, twins, mirrors, standIns } = backing;
+        backing.forget();
         if (gpu)
         {
             maker.destroyDynamicBuffer(gpu);
@@ -721,8 +721,17 @@ export function createRenderer(services){
             }
         }
     };
+    /** Frames handed over and not done yet. */
+    let replaying = 0;
     /** @param {typeof leaving[number]} one */
     const leave = one=>{
+        // With nothing recorded or under way it goes now: a program that makes and drops
+        // resources in one turn of its own never lets a promise's run.
+        if (one.backing && recording.length === 0 && replaying === 0)
+        {
+            settleLeft([one]);
+            return;
+        }
         leaving.push(one);
         if (recording.length === 0)
         {
@@ -863,11 +872,15 @@ export function createRenderer(services){
      * @param {any} backing
      */
     const dumpContent = backing=>{
-        const bytes = backing?.bytes;
-        if (!bytes?.length || backing.layout?.format?.startsWith('depth'))
+        if (!backing?.size || backing.layout.format?.startsWith('depth'))
         {
             return '';
         }
+        if (!backing.looked)
+        {
+            return ':nz=0%';
+        }
+        const { bytes } = backing;
         const points = Math.min(4096, bytes.length);
         let set = 0;
         for (let point = 0; point < points; point++)
@@ -884,7 +897,7 @@ export function createRenderer(services){
      */
     const dumpConstants = stage=>(stage?.constantBuffers ?? []).flatMap(
         (/** @type {any} */ buffer, /** @type {number} */ slot)=>{
-            const bytes = buffer ? backingOf(buffer)?.bytes : null;
+            const bytes = buffer && backingOf(buffer).looked ? backingOf(buffer).bytes : null;
             if (!bytes)
             {
                 return [];
@@ -920,7 +933,7 @@ export function createRenderer(services){
      * @param {PipelineSnapshot} pipeline @param {number} first
      */
     const dumpVertices = (pipeline, first)=>pipeline.vertexBuffers.flatMap((buffer, slot)=>{
-        const bytes = buffer ? backingOf(buffer)?.bytes : null;
+        const bytes = buffer && backingOf(buffer).looked ? backingOf(buffer).bytes : null;
         if (!bytes)
         {
             return [];
@@ -1225,12 +1238,39 @@ export function createRenderer(services){
         }
         const desc = resource.desc;
         const layout = layoutOf(resource);
-        const held = holds('d3d10/resource', layout.sliceBytes * layout.slices);
-        const bytes = held.bytes;
+        const length = layout.sliceBytes * layout.slices;
+        /** @type {import('../../cache/scratch.js').Held | null} */
+        let held = null;
+        let forgotten = false;
         backing = {
-            id: nextBacking++, layout, bytes, gpu: null, texture: null, surface: null,
+            id: nextBacking++, layout, gpu: null, texture: null, surface: null,
+            size: length,
+            /** Whether its bytes are held yet: a dump looks without holding them. */
+            get looked(){
+                return held !== null;
+            },
+            /** The program's copy of its bytes, held from the first look at them. */
+            get bytes(){
+                if (!held)
+                {
+                    if (forgotten)
+                    {
+                        lose('the bytes of a resource the program let go of are read again:'
+                            + ' they are zeros');
+                    }
+                    held = holds('d3d10/resource', length);
+                    held.until(this);
+                }
+                return held.bytes;
+            },
+            /** Its bytes back to the bottle: nothing reaches them any more. */
+            forget(){
+                held?.release();
+                held = null;
+                forgotten = true;
+            },
             sampleCount: desc.SampleDesc ? desc.SampleDesc.Count : 1,
-            guest: guestStorageOf(desc, bytes.length),
+            guest: guestStorageOf(desc, length),
             // Whether the host bytes hold what the guest's do not: written here
             // since the guest's were, so a map writes them there first.
             hostNewer: false,
@@ -1238,7 +1278,12 @@ export function createRenderer(services){
             maker: isShared(desc) ? services.backend : backend,
             holders: 0,
         };
-        held.until(backing);
+        // What a program maps has its bytes from the start, or is not made. The rest may never be
+        // looked at: a render target's stay with the GPU.
+        if (desc.CPUAccessFlags !== 0 || desc.Usage !== D3D10_USAGE.DEFAULT)
+        {
+            void backing.bytes;
+        }
         if (!backend)
         {
             backings.set(resource, backing);
@@ -1610,6 +1655,27 @@ export function createRenderer(services){
     };
 
     /**
+     * Whether a resource has its bytes, held now if nothing looked at them before: for a call that
+     * writes or reads them. None where the bottle has no room left, which is this call's loss.
+     *
+     * @param {any} resource @param {string} what  the call, for who reads the loss
+     */
+    const hasBytes = (resource, what)=>{
+        try
+        {
+            return backingOf(resource).bytes !== null;
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`${what} does nothing: ${e}`);
+            return false;
+        }
+    };
+
+    /**
      * @param {any} resource
      * @param {number} subresource
      * @returns {{ level: number, slice: number }}
@@ -1763,7 +1829,7 @@ export function createRenderer(services){
         {
             const start = range ? range.start : box ? Math.max(0, box.left) : 0;
             const end = range ? range.end
-                : box ? Math.min(backing.bytes.length, box.right) : backing.bytes.length;
+                : box ? Math.min(backing.size, box.right) : backing.size;
             if (end <= start)
             {
                 return;
@@ -3823,8 +3889,8 @@ export function createRenderer(services){
      */
     const gpuBufferCopy = (destination, to, offset, from, box)=>{
         const left = box ? box.left : 0;
-        const size = Math.min((box ? box.right : from.bytes.length) - left,
-            to.bytes.length - offset, from.bytes.length - left);
+        const size = Math.min((box ? box.right : from.size) - left,
+            to.size - offset, from.size - left);
         if (!from.gpu)
         {
             return false;
@@ -4616,7 +4682,7 @@ export function createRenderer(services){
          */
         retain(resource, holder){
             const backing = backings.get(resource);
-            if (backend && backing && !holders.has(holder))
+            if (backing && !holders.has(holder))
             {
                 holders.add(holder);
                 backing.holders++;
@@ -4725,7 +4791,7 @@ export function createRenderer(services){
             const backing = backingOf(resource);
             if (backing.guestReleased && !backing.guest)
             {
-                backing.guest = guestStorageOf(resource.desc, backing.bytes.length);
+                backing.guest = guestStorageOf(resource.desc, backing.size);
                 backing.hostNewer = backing.guest !== null;
             }
             return { data: held.bytes, rowPitch: held.rowPitch, depthPitch: held.depthPitch,
@@ -4810,6 +4876,10 @@ export function createRenderer(services){
          * @param {number} depthPitch
          */
         updateSubresource(resource, subresource, box, data, rowPitch, depthPitch){
+            if (!hasBytes(resource, 'UpdateSubresource'))
+            {
+                return;
+            }
             const held = subresourceBytes(resource, subresource);
             const geometry = held.level;
             const region = blocksOf(backingOf(resource).layout, geometry, box ?? {
@@ -4857,6 +4927,10 @@ export function createRenderer(services){
                 }
                 diverge('a copy out of a resource the GPU wrote that the GPU cannot copy or'
                     + ' read back moves the bytes the program last wrote, not what the GPU made');
+            }
+            if (!hasBytes(source, 'a copy') || !hasBytes(destination, 'a copy'))
+            {
+                return;
             }
             const from = subresourceBytes(source, sourceSubresource);
             const to = subresourceBytes(destination, destinationSubresource);
@@ -4910,9 +4984,13 @@ export function createRenderer(services){
                 }
                 return;
             }
+            if (!hasBytes(source, 'a copy') || !hasBytes(destination, 'a copy'))
+            {
+                return;
+            }
             const from = backingOf(source);
             const to = backingOf(destination);
-            to.bytes.set(from.bytes.subarray(0, Math.min(from.bytes.length, to.bytes.length)));
+            to.bytes.set(from.bytes.subarray(0, Math.min(from.size, to.size)));
             for (let index = 0; index < count; index++)
             {
                 upload(destination, index);
@@ -4955,6 +5033,10 @@ export function createRenderer(services){
             {
                 diverge('GenerateMips filters the bytes the program last wrote into level zero,'
                     + ' not what the GPU drew there');
+            }
+            if (!hasBytes(resource, 'GenerateMips'))
+            {
+                return false;
             }
             for (let slice = span.first; slice < span.first + span.count; slice++)
             {
@@ -5081,15 +5163,15 @@ export function createRenderer(services){
          * them: what an indirect call's arguments are read from.
          *
          * @param {any} resource
-         * @returns {Uint8Array}
+         * @returns {Uint8Array | null}  null where there is no room for them
          */
         bufferBytes(resource){
             const backing = backingOf(resource);
             if (backing.guest)
             {
-                guestWritten(backing, 0, backing.bytes.length);
+                guestWritten(backing, 0, backing.size);
             }
-            return backing.bytes;
+            return hasBytes(resource, 'an indirect call') ? backing.bytes : null;
         },
 
         /**
@@ -5151,6 +5233,11 @@ export function createRenderer(services){
             const resource = view.resource;
             const backing = backingOf(resource);
             const desc = stateDesc(view);
+            const onHost = view.dimensionName === 'BUFFER' ? !!backend : !backing.texture;
+            if (onHost && !hasBytes(resource, 'a clear of an unordered access view'))
+            {
+                return;
+            }
             if (view.dimensionName !== 'BUFFER' && !backing.texture)
             {
                 // A texture the GPU cannot keep lives in its bytes alone, so
@@ -6003,7 +6090,7 @@ export function createRenderer(services){
                         return;
                     }
                     delivered = true;
-                    if (image)
+                    if (image && hasBytes(resource, 'a read back'))
                     {
                         const into = subresourceBytes(resource, 0);
                         for (let row = 0; row < level.height; row++)
@@ -6071,6 +6158,7 @@ export function createRenderer(services){
         const counting = recordingCounters;
         recordingCounters = new Set();
         const cut = backend.markPresent();
+        replaying++;
         chain = chain.then(async()=>{
             const began = performance.now();
             try
@@ -6105,6 +6193,7 @@ export function createRenderer(services){
                 }
             }
             settleLeft(list);
+            replaying--;
         });
         return chain;
     }
