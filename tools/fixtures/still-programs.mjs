@@ -166,7 +166,7 @@ const openGl = ()=>callProgram({
 const stay = p=>p.call('Sleep', FOREVER);
 
 /**
- * `ends`: the program is over some seconds after its last frame, the empty desktop left.
+ * `ends`: the program is over with its last frame, which stays on the screen.
  *
  * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean }>}
  */
@@ -197,6 +197,7 @@ export const STILL = {
         samples: [...DRAWN, { x: 100, y: 80, rgb: OVER }, { x: 299, y: 199, rgb: OVER },
             { x: 99, y: 79, rgb: LAST }, { x: 300, y: 200, rgb: LAST }],
     },
-    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', 5000) }), samples: DRAWN,
+    // At once, it would be gone before its frames are played.
+    ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', 1000) }), samples: DRAWN,
         ends: true },
 };

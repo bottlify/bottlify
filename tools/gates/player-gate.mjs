@@ -36,6 +36,9 @@ const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
 /** The way compared with, and the player's. */
 const WAYS = /** @type {const} */ (['pixels', 'canvas']);
 
+/** What a program's pictures are of, by `picturesOf`. */
+const MOMENTS = ['', ' in the next program'];
+
 /** @param {number} ms */
 const pause = ms=>new Promise(done=>setTimeout(done, ms));
 
@@ -69,18 +72,47 @@ async function packBottle(folder, name, program){
 }
 
 /**
- * The page's canvas once it stands still, and with `ends` again once the program is over: the
- * browser's screenshots of it, as PNG in base64.
+ * The page's canvas once it stands still, and where the program `ends` again with the next in the
+ * same canvas: the browser's screenshots of it, as PNG in base64.
  *
  * @param {CdpEndpoint} cdp @param {string} url @param {boolean} ends @param {number} seconds
+ * @param {boolean} kept  its graphics worker lives on past the run, and is to hold none of it
  */
-async function picturesOf(cdp, url, ends, seconds){
+async function picturesOf(cdp, url, ends, seconds, kept){
     const { targetId, sessionId } = await openPage(cdp, url);
     let crashed = false;
     const off = cdp.on('Inspector.targetCrashed', (_params, from)=>{
         crashed ||= from === sessionId;
     });
     await cdp.send('Inspector.enable', {}, sessionId);
+    // The page's workers, and theirs: each on a session of its own.
+    const auto = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+    /** @type {string | null} */
+    let graphics = null;
+    const offWorkers = cdp.on('Target.attachedToTarget', ({ sessionId: worker, targetInfo })=>{
+        if (targetInfo.type === 'worker')
+        {
+            graphics = targetInfo.url.endsWith('/graphics.worker.js') ? worker : graphics;
+            cdp.send('Target.setAutoAttach', auto, worker).catch(()=>{});
+        }
+    });
+    await cdp.send('Target.setAutoAttach', auto, sessionId);
+    /** The memories of runs the graphics worker still reaches, garbage collected before. */
+    const memories = async()=>{
+        if (!graphics)
+        {
+            throw new Error('the graphics worker was not found, its memory not measured');
+        }
+        const { result } = await cdp.send('Runtime.evaluate',
+            { expression: 'WebAssembly.Memory.prototype' }, graphics);
+        const { objects } = await cdp.send('Runtime.queryObjects',
+            { prototypeObjectId: result.objectId }, graphics);
+        const { result: count } = await cdp.send('Runtime.callFunctionOn', { returnByValue: true,
+            objectId: objects.objectId, functionDeclaration: 'function(){ return this.length; }' },
+        graphics);
+        await cdp.send('Runtime.releaseObject', { objectId: objects.objectId }, graphics);
+        return count.value;
+    };
     /** @param {string} expression */
     const ask = expression=>evaluate(cdp, sessionId, expression);
     const deadline = Date.now() + seconds * 1000;
@@ -121,28 +153,44 @@ async function picturesOf(cdp, url, ends, seconds){
     };
     try
     {
-        await until('the page', ()=>ask(`document.getElementById('start')?.hidden === false
-            && (document.getElementById('start').click(), true)`));
-        await until('the last frame', async()=>{
-            const status = await ask(STATUS);
-            if (/^(failed|exited)/.test(status))
-            {
-                throw new Error(status);
-            }
-            return /\d+×\d+/.test(status);
-        });
-        const pictures = [await still()];
-        const { count, notRecorded } = await ask('window.bottlify.presented()');
-        if (ends)
+        await until('the page', ()=>ask('document.getElementById(\'start\')?.hidden === false'));
+        const play = async()=>{
+            await ask('document.getElementById(\'start\').click()');
+            await until('the last frame', async()=>{
+                const status = await ask(STATUS);
+                if (/^failed/.test(status) || !ends && /^exited/.test(status))
+                {
+                    throw new Error(status);
+                }
+                return (ends ? /^exited/ : /\d+×\d+/).test(status);
+            });
+            return still();
+        };
+        const pictures = [];
+        // Another program in the same canvas, which was given away for good.
+        for (let programs = ends ? 2 : 1; programs > 0; programs--)
         {
-            await until('the end', async()=>(await ask(STATUS)).startsWith('exited'));
-            pictures.push(await still());
+            pictures.push(await play());
+            // It says it exited before its app is disposed of, and the worker out of the run.
+            const runs = ends ? 0 : 1;
+            let held = -1;
+            await until(`the graphics worker with the memory of ${runs} runs`, async()=>{
+                held = kept ? await memories() : runs;
+                return held === runs;
+            }).catch(e=>{
+                throw new Error(`${e.message}, it holds ${held}`);
+            });
         }
+        // A program that ended answers nothing more: its worker was asked above.
+        const { count, notRecorded } = ends
+            ? { count: 'its frames', notRecorded: kept || undefined }
+            : await ask('window.bottlify.presented()');
         return { pictures, count, inWorker: notRecorded !== undefined };
     }
     finally
     {
         off();
+        offWorkers();
         await cdp.send('Target.closeTarget', { targetId }).catch(()=>{});
     }
 }
@@ -288,23 +336,23 @@ export async function playerGate({ only, seconds = 40, headed = false } = {}){
                 for (const way of WAYS)
                 {
                     shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`,
-                        ends, seconds).catch(e=>{
+                        ends, seconds, way === 'canvas').catch(e=>{
                         throw new Error(`${way}: ${e.message}`);
                     }));
                 }
                 const faults = shown.flatMap(({ inWorker }, i)=>(
                     inWorker === (WAYS[i] === 'canvas') ? []
                         : [`${WAYS[i]}: the canvas was ${inWorker ? '' : 'not '}in the worker`]));
-                for (const [at, when] of ['', ' after its end'].slice(0, ends ? 2 : 1).entries())
+                for (const [at, when] of MOMENTS.slice(0, ends ? 2 : 1).entries())
                 {
                     const { sizes, differing, first, wrong } = await compare(cdp, sessionId,
-                        shown.map(({ pictures })=>pictures[at]), at === 0 ? samples : []);
+                        shown.map(({ pictures })=>pictures[at]), samples);
                     faults.push(
                         ...sizes[0] === sizes[1] ? []
                             : [`the sizes differ${when}: ${sizes.join(' and ')}`],
                         ...differing ? [`${differing} pixels differ${when}, the first at ${first}`]
                             : [],
-                        ...wrong.flatMap((each, i)=>each.map(one=>`${WAYS[i]}: ${one}`)));
+                        ...wrong.flatMap((each, i)=>each.map(one=>`${WAYS[i]}: ${one}${when}`)));
                 }
                 said.push(`${name}: ${shown.map(({ count }, i)=>
                     `${count} shown by ${WAYS[i]}`).join(', ')}`);

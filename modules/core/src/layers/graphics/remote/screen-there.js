@@ -31,18 +31,21 @@ export const BITMAPS_UNDER_WAY = 2;
  * here, where the browser gives a worker's canvas no WebGPU context.
  *
  * @param {any} worker @param {{ link: Link, handlers: Record<string, any> }} link
- * @param {any} canvas
+ * @param {any} canvas  null where the worker has it from the run before
  * @param {Range | null} clock  the run's frame clock in its memory, which the worker ticks
  * @param {{ shown: (width: number, height: number, count: number) => void,
  *     failed: (message: string) => void }} on
  */
 export async function giveCanvas(worker, link, canvas, clock, on){
-    if (!await link.link.call('graphics', 'takesCanvas', []))
+    if (canvas && !await link.link.call('graphics', 'takesCanvas', []))
     {
         return false;
     }
     link.handlers.screen = on;
-    worker.postMessage({ type: 'canvas', canvas }, [canvas]);
+    if (canvas)
+    {
+        worker.postMessage({ type: 'canvas', canvas }, [canvas]);
+    }
     await link.link.call('graphics', 'canvas', [clock]);
     return true;
 }

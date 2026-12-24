@@ -152,7 +152,7 @@ const MAP_READ = 0x01;
  * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void }} scope
  * @param {{ gpu: any,
  *     canvas?: (width: number, height: number) => any,
- *     clockAt?: import('./screen-here.js').ClockAt,
+ *     clockAt?: import('./screen-here.js').ClockAt, keptCanvas?: any,
  *     driven?: { borrow: () => import('./lending.js').Borrower,
  *         drain: () => void },
  *     hold?: import('../../cache/scratch.js').Hold,
@@ -162,7 +162,8 @@ const MAP_READ = 0x01;
  *             link?: import('@bottlify/cellar').MemoryHandle['link'] }>,
  *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture; `clockAt` opens
- *     the run's frame clock, ticked here where the run's canvas is;
+ *     the run's frame clock, ticked here where the run's canvas is; `keptCanvas`, that canvas
+ *     where the run before left it here (`leave`);
  *     `driven`, the roots' batches are played when `take` is called rather than
  *     as their bells ring: for a tool that times each batch's play on its own
  *     thread (`tools/read/graphics-replay.mjs`); `hold`, where the roots and the
@@ -255,6 +256,8 @@ export function serveGraphics(scope, deps){
     let capture = null;
     /** Whether it was said that the capture stopped before its end. */
     let captureEnded = false;
+    /** Takes this run's listener off its device. */
+    let deaf = ()=>{};
     /** What told them, for a client that comes after. @type {{ type: 'lost', reason: string, message: string, recent: string[] } | null} */
     let lostWith = null;
     /** What the device holds, weighed (`ledger.js`). @type {ReturnType<typeof trackDevice> | null} */
@@ -599,6 +602,7 @@ export function serveGraphics(scope, deps){
         tell: (method, args)=>tellDisplay(method, args, 'screen'),
         clockAt: deps.clockAt,
         tryCanvas: canvas,
+        keptCanvas: deps.keptCanvas,
     });
     /** @type {Slot | null} */
     let next = null;
@@ -761,7 +765,7 @@ export function serveGraphics(scope, deps){
         // seen and then every 256th, as the device repeats it every frame.
         /** @type {Map<string, number>} */
         const refusals = new Map();
-        device.addEventListener?.('uncapturederror', (/** @type {any} */ event)=>{
+        const refusal = (/** @type {any} */ event)=>{
             const reason = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
             // Count refusals together across the encoder's frame slots.
             const kind = reason.replace(/\d+/g, '#');
@@ -777,7 +781,10 @@ export function serveGraphics(scope, deps){
             {
                 tellOpen(link, 'display', 'refused', [message, seen]);
             }
-        });
+        };
+        device.addEventListener?.('uncapturederror', refusal);
+        // The canvas keeps the last device it was configured with, and that its listeners.
+        deaf = ()=>device.removeEventListener?.('uncapturederror', refusal);
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
@@ -1472,24 +1479,46 @@ export function serveGraphics(scope, deps){
         }
     }, ()=>{});
 
+    /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
+    const close = ()=>{
+        clearInterval(frozen);
+        // The device outlives this thread only where a test made it.
+        opened?.then(({ backend })=>backend.dispose(), ()=>{});
+        newest.forEach(slot=>slot.texture.destroy());
+        newest.clear();
+        readBack?.buffer.destroy();
+        readBack = null;
+        backendRooms.releaseAll();
+        const before = shownBy;
+        shownBy = null;
+        before?.bell.ring();
+    };
+
     return {
         // Standalone replay calls these in the same thread.
         open: answers.open,
         /** @param {any} data */
         root: data=>takeRoot(data, own),
-        /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
-        close(){
-            clearInterval(frozen);
-            // The device outlives this thread only where a test made it.
-            opened?.then(({ backend })=>backend.dispose(), ()=>{});
-            newest.forEach(slot=>slot.texture.destroy());
-            newest.clear();
-            readBack?.buffer.destroy();
-            readBack = null;
-            backendRooms.releaseAll();
-            const before = shownBy;
-            shownBy = null;
-            before?.bell.ring();
+        close,
+        /**
+         * Ends this run's part of a thread that lives on: its processes' roots, the device and
+         * all that is on it, every wait and place in the run's memory. The next run is served
+         * anew (`joinGraphics`), so nothing here is reached from it but the canvas, answered.
+         */
+        async leave(){
+            await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
+            [...own.ends].forEach(end=>end());
+            await Promise.all(own.pending);
+            const canvasHere = await screenOn.leave();
+            const { device } = await (opened ?? Promise.resolve({ device: null }))
+                .catch(()=>({ device: null }));
+            close();
+            letGoHeld();
+            backendCache?.close();
+            backendCache = null;
+            deaf();
+            device?.destroy?.();
+            return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */
         pending(){

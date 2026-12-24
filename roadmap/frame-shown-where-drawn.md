@@ -1,6 +1,6 @@
 # The frame is shown where it is drawn
 
-Status: steps 1 and 2 done; step 3 written for one run, not landed; 4 and 5 a plan. 2026-12-24. **Tried** marks what was tried in Chromium 159 (headless, Linux,
+Status: steps 1 and 2 done; step 3 written, not landed; 4 and 5 a plan. 2026-12-24. **Tried** marks what was tried in Chromium 159 (headless, Linux,
 SwiftShader, with a control that shows a canvas at all); **read** what was read in the code and not
 run. Nothing here was measured on a real GPU, or in Safari or Firefox.
 
@@ -122,8 +122,10 @@ composes its windows in the program's own memory, so what a program may read bac
 ## The conditions
 
 1. A worker that outlives a run holds nothing of it: no view or module of the run's memory, no object
-   of the device, no ring. **Gate:** two programs one after the other in one canvas, and the first
-   one's memory is collected.
+   of the device, no ring. **Gate:** `npm run cdp:player` plays two programs one after the other in
+   one canvas and asks the browser's heap for the memories the worker still reaches: none after
+   each end, one in a program. So a second program compiles its shaders again, its device being
+   another; keeping what is keyed by content for it is not done.
 2. What a program is told does not move with what is copied; a frame unseen is counted as dropped,
    and a paced game loses none.
 3. A dead worker ends the run, said plainly.
