@@ -223,6 +223,10 @@ export function createDiagnostics(state){
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
         onceStops: 0,
+        // By the maps of the images' functions (`by-function.js`): the starts formed first; the
+        // hot blocks a map does not know, those at another x87 top, and those whose start has
+        // not run; the stops given regions, and to how many.
+        byFunction: { starts: 0, unknown: 0, otherTop: 0, notRun: 0, stops: 0, stopped: 0 },
         unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
@@ -274,6 +278,8 @@ export function createDiagnostics(state){
         // The relinks held back for records on the run's disk: the chunks, their records not
         // there and still out when each went, and how long it was held.
         relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
+        relinkTook: { modules: 0, regions: 0, bytes: 0, idleRegions: 0, idleModules: 0,
+            idleBytes: 0 },
         relinkWave: { from: 0, most: 0, after: 0, regions: 0, modules: 0, mixed: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
@@ -637,6 +643,10 @@ export function createDiagnostics(state){
             relinkBytes: counts.relinkBytes,
             relinkHow: { ...counts.relinkHow },
             relinkWaits: { ...counts.relinkWaits },
+            // The old modules every relink took regions of, those regions and their wasm bytes;
+            // and what a move gains no speed for: regions not entered lately, and the modules
+            // with none that was.
+            relinkTook: { ...counts.relinkTook },
             // The relink whose modules grew the most over what was held as it began: the bytes
             // held then, at the most with old and new side by side, and once it was over; and
             // the old modules its regions left, those with hot and cold both among them.
@@ -821,6 +831,7 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
+            byFunction: { ...counts.byFunction },
             // Code new regions did not take in because it never ran (`first-form.js`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
@@ -846,6 +857,8 @@ export function createDiagnostics(state){
             imageScans: rt.imageScans.figures(),
             translatorsReady: rt.translators.filter(one=>one.ready).length,
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
+            // Batches back and not yet published, regions whose large function is compiled now.
+            publishing: rt.toPublish.length + rt.uncompiled.size,
             prediction: { due: counts.predictDue, noShare: counts.predictNoShare,
                 reformsOut: counts.predictReformsOut, notFormed: counts.predictNotFormed,
                 noRegion: counts.predictNoRegion, held: counts.predictHeld,

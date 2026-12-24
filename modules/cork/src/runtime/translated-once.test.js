@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
 import { interpreterLoop } from '../testing/interpreter-loop.js';
+import { memoryTranslationStore } from './cache.js';
 import { machine, translateUntil, untilTranslatorsLoaded } from '../testing/seeded-pieces.js';
 import { formRegion } from '../region.js';
 import { allocationPerCall } from '../../../../tools/fixtures/allocation.mjs';
@@ -211,8 +212,8 @@ async function bytecodes(config, turns){
                 at = new DataView(m.memory.buffer).getUint32(m.runtimeLayout.eip, true);
             }
         }
-        const { overlap, firstsApart } = /** @type {any} */ (m.runtime.diagnostics());
-        return { registers: [0, 1, 2, 3, 6].map(m.reg), firstsApart, asked: asked.size,
+        const { overlap, firstsApart, cacheHits } = /** @type {any} */ (m.runtime.diagnostics());
+        return { registers: [0, 1, 2, 3, 6].map(m.reg), firstsApart, asked: asked.size, cacheHits,
             held: overlap.bytes / overlap.distinctBytes };
     }
     finally
@@ -236,3 +237,15 @@ for (const worker of [false, true])
         assert.ok(!worker || once.firstsApart > 20, `${once.firstsApart} formed by the translator`);
     });
 }
+
+test('a store filled without the rule keeps its great loops from a run with it', async()=>{
+    const store = memoryTranslationStore();
+    const without = await bytecodes({ store, switchOnce: false }, 2);
+    const within = await bytecodes({ store, switchOnce: true }, 2);
+    const again = await bytecodes({ store, switchOnce: true }, 2);
+    assert.deepEqual([within.registers, again.registers], [without.registers, without.registers]);
+    assert.ok(without.held > 5 && within.held < 2 && again.held < 2,
+        `held ${[without, within, again].map(one=>one.held.toFixed(1))} times`);
+    assert.equal(within.cacheHits, 0);
+    assert.ok(again.cacheHits > 0, 'the store answered its own');
+});

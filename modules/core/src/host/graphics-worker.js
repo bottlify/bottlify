@@ -16,7 +16,6 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * @property {boolean} [software]
  * @property {import('../layers/graphics/remote/worker.js').CaptureAsked | null} [capture]
  * @property {boolean | number} [watchBuffers]
- * @property {number} [collectMs]  cork's, of the run (`collectOften`)
  * @property {(url: URL | string) => any} [make]
  */
 
@@ -25,7 +24,7 @@ import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
  * fails or times out, detach the worker before drawing on the engine.
  *
  * @param {import('@bottlify/cellar').MemoryHandle} run
- * @param {DrawingOptions} [options]
+ * @param {DrawingOptions & { collectMs?: number }} [options]
  */
 export async function openGraphicsWorker(run, options = {}){
     const url = options.url ?? new URL('./graphics.worker.js', import.meta.url);

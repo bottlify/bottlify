@@ -70,6 +70,10 @@ the reference arm of a differential gate.
 | `callReturn` | `true` | `false` makes every call and return out of a region a transfer through the entry hash. |
 | `leafCalls` | `true` | `false` forms no leaf callee into its caller. |
 | `translateOnce` | `true` | `false` forms a region whole wherever other regions hold its code, rather than stopping where they have an entry outside the loops left once it stops at code that never ran. |
+| `functionStarts` | `false` | `true` forms a function from its start once code inside it runs hot, where a scan of the program's image knows the function. |
+| `functionStops` | `false` | `true` stops a region at a block of its function that another region holds, on no loop of the function, where a scan of the program's image knows it. |
+| `functionStopBytes` | 0 | Bytes of code a region leaves to others by `functionStops` at least; less, and it stops at none of those blocks. |
+| `switchOnce` | `true` | `false` forms the loop round a switch again at each way into it, though little of it fits a region. |
 | `formsApart` | `true` | `false` forms every new region on the engine's thread, rather than on the translator that emits it. |
 | `helpers` | `true` | `false` makes every call to a compiler's or C runtime's function the dictionary knows as it is, rather than as what it does (`memcpy` as one `memory.copy`). |
 | `helpersAlso` | none | Routines told by their whole code, each a name, an operation and its bytes, and formed as that operation beside the dictionary: Bottlify's own C runtime routines, which the app hands it. |
@@ -101,7 +105,6 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
-| `switchOnce` | `false` | A region too small for the cases of a loop's switch ends at that switch where another region holds it, rather than holding as many of them again. |
 | `firstCallBytes` | 16384 | The wasm body from which on a new region waits for a translator to compile it, rather than its first call on the engine's thread; the rest of its batch does not wait. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |

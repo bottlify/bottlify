@@ -54,11 +54,11 @@
       "APART_UNPREDICTED": 655076,
       "CALL_ELSEWHERE": 4158,
       "CALL_INDIRECT": 655076,
-      "CALL_LINKED": 386160,
+      "CALL_LINKED": 386064,
       "JUMP_LOOP": 650896,
       "RET_LEFT": 49,
       "RET_TO_CALL": 650918,
-      "TRANSFER": 37
+      "TRANSFER": 133
      }
     },
     {
@@ -122,11 +122,11 @@
       "APART_UNPREDICTED": 655076,
       "CALL_ELSEWHERE": 631,
       "CALL_INDIRECT": 655076,
-      "CALL_LINKED": 607189,
+      "CALL_LINKED": 606012,
       "JUMP_LOOP": 654408,
       "RET_LEFT": 76,
       "RET_TO_CALL": 654445,
-      "TRANSFER": 57
+      "TRANSFER": 1234
      }
     },
     {
@@ -450,14 +450,14 @@
       "APART_FULL": 49303,
       "CALL_ELSEWHERE": 157,
       "CALL_FORMED": 1364,
-      "CALL_LINKED": 49294,
+      "CALL_LINKED": 37298,
       "CALL_REL": 49303,
       "JUMP_LOOP": 29211,
       "JUMP_OUT": 84,
       "RET_FORMED": 1201,
       "RET_LEFT": 37244,
       "RET_TO_CALL": 49146,
-      "TRANSFER": 74420
+      "TRANSFER": 86416
      }
     },
     {
@@ -496,7 +496,7 @@
       "CALL_FORMED": 622949,
       "CALL_INDIRECT": 35091,
       "CALL_LEFT": 83226,
-      "CALL_LINKED": 1422786,
+      "CALL_LINKED": 1404901,
       "CALL_PREDICTED": 30368,
       "CALL_REL": 1389419,
       "JUMP_DISPATCH": 1207923,
@@ -505,7 +505,7 @@
       "RET_FORMED": 597804,
       "RET_LEFT": 159670,
       "RET_TO_CALL": 1415012,
-      "TRANSFER": 864488
+      "TRANSFER": 882373
      }
     },
     {
@@ -1086,14 +1086,14 @@
       "CALL_ELSEWHERE": 189,
       "CALL_FORMED": 1374,
       "CALL_LEFT": 20,
-      "CALL_LINKED": 49176,
+      "CALL_LINKED": 32142,
       "CALL_REL": 49178,
       "JUMP_LOOP": 29141,
       "JUMP_OUT": 118,
       "RET_FORMED": 1216,
       "RET_LEFT": 37269,
       "RET_TO_CALL": 48989,
-      "TRANSFER": 74670
+      "TRANSFER": 91704
      }
     },
     {
@@ -1133,7 +1133,7 @@
       "CALL_FORMED": 628999,
       "CALL_INDIRECT": 32909,
       "CALL_LEFT": 83191,
-      "CALL_LINKED": 1404326,
+      "CALL_LINKED": 1378005,
       "CALL_PREDICTED": 31795,
       "CALL_REL": 1373082,
       "JUMP_DISPATCH": 1214672,
@@ -1142,7 +1142,7 @@
       "RET_FORMED": 623009,
       "RET_LEFT": 140805,
       "RET_TO_CALL": 1396642,
-      "TRANSFER": 795899
+      "TRANSFER": 822220
      }
     },
     {

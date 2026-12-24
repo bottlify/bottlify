@@ -3759,11 +3759,6 @@ const RUN_THREADS = 256;
  * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
  * the disk has room for, or RAM alone when there is no disk.
  *
- * With `whole` it is grown to the bottle's length before a view of it is made. JavaScriptCore
- * counts as alive the buffer of every length a view is still held of, and puts its collections
- * off by that: Doom 3 on a bottle of 512 MB counted 67 GB of them, 1.6 so (Bun 1.5.0). A page
- * not written takes nothing. An engine that refuses the length has it grow as it is used.
- *
  * @param {import('./app-options.js').AppOptions} options
  * @param {{ whole?: boolean }} [engine]
  */
@@ -3780,6 +3775,9 @@ export async function runMemoryOf(options,
         diskRoom: disk ? undefined : 0 });
     if (whole)
     {
+        // Before a view of it is made: JavaScriptCore counts as alive the buffer of every length
+        // a view is still held of, and puts its collections off by that. Doom 3 counted 67 GB of
+        // them on a bottle of 512 MB, 1.6 so (Bun 1.5.0). A page not written takes nothing.
         try
         {
             run.memory.grow((run.hot - run.memory.buffer.byteLength) / 65536);

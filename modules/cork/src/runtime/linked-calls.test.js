@@ -379,3 +379,57 @@ for (const [which, [name, host]] of HOSTS.entries())
             'and no other');
     });
 }
+
+test('a slice of one instruction goes past no ret it runs', async()=>{
+    // Where a slice ends is no part of a program's answer: a second executor runs a thread on
+    // by such slices out of a routine it may not be stopped in, and each has to end where the
+    // routine's ret goes, not in what is called next.
+    let rets = 0;
+    for (let seed = 1; seed <= 12; seed++)
+    {
+        const pieces = generate(seed * 7919);
+        /** @param {Record<string, unknown>} config */
+        const loaded = config=>{
+            const m = createMachine({ ramSize: 16 << 20, config: { hashSlots: HASH_SLOTS,
+                hotThreshold: 2, leafCalls: false, ...config } });
+            pieces.forEach(({ at, code })=>m.load(at, code));
+            m.load(CONSTANTS, [...new Uint8Array(new Float64Array(DOUBLES).buffer)]);
+            m.setReg('esp', STACK);
+            m.setReg('eip', CODE);
+            return m;
+        };
+        const plain = loaded({ translate: false });
+        const m = loaded({});
+        try
+        {
+            // Hot, then stepped beside the interpreter from where that stands.
+            const warm = await m.run({ maxInstructions: 1500 });
+            for (let k = 0; k < warm.retired; k++)
+            {
+                await plain.run({ maxInstructions: 1 });
+            }
+            let stop = warm;
+            for (let turn = 0; turn < 400 && stop.reason !== 'halt'; turn++)
+            {
+                stop = await m.run({ maxInstructions: 1 });
+                for (let k = 0; k < stop.retired; k++)
+                {
+                    const [op] = plain.read(plain.reg('eip'), 1);
+                    await plain.run({ maxInstructions: 1 });
+                    if (stop.translated > 0 && (op === 0xc3 || op === 0xc2))
+                    {
+                        rets++;
+                        assert.equal(k, stop.retired - 1, `seed ${seed}: went on past a ret`);
+                    }
+                }
+                assert.equal(m.reg('eip'), plain.reg('eip'), `seed ${seed}, turn ${turn}`);
+            }
+        }
+        finally
+        {
+            m.dispose();
+            plain.dispose();
+        }
+    }
+    assert.ok(rets > 200, `${rets} rets`);
+});

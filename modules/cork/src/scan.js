@@ -14,7 +14,8 @@
  * finds is a mark on a byte of the code and an edge in a flat list.
  */
 
-import { decodeScratch, MODE_64 } from './decode/decoder.js';
+import { decodeScratch, isX87Opcode, MODE_64 } from './decode/decoder.js';
+import { stackEffect } from './emit/x87-stack.js';
 import { OWN_ROOM, doneWith, taken, takenWords } from './scan-room.js';
 
 /** @typedef {import('./scan-room.js').Room} Room */
@@ -32,8 +33,12 @@ import { OWN_ROOM, doneWith, taken, takenWords } from './scan-room.js';
 
 /** What is known of a byte of the code: an instruction starts here and its run is walked; an
  * instruction reads or writes it, so it is data; a block, a function; a block that a way into
- * a walked run made; one on a loop; what data points at; a start known by that alone. */
+ * a walked run made; one on a loop, of a block's marks, and of a byte's an instruction on the
+ * x87 stack or its registers as MMX; what data points at; a start known by that alone. */
 const WALKED = 1, DATA = 2, BLOCK = 4, START = 8, SPLIT = 16, LOOPED = 32, NAMED = 64, WEAK = 128;
+const X87 = LOOPED;
+/** Of a function's start among the marks: it has such an instruction of its own. */
+const ON_X87 = DATA;
 /** Turns of a plain loop between two steps: a few milliseconds of them at most, before the
  * engine has compiled it. */
 const STEP = 0x7ff;
@@ -78,6 +83,10 @@ class Numbers {
         return this.at(--this.count);
     }
 }
+
+/** Whether an instruction reads or moves the x87 stack, or its registers as MMX.
+ * @param {import('./decode/decoder.js').Instruction} instruction */
+const onX87 = instruction=>isX87Opcode(instruction.opcode) || stackEffect(instruction) !== 0;
 
 /**
  * Notes in `table` where a jump through a register or memory may read its target.
@@ -261,7 +270,7 @@ export function *scanSteps(image, room = OWN_ROOM){
                 }
                 const { op, operands, length, faults, cc } = decoded;
                 const next = at + length;
-                known[at - from] |= WALKED;
+                known[at - from] |= WALKED | (onX87(decoded) ? X87 : 0);
                 const [target, source] = operands;
                 if (op !== 'lea')
                 {
@@ -400,6 +409,9 @@ export function *scanSteps(image, room = OWN_ROOM){
 export const isStart = marks=>(marks & START) !== 0;
 /** Whether that start is known only by data that points at it. @param {number} marks */
 export const isWeak = marks=>(marks & WEAK) !== 0;
+/** Whether a function's start has them say it is on the x87 stack itself, not by a callee.
+ * @param {number} marks */
+export const hasX87 = marks=>(marks & ON_X87) !== 0;
 /** Whether they say it lies on a loop of its function. @param {number} marks */
 export const isLooped = marks=>(marks & LOOPED) !== 0;
 
@@ -430,7 +442,11 @@ function *blocksOf(known, from, edges, room){
             last = known[i] & START ? k : last;
             owner[k] = last;
             blocks[k] = from + i;
-            marks[k++] = known[i];
+            marks[k++] = known[i] & ~(X87 | ON_X87);
+        }
+        if (known[i] & X87 && last >= 0)
+        {
+            marks[last] |= ON_X87;
         }
         if ((i & STEP) === STEP)
         {
