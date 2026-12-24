@@ -3,6 +3,7 @@
         "CRTDLL.dll": 26,
         "IPHLPAPI.dll": 2,
         "MSI.dll": 27,
+        "MSVCR120.dll": 26,
         "MSVCR71.dll": 26,
         "MSVCR80.dll": 26,
         "MSVCR90.dll": 26,
@@ -23,11 +24,11 @@
     },
     "patches": {
         "=== -1": 2,
-        ">>> 0": 2742,
+        ">>> 0": 2730,
         "forwarded": 19,
         "lowDword": 5,
         "pointerArg": 27,
-        "wholeAddress": 3515,
+        "wholeAddress": 3503,
         "| 0": 676
     }
 }

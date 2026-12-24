@@ -82,6 +82,8 @@ import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
 import { createMsvcp80Functions } from './msvcrt/msvcp80.js';
+import { createMsvcr120Functions } from './msvcrt/msvcr120.js';
+import { createMsvcp120Functions } from './msvcrt/msvcp120.js';
 import { createMsvcp60Functions } from './msvcrt/msvcp60.js';
 import { createUcrtbaseFunctions } from './msvcrt/ucrtbase.js';
 import { addSecondNames, MSVCRT_SECOND_NAMES } from './msvcrt/second-names.js';
@@ -234,8 +236,8 @@ const CDECL_LIBRARIES =
  * of the universal runtime loads ucrtbase and never msvcrt, and its standard
  * streams were records at address zero.
  */
-const CRT_IMAGES = ['msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll', 'MSVCR90.dll', 'MSVCR71.dll',
-    'CRTDLL.dll'];
+const CRT_IMAGES = ['msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll', 'MSVCR90.dll', 'MSVCR120.dll',
+    'MSVCR71.dll', 'CRTDLL.dll'];
 
 /**
  * The runtimes that export each 64-bit language handler the dispatcher reads
@@ -254,6 +256,7 @@ const CXX_HANDLERS3 = [
     ['msvcrt.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
     ['MSVCR80.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
     ['MSVCR90.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
+    ['MSVCR120.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
     ['VCRUNTIME140.dll', ['__CxxFrameHandler', '__CxxFrameHandler2', '__CxxFrameHandler3']],
 ];
 /** @type {[string, string[]][]} */
@@ -2832,7 +2835,8 @@ export function createWin32Module(){
                 cxx64 = createCxxExceptions64({
                     guest,
                     isMapped,
-                    imageBaseOf: address=>modules.imageOf?.(address)?.base ?? 0,
+                    // A library of the engine's too: MSVCP120 throws records of its own.
+                    imageBaseOf: address=>modules.containing?.(address)?.base ?? 0,
                     raise: what=>dispatcher.raise(what),
                     dispatcherContextAt: address=>dispatcher.dispatcherContextAt(address),
                     currentThread: ()=>kernel.currentThread(),
@@ -4801,7 +4805,7 @@ export function createWin32Module(){
                             }
                             const at = image.addressOf?.('__pioinfo') ?? 0;
                             const layout = reached('msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll',
-                                'MSVCR90.dll', 'MSVCR71.dll', 'CRTDLL.dll')(name)
+                                'MSVCR90.dll', 'MSVCR120.dll', 'MSVCR71.dll', 'CRTDLL.dll')(name)
                                 ?.__pioinfo?.layout;
                             return at !== 0 && layout ? [{ at, layout }] : [];
                         }),
@@ -7095,6 +7099,15 @@ export function createWin32Module(){
             // start under, and the C++ library's strings, laid out as 2005's.
             // The universal runtime of Visual C++ 2015 on, over 2005's: the same
             // functions, reached through the entries its headers call instead.
+            // C99's maths reads the control words it rounds by, and `_except1` puts
+            // back the x87 one the caller had.
+            const maths = {
+                ...floatResults ? { fpu: { ...floatResults,
+                    ...Object.fromEntries(Object.entries(config?.fpu ?? {}).filter(([name])=>
+                        ['controlWord', 'setControlWord', 'mxcsr'].includes(name))) } } : {},
+                ...cpuRegisters.readXmm && cpuRegisters.writeXmm
+                    ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
+            };
             lazyLibraries.define('ucrtbase.dll', ()=>createUcrtbaseFunctions(
                 libraries['MSVCR80.dll'], {
                     guest,
@@ -7102,12 +7115,7 @@ export function createWin32Module(){
                         narrow: ()=>libraries['KERNEL32.dll'].GetCommandLineA.handler([]),
                         wide: ()=>libraries['KERNEL32.dll'].GetCommandLineW.handler([]),
                     },
-                    // `_except1` puts back the x87 control word the caller had.
-                    ...floatResults ? { fpu: { ...floatResults,
-                        ...config?.fpu?.setControlWord
-                            ? { setControlWord: config.fpu.setControlWord } : {} } } : {},
-                    ...cpuRegisters.readXmm && cpuRegisters.writeXmm
-                        ? { readXmm: cpuRegisters.readXmm, writeXmm: cpuRegisters.writeXmm } : {},
+                    ...maths,
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     currentThread: ()=>kernel.currentThread(),
                 }));
@@ -7140,6 +7148,16 @@ export function createWin32Module(){
             lazyLibraries.define('MSVCP90.dll', ()=>createMsvcp80Functions(libraries['MSVCR90.dll'],
                 { guest,
                     ...floatResults ? { fpu: floatResults } : {} }));
+            // Visual C++ 2013's, which many programs of 2013 to 2016 ask for: the
+            // C runtime, and of its C++ library what the headers do not hold.
+            lazyLibraries.define('MSVCR120.dll', ()=>createMsvcr120Functions(
+                libraries['msvcrt.dll'], { guest, ...maths,
+                    kernel32: ()=>libraries['KERNEL32.dll'],
+                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    currentThread: ()=>kernel.currentThread() }));
+            lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
+                libraries['MSVCR120.dll'], { guest,
+                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],

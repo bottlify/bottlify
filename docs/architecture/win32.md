@@ -319,8 +319,9 @@ flowchart TD
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
 - **Ours when the bottle has no copy:** the other runtimes the engine has a table for - Visual
-  C++ 2008's `MSVCR90.dll` and `MSVCP90.dll`, 2003's `MSVCR71.dll` and `MSVCP71.dll` - and the
-  libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
+  C++ 2013's `MSVCR120.dll` and `MSVCP120.dll`, 2008's `MSVCR90.dll` and `MSVCP90.dll`, 2003's
+  `MSVCR71.dll` and `MSVCP71.dll` (the registry names no redistributable, so a setup still puts
+  its own) - and the libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
   program imports: its dialogs are not shown and answer Cancel, each said as a loss; and Visual
   C++ 6's `MSVCP60.dll`, whose `std::string` and `std::wstring` keep that compiler's layout and
   share their text by count, as its headers inline; a position past the end or a string too long
@@ -334,6 +335,9 @@ flowchart TD
   64-bit process finds it with no exports, its imports of it missing; MSVCP71, 80 and 90 give
   a 64-bit process their members under its compiler's names, in its layout. The old iostream
   library, `MSVCIRT.dll`, is the same: 32-bit names and layouts, nothing for a 64-bit process.
+- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes
+  and makes a locale's id, at both widths; its streams, locales and threads, and the Concurrency
+  classes of `MSVCR120.dll`, are missing exports.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers

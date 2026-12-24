@@ -1540,8 +1540,11 @@
   "src/layers/win32/msvcrt/time.js": {
    "guest -> host, string": 4
   },
+  "src/layers/win32/msvcrt/ucrt-math.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/msvcrt/ucrtbase.js": {
-   "guest -> host, string": 2
+   "guest -> host, string": 1
   },
   "src/layers/win32/msvfw32/cinepak.js": {
    "block into block (.set)": 2
