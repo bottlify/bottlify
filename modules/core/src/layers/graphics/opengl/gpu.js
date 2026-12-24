@@ -189,6 +189,8 @@ const NO_SLOTS = Object.freeze([]);
 const NO_STATE_UNITS = /** @type {any} */ (Object.freeze([]));
 /** A unit's generation modes where it generates none. */
 const NO_MODES = /** @type {readonly (number | null)[]} */ (Object.freeze([]));
+/** @type {readonly import('./pipeline.js').SceneUnit[]} */
+const NO_UNITS = [];
 
 /** GL_BLEND_COLOR's initial value, for a scene that names none. */
 const NO_BLEND_COLOUR = Object.freeze([0, 0, 0, 0]);
@@ -4064,6 +4066,7 @@ export function createGpuRenderer(services){
      * to be reused when nothing it was built from has moved.
      *
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
+     *           mvp: number[], fixed: boolean,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
      *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
@@ -4088,16 +4091,20 @@ export function createGpuRenderer(services){
      *          draw's own so it is not multiplied out a second time for a
      *          program stage that reads the same matrix (see `stateMatrixRow`)
      * @param {{ flipped: boolean, height: number }} target
+     * @param {boolean} [fixed]  whether the draw reads what only the fixed stages do
+     *          (`readsFixedState`): one that does not leaves those parts unwritten, and
+     *          keeps the block when they change
      */
-    const uniformsOf = (arena, context, scene, mvp, target)=>{
+    const uniformsOf = (arena, context, scene, mvp, target, fixed = true)=>{
         const ySign = target.flipped ? -1 : 1;
         const cached = fixedUniformsCache.get(context);
         // A lit draw's block is built anew: the lighting's values are not compared.
-        if (cached && !scene.lighting && !cached.lit
+        if (cached && (!fixed || (cached.fixed && !scene.lighting && !cached.lit
+                && cached.matrixVersion === scene.matrices.version
+                && sameUnits(cached, scene.units)))
             && sameClipPlanes(cached, scene.clipPlanes)
             && cached.matrices === scene.matrices
-            && cached.matrixVersion === scene.matrices.version
-            && sameUnits(cached, scene.units)
+            && (cached.matrixVersion === scene.matrices.version || sameNumbers(cached.mvp, mvp))
             && sameCurrent(cached.current, scene.current) && sameFog(cached.fog, scene.fog)
             && sameAlphaTest(cached.alphaTest, scene.alphaTest)
             && cached.depthDirection === depthDirectionOf(scene) && cached.ySign === ySign
@@ -4114,12 +4121,16 @@ export function createGpuRenderer(services){
         const block = slot.page.floats;
         const o = slot.dynamicOffset >>> 2;
         block.set(mvp, o + UNIFORM.modelViewProjection);
-        block.set(scene.modelview, o + UNIFORM.modelView);
-        writeNormalMatrix(scene.modelview, block, o + UNIFORM.normalMatrix, 4);
-        block[o + UNIFORM.normalMatrix + 15] = 1;
-        for (let u = 0; u < scene.units.length; u++)
+        if (fixed)
         {
-            const unit = scene.units[u];
+            block.set(scene.modelview, o + UNIFORM.modelView);
+            writeNormalMatrix(scene.modelview, block, o + UNIFORM.normalMatrix, 4);
+            block[o + UNIFORM.normalMatrix + 15] = 1;
+        }
+        const units = fixed ? scene.units : NO_UNITS;
+        for (let u = 0; u < units.length; u++)
+        {
+            const unit = units[u];
             if (unit.index >= UNITS)
             {
                 continue;
@@ -4178,7 +4189,7 @@ export function createGpuRenderer(services){
         const range = zeroToOne ? 1 : 2;
         block[o + UNIFORM.clipControl + 1] = depthDirection / range;
         block[o + UNIFORM.clipControl + 2] = (zeroToOne && depthDirection > 0 ? 0 : 1) / range;
-        if (scene.lighting)
+        if (fixed && scene.lighting)
         {
             writeLighting(block, scene.lighting, o);
         }
@@ -4190,6 +4201,7 @@ export function createGpuRenderer(services){
         // The context's entry, written over: it holds what the scene named, never the scene
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
+            mvp: [], fixed,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
             current: { color: new Float64Array(4), secondary: new Float64Array(4),
                 normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
@@ -4198,7 +4210,12 @@ export function createGpuRenderer(services){
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
-        keepUnits(kept, scene.units);
+        keepNumbers(kept, 'mvp', mvp);
+        kept.fixed = fixed;
+        if (fixed)
+        {
+            keepUnits(kept, scene.units);
+        }
         const parts = kept.current;
         parts.color.set(current.color);
         parts.secondary.set(current.secondary);
@@ -5135,7 +5152,8 @@ export function createGpuRenderer(services){
         // draw had, the one that draw already computed.
         const mvp = mvpFor(scene);
         const arena = recording.uniforms;
-        const uniforms = uniformsOf(arena, context, scene, mvp, target);
+        const uniforms = uniformsOf(arena, context, scene, mvp, target,
+            generated.readsFixedState);
         const glslStages = generated.glsl ?? null;
         const vertexUniforms = glslStages && executable
             ? glslStages.vertex && glslUniforms(arena, glslStages.vertex, executable,

@@ -2233,6 +2233,146 @@ test('changing matrices and ARB parameters need no temporary blocks or staging c
         assert.deepEqual({ made, copied }, { made: [0, 0, 0], copied: [0, 0, 0] });
     });
 
+test('a draw under both programs keeps its block where only what the fixed stages read changed',
+    async()=>{
+        const r = rig();
+        programRig(r);
+        const { context } = r;
+        const draw = ()=>context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+        const built = ()=>r.renderer.diagnostics().uniformsBuilt;
+        draw();
+        context.glMatrixMode(GL.TEXTURE);
+        context.glTranslatef(0.5, 0, 0);
+        context.glMatrixMode(GL.MODELVIEW);
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [0.5, 0, 0, 1]);
+        draw();
+        assert.equal(built(), 1, 'no program reads a texture matrix or an environment colour');
+        context.glTranslatef(1, 0, 0);
+        draw();
+        assert.equal(built(), 2, 'a vertex program may read the product matrix');
+        context.glEnable(GL.TEXTURE_2D);
+        context.glDisable(GL.VERTEX_PROGRAM_ARB);
+        context.glDisable(GL.FRAGMENT_PROGRAM_ARB);
+        draw();
+        assert.equal(built(), 3, 'the fixed stages read what the programs\' block left out');
+        await r.swap();
+        const last = lastFixedBlock(r);
+        assert.equal(last[UNIFORM.textureMatrix + 12], 0.5);
+        assert.equal(last[UNIFORM.envColor], 0.5);
+        assert.equal(last[UNIFORM.modelView + 12], 1);
+    });
+
+test('seeded draws fixed, half and wholly under programs are given what each reads', async()=>{
+    const r = rig();
+    programRig(r);
+    const { context } = r;
+    context.glEnable(GL.TEXTURE_2D);
+    context.glEnable(GL.DEPTH_TEST);
+    context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
+    context.glDisableClientState(GL.COLOR_ARRAY);
+    let seed = 977;
+    const below = (/** @type {number} */ n)=>{
+        seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+        return Math.floor(seed / 2 ** 32 * n);
+    };
+    // The state as the test keeps it: matrices that only scale, so a product is one of numbers.
+    const now = { projection: 1, modelview: 1, texture: 1, env: 0, colour: 1 };
+    const eighths = ()=>(1 + below(4)) / 8;
+    /** @type {(typeof now & { vertex: boolean, fragment: boolean })[]} */
+    const expected = [];
+    const scaled = (/** @type {number} */ mode, /** @type {number} */ by)=>{
+        context.glMatrixMode(mode);
+        context.glLoadIdentity();
+        context.glScalef(by, by, by);
+    };
+    scaled(GL.PROJECTION, 1);
+    scaled(GL.MODELVIEW, 1);
+    let vertex = true;
+    let fragment = true;
+    for (let step = 0; step < 3000; step++)
+    {
+        const roll = below(10);
+        if (roll === 0)
+        {
+            scaled(GL.PROJECTION, now.projection = eighths());
+        }
+        else if (roll === 1)
+        {
+            scaled(GL.MODELVIEW, now.modelview = eighths());
+        }
+        else if (roll === 2)
+        {
+            scaled(GL.TEXTURE, now.texture = eighths());
+        }
+        else if (roll === 3)
+        {
+            now.env = eighths();
+            context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [now.env, 0, 0, 1]);
+        }
+        else if (roll === 4)
+        {
+            now.colour = eighths();
+            context.glColor4f(now.colour, 0, 0, 1);
+        }
+        else if (roll === 5)
+        {
+            vertex = below(2) === 1;
+            context[vertex ? 'glEnable' : 'glDisable'](GL.VERTEX_PROGRAM_ARB);
+        }
+        else if (roll === 6)
+        {
+            fragment = below(2) === 1;
+            context[fragment ? 'glEnable' : 'glDisable'](GL.FRAGMENT_PROGRAM_ARB);
+        }
+        else
+        {
+            // Another depth test than the last draw's: two alike would be joined.
+            context.glDepthFunc(expected.length % 2 ? GL.LESS : GL.LEQUAL);
+            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+            expected.push({ ...now, vertex, fragment });
+        }
+    }
+    await r.swap();
+    const { uniformsBuilt, uniformsReused } = r.renderer.diagnostics();
+    assert.ok(uniformsBuilt > 100 && uniformsReused > 100, `${uniformsBuilt} ${uniformsReused}`);
+    assert.deepEqual(r.divergences, []);
+    // The fixed block bound at each draw.
+    /** @type {Float32Array[]} */
+    const given = [];
+    /** @type {any} */
+    let block = null;
+    for (const call of r.gpu.calls)
+    {
+        if (call.op === 'setBindGroup')
+        {
+            block = call.resolved.find((/** @type {any} */ range)=>
+                range.size === UNIFORM.floats * 4) ?? block;
+        }
+        else if (call.op === 'drawIndexed')
+        {
+            given.push(new Float32Array(block.range.buffer, block.range.byteOffset,
+                UNIFORM.floats));
+        }
+    }
+    assert.equal(given.length, expected.length, 'no two draws were joined');
+    given.forEach((at, k)=>{
+        const { projection, modelview, texture, env, colour } = expected[k];
+        const read = [at[UNIFORM.modelViewProjection], at[UNIFORM.color]];
+        const kept = [projection * modelview, colour];
+        if (!expected[k].vertex)
+        {
+            read.push(at[UNIFORM.modelView], at[UNIFORM.textureMatrix]);
+            kept.push(modelview, texture);
+        }
+        if (!expected[k].fragment)
+        {
+            read.push(at[UNIFORM.envColor]);
+            kept.push(env);
+        }
+        assert.deepEqual(read, kept, `draw ${k}`);
+    });
+});
+
 test('a swap submits ready pipelines in order without a pending replay', async()=>{
     const r = rig();
     const { context, renderer } = r;
@@ -2275,9 +2415,10 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
     await r.swap();
     assert.equal(r.renderer.diagnostics().unflushed, 0);
     assert.equal(count, 6000);
-    // Three blocks per draw. Showing the completed frame has none.
+    // Three blocks per draw. Showing the completed frame has none. In the fixed one the parts
+    // no program reads (`readsFixedState`) are zero.
     assert.equal(hash.digest('hex'),
-        'aabcf251bcf8e2187c657097cdbb476b2cefc22c191b3304c3c4b755e41c3534');
+        '19ff3ef47b0dae3e40e103f5baf3bbf2f8007ae1030dea87e2e110f16e676a04');
 });
 
 test('a draw under both programs runs the emitted stages and fills their blocks', async()=>{

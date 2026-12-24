@@ -1278,7 +1278,7 @@ const INTEGER_FORMAT = /[su]int$/;
  * and -- when a program stage runs -- what its uniform block has to carry.
  *
  * @param {DrawState} state
- * @returns {{ code: string, label: string,
+ * @returns {{ code: string, label: string, readsFixedState: boolean,
  *             programs: ProgramStages | null, glsl?: GlslStages }}
  */
 export function generateDraw(state){
@@ -1288,9 +1288,20 @@ export function generateDraw(state){
     const made = state.stipple && generated.code !== ''
         ? { ...generated, code: stippled(generated.code, state.stipple) } : generated;
     const targets = state.targets?.length ?? 1;
-    return targets > 1 && !state.glsl && made.code !== '' ? { ...made,
-        code: broadcast(made.code, targets) } : made;
+    // The passes before a draw are texts of their own, and read the block as well.
+    const glsl = /** @type {GlslStages | undefined} */ (/** @type {any} */ (made).glsl);
+    const passes = glsl?.geometry || glsl?.tessellation || glsl?.capture;
+    return { ...made, readsFixedState: Boolean(passes) || FIXED_STATE.test(made.code),
+        code: targets > 1 && !state.glsl && made.code !== '' ? broadcast(made.code, targets)
+            : made.code };
 }
+
+/**
+ * What of the uniform block only the fixed stages and gl_ built-ins read: found in the text
+ * itself, so a draw is never said to leave out what its shader reads.
+ */
+const FIXED_STATE = new RegExp('\\buniforms\\.(modelView|normalMatrix|textureMatrix|planes|envColor'
+    + '|lightModelAmbient|material|lights)\\b');
 
 /** Where every draw's fragment stage starts: the fixed one's, a program's, a GLSL one's. */
 const FRAGMENT_ENTRY = /fn fragmentMain\(input: VertexOut[^{]*\{\n/;

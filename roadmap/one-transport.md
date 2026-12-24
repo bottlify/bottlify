@@ -90,6 +90,8 @@ One context, in the worker, and one ring from the guest to it.
   be larger, or read while the frame is made.
 - **Waking.** Little crosses while a frame is made, so the engine's turn between slices looks at
   the heads and rings the worker's bell, as it plays the rings itself now (`drainRings`).
+  Whether playing OpenGL's ring between turns pays is not known: a Direct3D ring played sooner, from
+  4 KiB on, gave Call of Duty 4 13 to 18 % fewer frames (`negative-results.md`, 2026-12-24).
 - **Questions.** Three ways, by how often a call is made: the block's mirrors, for what a routine can
   keep (it keeps the array sources already; the texture units are next); the engine's own tables,
   for names; the worker, for the rest, which waits for everything before it. A program that asks
