@@ -1839,6 +1839,13 @@ function describe(result, context, calls, symbols){
                 + ` generations; misses by what they met first: ${Object.entries(
                     groups.missedFor).map(([kind, count])=>`${kind} ${count}`).join(', ')
                     || 'none'}` : '      bind groups: not measured');
+            // A load shows no frame: its texels are memory until the GPU has taken them.
+            const under = gpuHeld.uploadsUnderWay;
+            say(under ? `      texture uploads under way: at most ${mb(under.mostFlying)} MB`
+                + ` submitted and not done, ${mb(under.mostLoose)} MB with no submit between;`
+                + ` ${under.submits} submits of their own, ${under.waits} waits for the GPU;`
+                + ` staging buffers at most ${mb(gpuHeld.holders?.staging?.peakBytes ?? NaN)} MB`
+                : '      texture uploads under way: not measured');
             // Copies through a view mean the run's memory was not opted into one buffer.
             const copies = gpuHeld.copies;
             say(copies ? `      copies past 64 bytes: ${copies.within} within one buffer,`

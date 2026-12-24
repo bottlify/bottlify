@@ -16,6 +16,7 @@ import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js'
 import { generateFixedFunction } from './internal/fixedfunction.js';
 import { decodeFvf } from './internal/vertexformat.js';
 import { ObjectCache } from './internal/object-cache.js';
+import { createUploads } from './internal/uploads.js';
 import { Cuts, scopeOf } from './internal/scope.js';
 import {
     DEPTH_WRITE_SHADER, depthHasStencil, depthReadGrid, depthReadShader, depthReadValues,
@@ -534,8 +535,8 @@ export function createBackend(options){
         }
         return carries.finish();
     };
-    /** @type {any[]} */
-    const pendingCopies = [];
+    /** The texture uploads made between frames, and how many bytes of them are under way. */
+    const uploads = createUploads({ device, queue, atMost: options.uploadsAtMost });
     /**
      * When each surface was last written, and when each frame was presented.
      *
@@ -602,10 +603,13 @@ export function createBackend(options){
         device,
         queue,
         stagingUsage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST,
-        onUpload: record=>profiler.textureUpload(record),
+        onUpload: record=>{
+            profiler.textureUpload(record);
+            uploads.handed(record.bytes, openFrame !== null && !openFrame.ended);
+        },
         // A copy needs an encoder, and there is only ever the frame's. An upload
-        // issued while a frame is open joins it; one issued between frames waits
-        // for the next encoder rather than opening a second one. Either way the
+        // issued while a frame is open joins it; those issued between frames wait
+        // for the next encoder, or go alone by the piece (`uploads.js`). In a frame the
         // staging buffer the copy reads from is only safe to destroy once the
         // frame that encoded the copy has been submitted, so it is tracked on
         // that frame (`frame.stagingBuffers`) rather than here.
@@ -616,7 +620,7 @@ export function createBackend(options){
                 openFrame.stagingBuffers.push(source.buffer);
                 return;
             }
-            pendingCopies.push({ source, destination, size });
+            uploads.copy(source, destination, size);
         },
     });
 
@@ -1191,13 +1195,7 @@ export function createBackend(options){
     const destroyTexture = texture=>{
         // Texels still waiting for the next frame's encoder go with it: a copy into a texture
         // destroyed meanwhile has the whole frame refused.
-        for (let at = pendingCopies.length - 1; at >= 0; at--)
-        {
-            if (pendingCopies[at].destination.texture === texture)
-            {
-                pendingCopies.splice(at, 1)[0].source.buffer.destroy();
-            }
-        }
+        uploads.forget(texture);
         texture.destroy();
         profiler.count('surfacesDestroyed');
     };
@@ -1712,6 +1710,7 @@ export function createBackend(options){
                 list[last] = commands;
                 queue.submit(list);
                 list.fill(null);
+                uploads.submitted();
             }
             timing?.settle();
             profiler.count('submits');
@@ -2114,12 +2113,7 @@ export function createBackend(options){
             // Copies issued between frames: encoded into this frame's encoder now, so it is
             // this frame's submit that frees their staging buffers.
             profiler.phaseBegin('uploads');
-            while (pendingCopies.length > 0)
-            {
-                const copy = pendingCopies.shift();
-                encoder.copyBufferToTexture(copy.source, copy.destination, copy.size);
-                stagingBuffers.push(copy.source.buffer);
-            }
+            uploads.encode(encoder, stagingBuffers);
             profiler.phaseEnd('uploads');
 
             openFrame = frame;
@@ -2146,6 +2140,10 @@ export function createBackend(options){
             return typeof queue.onSubmittedWorkDone === 'function'
                 ? queue.onSubmittedWorkDone() : null;
         },
+
+        /** Null, or what settles once the uploads under way are few enough to go on (`uploads.js`). */
+        uploadRoom: uploads.room,
+        uploadFigures: uploads.figures,
 
         lastPresented(){
             return lastPresented;
@@ -2210,7 +2208,7 @@ export function createBackend(options){
                 // is a cut no frame will replay, and every backing retired
                 // since is held for it.
                 unsubmittedCuts: frames.cuts.length,
-                pendingTextureCopies: pendingCopies.length,
+                pendingTextureCopies: uploads.waitingCopies(),
                 // Read against the page's own record of when it copied each
                 // frame: a write to a surface timed before that copy is the
                 // ordering violation, and it can be named frame by frame.
@@ -2236,11 +2234,7 @@ export function createBackend(options){
             // Staged between frames but never encoded: their buffers are not on
             // any frame's list, so dropping the queue without destroying them
             // first would leak one per queued copy.
-            for (const copy of pendingCopies)
-            {
-                copy.source.buffer.destroy();
-            }
-            pendingCopies.length = 0;
+            uploads.dispose();
             spareStaging?.buffer.destroy();
             spareStaging = null;
             caches.forEach(kept=>kept.clear());

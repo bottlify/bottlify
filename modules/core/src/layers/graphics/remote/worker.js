@@ -277,6 +277,8 @@ export function serveGraphics(scope, deps){
     let shadersBy = null;
     /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
     let uploadsBy = null;
+    /** What its texture uploads had under way. @type {(() => any) | null} */
+    let underWayBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -825,6 +827,7 @@ export function serveGraphics(scope, deps){
         cachedBy = ()=>backend.cached();
         shadersBy = ()=>backend.shaderStats();
         uploadsBy = ()=>bufferTotals(backend.diagnostics());
+        underWayBy = ()=>backend.uploadFigures();
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
 
@@ -1078,12 +1081,12 @@ export function serveGraphics(scope, deps){
         }
         receiver = createReceiver({ played, rings, serve: !driven, run: here,
             doing, did: (name, kind)=>watch?.did(name, kind),
-            whileFull: driven?.drain,
+            whileFull: driven?.drain, room: backend.uploadRoom,
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 shaders: shadersBy?.() ?? null, cached: cachedBy?.() ?? null,
-                uploads: uploadsBy?.() ?? null,
+                uploads: uploadsBy?.() ?? null, uploadsUnderWay: underWayBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures(),
                 roomsHeld: heldLine([backendRooms, ...roomsOpen].map(one=>one.figures().byName)),
                 screen: screenOn.figures() } : null),

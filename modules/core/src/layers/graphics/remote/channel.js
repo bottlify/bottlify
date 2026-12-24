@@ -1237,10 +1237,12 @@ export { shared as sharedNow };
  * @param {(name: string, kind?: string) => void} [options.did]  told of each call ended and of
  *     each batch come (`worker-watch.js`)
  * @param {{ name: string }} [options.doing]  where the call being played is named
+ * @param {() => Promise<void> | null} [options.room]  asked after each batch: what the next
+ *     waits for, where the device has too much under way
  */
 export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
     latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
-    did = ()=>{}, doing = { name: '' } })
+    did = ()=>{}, doing = { name: '' }, room = ()=>null })
 {
     let presented = 0;
     /** Whether the reading stopped for what the call played last still reads. */
@@ -1432,12 +1434,21 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
         return !failed;
     };
-    const batchSpent = ()=>{
+    const batchGiven = ()=>{
         batch.given = true;
         if (!batch.taking)
         {
             calls.resume();
         }
+    };
+    const batchSpent = ()=>{
+        const full = room();
+        if (full)
+        {
+            full.then(batchGiven);
+            return;
+        }
+        batchGiven();
     };
 
     /**
