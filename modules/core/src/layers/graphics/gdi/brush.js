@@ -79,6 +79,11 @@ function hatchCovers(style, x, y){
 }
 
 /**
+ * The order a sixteen-bit surface's four by four pixels round up in, and a brush's on one bit.
+ */
+export const DITHER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/**
  * @typedef {Object} PatternOptions
  * @property {any} attributes                  The brush object's attributes.
  * @property {number} bkMode
@@ -86,6 +91,8 @@ function hatchCovers(style, x, y){
  * @property {{ x: number, y: number }} origin The brush origin, in surface coordinates.
  * @property {number} [textColor]  What a monochrome pattern's 0 bits are drawn in.
  * @property {boolean} [mono]      Whether the destination is monochrome.
+ * @property {readonly number[]} [oneBit]  On a destination of one bit, the pixels a halftone
+ *           makes of dark and of light.
  * @property {() => number[]} [paletteColors]  The DC's palette, as pixels, for a
  *           pattern whose colours are indices into it.
  */
@@ -126,10 +133,21 @@ export function createPattern(options){
         const colours = tile.mono && !options.mono
             ? [colorToPixel(options.textColor ?? 0), colorToPixel(options.bkColor)]
             : null;
+        // A brush of more colours than a table has is halftoned onto one bit, over its own four by
+        // four pixels, by how bright each is (Wine's dib.c, the 8888 and 24-bit brushes on "1").
+        // The weights are the usual ones, not measured: the pictures hold them only loosely.
+        const { oneBit } = options;
+        const tones = oneBit && tile.bitCount > 8 ? oneBit : null;
         return (x, y)=>{
             const column = (((x - originX) % tile.width) + tile.width) % tile.width;
             const row = (((y - originY) % tile.height) + tile.height) % tile.height;
             const pixel = tile.read(column, row);
+            if (tones)
+            {
+                const bright = (((pixel >>> 16) & 0xff) * 30 + ((pixel >>> 8) & 0xff) * 59
+                    + (pixel & 0xff) * 11) / 100;
+                return tones[bright + DITHER[(row & 3) * 4 + (column & 3)] * 16 >= 255 ? 1 : 0];
+            }
             return colours ? colours[(pixel & 0xffffff) === 0 ? 0 : 1] : pixel;
         };
     }

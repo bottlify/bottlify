@@ -6,7 +6,9 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
+import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -18,16 +20,19 @@ import { joinGraphicsClient, placeGraphicsClient } from './client-link.js';
 import { lendBackend } from './connect.js';
 import { serveGraphics as serve } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
+import { connectGraphicsWorker } from './connect.js';
+import { createDirectDraw } from '../ddraw/objects.js';
 import { liveDumpOf } from '../../../process/live-dump.js';
 import { linkedGraphics } from './worker.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRings } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
-import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { lendingOver } from './lending.fixture.js';
-import { placeLending } from './lending.js';
+import { createBorrower, placeLending } from './lending.js';
+import { SHOWN_BYTES } from './shown.js';
 import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -89,8 +94,8 @@ after(()=>Promise.all([...open].map(async one=>{
     }
 })));
 
-const linked = ()=>{
-    const linking = linkedGraphics(lent);
+const linked = (over = lent)=>{
+    const linking = linkedGraphics(over);
     open.add(linking);
     return linking;
 };
@@ -126,15 +131,16 @@ function rootOn(send, data){
  *
  * @param {ReturnType<typeof createFakeDevice>} [gpu]
  * @param {import('../../cache/scratch.js').Hold} [hold]
+ * @param {typeof lent} [over]  the run it serves
  */
-async function openedWorker(gpu = createFakeDevice(), hold = roomyHold){
+async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent){
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any[]} */
     const posted = [];
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    const linking = linked();
+    const linking = linked(over);
     const served = serveGraphics(scope, { hold, run: linking.run,
         handlers: linking.handlers,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
@@ -285,6 +291,91 @@ test('a linked root draws and releases its rings and lending in the run', async 
     await settle();
     assert.equal(served.roots(), 0);
     assert.deepEqual(run.figures().places, before);
+});
+
+test('Direct3D objects made and let go of one after another leave nothing of the run\'s memory'
+    + ' taken, and one with a device ends with it', async t=>{
+    // A program's RAM with its frame table, as a process in a space has them.
+    const over = await lendingOver(0x90000, 0x10000, 3);
+    const { linking, served } = await openedWorker(undefined, undefined, over);
+    const { run } = over;
+    let next = 0x50000;
+    const end = connectGraphicsWorker({ worker: /** @type {any} */ (
+        new EventTarget()), link: { ...linking.bridge, handlers: {} }, device: /** @type {any} */ (null), presentTo: ()=>{}, run,
+    sharedMemory: ()=>over.ram, framesAt: ()=>over.frames, ramInRun: ()=>true,
+    holdPages: ()=>({ lend: -1 }) });
+    t.after(async()=>{
+        await end.dispose();
+        await linking.close();
+    });
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const root = ()=>end.root('d3d9', createDirect3D9, { ...recording(),
+        guest: portOver(over.ram), allocate: (/** @type {number} */ bytes)=>{
+            const at = next;
+            next += (bytes + 0xff) & ~0xff;
+            return at;
+        } });
+    await settle();
+    const before = used();
+    for (let made = 0; made < 12; made++)
+    {
+        assert.equal(root().release(), 0);
+        await settle();
+        assert.equal(used(), before, `after ${made + 1}`);
+    }
+    // A device keeps its object: both end with the device, what it drew played first.
+    const direct3D = root();
+    /** @type {{ device?: any }} */
+    const out = {};
+    direct3D.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out);
+    direct3D.release();
+    await settle();
+    assert.equal(served.roots(), 1);
+    out.device.Clear(0, null, D3DCLEAR.TARGET, 0xff112233, 1, 0);
+    await out.device.Present();
+    assert.equal(out.device.release(), 0);
+    await settle();
+    assert.equal(served.roots(), 0);
+    assert.equal(used(), before);
+    assert.equal(end.measurements().length, 1, 'the last one let go of is still reported');
+    // Each made as the one before leaves, its rings where those were: an answer still wakes
+    // this thread.
+    for (let made = 0; made < 24; made++)
+    {
+        const again = root();
+        again.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out);
+        again.release();
+        await settle(8 + made % 6);
+        const late = new Promise(resolve=>setTimeout(resolve, 2000, 'late'));
+        assert.notEqual(await Promise.race([out.device.idle(), late]), 'late', `root ${made}`);
+        out.device.release();
+        await settle(8 + made % 4);
+    }
+    await settle();
+    assert.equal(used(), before);
+    // Two at once, as a program that makes a second one to look at before it drops the first.
+    const both = [root(), root()];
+    await settle();
+    assert.equal(both[0].release(), 0);
+    await settle();
+    assert.equal(served.roots(), 1);
+    assert.equal(both[1].release(), 0);
+    await settle();
+    assert.equal(used(), before);
+    // DirectDraw's object is what a Direct3D 7 one goes with.
+    const ddraw = createDirectDraw({});
+    end.root('d3d7', ()=>null, { ddraw, guest: portOver(over.ram) });
+    await settle();
+    assert.equal(served.roots(), 1);
+    assert.equal(ddraw.release('IDirectDraw7'), 0);
+    await settle();
+    assert.equal(served.roots(), 0);
+    assert.equal(used(), before);
+    // A call on what is gone, a report's as a rule, is answered and breaks nothing.
+    assert.doesNotThrow(()=>out.device.diagnostics());
+    assert.doesNotThrow(()=>direct3D.release());
 });
 
 test('the worker sends one frame at a time, the newest, and counts those replaced unsent',
@@ -926,6 +1017,236 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
             await linking.close();
         }
     });
+
+test('a worker that leaves a run lets all of it go and keeps the canvas for the next', async()=>{
+    const { canvas, screen } = createFakeDevice();
+    /** @type {Set<(event: any) => void>} */
+    const listeners = new Set();
+    /** @type {any} */
+    const scope = { postMessage(){},
+        addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+            listeners.add(take),
+        removeEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+            listeners.delete(take) };
+    /** @type {any} */
+    let keptCanvas = null;
+    for (const value of [1, 2])
+    {
+        const gpu = createFakeDevice();
+        /** @type {Set<any>} */
+        const errors = new Set();
+        const said = { destroyed: 0 };
+        Object.assign(gpu.device, { queue: gpu.queue, destroy: ()=>said.destroyed++,
+            addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+                errors.add(take),
+            removeEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
+                errors.delete(take) });
+        const linking = linked();
+        const served = serveGraphics(scope, { hold: roomyHold, run: linking.run, keptCanvas,
+            handlers: linking.handlers, gpu: { requestAdapter: async()=>({ features: new Set(),
+                info: {}, requestDevice: async()=>gpu.device }) } });
+        linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+        await linking.handlers.graphics.open({});
+        if (!keptCanvas)
+        {
+            listeners.forEach(take=>take({ data: { type: 'canvas', canvas } }));
+        }
+        await linking.handlers.graphics.canvas(null);
+        const at = await linking.handlers.graphics.surfaces(1);
+        const { run } = lent;
+        const place = run.place(16);
+        new Uint8Array(run.memory.buffer, place, 16).fill(value);
+        linking.handlers.graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
+        assert.equal(listeners.size, 1);
+        assert.equal(errors.size, 1);
+        keptCanvas = await served.leave();
+        assert.equal(keptCanvas, canvas);
+        assert.ok(screen.getCurrentTexture().bytes.every((/** @type {number} */ b)=>b === value),
+            'what waited was shown first');
+        assert.equal(listeners.size, 0, 'the thread hears nothing for it');
+        assert.equal(errors.size, 0, 'nor does its device, which the canvas keeps');
+        assert.equal(said.destroyed, 1);
+        assert.equal(run.place(SHOWN_BYTES), at, 'its place in the run given back');
+        await linking.close();
+    }
+});
+
+// Direct3D's renderer draws every frame into one surface, and the screen copies it as the task
+// ends. OpenGL's swaps copy into two of their own by turns, so there is nothing to draw over.
+for (const driven of [false, true])
+{
+    test(`the frame shown is the one presented, its surface drawn over at once, ${
+        driven ? 'both in one task' : 'as the ring is read'}`, async()=>{
+        const { canvas, screen } = createFakeDevice();
+        const gpu = createFakeDevice();
+        Object.assign(gpu.device, { queue: gpu.queue });
+        const linking = linked();
+        linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+        const scope = /** @type {any} */ ({ postMessage(){} });
+        const served = serveGraphics(scope, { hold: freshSpace('drawn-over').hold,
+            run: linking.run, keptCanvas: canvas, handlers: linking.handlers,
+            ...driven ? { driven: { drain(){}, borrow: ()=>createBorrower(rootLending(),
+                address=>address, lent.borrowing, assert.fail) } } : {},
+            gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+                requestDevice: async()=>gpu.device }) } });
+        await linking.handlers.graphics.open({ frames: 'bitmap' });
+        await linking.handlers.graphics.canvas(null);
+        const sender = rootOn(data=>scope.onmessage({ data }),
+            { api: 'd3d9', options: {}, source: 1 });
+        const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        const { device } = out;
+        const back = { surface: /** @type {any} */ (null) };
+        const read = { surface: /** @type {any} */ (null) };
+        device.GetBackBuffer(0, 0, 0, back);
+        device.CreateOffscreenPlainSurface(8, 8, D3DFMT.X8R8G8B8, D3DPOOL.SYSTEMMEM, read);
+        /** @param {number} colour */
+        const clear = colour=>device.Clear(0, null, D3DCLEAR.TARGET, colour, 1, 0);
+        try
+        {
+            for (let frame = 0; frame < 3; frame++)
+            {
+                clear(0xffff0000);
+                const presented = device.Present();
+                clear(0xff00ff00);
+                // Sent to the GPU with no Present: it is read back.
+                const copied = device.GetRenderTargetData(back.surface, read.surface);
+                if (driven)
+                {
+                    await settle();
+                    served.take();
+                }
+                await presented;
+                assert.equal(await copied, D3D_OK);
+                await settle();
+                assert.deepEqual([...screen.getCurrentTexture().bytes.subarray(0, 4)],
+                    [0, 0, 0xff, 0xff], `frame ${frame}: red`);
+                const [target] = gpu.of('createTexture').filter(call=>
+                    call.descriptor.label === 'target');
+                assert.deepEqual([...target.texture.bytes.subarray(0, 4)], [0, 0xff, 0, 0xff],
+                    'and green is in the very surface it was drawn on');
+            }
+        }
+        finally
+        {
+            sender.close();
+            // Driven, the root's end is read by hand as well.
+            served.take();
+            served.close();
+            await linking.close();
+        }
+    });
+}
+
+/** A device that can be lost, made apart: it holds nothing of who asked for it. */
+const losable = ()=>{
+    const { device, queue } = createFakeDevice();
+    /** @type {{ destroyed: number, lose: (info: { reason: string }) => void }} */
+    const said = { destroyed: 0, lose(){} };
+    Object.assign(device, { queue, lost: new Promise(resolve=>{
+        said.lose = resolve;
+    }), destroy(){
+        said.destroyed++;
+        said.lose({ reason: 'destroyed' });
+    } });
+    return { device, said };
+};
+
+/**
+ * One run of a worker with the canvas, its device lost in it and another made: what the run's
+ * scope holds, and what was done to that second device.
+ *
+ * @param {any} canvas
+ */
+async function runWithLoss(canvas){
+    const scope = Object.assign(new EventTarget(), { postMessage(){} });
+    const linking = linked();
+    linking.bridge.handlers.screen = { shown(){}, failed: assert.fail };
+    /** @type {ReturnType<typeof losable>['said'][]} */
+    const devices = [];
+    const gpu = { requestAdapter: async()=>({ features: new Set(), info: {},
+        requestDevice: async()=>{
+            const { device, said } = losable();
+            devices.push(said);
+            return device;
+        } }) };
+    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+        handlers: linking.handlers, gpu });
+    const { graphics } = linking.handlers;
+    await graphics.open({});
+    scope.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'canvas', canvas } }));
+    await graphics.canvas(null);
+    await graphics.surfaces(1);
+    devices[0].lose({ reason: 'unknown' });
+    await settle();
+    // On the second device, which the canvas keeps from here on.
+    const place = lent.run.place(16);
+    graphics.surface(1, 1, place, 16, 2, 2, 8, 'bgra8unorm', 1, 1);
+    await served.leave();
+    lent.run.give(place);
+    await linking.close();
+    delete linking.handlers.graphics;
+    return { held: new WeakRef(gpu), destroyed: devices.map(({ destroyed })=>destroyed) };
+}
+
+test('the device made after a loss goes with its run, and keeps nothing of it', async()=>{
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const { canvas, of } = createFakeDevice();
+    const { held, destroyed } = await runWithLoss(canvas);
+    assert.deepEqual(destroyed, [1, 1]);
+    assert.equal(new Set(of('configure').map(call=>call.descriptor.device)).size, 1,
+        'the canvas was given a device, and keeps it');
+    for (let turn = 0; turn < 40 && held.deref(); turn++)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+        gc();
+    }
+    assert.equal(held.deref(), undefined, 'what the run was served with is collected');
+});
+
+test('the screen\'s next device is of the adapter the run asked for', async()=>{
+    /** @type {any[]} */
+    const asked = [];
+    /** @type {(info: { reason: string }) => void} */
+    let loseDevice = ()=>{};
+    /** @type {((event: any) => void)[]} */
+    const listeners = [];
+    /** @type {any} */
+    const scope = { postMessage(){}, addEventListener: (/** @type {string} */ _type,
+        /** @type {any} */ take)=>listeners.push(take) };
+    const linking = linked();
+    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+        handlers: linking.handlers,
+        gpu: { requestAdapter: async(/** @type {any} */ options)=>{
+            asked.push(options);
+            return { features: new Set(), info: {}, requestDevice: async()=>{
+                const { device, queue } = createFakeDevice();
+                return Object.assign(device, { queue, lost: new Promise(resolve=>{
+                    loseDevice = resolve;
+                }) });
+            } };
+        } } });
+    try
+    {
+        await linking.handlers.graphics.open({ software: true });
+        const { canvas } = createFakeDevice();
+        listeners.forEach(take=>take({ data: { type: 'canvas', canvas } }));
+        await linking.handlers.graphics.canvas(null);
+        loseDevice({ reason: 'unknown' });
+        await settle();
+        assert.deepEqual(asked, [{ forceFallbackAdapter: true }, { forceFallbackAdapter: true }]);
+    }
+    finally
+    {
+        served.close();
+        await linking.close();
+    }
+});
 
 test('each process\'s frames keep a slot of their own, say whose they are, and are sent in turn',
     async()=>{

@@ -19,7 +19,6 @@
  */
 
 import { verifyGuestRange } from '../../../system/port.js';
-import { ansiUnit, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { POINT as POINT_LAYOUT, struct } from '../../../system/layout.js';
 
@@ -43,19 +42,15 @@ export const LOGBRUSH64 = LOGBRUSH_LAYOUT.at(8);
 /** The face name field of a LOGFONT is this many characters, terminator included. */
 export const LF_FACESIZE = 32;
 
-/** LOGFONT's fields before the face name: five LONGs, then eight bytes, unpadded. */
-const LOGFONT_HEAD = /** @type {Declared[]} */ ([
+/** LOGFONT: five LONGs, eight bytes, and the face name in the text of its form. */
+export const LOGFONT = struct(/** @type {Declared[]} */ ([
     ...all(['lfHeight', 'lfWidth', 'lfEscapement', 'lfOrientation', 'lfWeight'], 'i32'),
     ...['lfItalic', 'lfUnderline', 'lfStrikeOut', 'lfCharSet', 'lfOutPrecision',
         'lfClipPrecision', 'lfQuality', 'lfPitchAndFamily'].map(name=>[name, 'u8']),
-]);
-
-/** LOGFONTA: the face name in bytes. */
-export const LOGFONTA = struct([...LOGFONT_HEAD, ['lfFaceName', 'u8', LF_FACESIZE]]).at(4);
-
-/** LOGFONTW: LOGFONTA with the face name as 32 WCHARs. */
-export const LOGFONTW_SIZE = struct([...LOGFONT_HEAD, ['lfFaceName', 'u16', LF_FACESIZE]])
-    .sizeOf(4);
+    ['lfFaceName', 'tchar', LF_FACESIZE],
+]));
+/** LOGFONTA, whose fields but the face name are LOGFONTW's too. */
+export const LOGFONTA = LOGFONT.at(4, 1);
 
 /** BITMAPINFOHEADER. biPlanes and biBitCount are WORDs; everything else is 32 bits. */
 export const BITMAPINFOHEADER_LAYOUT = struct([['biSize', 'u32'], ['biWidth', 'i32'],
@@ -118,23 +113,17 @@ const TEXTMETRIC_LONGS = all(['tmHeight', 'tmAscent', 'tmDescent', 'tmInternalLe
 /** Its five BYTEs after the four characters. */
 const TEXTMETRIC_BYTES = /** @type {Declared[]} */ (['tmItalic', 'tmUnderlined', 'tmStruckOut',
     'tmPitchAndFamily', 'tmCharSet'].map(name=>[name, 'u8']));
-/** @param {'u8' | 'u16'} character @returns {Declared[]} */
-const textMetricCharacters = character=>['tmFirstChar', 'tmLastChar', 'tmDefaultChar',
-    'tmBreakChar'].map(name=>[name, character]);
 
-/**
- * TEXTMETRICA. Nine bytes sit past the eleven LONGs, and the structure is
- * padded from 53 to 56 so that an array of them stays LONG-aligned.
- */
-export const TEXTMETRICA = struct([...TEXTMETRIC_LONGS, ...textMetricCharacters('u8'),
-    ...TEXTMETRIC_BYTES]).at(4);
+/** GCP_RESULTS in either spelling: what GetCharacterPlacement fills, each array where one is given. */
+export const GCP_RESULTS = struct([['lStructSize', 'u32'], ['lpOutString', 'ptr'],
+    ['lpOrder', 'ptr'], ['lpDx', 'ptr'], ['lpCaretPos', 'ptr'], ['lpClass', 'ptr'],
+    ['lpGlyphs', 'ptr'], ['nGlyphs', 'u32'], ['nMaxFit', 'i32']]);
 
-/**
- * TEXTMETRICW: TEXTMETRICA's LONGs, then the four characters as WCHARs, so
- * everything after them sits four bytes further on and the whole is 60.
- */
-const TEXTMETRICW = struct([...TEXTMETRIC_LONGS, ...textMetricCharacters('u16'),
-    ...TEXTMETRIC_BYTES]).at(4);
+/** TEXTMETRIC: eleven LONGs, four characters, five bytes, padded to a LONG. */
+export const TEXTMETRIC = struct([...TEXTMETRIC_LONGS, .../** @type {Declared[]} */ (
+    ['tmFirstChar', 'tmLastChar', 'tmDefaultChar', 'tmBreakChar'].map(name=>[name, 'tchar'])),
+...TEXTMETRIC_BYTES]);
+export const TEXTMETRICA = TEXTMETRIC.at(4, 1);
 
 /** POINT, which every *Ex function hands the previous value back through. */
 export const POINT = POINT_LAYOUT.at(4);
@@ -229,92 +218,24 @@ export function readLogBrush(memory, address){
  *           realised, carried by a font as a DC draws with it.
  */
 
+/** @typedef {import('../common/text.js').Text} Text */
+
 /**
- * @param {StructMemory} memory
- * @param {number} address
+ * A LOGFONT of the text's form: the face name is a fixed field, NUL-padded
+ * rather than NUL-terminated, and a name that fills it has no terminator.
+ *
+ * @param {StructMemory} guest @param {number} address @param {Text} text  the guest's
+ */
+export const readLogFont = (guest, address, text)=>
+    logFontWith(guest, address, text.read(address + LOGFONTA.lfFaceName, LF_FACESIZE));
+
+/**
+ * A LOGFONT's fields where they lie, with the face name read already.
+ *
+ * @param {StructMemory} memory @param {number} address @param {string} faceName
  * @returns {LogFontFields}
  */
-export function readLogFont(memory, address){
-    // The face name is a fixed-width array, not a pointer: it is NUL-padded
-    // rather than NUL-terminated, and a name that fills it has no terminator
-    // at all.
-    const fields = readLogFontFields(memory, address);
-    const at = address + LOGFONTA.lfFaceName;
-    verifyGuestRange(memory, at, LF_FACESIZE);
-    let faceName = '';
-    for (let index = 0; index < LF_FACESIZE; index++)
-    {
-        const byte = memory.u8(at + index);
-        if (byte === 0)
-        {
-            break;
-        }
-        faceName += String.fromCharCode(ansiUnit(byte));
-    }
-    return { ...fields, faceName };
-}
-
-/**
- * A LOGFONTW: the same fields, the face name in UTF-16.
- *
- * @param {StructMemory} memory
- * @param {number} address
- * @returns {LogFontFields}
- */
-export function readLogFontW(memory, address){
-    let faceName = '';
-    for (let at = 0; at < LF_FACESIZE; at++)
-    {
-        const unit = memory.u16(address + LOGFONTA.lfFaceName + at * 2);
-        if (unit === 0)
-        {
-            break;
-        }
-        faceName += String.fromCharCode(unit);
-    }
-    return { ...readLogFontFields(memory, address), faceName };
-}
-
-/**
- * A LOGFONT as the program's own structure holds it: LOGFONTA's face name in
- * bytes, LOGFONTW's in UTF-16, NUL-padded to the end of the field either way.
- *
- * @param {LogFontFields} font
- * @param {boolean} wide
- * @returns {Uint8Array}
- */
-export function logFontBytes(font, wide){
-    const bytes = new Uint8Array(wide ? LOGFONTW_SIZE : LOGFONTA.SIZE);
-    const view = new DataView(bytes.buffer);
-    [font.height, font.width, font.escapement, font.orientation, font.weight]
-        .forEach((value, index)=>view.setInt32(LOGFONTA.lfHeight + index * 4, value | 0, true));
-    [font.italic, font.underline, font.strikeOut, font.charSet, font.outPrecision,
-        font.clipPrecision, font.quality, font.pitchAndFamily]
-        .forEach((value, index)=>{
-            bytes[LOGFONTA.lfItalic + index] = value & 0xff;
-        });
-    // The last unit of the field stays the terminator whatever the name's length.
-    const name = font.faceName.slice(0, LF_FACESIZE - 1);
-    if (!wide)
-    {
-        bytes.set(encodeAnsi(name), LOGFONTA.lfFaceName);
-        return bytes;
-    }
-    for (let at = 0; at < name.length; at++)
-    {
-        view.setUint16(LOGFONTA.lfFaceName + at * 2, name.charCodeAt(at), true);
-    }
-    return bytes;
-}
-
-/**
- * Everything of a LOGFONT but its face name, which is where the A and W
- * layouts part.
- *
- * @param {StructMemory} memory
- * @param {number} address
- */
-function readLogFontFields(memory, address){
+export function logFontWith(memory, address, faceName){
     /** @param {number} at */
     const byte = at=>memory.u8(address + LOGFONTA.lfItalic + at);
     return {
@@ -331,7 +252,28 @@ function readLogFontFields(memory, address){
         clipPrecision: byte(5),
         quality: byte(6),
         pitchAndFamily: byte(7),
+        faceName,
     };
+}
+
+/**
+ * A LOGFONT as the program's own structure of the text's form holds it.
+ *
+ * @param {LogFontFields} font @param {Text} text
+ * @returns {Uint8Array}
+ */
+export function logFontBytes(font, text){
+    const bytes = new Uint8Array(LOGFONT.sizeOf(4, text.unit));
+    const view = new DataView(bytes.buffer);
+    [font.height, font.width, font.escapement, font.orientation, font.weight]
+        .forEach((value, index)=>view.setInt32(LOGFONTA.lfHeight + index * 4, value | 0, true));
+    [font.italic, font.underline, font.strikeOut, font.charSet, font.outPrecision,
+        font.clipPrecision, font.quality, font.pitchAndFamily]
+        .forEach((value, index)=>{
+            bytes[LOGFONTA.lfItalic + index] = value & 0xff;
+        });
+    bytes.set(text.field(font.faceName, LF_FACESIZE), LOGFONTA.lfFaceName);
+    return bytes;
 }
 
 /**
@@ -449,33 +391,14 @@ export function readLogPalette(memory, address){
  */
 
 /**
- * @param {StructMemory} memory
- * @param {number} address
- * @param {TextMetricFields} metrics
- */
-export function writeTextMetrics(memory, address, metrics){
-    writeTextMetricsAs(memory, address, metrics, false);
-}
-
-/**
- * A TEXTMETRICW: the same measures, the four characters as WCHARs.
+ * A TEXTMETRIC of the text's form, its four characters bytes or words.
  *
- * @param {StructMemory} memory
- * @param {number} address
- * @param {TextMetricFields} metrics
+ * @param {StructMemory} memory @param {number} address
+ * @param {TextMetricFields} metrics @param {Text} text
  */
-export function writeTextMetricsW(memory, address, metrics){
-    writeTextMetricsAs(memory, address, metrics, true);
-}
-
-/**
- * @param {StructMemory} memory
- * @param {number} address
- * @param {TextMetricFields} metrics
- * @param {boolean} wide
- */
-function writeTextMetricsAs(memory, address, metrics, wide){
-    const bytes = new Uint8Array(wide ? TEXTMETRICW.SIZE : TEXTMETRICA.SIZE);
+export function writeTextMetrics(memory, address, metrics, text){
+    const layout = TEXTMETRIC.at(4, text.unit);
+    const bytes = new Uint8Array(layout.SIZE);
     const view = new DataView(bytes.buffer);
     /** @param {number} offset @param {number} value */
     const long = (offset, value)=>view.setInt32(offset, value | 0, true);
@@ -490,9 +413,8 @@ function writeTextMetricsAs(memory, address, metrics, wide){
     long(TEXTMETRICA.tmOverhang, 0);
     long(TEXTMETRICA.tmDigitizedAspectX, metrics.digitizedAspectX);
     long(TEXTMETRICA.tmDigitizedAspectY, metrics.digitizedAspectY);
-    const layout = wide ? TEXTMETRICW : TEXTMETRICA;
     /** @param {number} offset @param {number} value */
-    const character = (offset, value)=>(wide
+    const character = (offset, value)=>(text.unit === 2
         ? view.setUint16(offset, value & 0xffff, true)
         : view.setUint8(offset, value & 0xff));
     character(layout.tmFirstChar, metrics.firstChar);

@@ -52,9 +52,10 @@ test('snapshots are taken after the profile\'s window, of the workers alive then
         await emit('Target.detachedFromTarget', { sessionId: 'gone' });
         await worker('late');
         const taken = await workerSnapshots(profiler, index=>join(dir, String(index)));
-        assert.deepEqual(taken, [{ url: '/first.js', path: join(dir, '0') },
-            { url: '/late.js', path: join(dir, '1') }]);
-        assert.equal(readFileSync(join(dir, '1'), 'utf8'), 'heap of late');
+        assert.deepEqual(taken, [{ url: 'the page', path: join(dir, '0') },
+            { url: '/first.js', path: join(dir, '1') }, { url: '/late.js', path: join(dir, '2') }]);
+        assert.equal(readFileSync(join(dir, '0'), 'utf8'), 'heap of page');
+        assert.equal(readFileSync(join(dir, '2'), 'utf8'), 'heap of late');
         // Nothing reads a profile past the window: none is started, by a late restart either.
         await profiler.restart();
         assert.ok(sent.includes('late Runtime.runIfWaitingForDebugger'));

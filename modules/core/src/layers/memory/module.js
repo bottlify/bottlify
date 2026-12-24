@@ -5,6 +5,7 @@
  */
 
 import { Access, RegionKind, createRegionMap } from './internal/regions.js';
+import { guestFault } from './internal/faults.js';
 import { createAccessors } from './internal/accessors.js';
 import { createPageHolds } from './internal/page-holds.js';
 import { DwordReader } from './internal/reader.js';
@@ -64,7 +65,8 @@ const pointerWide = bytes=>{
 /**
  * Whether `bytes` at `address` lie inside a shared view of the RAM: an address
  * past it - a space's past 4 GiB, where the view may not reach - goes by
- * the accessors, never by an index that `>>>` wrapped onto another word.
+ * the accessors, never by an index that `>>>` wrapped onto another word. In elements: the
+ * bytes of a RAM of 2 GiB are a number V8 makes on the heap at each ask.
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
@@ -131,7 +133,8 @@ export function createMemoryModule(){
                 regions: null, accessors: null, reader: null, writers: null, holds: null,
                 disposed: false,
             };
-            state.regions = createRegionMap();
+            state.regions = createRegionMap({
+                backed: address=>/** @type {any} */ (cpu).backed(address) });
 
             // Who wrote what into the guest, by name.
             const account = createWriterAccount({ table: log.metrics.table('memory', 'writers',
@@ -164,6 +167,15 @@ export function createMemoryModule(){
                 },
             });
             machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
+            // A host write where an arena holds nothing: the pointer was the program's.
+            machine.onUnbacked?.((/** @type {number} */ address, /** @type {number} */ end)=>{
+                const region = state.regions.find(address);
+                if (region?.kind === RegionKind.ARENA)
+                {
+                    throw guestFault(`Nothing is held at 0x${address.toString(16)}`
+                        + ` of "${region.name}"`, address, end - address, 'write');
+                }
+            });
             state.holds = holds;
             /**
              * Gives back the RAM under the whole frames of [from, to) (the cpu layer's
@@ -678,6 +690,10 @@ export function createMemoryModule(){
                     live() ? state.accessors.contiguous(address, length) : null,
                 window: (/** @type {number} */ address, /** @type {number} */ length)=>
                     live() ? state.accessors.window(address, length) : EMPTY,
+                /** @param {Uint8Array} bytes @param {number} address  a kept window's */
+                windowStands: (bytes, address)=>
+                    live() && state.accessors.windowStands(bytes, address),
+                layoutEpoch: ()=>live() ? state.accessors.layoutEpoch() : 0,
                 /**
                  * Watches the range for writes, the program's and the host's: the
                  * caller reads the bytes after this, and the watch's `take`
@@ -822,7 +838,7 @@ export function createMemoryModule(){
                         machine.own(address, address + length, true);
                         const at = placedRun(address, length);
                         const ram = at < 0 ? null : api.shared(at + length);
-                        if (!ram || at + length > ram.length)
+                        if (!ram || at + length > ram.byteLength)
                         {
                             return null;
                         }

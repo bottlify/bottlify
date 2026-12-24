@@ -22,6 +22,7 @@
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { utf16z } from '../common/utf16.js';
 import { wholeAddress } from '../common/pointers.js';
 
 export const IID_ISHELLFOLDER = '{000214E6-0000-0000-C000-000000000046}';
@@ -69,22 +70,21 @@ const STRRET_CAPACITY = 260;
 const MAX_PATH = 260;
 
 /**
- * Text in the ANSI page, with its terminator: how an item keeps its text, and
- * how a STRRET_CSTR hands it back, so a path a program gave comes back whole.
+ * Text in the ANSI page, with its terminator: how a STRRET_CSTR hands it back.
  *
  * @param {string} text @returns {Uint8Array}
  */
 const sz = text=>encodeAnsi(`${text}\0`);
 
 /**
- * The bytes of a list of one item whose data is the text, then the empty item
- * that ends every list: `cb` is a WORD counting itself.
+ * The bytes of a list of one item whose data is the text in UTF-16, which a path of any letters
+ * comes back whole from, then the empty item that ends every list: `cb` is a WORD counting itself.
  *
  * @param {string} text
  * @returns {Uint8Array}
  */
 export function listBytes(text){
-    const data = sz(text);
+    const data = utf16z(text);
     const item = 2 + data.length;
     const bytes = new Uint8Array(item + 2);
     bytes[0] = item & 0xff;
@@ -115,7 +115,7 @@ export function itemsOf(guest, list){
         {
             break;
         }
-        texts.push(guest.text(at + 2, false, item - 2));
+        texts.push(guest.W.read(at + 2, (item - 2) >> 1));
         at += item;
     }
     return texts;

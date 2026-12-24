@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createMessageQueue } from './messages.js';
 import {
-    DEVMODEA, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
+    DEVMODE, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
 } from './structs.js';
 import { createWindowFunctions, endEllipsis, lowLevelLayout, watchDispatch } from './windows.js';
 import { createWindowDirectory } from './directory.js';
@@ -19,6 +19,8 @@ import { guestOver } from '../common/guest.fixture.js';
 import { longCall } from '../common/long-call.fixture.js';
 import { paramsOf } from '../common/pointers.js';
 import { argBytesOf } from '../../../system/signature.js';
+
+const DEVMODEA = DEVMODE.at(4, 1);
 
 /**
  * Guest addresses the fixtures use: far enough apart that nothing overlaps, and
@@ -216,7 +218,7 @@ const PARKED = Object.freeze({ parked: true });
 function paintedHost(fills, presents, clips, scrolls = []){
     return {
         screen: { width: 640, height: 480, bitsPerPixel: 32 },
-        dc: ()=>({ get: ()=>1, background: ()=>1, release: ()=>{} }),
+        dc: ()=>({ get: ()=>1, background: ()=>1, release: ()=>1 }),
         draw: {
             snapshot: (/** @type {any} */ hdc, /** @type {any} */ rect)=>{
                 scrolls.push({ snapshot: rect });
@@ -277,6 +279,8 @@ function paintedHost(fills, presents, clips, scrolls = []){
  * @param {number} [options.memorySize] The fake memory's size, for a test that makes many windows.
  * @param {(name: string) => ({ versioned: string, major: number } | null)} [options.windowClass]
  *        The activation context's class redirection.
+ * @param {number[]} [options.readAt]  Told each address an ANSI string is read at, one past
+ *        4 GiB being the same bytes as its low dword.
  * @param {(name: string, handler: any) => number} [options.registerProcedure]
  *        Addresses for host procedures, as the bridge hands them out.
  */
@@ -284,10 +288,18 @@ function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
     caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
-    windowClass, registerProcedure, timeNow,
+    windowClass, registerProcedure, timeNow, readAt,
 } = {})
 {
     const memory = fakeMemory(memorySize, pointerSize);
+    if (readAt)
+    {
+        const { A } = memory.guest;
+        memory.guest.A = { ...A, read: (address, limit)=>{
+            readAt.push(address);
+            return A.read(address % 2 ** 32, limit);
+        } };
+    }
     const handles = fakeHandles();
     const queue = createMessageQueue(queueNow ? { now: queueNow } : {});
     /** @type {any[]} */
@@ -2168,6 +2180,145 @@ test('another thread\'s window is read from its caption, not sent WM_GETTEXT', (
     assert.ok(divergences.some(text=>text.startsWith('GetWindowText')));
 });
 
+for (const pointerSize of /** @type {const} */ ([4, 8]))
+{
+    test(`GetDlgItemText, GetDlgItemInt, GetWindowText and its length ask the control itself, ${
+        pointerSize * 8}-bit`, async()=>{
+        // Each is WM_GETTEXT or WM_GETTEXTLENGTH sent to the control, so one that keeps its text
+        // where only it knows answers: an editable combo box in its edit, a program's own class
+        // anywhere. A self-extractor that asks its folder's combo box reads the folder.
+        const main = { id: 1, name: 'main', state: 'running' };
+        const worker = { id: 2, name: 'thread-2', state: 'running' };
+        const caller = { current: /** @type {unknown} */ (main) };
+        const [COMBO, OWN, EMPTY, TRANSLATED] = [0x5aa, 0x5ab, 0x5ac, 0x11400];
+        let own = 0;
+        const { fns, memory, dispatched, tick } = setup({ caller, heap: true, pointerSize,
+            reply: message=>{
+                const kept = message.hwnd === own && own !== 0;
+                return kept && message.message === WM_GETTEXT
+                    ? memory.guest.A.write(message.lParam, '-42 px', message.wParam)
+                    : kept && message.message === 0x000e ? 6 : 1;
+            } });
+        const { A, W } = memory.guest;
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 8
+            ? [3, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0, 0x33, 0, 0, 0, CLASS_NAME, 0]
+            : [3, WNDPROC, 0, 0, HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const dialog = await createWindow(fns, memory);
+        memory.putString(TEXT_BUFFER, 'ComboBox');
+        const combo = await createWindow(fns, memory, { className: TEXT_BUFFER,
+            style: WS_CHILD | 2, parent: dialog, menu: COMBO });
+        own = await createWindow(fns, memory, { style: WS_CHILD, parent: dialog, menu: OWN });
+
+        /** What a control's text is by each way to ask it, A and W. @param {number} id */
+        const read = async id=>{
+            const answers = [];
+            const hwnd = fns.GetDlgItem.handler([dialog, id]);
+            for (const [side, text] of /** @type {const} */ ([['A', A], ['W', W]]))
+            {
+                for (const [name, args] of /** @type {[string, number[]][]} */ ([
+                    ['GetDlgItemText', [dialog, id]], ['GetWindowText', [hwnd]]]))
+                {
+                    memory.bytes.fill(0x2a, TEXT_BUFFER, TEXT_BUFFER + 64);
+                    const length = await (/** @type {any} */ (fns))[`${name}${side}`]
+                        .handler([...args, TEXT_BUFFER, 32]);
+                    answers.push([length, text.read(TEXT_BUFFER, 32)]);
+                }
+                answers.push(await fns[`GetWindowTextLength${side}`].handler([hwnd]));
+            }
+            return answers;
+        };
+        /** @param {string} text */
+        const all = text=>[0, 1].flatMap(()=>[[text.length, text], [text.length, text],
+            text.length]);
+
+        memory.putString(TEXT_BUFFER, 'C:\\Games');
+        assert.equal(await fns.SetDlgItemTextA.handler([dialog, COMBO, TEXT_BUFFER]), 1);
+        assert.deepEqual(await read(COMBO), all('C:\\Games'), 'an editable combo box');
+        assert.deepEqual(await read(OWN), all('-42 px'), 'a class of the program\'s');
+
+        /** @param {number} id @param {number} signed */
+        const number = async(id, signed)=>[
+            await fns.GetDlgItemInt.handler([dialog, id, TRANSLATED, signed]) | 0,
+            memory.u32(TRANSLATED)];
+        assert.deepEqual(await number(OWN, 1), [-42, 1]);
+        assert.deepEqual(await number(OWN, 0), [0, 0]);
+        assert.equal(await fns.SetDlgItemInt.handler([dialog, COMBO, 17, 0]), 1);
+        assert.deepEqual(await number(COMBO, 0), [17, 1]);
+
+        // A control that is not there: an empty string where there is room for one.
+        memory.bytes.fill(0x2a, TEXT_BUFFER, TEXT_BUFFER + 4);
+        assert.equal(await fns.GetDlgItemTextW.handler([dialog, EMPTY, TEXT_BUFFER, 0]), 0);
+        assert.equal(memory.u32(TEXT_BUFFER), 0x2a2a2a2a, 'no room, nothing written');
+        assert.equal(await fns.GetDlgItemTextW.handler([dialog, EMPTY, TEXT_BUFFER, 2]), 0);
+        assert.equal(memory.u32(TEXT_BUFFER), 0x2a2a0000);
+        assert.equal(await fns.GetDlgItemTextA.handler([dialog, COMBO, 0, 8]), 0, 'no buffer');
+
+        // From another thread the control's own runs its procedure, as SetDlgItemText has it.
+        for (const [call, args, expected] of /** @type {const} */ ([
+            ['GetDlgItemTextA', [dialog, OWN, TEXT_BUFFER, 32], 6],
+            ['GetDlgItemInt', [dialog, OWN, 0, 1], -42],
+        ]))
+        {
+            caller.current = worker;
+            const told = dispatched.length;
+            const answer = fns[call].handler([...args]);
+            assert.ok(answer instanceof Promise, `${call}: the worker waits`);
+            assert.equal(dispatched.length, told, `${call}: and nothing has run on it`);
+            caller.current = main;
+            fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+            const ran = dispatched.slice(told).find(m=>m.message === WM_GETTEXT);
+            assert.deepEqual([ran?.hwnd, ran?.thread], [own, main], call);
+            await tick();
+            await tick();
+            assert.equal(await answer | 0, expected, call);
+        }
+        assert.notEqual(combo, 0);
+    });
+}
+
+test('a dialog hands its procedure WM_GETTEXT in the dialog\'s width, not the asker\'s', async()=>{
+    // dialog.c test_aw_conversion_dlgproc: one that fills the buffer and answers 0 leaves an
+    // asker of the other width nothing, one of its own the text.
+    const template = 0x10700;
+    /** @type {boolean[]} */
+    const widths = [];
+    const { fns, memory } = setup({ heap: true, reply: message=>{
+        if (message.message !== WM_GETTEXT)
+        {
+            return 0;
+        }
+        widths.push(message.unicode === true);
+        memory.guest.A.write(message.lParam, 'text', message.wParam);
+        return 1;
+    } });
+    memory.putU32s(template, [0x80000000, 0, 0, 0x100010, 0, 0]);
+    const dialog = await fns.CreateDialogIndirectParamA.handler([HINSTANCE, template, 0,
+        WNDPROC, 0]);
+    memory.bytes.fill(0xff, TEXT_BUFFER, TEXT_BUFFER + 8);
+    assert.equal(await fns.GetWindowTextW.handler([dialog, TEXT_BUFFER, 32]), 0);
+    assert.equal(memory.u32(TEXT_BUFFER), 0xffff0000);
+    assert.equal(await fns.GetWindowTextA.handler([dialog, TEXT_BUFFER, 32]), 0);
+    assert.equal(memory.readCString(TEXT_BUFFER, 32), 'text');
+    assert.deepEqual(widths, [false, false]);
+});
+
+test('a text of ours the page cannot hold reaches a wide caller as it is', ()=>{
+    // A control of the system's takes a text through the page, but a template's is wide.
+    const { fns, memory } = setup({ heap: true });
+    const { A, W } = memory.guest;
+    W.write(TEXT_BUFFER, 'Static', 16);
+    W.write(TITLE, 'Пуск', 16);
+    const hwnd = fns.CreateWindowExW.handler([0, TEXT_BUFFER, TITLE, 0, 0, 0, 9, 9, 0, 0,
+        HINSTANCE, 0]);
+    assert.equal(fns.GetWindowTextW.handler([hwnd, TEXT_BUFFER, 32]), 4);
+    assert.equal(W.read(TEXT_BUFFER, 32), 'Пуск');
+    assert.equal(fns.GetWindowTextLengthW.handler([hwnd]), 4);
+    assert.equal(fns.GetWindowTextA.handler([hwnd, TEXT_BUFFER, 32]), 4);
+    assert.equal(A.read(TEXT_BUFFER, 32), '????');
+});
+
 test('a message loop runs until PostQuitMessage ends it', ()=>{
     const { fns, memory, queue, hwnd } = withWindow();
     queue.post({ hwnd, message: WM_USER, wParam: 0, lParam: 0 });
@@ -2494,6 +2645,23 @@ test('a window appearing paints the desktop but does not present it as a frame',
     assert.equal(fills[0].color, 0x808080, 'in the desktop colour');
     assert.equal(fills[0].quiet, true, 'through the paint that does not present');
     assert.deepEqual(presents, [], 'and was not presented as a frame');
+});
+
+test('what is drawn outside a paint stirs the queues: the next look shows it', ()=>{
+    // The guest answers a look at a resting queue by itself, and the look is
+    // what shows the desktop once something was drawn.
+    const { fns, hwnd, presents, queue } = withWindow({ paint: true });
+    fns.ShowWindow.handler([hwnd, SW_SHOW]);
+    pump(fns, hwnd);
+    /** @type {(number | null)[]} */
+    const stirs = [];
+    queue.whenStirred(thread=>stirs.push(thread));
+    presents.length = 0;
+    fns.ReleaseDC.handler([hwnd, fns.GetDC.handler([hwnd])]);
+    assert.ok(stirs.includes(null), 'every queue');
+    assert.deepEqual(presents, [], 'drawn, not shown yet');
+    assert.equal(fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, 0]), 0);
+    assert.equal(presents.length, 1);
 });
 
 test('ShowWindow erases the window, and its children only through clipping parents', ()=>{
@@ -5340,7 +5508,7 @@ test('a hook of a type that is never called says so once, and is still installed
     // WH_CALLWNDPROC: keyboard, mouse and GetMessage hooks are called now.
     assert.notEqual(fns.SetWindowsHookExA.handler([4, HOOK_PROC, HINSTANCE, 1]), 0);
     assert.equal(divergences.length, 1);
-    assert.match(divergences[0], /SetWindowsHookExA: hook type 4/);
+    assert.match(divergences[0], /SetWindowsHookEx: hook type 4/);
     createWindow(fns, memory);
     assert.deepEqual(called, []);
     assert.equal(fns.SetWindowsHookExA.handler([WH_CBT, 0, HINSTANCE, 1]), 0,
@@ -8631,19 +8799,14 @@ test('a 64-bit class whose name lies past 4 GiB is read where it lies, not at it
     // RegisterClass told an integral atom from a name by the pointer's low dword alone, and read
     // the name there: a class named from an image past 4 GiB took whatever text its low-dword
     // alias held. A pointer is an atom only when all of it is below 0x10000 (IS_INTRESOURCE).
-    const context = setup({ pointerSize: 8 });
+    /** @type {number[]} */
+    const asked = [];
+    const context = setup({ pointerSize: 8, readAt: asked });
     const { memory } = context;
     const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (context.fns));
     const HIGH = 2 ** 32;
     memory.putString(CLASS_NAME, 'MainWnd');
-    /** @type {number[]} */
-    const asked = [];
-    const { text } = memory.guest;
-    memory.guest.text = (address, wide, limit, counted)=>{
-        asked.push(address);
-        return text(address >= HIGH ? address - HIGH : address, wide, limit, counted);
-    };
     memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
         0x33, 0, 0, 0, CLASS_NAME, 1]);
     assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
@@ -8653,7 +8816,9 @@ test('a 64-bit class whose name lies past 4 GiB is read where it lies, not at it
 test('a 64-bit window made by a class name past 4 GiB reads that name where it lies', async()=>{
     // An apartment's window is made by a name in memory the process holds past 4 GiB: read at its
     // low dword, the class name is another's text, or nothing.
-    const context = setup({ pointerSize: 8 });
+    /** @type {number[]} */
+    const asked = [];
+    const context = setup({ pointerSize: 8, readAt: asked });
     const { memory } = context;
     const fns = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         /** @type {unknown} */ (context.fns));
@@ -8662,13 +8827,7 @@ test('a 64-bit window made by a class name past 4 GiB reads that name where it l
     memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
         0x33, 0, 0, 0, CLASS_NAME, 0]);
     assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
-    /** @type {number[]} */
-    const asked = [];
-    const { text } = memory.guest;
-    memory.guest.text = (address, wide, limit, counted)=>{
-        asked.push(address);
-        return text(address >= HIGH ? address - HIGH : address, wide, limit, counted);
-    };
+    asked.length = 0;
     const hwnd = await createWindow(fns, memory, { className: HIGH + CLASS_NAME });
     assert.notEqual(hwnd, 0);
     assert.ok(asked.includes(HIGH + CLASS_NAME), `read at ${asked.map(a=>a.toString(16))}`);
@@ -9123,8 +9282,186 @@ test('an open popup\'s items are where GetMenuItemRect says, and a click there c
     {
         fns.AppendMenuA.handler([menu, 0, id, 0]);
     }
+    // Relative to the window's client area while not shown: nothing before it was, its last
+    // layout after (Wine's menu.c test_GetMenuItemRect, and click_menu where a click comes
+    // before the popup), and nothing again once the menu is another.
+    fns.SetWindowPos.handler([hwnd, 0, 30, 20, 0, 0, 0x5]);
+    const rect = (/** @type {number} */ index)=>{
+        assert.equal(fns.GetMenuItemRect.handler([hwnd, menu, index, RECT_BUFFER]), 1);
+        return [0, 4, 8, 12].map(at=>memory.u32(RECT_BUFFER + at));
+    };
+    const [x, y] = rect(1);
+    assert.deepEqual(rect(1), [x, y, x, y], 'never shown');
     assert.equal(await fns.TrackPopupMenu.handler([menu, 0x100, 40, 40, 0, hwnd, 0]), 8);
     assert.deepEqual(found, [0, 1, 1, -1]);
+    const [first, second] = [rect(0), rect(1)];
+    assert.ok(first[2] > first[0] && first[3] > first[1], 'its last showing\'s');
+    assert.deepEqual([second[0], second[1]], [first[0], first[3]], 'under the first');
+    assert.ok(first[0] - x < 8 && first[1] - y < 8, 'at the client area');
+    fns.AppendMenuA.handler([menu, 0, 9, 0]);
+    assert.deepEqual(rect(1), [x, y, x, y], 'and changed since');
+});
+
+test('GetMenuBarInfo says a followed bar has the focus, its item and the popup from it', async()=>{
+    // Wine's menu.c asks at every message of the menu loop (test_menu_input's WndProc).
+    const [ENTER, INIT, INITPOPUP, SELECT, UNINIT, EXIT] =
+        [0x211, 0x116, 0x117, 0x11f, 0x125, 0x212];
+    const [MF_BYPOSITION, MF_HILITE, NCDOWN, HTMENU] = [0x400, 0x80, 0xa1, 5];
+    /** The bar's focus, the first item's and whether it has a popup, by message. */
+    /** @type {[number, number[]][]} */
+    const seen = [];
+    const { fns, memory } = listening(({ message })=>{
+        if ([ENTER, INIT, INITPOPUP, SELECT, UNINIT, EXIT, WM_ENTERIDLE].includes(message))
+        {
+            seen.push([message, info()]);
+        }
+        return message === WM_ENTERIDLE ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0])
+            : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const [popup, bar] = [fns.CreatePopupMenu.handler(), fns.CreateMenu.handler([])];
+    fns.AppendMenuA.handler([popup, 0, 7, 0]);
+    fns.AppendMenuA.handler([bar, 0x10, popup, 0]);
+    assert.equal(await fns.SetMenu.handler([hwnd, bar]), 1);
+    const info = ()=>[0, 1].flatMap(item=>{
+        memory.putU32s(RECT_BUFFER, [32]);
+        assert.equal(fns.GetMenuBarInfo.handler([hwnd, -3, item, RECT_BUFFER]), 1);
+        return [memory.u32(RECT_BUFFER + 28), Number(memory.u32(RECT_BUFFER + 24) !== 0)];
+    }).concat(Number((fns.GetMenuState.handler([bar, 0, MF_BYPOSITION]) & MF_HILITE) !== 0));
+    const still = [0, 0, 0, 0, 0];
+    assert.deepEqual(info(), still);
+    fns.GetMenuItemRect.handler([hwnd, bar, 0, RECT_BUFFER]);
+    const [x, y] = [0, 4].map(at=>memory.u32(RECT_BUFFER + at) + 1);
+    await fns.SendMessageA.handler([hwnd, NCDOWN, HTMENU, y << 16 | x]);
+    assert.deepEqual(seen, [
+        [ENTER, [3, 0, 1, 0, 0]], [INIT, [3, 0, 1, 0, 0]],
+        [SELECT, [3, 0, 3, 0, 1]], [INITPOPUP, [3, 0, 3, 0, 1]],
+        [WM_ENTERIDLE, [3, 0, 3, 1, 1]],
+        [UNINIT, [3, 0, 3, 1, 1]], [SELECT, [3, 0, 1, 0, 0]], [EXIT, [3, 0, 1, 0, 0]]]);
+    assert.deepEqual(info(), still, 'over');
+});
+
+test('Alt, F10 and Alt with a letter open the bar\'s menu by WM_SYSCOMMAND, SC_KEYMENU', async()=>{
+    // Microsoft's WM_SYSKEYUP and WM_SYSCHAR pages; Wine's menu.c, test_menu_input.
+    const [KEYDOWN, SYSDOWN, SYSUP, SYSCHAR, SYSCOMMAND] = [0x100, 0x104, 0x105, 0x106, 0x112];
+    const [ENTER, SELECT, INITPOPUP] = [0x211, 0x11f, 0x117];
+    const [MENU, F10, ESCAPE, SC_KEYMENU, MF_GRAYED] = [0x12, 0x79, 0x1b, 0xf100, 1];
+    /** @type {number[][]} */
+    const seen = [];
+    let presses = 0;
+    const { fns, memory, queue } = listening(({ hwnd: to, message, wParam, lParam })=>{
+        if ([SYSCOMMAND, ENTER, INITPOPUP].includes(message)
+            || (message === SELECT && wParam >>> 0 !== 0xffff0000))
+        {
+            seen.push([to, message, message === ENTER || message === INITPOPUP ? 0
+                : message === SELECT ? wParam & 0xffff : wParam >>> 0,
+            message === SYSCOMMAND ? lParam : 0]);
+        }
+        if (message === WM_ENTERIDLE)
+        {
+            assert.ok(++presses < 4, 'Escape ends it');
+            queue.post({ hwnd, message: KEYDOWN, wParam: ESCAPE, lParam: 0 });
+        }
+        return undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    const [popup, bar] = [fns.CreatePopupMenu.handler(), fns.CreateMenu.handler([])];
+    memory.putString(TEXT_BUFFER, '&Open');
+    fns.AppendMenuA.handler([popup, 0, 7, TEXT_BUFFER]);
+    memory.putString(TEXT_BUFFER, '&File');
+    fns.AppendMenuA.handler([bar, 0x10, popup, TEXT_BUFFER]);
+    memory.putString(TEXT_BUFFER, '&Gray');
+    fns.AppendMenuA.handler([bar, MF_GRAYED, 8, TEXT_BUFFER]);
+    /** @param {number[][]} messages @param {number} [to] */
+    const told = async(messages, to = hwnd)=>{
+        seen.length = 0;
+        presses = 0;
+        for (const [message, wParam] of messages)
+        {
+            await fns.SendMessageA.handler([to, message, wParam, 0]);
+        }
+        return seen.map(each=>each.slice(1));
+    };
+    const alt = [[SYSDOWN, MENU], [SYSUP, MENU]];
+    assert.deepEqual(await told(alt), [[SYSCOMMAND, SC_KEYMENU, 0]], 'no menu: the command alone');
+    assert.equal(await fns.SetMenu.handler([hwnd, bar]), 1);
+    const opened = [[SYSCOMMAND, SC_KEYMENU, 0], [ENTER, 0, 0], [SELECT, 0, 0]];
+    assert.deepEqual(await told(alt), opened, 'the first item chosen, nothing open');
+    assert.deepEqual(await told([[SYSDOWN, F10], [SYSUP, F10]]), opened);
+    assert.deepEqual(await told(alt, child), opened);
+    assert.ok(seen.every(([to])=>to === hwnd), 'to the top-level window');
+    assert.deepEqual(await told([[SYSDOWN, MENU], [SYSDOWN, 0x41], [SYSUP, MENU]]), [],
+        'Alt let go after another key is no menu\'s');
+    assert.deepEqual(await told([[SYSCHAR, 0x66]]), [[SYSCOMMAND, SC_KEYMENU, 0x66],
+        [ENTER, 0, 0], [SELECT, 0, 0], [INITPOPUP, 0, 0], [SELECT, 7, 0]],
+    'Alt+F: the menu of the letter');
+    assert.deepEqual(await told([[SYSCHAR, 0x67]]),
+        [[SYSCOMMAND, SC_KEYMENU, 0x67], [ENTER, 0, 0], [SELECT, 8, 0]], 'a gray one ends it');
+    assert.deepEqual(await told([[SYSCHAR, 0x78]]),
+        [[SYSCOMMAND, SC_KEYMENU, 0x78], [ENTER, 0, 0]], 'no such letter');
+    assert.deepEqual(await told([[SYSCHAR, 0x0d]]), [], 'Alt+Enter is the program\'s');
+    assert.deepEqual(await told([[SYSCHAR, 0x20]]), [[SYSCOMMAND, SC_KEYMENU, 0x20]],
+        'the window\'s own menu, which is not there');
+});
+
+test('an item the program draws is offered the system font\'s height', async()=>{
+    // user32's menu tests (test_menu_ownerdraw): as GetDialogBaseUnits says it.
+    const [MEASURE, OWNERDRAW] = [0x002c, 0x100];
+    /** @type {number[]} */
+    const offered = [];
+    const { fns, memory } = listening(({ hwnd, message, lParam })=>{
+        if (message === MEASURE)
+        {
+            offered.push(memory.u32(lParam + 16));
+            return 1;
+        }
+        return message === WM_ENTERIDLE ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0])
+            : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    fns.AppendMenuA.handler([menu, OWNERDRAW, 7, 0]);
+    await fns.TrackPopupMenu.handler([menu, 0x100, 10, 10, 0, hwnd, 0]);
+    assert.deepEqual(offered, [fns.GetDialogBaseUnits.handler([]) >>> 16]);
+});
+
+test('SC_KEYMENU follows the bar from the keyboard, a letter opening its item', async()=>{
+    const [SYSCOMMAND, KEYMENU, SELECT, INITPOPUP] = [0x0112, 0xf100, 0x011f, 0x0117];
+    /** @type {any[]} */
+    let heard = [];
+    let cancel = false;
+    const { fns, memory } = listening(({ hwnd, message, wParam })=>{
+        if ([WM_ENTERMENU, SELECT, INITPOPUP].includes(message))
+        {
+            heard.push([message, wParam & 0xffff]);
+        }
+        return message === WM_ENTERIDLE || cancel && message === WM_ENTERMENU
+            ? fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0]) : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    const [bar, popup] = [fns.CreateMenu.handler(), fns.CreatePopupMenu.handler()];
+    fns.AppendMenuA.handler([popup, 0, 7, 0]);
+    fns.AppendMenuA.handler([bar, 0, 5, memory.putString(CLASS_NAME, '&Go')]);
+    fns.AppendMenuA.handler([bar, 0x10, popup, memory.putString(CLASS_NAME, '&File')]);
+    const keys = async(/** @type {number} */ to, /** @type {string} */ typed)=>{
+        heard = [];
+        assert.equal(await fns.SendMessageA.handler([to, SYSCOMMAND, KEYMENU,
+            typed === '' ? 0 : typed.charCodeAt(0)]), 0);
+        return heard;
+    };
+    assert.deepEqual(await keys(hwnd, ''), [], 'no menu, nothing to follow');
+    fns.SetMenu.handler([hwnd, bar]);
+    const ended = [SELECT, 0];
+    assert.deepEqual(await keys(hwnd, ''), [[WM_ENTERMENU, 0], [SELECT, 5], ended]);
+    assert.deepEqual(await keys(hwnd, ' '), [], 'the window\'s own menu, which is not there');
+    const file = await keys(child, 'f');
+    assert.ok(file.some(([message, of])=>message === INITPOPUP && of === (popup & 0xffff)),
+        'from a control too');
+    // user32's menu tests (test_menu_cancelmode): given up as it begins.
+    cancel = true;
+    assert.deepEqual(await keys(hwnd, ''), [[WM_ENTERMENU, 0], ended]);
 });
 
 test('an item the program draws is offered the system font\'s height', async()=>{

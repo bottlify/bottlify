@@ -36,18 +36,21 @@ import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
     stretchBlt, transparentBlt,
 } from './blit.js';
-import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, applyRop2, rop2Table } from './rop.js';
+import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
+import { drawPixel } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
 } from './shapes.js';
-import { MONOCHROME, colorToPixel, intersectRect, isEmptyRect, pixelToColor, surfaceBounds }
-    from './surface.js';
+import {
+    MONOCHROME, colorToPixel, intersectRect, isEmptyRect, nearestEntry, pixelToColor, surfaceBounds,
+} from './surface.js';
 import { encodeDib, setDIBitsToDevice, stretchDIBits } from './dib.js';
 import { extTextOut, textExtent } from './text.js';
 import { FLOODFILLSURFACE, floodFill } from './flood.js';
 import { gradientFill, meshBounds } from './gradient.js';
 import { paletteEntryToPixel } from '../../win32/gdi32/structs.js';
+import { nibOf, penWidth, unitOf } from '../../win32/gdi32/wide.js';
 
 /** SetBoundsRect's flag for a DC that accumulates what it draws. */
 const DCB_ENABLE = 4;
@@ -104,6 +107,7 @@ function defaultState(){
  *           the pen the program created rather than to a second copy of it.
  * @property {(font: number) => import("./contract.js").TextMetrics} [metrics]
  *           What the bookkeeping half reports for the selected font.
+ * @property {(api: string, detail: string) => void} [divergence]
  * @property {import("./fonts.js").FontEngine} [fonts]
  *           Where glyphs come from. Without one, or with one that has no
  *           canvas, text is drawn from the built-in pixel face.
@@ -265,6 +269,15 @@ export function createGdiDrawing(options = {}){
             widen(x, y, x + 1, y + 1);
             surface.write(x, y, pixel);
         };
+        const store = surface.storeWords;
+        if (store)
+        {
+            /** @type {NonNullable<typeof store>} */
+            bounded.storeWords = (y, x, count, from, at)=>{
+                widen(x, y, x + count, y + 1);
+                store(y, x, count, from, at);
+            };
+        }
         const fill = surface.fill?.bind(surface);
         if (fill)
         {
@@ -346,19 +359,52 @@ export function createGdiDrawing(options = {}){
         return value & 0x00ffffff;
     };
 
+    /**
+     * The colour a pen or a brush draws a COLORREF in. On a one-bit DIB section one that its
+     * table does not have is the entry the background is not nearest to, unless it is the
+     * background itself (Wine's dib.c "h and v solid lines" and "PaintRgn" on "1": blue is 0
+     * over a black background and 1 over a green one).
+     *
+     * @param {any} context @param {number} color
+     */
+    const inkColor = (context, color)=>{
+        const named = resolveColor(context, color);
+        const { bitCount, mono, palette } = context.surface;
+        const pixel = colorToPixel(named);
+        if (bitCount !== 1 || mono || !palette || nearestEntry(palette, pixel).exact)
+        {
+            return named;
+        }
+        const background = resolveColor(context, context.state.bkColor);
+        const { index } = nearestEntry(palette, colorToPixel(background));
+        return pixelToColor(palette[named === background ? index : 1 - index] & 0xffffff);
+    };
+
     /** @param {any} context @returns {import("./shapes.js").Pen} */
     const penOf = context=>{
         const record = objects.get(context.state.pen);
-        const pen = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        const given = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        const unit = unitOf(context.state);
+        const pen = unit.x === 1 ? given : { ...given, width: penWidth(given, unit.x) };
         // Dashes are a one-pixel pen's: CreatePen's wider ones are whole.
         const dashes = (pen.width | 0) <= 1
             && ((pen.extended ?? 0) & PS_TYPE_MASK) !== PS_GEOMETRIC
             ? PEN_DASHES[pen.style] : undefined;
-        return { ...pen, color: context.surface.mono === true
-            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color),
+        const nib = pen.style === PS_NULL ? null : nibOf(given, context.state.miterLimit, unit.x);
+        if (nib && Math.abs(unit.x - unit.y) > unit.x / 64)
+        {
+            options.divergence?.('LineTo', 'a wide pen is as wide down as it is across, though'
+                + ' the mapping is not the same both ways');
+        }
+        // A geometric pen paints with a brush, hatched or patterned from the brush origin.
+        const ink = nib && (pen.brushStyle ?? BS_SOLID) !== BS_SOLID
+            ? patternBy(context, objects.get(pen.ink)?.attributes
+                ?? { style: pen.brushStyle, color: pen.color, hatch: pen.hatch }) : undefined;
+        return { ...pen, nib, ink, color: context.surface.mono === true
+            ? monoPenColor(context, pen.color >>> 0) : inkColor(context, pen.color),
         // Between them the background as itself, on a monochrome bitmap the nearer of its two.
         ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
-            ? resolveColor(context, context.state.bkColor) : null } : {} };
+            ? inkColor(context, context.state.bkColor) : null } : {} };
     };
 
     /**
@@ -388,23 +434,32 @@ export function createGdiDrawing(options = {}){
      */
     const patternOf = (context, handle)=>{
         const record = objects.get(handle ?? context.state.brush);
-        const attributes = record && record.type === 'brush' ? record.attributes : DEFAULT_BRUSH;
-        return createPattern({
-            attributes: attributes.color === undefined ? attributes
-                : { ...attributes, color: resolveColor(context, attributes.color) },
-            bkMode: context.state.bkMode,
-            bkColor: resolveColor(context, context.state.bkColor),
-            textColor: resolveColor(context, context.state.textColor),
-            mono: context.surface.mono === true,
-            origin: context.brushOrigin,
-            paletteColors: ()=>{
-                const palette = objects.get(context.state.palette ?? 0);
-                return palette && palette.type === 'palette'
-                    ? palette.attributes.entries.map(paletteEntryToPixel)
-                    : [];
-            },
-        });
+        return patternBy(context, record && record.type === 'brush' ? record.attributes
+            : DEFAULT_BRUSH);
     };
+
+    /**
+     * @param {any} context @param {any} attributes  A brush's.
+     * @returns {import("./contract.js").PatternSource}
+     */
+    const patternBy = (context, attributes)=>createPattern({
+        attributes: attributes.color === undefined ? attributes
+            : { ...attributes, color: inkColor(context, attributes.color) },
+        bkMode: context.state.bkMode,
+        bkColor: inkColor(context, context.state.bkColor),
+        textColor: inkColor(context, context.state.textColor),
+        mono: context.surface.mono === true,
+        oneBit: context.surface.bitCount !== 1 ? undefined : context.surface.mono === true
+            ? MONOCHROME : [context.state.textColor, context.state.bkColor].map(color=>
+                colorToPixel(inkColor(context, color))),
+        origin: context.brushOrigin,
+        paletteColors: ()=>{
+            const palette = objects.get(context.state.palette ?? 0);
+            return palette && palette.type === 'palette'
+                ? palette.attributes.entries.map(paletteEntryToPixel)
+                : [];
+        },
+    });
 
     /**
      * @param {any} context  The destination.
@@ -438,7 +493,7 @@ export function createGdiDrawing(options = {}){
         // with no font record -- one bound outside win32 -- gets its default.
         const record = objects.get(context.state.font);
         const font = record && record.type === 'font' ? record.attributes : null;
-        return { ...cell, glyphs: (code, read, arg)=>fonts.glyph(code, font, read, arg) };
+        return { ...cell, glyphs: (text, read, arg)=>fonts.string(text, font, read, arg) };
     };
 
     return {
@@ -596,13 +651,19 @@ export function createGdiDrawing(options = {}){
                 return CLR_INVALID;
             }
             const pixel = colorToPixel(resolveColor(context, color));
-            const { surface, state } = context;
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
-            clipped(context, ()=>context.surface.write(x | 0, y | 0,
-                applyRop2(rop2Table(state.rop2), pixel, surface.read(x | 0, y | 0))));
-            return pixelToColor(surface.nearest?.(pixel) ?? pixel);
+            clipped(context, ()=>{
+                const { surface, state } = context;
+                if (state.rop2 === R2_COPYPEN)
+                {
+                    surface.write(x | 0, y | 0, pixel);
+                    return;
+                }
+                drawPixel(surface, surface.toWord, rop2Table(state.rop2), x | 0, y | 0, pixel, 0);
+            });
+            return pixelToColor(context.surface.nearest?.(pixel) ?? pixel);
         },
 
         /**

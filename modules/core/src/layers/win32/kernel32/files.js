@@ -28,11 +28,13 @@
  * no way to notice.
  */
 
-import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, lengthSet } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
-import { FILE_IMPLIED, SYNCHRONIZE, allows, mappedAccess } from './access.js';
+import {
+    FILE_IMPLIED, SYNCHRONIZE, allows, fileRights, mappedAccess, openedRights,
+} from './access.js';
 import { fileAttributes, msToFileTime } from './filetime.js';
 import { decodeOem, encodeAnsi, encodeOem } from './locale.js';
 import { createCommFunctions } from './comm.js';
@@ -120,7 +122,6 @@ const ERROR_NOT_LOCKED = 158;
 const ERROR_INVALID_NAME = 123;
 const ERROR_REQUEST_ABORTED = 1235;
 const ERROR_DIRECTORY = 267;
-const ERROR_IO_DEVICE = 1117;
 const ERROR_HANDLE_EOF = 38;
 const ERROR_FILENAME_EXCED_RANGE = 206;
 
@@ -632,11 +633,11 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any) => void} [sayFull]  Such a write refused for good.
  * @property {(node: any, offset: number, bytes: Uint8Array, lent?: boolean)
  *     => number | Promise<number>} [writeOrFetch]
- *           write, or a promise when the file must be copied up from blocks
+ *           write, or a promise when what it changes must be made of blocks
  *           not resident yet -- see WriteFile.
  * @property {(node: any, size: number) => void} truncate
  * @property {(node: any, size: number) => void | Promise<void>} [truncateOrFetch]
- *           truncate, or a promise when the file must be copied up from blocks
+ *           truncate, or a promise when what it changes must be made of blocks
  *           not resident yet -- as writeOrFetch.
  * @property {(node: any) => void} close
  * @property {(node: any) => void} [retain]  one more hold, which a close gives back
@@ -813,6 +814,9 @@ const SYSTEM_LIBRARY_SIZE = 0x10000;
  *           folder -- the Steam client's, in Steam's -- or null.
  * @property {(name: string) => LibraryReader | null} [borrow]  Valid only in the current turn.
  * @property {(name: string) => number | null} [sizeOf]
+ * @property {(name: string) => Promise<void> | null} [bring]
+ *           Has the code of a library nothing loaded brought, which its image is
+ *           made of; null where it is here.
  * @property {(name: string, previous?: LibraryPages) => LibraryBytes | null} [imageOf]
  *           The library's image as the engine made it, which its file holds.
  * @property {SystemPrograms} [programs]  The programs that stand as files beside them.
@@ -917,15 +921,55 @@ export function withSystemLibraries(real, libraries, where = {}){
     /**
      * The open stand-ins, each its library's image and the holds beyond its
      * open: a mapping of the file, and each view of it, keeps the image as a
-     * file's node is kept, until the last of them closes.
+     * file's node is kept, until the last of them closes. One opened before the
+     * library's code is here has no image yet: its reads wait for it, as a read
+     * of a bundle's absent block does.
      *
-     * @typedef {{name: string, image: LibraryBytes, holds: number,
-     *     reference?: WeakRef<OpenImage>}} OpenImage
+     * @typedef {{name: string, image: LibraryBytes | null, holds: number,
+     *     coming?: Promise<void>, closed?: boolean, reference?: WeakRef<OpenImage>}} OpenImage
      */
     /** @type {WeakMap<object, OpenImage>} */
     const opened = new WeakMap();
     /** @type {Set<WeakRef<OpenImage>>} Borrow only from open files and views. */
     const live = new Set();
+    /**
+     * Makes an open stand-in's image, sharing what another open of it holds.
+     *
+     * @param {OpenImage} held @param {string} path @returns {boolean} false for none
+     */
+    const fill = (held, path)=>{
+        let previous;
+        for (const ref of live)
+        {
+            const other = ref.deref();
+            if (!other)
+            {
+                live.delete(ref);
+            }
+            else if (other.name === held.name && other.image
+                && !(other.image instanceof Uint8Array))
+            {
+                previous = other.image;
+            }
+        }
+        held.image = imageAt(held.name, path, previous);
+        if (held.image && !(held.image instanceof Uint8Array))
+        {
+            held.reference = new WeakRef(held);
+            live.add(held.reference);
+        }
+        return held.image !== null;
+    };
+    /**
+     * What a read of an open stand-in does with its image, now or once it is there.
+     *
+     * @template T @param {OpenImage} held @param {(image: LibraryBytes) => T} use
+     * @returns {T | Promise<T>}
+     */
+    const whenMade = (held, use)=>{
+        const made = ()=>use(/** @type {LibraryBytes} */ (held.image ?? new Uint8Array(0)));
+        return held.image || !held.coming ? made() : held.coming.then(made);
+    };
     return Object.assign(Object.create(real), {
         ...where.borrow ? { borrowLibrary: where.borrow } : {},
         /** @param {string} path */
@@ -946,33 +990,26 @@ export function withSystemLibraries(real, libraries, where = {}){
             {
                 return real.open(path, { ...options, create: true });
             }
-            let previous;
-            for (const ref of live)
+            const standIn = {};
+            /** @type {OpenImage} */
+            const held = { name, image: null, holds: 0 };
+            const coming = programAt(path) === null ? where.bring?.(name) ?? null : null;
+            if (coming)
             {
-                const other = ref.deref();
-                if (!other)
-                {
-                    live.delete(ref);
-                }
-                else if (other.name === name && !(other.image instanceof Uint8Array))
-                {
-                    previous = other.image;
-                }
+                held.coming = coming.then(()=>{
+                    if (!held.closed)
+                    {
+                        fill(held, path);
+                    }
+                });
+                // The reads that wait on it hear of a failure; a file nobody reads has none.
+                held.coming.catch(()=>{});
             }
-            const image = imageAt(name, path, previous);
-            if (!image)
+            else if (!fill(held, path))
             {
                 return null;
             }
-            const standIn = {};
-            /** @type {OpenImage} */
-            const held = { name, image, holds: 0 };
             opened.set(standIn, held);
-            if (!(image instanceof Uint8Array))
-            {
-                held.reference = new WeakRef(held);
-                live.add(held.reference);
-            }
             return standIn;
         },
         /**
@@ -981,11 +1018,15 @@ export function withSystemLibraries(real, libraries, where = {}){
          *
          * @param {any} node
          */
-        standInSize: node=>opened.get(node)?.image.length ?? null,
+        standInSize: node=>{
+            const held = opened.get(node);
+            return held ? held.image?.length ?? where.sizeOf?.(held.name) ?? SYSTEM_LIBRARY_SIZE
+                : null;
+        },
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
-            const image = opened.get(node)?.image;
-            return image ? image.slice(offset, offset + length)
+            const held = opened.get(node);
+            return held ? whenMade(held, image=>image.slice(offset, offset + length))
                 : real.read(node, offset, length);
         },
         /**
@@ -993,18 +1034,16 @@ export function withSystemLibraries(real, libraries, where = {}){
          * @param {(bytes: Uint8Array, at: number) => void} put
          */
         readInto: (node, offset, length, put)=>{
-            const image = opened.get(node)?.image;
-            if (!image)
-            {
-                return real.readInto(node, offset, length, put);
-            }
-            if (!(image instanceof Uint8Array))
-            {
-                return image.readInto(offset, length, put);
-            }
-            const bytes = image.subarray(offset, offset + length);
-            put(bytes, 0);
-            return bytes.length;
+            const held = opened.get(node);
+            return held ? whenMade(held, image=>{
+                if (!(image instanceof Uint8Array))
+                {
+                    return image.readInto(offset, length, put);
+                }
+                const bytes = image.subarray(offset, offset + length);
+                put(bytes, 0);
+                return bytes.length;
+            }) : real.readInto(node, offset, length, put);
         },
         /** @param {any} node */
         retain: node=>{
@@ -1051,7 +1090,8 @@ export function withSystemLibraries(real, libraries, where = {}){
                     live.delete(standIn.reference);
                 }
                 opened.delete(node);
-                if (!(standIn.image instanceof Uint8Array))
+                standIn.closed = true;
+                if (standIn.image && !(standIn.image instanceof Uint8Array))
                 {
                     standIn.image.dispose?.();
                 }
@@ -1447,11 +1487,15 @@ export function createFileFunctions(host){
     };
 
     /**
-     * Whether the volume refused the last open, directory or rename for a
-     * name no volume holds (a component past 255 units): ERROR_INVALID_NAME,
-     * whatever is or is not there to guess another answer from.
+     * The code of a name no volume holds, where the volume refused the last
+     * open, directory or rename for `path`, whatever is or is not there to
+     * guess another answer from: ERROR_INVALID_NAME (a component past 255
+     * units), and no name at all is no path. 0 where that was not the reason.
+     *
+     * @param {string} path
      */
-    const refusedName = ()=>files.refusal?.() === 'INVALID_PATH';
+    const refusedName = path=>(path === '' ? ERROR_PATH_NOT_FOUND
+        : files.refusal?.() === 'INVALID_PATH' ? ERROR_INVALID_NAME : 0);
 
     /**
      * Which of the two "it isn't there" codes applies. Windows distinguishes
@@ -2012,8 +2056,8 @@ export function createFileFunctions(host){
         const answer = done=>{
             if (!done)
             {
-                return refusedName() ? ERROR_INVALID_NAME
-                    : denied(onReadOnlyMedia(source) ? source : destination);
+                return refusedName(destination)
+                    || denied(onReadOnlyMedia(source) ? source : destination);
             }
             follow(source, destination);
             return 0;
@@ -2329,7 +2373,7 @@ export function createFileFunctions(host){
 
     /**
      * Moves a file's end to `at`: 0, or the error that refuses it, or a
-     * promise of either while the blocks a copy up needs are fetched. A file
+     * promise of either while the blocks it needs of the bundle are fetched. A file
      * a section or a view maps can grow and cannot be cut shorter, which would
      * take pages from under the mapping (ERROR_USER_MAPPED_FILE).
      *
@@ -2341,33 +2385,9 @@ export function createFileFunctions(host){
         {
             return ERROR_USER_MAPPED_FILE;
         }
-        let done;
-        try
-        {
-            done = (files.truncateOrFetch ?? files.truncate).call(files, file.node, at);
-        }
-        catch (e){
-            if (diskFull(e))
-            {
-                return ERROR_DISK_FULL;
-            }
-            throw e;
-        }
-        if (typeof (/** @type {any} */ (done))?.then !== 'function')
-        {
-            return 0;
-        }
-        // Parked on the blocks a copy up needs, as a write is: a fetch that
-        // fails is a loss, said, and the device's error.
-        return /** @type {Promise<void>} */ (done).then(()=>0, (/** @type {any} */ e)=>{
-            if (diskFull(e))
-            {
-                return ERROR_DISK_FULL;
-            }
-            host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${e?.message ?? e}`,
-                'loss');
-            return ERROR_IO_DEVICE;
-        });
+        return lengthSet(()=>(files.truncateOrFetch ?? files.truncate).call(files, file.node, at),
+            why=>host.divergence?.('SetEndOfFile', `${file.path} not ended at ${at}: ${why}`,
+                'loss'));
     };
 
     /**
@@ -2418,7 +2438,8 @@ export function createFileFunctions(host){
             return { error: denied(path) };
         }
         host.setLastError(ERROR_SUCCESS);
-        return host.handles.open('file', { path, node, read: !write, write, position: 0 });
+        return host.handles.open('file', { path, node, read: !write, write, position: 0 },
+            openedRights({ read: !write, write }));
     };
 
     /**
@@ -2774,8 +2795,8 @@ export function createFileFunctions(host){
         // failure, not something to create on the way past.
         if (!files.mkdir(path))
         {
-            return fail(refusedName() ? ERROR_INVALID_NAME
-                : onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND);
+            return fail(refusedName(path)
+                || (onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND));
         }
         host.recordFileSecurity?.(path, securityDescriptorOf(attributes));
         return 1;
@@ -3187,7 +3208,8 @@ export function createFileFunctions(host){
         {
             return { error: ERROR_INVALID_PARAMETER };
         }
-        const rights = wholeAddress(access);
+        const rights = fileRights(access,
+            ()=>onReadOnlyMedia(path) || readOnlyFile(files.stat(path)));
         const read = (rights & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA)) !== 0;
         const write = (rights
             & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) !== 0;
@@ -3312,9 +3334,10 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_SHARING_VIOLATION };
             }
-            if (refusedName())
+            const refused = refusedName(path);
+            if (refused !== 0)
             {
-                return { error: ERROR_INVALID_NAME };
+                return { error: refused };
             }
             return { error: onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT
                 : exists ? ERROR_ACCESS_DENIED : missing(path) };
@@ -3753,7 +3776,7 @@ export function createFileFunctions(host){
             }
             if (!files.mkdir(landed.path))
             {
-                return refusedName() ? STATUS_OBJECT_NAME_INVALID : onReadOnlyMedia(path)
+                return refusedName(path) !== 0 ? STATUS_OBJECT_NAME_INVALID : onReadOnlyMedia(path)
                     ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_OBJECT_PATH_NOT_FOUND;
             }
             const hold = holdFolder(landed.path, access >>> 0, share >>> 0);
@@ -6867,7 +6890,8 @@ export function createFileFunctions(host){
                     return fail(denied(path), HFILE_ERROR);
                 }
                 host.setLastError(ERROR_SUCCESS);
-                return host.handles.open('file', { path, node, read, write, position: 0 });
+                return host.handles.open('file', { path, node, read, write, position: 0 },
+                    openedRights({ read, write }));
             },
         },
 
@@ -6902,7 +6926,8 @@ export function createFileFunctions(host){
                 giveAttributes(path, (attribute >>> 0) & 0x7);
                 host.setLastError(ERROR_SUCCESS);
                 return host.handles.open('file',
-                    { path, node, read: true, write: true, position: 0 });
+                    { path, node, read: true, write: true, position: 0 },
+                    openedRights({ read: true, write: true }));
             },
         },
 

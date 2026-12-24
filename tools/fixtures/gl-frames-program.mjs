@@ -72,15 +72,16 @@ const PARAMETERS = 8;
 
 /**
  * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
- *     stream?: boolean, reserve?: number }} [shape]
+ *     stream?: boolean, reserve?: number, high?: boolean }} [shape]
  * @returns {Uint8Array}
  */
 export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
-    buffered = false, stream = false, reserve = 0 } = {})
+    buffered = false, stream = false, reserve = 0, high = false } = {})
 {
     const f = floatBits;
     return buildExe({
         reserve,
+        high,
         imports: importsWith({
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',

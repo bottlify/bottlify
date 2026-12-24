@@ -16,8 +16,8 @@
  * scheduled after InstallFiles would look for are not there until then, on
  * Windows as here.
  *
- * Nothing is rolled back: an installation that fails leaves what it did,
- * which is what a machine without the installer's rollback would show.
+ * An installation that fails before InstallFinalize is done is rolled back
+ * (`rollback.js`): the machine is left as it was.
  */
 
 import { writeAt } from '../kernel32/vfs.js';
@@ -40,6 +40,7 @@ import { SYSTEM_ACTIONS } from './system.js';
 import { UPGRADE_ACTIONS } from './upgrade.js';
 import { environmentKey, environmentRow, installedValue } from './environment.js';
 import { valueText } from './registration.js';
+import { beginRollback } from './rollback.js';
 import {
     ERROR_SUCCESS, ERROR_FUNCTION_NOT_CALLED, ERROR_INSTALL_USEREXIT, ERROR_INSTALL_FAILURE,
     ERROR_INSTALL_SUSPEND, ERROR_NO_MORE_ITEMS, INSTALLMESSAGE, log, message, actionStart,
@@ -91,6 +92,9 @@ export async function runSequence(engine, table){
             }
         }
     };
+    // One run by a custom action of another leaves that one's changes to it.
+    const outer = Boolean(engine.rollback);
+    const settle = ()=>void (outer || settleRollback(engine));
     for (const row of rows)
     {
         if (Number(row[2] ?? 0) <= 0)
@@ -111,6 +115,11 @@ export async function runSequence(engine, table){
             // The rest of the sequence is skipped, and that is success.
             break;
         }
+        if (!outer && code !== ERROR_INSTALL_SUSPEND)
+        {
+            await rollBack(engine);
+        }
+        settle();
         if (code === ERROR_INSTALL_USEREXIT)
         {
             await terminal(-2);
@@ -124,7 +133,50 @@ export async function runSequence(engine, table){
         await terminal(-3);
         return ERROR_INSTALL_FAILURE;
     }
+    settle();
     await terminal(-1);
+    return ERROR_SUCCESS;
+}
+
+/**
+ * Undoes what the installation changed since InstallInitialize, where it did.
+ *
+ * @param {Engine} engine
+ */
+async function rollBack(engine){
+    const { rollback, session } = engine;
+    if (!rollback)
+    {
+        return;
+    }
+    engine.rollback = null;
+    await actionStart(engine, 'Rollback');
+    log(engine, 'The installation is rolled back.');
+    session.mode.rollback = true;
+    try
+    {
+        await rollback.undo();
+    }
+    finally
+    {
+        session.mode.rollback = false;
+    }
+}
+
+/** What the installation changed stays. @param {Engine} engine */
+function settleRollback(engine){
+    engine.rollback?.settle();
+    engine.rollback = null;
+}
+
+/**
+ * DisableRollback: what comes after it, and what came before, is not undone.
+ *
+ * @param {Engine} engine
+ */
+async function disableRollback(engine){
+    engine.session.mode.rollbackEnabled = false;
+    settleRollback(engine);
     return ERROR_SUCCESS;
 }
 
@@ -690,6 +742,10 @@ async function registerProduct(engine){
         const localPackage = kept ?? (session.packagePath.toLowerCase()
             .startsWith(installer.toLowerCase()) ? session.packagePath
             : await host.cachePackage?.(session.packagePath, installer) ?? session.packagePath);
+        if (localPackage !== kept && localPackage !== session.packagePath)
+        {
+            engine.rollback?.created(localPackage);
+        }
         await host.registerPatches?.(productCode, installer);
         host.registration.registerProduct({
             productCode,
@@ -976,8 +1032,14 @@ async function installValidate(engine){
 
 /** @param {Engine} engine */
 async function installInitialize(engine){
-    engine.session.scripting = true;
-    engine.session.script.length = 0;
+    const { session } = engine;
+    session.scripting = true;
+    session.script.length = 0;
+    settleRollback(engine);
+    if (session.mode.rollbackEnabled && session.getProperty('DISABLEROLLBACK') !== '1')
+    {
+        engine.rollback = beginRollback(engine.host);
+    }
     return ERROR_SUCCESS;
 }
 
@@ -995,8 +1057,10 @@ async function installFinalize(engine){
     const code = await runScript(engine);
     if (code !== ERROR_SUCCESS)
     {
+        await rollBack(engine);
         return code;
     }
+    settleRollback(engine);
     for (const step of engine.commit.splice(0))
     {
         await step.run();
@@ -1096,6 +1160,6 @@ const STANDARD_ACTIONS = {
     InstallAdminPackage: nothing,
     InstallSFPCatalogFile: nothing,
     StartApplication: nothing,
-    DisableRollback: nothing,
+    DisableRollback: disableRollback,
     SetUILevel: nothing,
 };

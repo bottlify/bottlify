@@ -30,7 +30,7 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 
 /**
  * What counts the calls of the run being made on this thread, while a seam asked for it
@@ -229,7 +229,7 @@ function trace(name, own, at, args, copied, hr){
 /** @param {ByteSource} records @returns {CommandWords} */
 export function commandWords(records){
     return records instanceof GuestSpan ? records
-        : new Uint32Array(records.buffer, records.byteOffset, records.length >>> 2);
+        : new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
 }
 
 /** @param {CommandWords} all @param {number} index */
@@ -312,7 +312,7 @@ const EMPTY_BYTES = new Uint8Array(0);
 const FOUND = /** @type {any[]} */ ([]);
 
 /** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
-const WALKED = new SpanWords();
+const WALKED = lastingSpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -354,7 +354,7 @@ export function commandSet(slots, table){
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
         const all = walkWords(records, WALKED);
         const base = wordBase(records);
-        const last = base + (records.length >>> 2);
+        const last = base + (records.byteLength >>> 2);
         let count = 0;
         let at = base;
         // `each` and `copiedObjects` read the arguments of the record they were called for,
@@ -403,7 +403,7 @@ export function commandSet(slots, table){
      */
     const tokensApplied = records=>{
         const all = walkWords(records, WALKED);
-        const last = wordBase(records) + (records.length >>> 2);
+        const last = wordBase(records) + (records.byteLength >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
         let at = wordBase(records);
@@ -446,7 +446,7 @@ export function commandSet(slots, table){
      * @param {number} [to]  and where it ends
      * @returns {number} how many calls were made
      */
-    const runCommands = (device, records, objects, refused, from = 0, to = records.length)=>{
+    const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength)=>{
         // The run's reader is the set's own, made once: a frame drains its
         // rings many times. A run made from inside another (a call that
         // drains a ring) gets one of its own.
@@ -468,6 +468,7 @@ export function commandSet(slots, table){
             run.records = EMPTY_BYTES;
             run.objects = NO_OBJECTS;
             run.part.source = EMPTY_BYTES;
+            run.near.leave();
         }
     };
     let running = 0;
@@ -531,7 +532,7 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused @param {number} from @param {number} to
      */
     const playRun = (run, device, records, objects, refused, from, to)=>{
-        const end = Math.min(to, records.length);
+        const end = Math.min(to, records.byteLength);
         // Where the records lie together they are read there; else a record at a time, copied.
         const whole = placedRecords(records, end, run.lie);
         const placed = run.lie.words;

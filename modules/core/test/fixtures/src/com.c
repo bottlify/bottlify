@@ -207,7 +207,7 @@ static int serve(void)
 static int use(void)
 {
     void *key;
-    static const char server[] = "C:\\App\\com.exe";
+    static const char server[] = "C:\\App\\server.exe";
     RegCreateKeyExA(HKEY_CLASSES_ROOT,
         "CLSID\\{6B2F0C1E-3D4A-4E8B-9A51-2C7D10E348B6}\\LocalServer32", 0, 0, 0, KEY_WRITE, 0,
         &key, 0);

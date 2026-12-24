@@ -183,9 +183,16 @@ test('a DWORD write and a frame sample publish the writer directly', async t=>{
 test('publishing a command block writes its five words in place', async t=>{
     const log = await fakeLog();
     const words = new Uint32Array(5);
+    const written = new Uint8Array(words.buffer);
     const memory = await open(log, {
-        /** @param {number} address @param {number} value */
-        writeU32Data: (address, value)=>{ words[(address - 0x1100) >>> 2] = value; },
+        /** @param {number} address @param {Uint8Array} bytes @param {number} from
+         * @param {number} length */
+        writePhysicalFrom: (address, bytes, from, length)=>{
+            for (let k = 0; k < length; k++)
+            {
+                written[address - 0x1100 + k] = bytes[from + k];
+            }
+        },
     });
     t.after(()=>memoryModule.dispose());
     memory.register({ name: 'data', base: 0x1000, size: 0x1000, kind: 'thunk-data',

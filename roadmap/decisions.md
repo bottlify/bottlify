@@ -843,11 +843,12 @@ the run's end, so those fault warm or cold, and a page the program closes itself
 PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
 committed or given back: the first read of the run to reach some, if already translated, finds
 zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
-A read off `esp` is compared with nothing, as a push or a store through it is not (A285). With
-`esp` itself led into the null range it finds zeros, where the table stops the process; past the
-run's end the process stops both ways. A page of the stack below its guard page, not given yet,
-reads as zero by the table, flat and interpreted alike, where Windows raises an access violation.
-`closed-reads.itest.js` holds each case by the table, flat and interpreted. *2026-12-23.*
+A read off `esp` is compared with nothing, as a push or a store through it is not (A285): `esp`
+itself is held to the run where it is moved there, so led into the null range or past the run's
+end the process stops as by the table (until 2026-12-24 the null range read as zeros). A page of
+the stack below its guard page, not given yet, reads as zero by the table, flat and interpreted
+alike, where Windows raises an access violation. `closed-reads.itest.js` holds each case by the
+table, flat and interpreted. *2026-12-23, 2026-12-24.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
@@ -1859,18 +1860,13 @@ a region's prologue uses the delta only where the stack's window of accesses lie
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
-**B14. A 64-bit process's first thread begins a frame, 64 KiB, below its stack's top.** Windows
-leaves it a few hundred bytes, and so do we at 32 bits, where one run needs no frame table. The
-stack's last frame is followed by none of its own, so its frame table entry has SEAM, and each
-access to it by a pointer takes the slow branch: a decompressor whose window lay there ran 15.0
-machine instructions a guest instruction of its translated code, 8.1 a frame lower. The thread block
-names the same base, the stack is reserved a frame larger, so all a program's header asks for lies
-below its start, and an access past the top faults as before (`stack-edge.itest.js`). The frame is
-the stack's to a program: committed to VirtualQuery with the rest, and zeros to one that reads from
-its stack pointer up to the base, as a collector does. What it can see is the distance, 64 KiB more,
-and a reserve as much larger. The price is 64 KiB of RAM a process. The threads it makes later begin
-at their top still, with the same bit up there.
-*2026-12-23.*
+**B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
+day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
+process lies in one run at both widths now (A288), whose code looks at no SEAM, and a program can
+see how far its stack pointer is from its thread block's StackBase, where a packed one's loader may
+look. What reads the table still pays, a process with no run or a region gone from it: 15.0 machine
+instructions for 8.1 where a decompressor's window lies in that frame
+([`long-space-runs.md`](long-space-runs.md)).
 
 ## C. Process model and porting
 
@@ -2859,7 +2855,10 @@ because the host reads some by a dword: a size past it is refused as memory it d
 reservation, a view and a copy between processes take theirs whole (`wholeSizes`). A 16 GiB space's tables take
 29 MiB of the bottle (a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
 (Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
-*2026-11-24, 2026-12-07, 2026-12-22.*
+Since 2026-12-23 what lies below 2 GiB has its home in the run's window as a 32-bit process's has
+(`flatSpace`), found at a constant with no entry read; a region that keeps reaching past it, or a
+frame off its home, reads the table as above, that region alone (`runMissed`).
+*2026-11-24, 2026-12-07, 2026-12-22, 2026-12-23.*
 
 **A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
 had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler
@@ -3220,6 +3219,15 @@ Windows 7 and later look at the program's history first, which is not kept from 
 hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
 and each call that asks for them says so. *2026-12-22.*
 
+**A316. At 64 bits a fault inside our guest code reaches the program's `__except` only from a
+leaf.** Temporary, until the compiler of guest code says where each routine keeps the registers it
+saves. An x86-64 routine of ours carries no unwind data, so one is unwound only if it declares
+that it moved neither the stack nor a kept register (`leaf`: the interlocked calls and the SLists);
+a fault in any other - `strlen` of a bad pointer - ends the program, where Windows enters the
+handler. Entering it with wrong registers would be worse. One case differs for the SLists: a pop
+reads the `Next` of an entry another thread may have popped and unmapped meanwhile; Windows starts
+the pop again, here it is that thread's access violation. *2026-12-24.*
+
 **A317. What GDI draws that no picture of Windows' shows is drawn like its nearest neighbour.**
 Lines, hatches, gradients and mirrored rectangles are drawn to the hash of Windows' own pictures
 (Wine's `dib.c`). Those pictures leave cases out, and these were chosen, not measured. The dashes of
@@ -3230,3 +3238,22 @@ included, as 5-5-5 and 4-4-4 are. Under `LAYOUT_RTL`, `FillRect`, `FrameRect`, `
 `Ellipse` and an opaque text rectangle cover their mirrored pixels as `PatBlt` and `Rectangle` do,
 where a region is one column before them. A picture from Windows of any of these settles it.
 *2026-12-24.*
+
+**A318. A sound no device has taken for half a second is played by the clock, one that never
+started as one that stopped.** PlaySound without `SND_ASYNC`, MCI's `play ... wait` and MCI's
+notice end with the sound, and before the person's first click a page's sound context takes
+nothing: a program held until then would stand at its first beep. So the sound ends at its own
+length by the clock, and is dropped, not kept for the click: heard then it would come late, over
+whatever plays by then. A sound still going when the context starts is heard from its beginning,
+and those who wait for it wait to its end. The half second is chosen, not measured; a sound
+shorter than that lasts it (`createCursor`, `winmm/player.js`). *2026-12-24.*
+
+**A319. The firewall's manager keeps what it is told and keeps nothing out, and the Games Explorer
+lists games nobody sees.** A bottle has no firewall, no Games folder and no parental controls.
+`HNetCfg.FwMgr` (from XP on) reads as off, answers that every port is allowed, and keeps the
+programs and ports a setup lets through in the registry, where XP's own firewall keeps them, for
+every Windows; a program added again takes the place of its entry, where the page has E_UNEXPECTED
+for an object already in the collection. `IGameExplorer` (from Windows Vista) lists a game under
+`GameUX\Games` without reading its definition file and lets everybody play. Each says once that
+nothing acts on what was kept. Not there: `HNetCfg.FwPolicy2` and its rules, `gameux`'s
+statistics, and a profile's services, ICMP and remote administration settings. *2026-12-24.*

@@ -246,9 +246,10 @@ export function createStandIns(){
  * @param {any} ddraw  the DirectDraw model root
  * @param {import('../d3d7/device.js').RenderServices & { guest:
  *     import('../../../system/port.js').Port,
- *     holdPages?: import('./fence.js').PageHold['hold'] }} services  what the device would
- *     be given; its backend is not used, and its presenter is told the addresses the
- *     played side draws into. `holdPages`, where the transport lends (`createRecording`)
+ *     holdPages?: import('./fence.js').PageHold['hold'], gone?: () => void }} services  what
+ *     the device would be given; its backend is not used, and its presenter is told the
+ *     addresses the played side draws into. `holdPages`, where the transport lends
+ *     (`createRecording`); `gone`, told as the DirectDraw object goes
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
@@ -279,6 +280,10 @@ export function recordedDirect3D7(ddraw, services, transport){
     });
     const live = recording;
     const recorded = live.root;
+    if (services.gone)
+    {
+        ddraw.whenGone(services.gone);
+    }
 
     /** @param {number} address @param {number} length */
     const ship = (address, length)=>{

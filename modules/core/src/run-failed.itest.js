@@ -1,0 +1,85 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A program runs until it ends or is stopped, however long: a limit is there for who names
+ * one. What ends the run's program without its exit - its limit, a fault nothing handles - rejects
+ * `run()` with its reason, whether the program runs on the engine's thread or in a worker of
+ * its own; a child ended so ends alone, and its parent's code is the run's.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from './app.js';
+import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { programOf } from '../../../tools/fixtures/file-programs.mjs';
+
+/** A program of these bytes alone. @param {number[]} bytes */
+const program = bytes=>buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] },
+    code: ()=>bytes });
+/** jmp $ */
+const SPINS = [0xeb, 0xfe];
+/** The turns a run was once given where it named none. */
+const ONCE_MOST = 200_000;
+/** Counts far past `ONCE_MOST`, a few rounds a turn at the least, then exits with 5. */
+const counting = ()=>buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess'] }, code: ({ iat })=>{
+    const [count, exit] = [5 * ONCE_MOST, iat('ExitProcess')].map(
+        value=>[value & 255, value >> 8 & 255, value >> 16 & 255, value >> 24 & 255]);
+    // mov ebx, count; dec ebx; jnz back; push 5; call [ExitProcess]
+    return [0xbb, ...count, 0x4b, 0x75, 0xfd, 0x6a, 5, 0xff, 0x15, ...exit];
+} });
+/** xor eax, eax; mov [eax], eax */
+const FAULTS = [0x31, 0xc0, 0x89, 0x00];
+
+/** @param {Record<string, any>} options @param {any} limit */
+async function outcome(options, limit){
+    const app = await createApp(/** @type {any} */ (options));
+    try
+    {
+        return await app.run(limit).then((/** @type {number} */ code)=>({ code }),
+            (/** @type {any} */ error)=>({ reason: error.reason, message: error.message }));
+    }
+    finally
+    {
+        await app.dispose();
+    }
+}
+
+for (const concurrency of [1, 2])
+{
+    for (const [how, bytes, limit, reason] of /** @type {[string, number[], any, string][]} */ ([
+        ['at its time', SPINS, { timeoutMs: 1500 }, 'runaway'],
+        ['by its turns', SPINS, { maxTurns: 40 }, 'runaway'],
+        ['by a fault', FAULTS, { timeoutMs: 30000 }, 'guest-fault']]))
+    {
+        test(`run() rejects with why the program was ended ${how}: concurrency ${concurrency}`,
+            { timeout: 60000 }, async()=>{
+                const ended = await outcome({ executable: program(bytes), concurrency }, limit);
+                assert.equal(ended.reason, reason, JSON.stringify(ended));
+                assert.ok(ended.message.length > 0);
+            });
+    }
+
+    test(`a program goes on past ${ONCE_MOST} turns unless they are named its limit:`
+        + ` concurrency ${concurrency}`, { timeout: 60000 }, async()=>{
+        // A turn an instruction, so that they are soon past.
+        const options = ()=>({ executable: counting(), concurrency, quantum: 1 });
+        assert.equal((await outcome(options(), { maxTurns: ONCE_MOST })).reason, 'runaway');
+        assert.deepEqual(await outcome(options(), undefined), { code: 5 });
+    });
+
+    test(`a child that faults ends alone: concurrency ${concurrency}`, { timeout: 60000 },
+        async()=>{
+            const child = 'C:\\App\\child.exe';
+            const ended = await outcome({ concurrency, files: [{ path: child,
+                bytes: program(FAULTS) }], executable: programOf(32, [
+                { call: 'CreateProcessA', with: [{ text: child }, 0, 0, 0, 0, 0, 0, 0,
+                    { to: 'v:start' }, { to: 'v:made' }] },
+                { call: 'WaitForSingleObject', with: [{ of: 'made' }, -1] },
+                { call: 'Sleep', with: [100] }]) }, { timeoutMs: 30000 });
+            assert.deepEqual(ended, { code: 0 });
+        });
+}

@@ -18,6 +18,7 @@
  *
  *     node tools/run/game.mjs <bundle-id> [--turns N] [--wait SECONDS] [--run-seconds N]
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
+ *                                  [--digest-texels]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--quantum N]
@@ -66,14 +67,15 @@ import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise
     workerSnapshots } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
-import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
+import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
+    from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
     describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeStoresOnCode, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -192,6 +194,8 @@ const REPORTS_DIR = join(TOOL_ROOT, 'reports');
 
 /** Lines per round trip when draining the call log. */
 const LOG_CHUNK = 20000;
+/** Between two looks at what the browser's processes hold, a tenth of a second each. */
+const FOOTPRINT_EVERY_MS = 10_000;
 
 /**
  * A compiled shader as text. The reference machine's listing first, which says
@@ -495,6 +499,9 @@ function parse(argv){
         // dropped, so two runs differ by that draw and nothing else.
         // Upload indices (as the report's imageDigests count them) whose
         // texels are written beside the report as PNGs.
+        // Every OpenGL upload digested, on both sides: a millisecond a megabyte of the thread
+        // the upload holds, so only where the report is to compare them.
+        digestTexels: argv.includes('--digest-texels'),
         keepImages: argv.includes('--keep-images')
             ? argv[argv.indexOf('--keep-images') + 1].split(',').map(Number) : [],
         skipTexture: argv.includes('--skip-texture')
@@ -1530,6 +1537,7 @@ function describe(result, context, calls, symbols){
     say(`  ${describeStoreModules(result.storeModules)}`);
     say(`  machine memory: ${result.machineMemory ? JSON.stringify(result.machineMemory)
         : 'not measured'}`);
+    say(`  ${describeFootprint(result.footprint ?? [])}`);
     say(`  ${describeTabMemory(result.tabMemory)}`);
     for (const line of describeLinks(result))
     {
@@ -1690,14 +1698,22 @@ function describe(result, context, calls, symbols){
             say(`      host level locks: ${counts(shadow.hostLevelLocks)}`);
             say(`        by level: ${counts(shadow.hostLevelKinds)}`);
         }
-        if (graphics.compressedTextures)
+        if (graphics.compressedTextures && !(options.digestTexels || options.keepImages.length > 0))
+        {
+            say('    uploads digested: not asked for (--digest-texels)');
+        }
+        else if (graphics.compressedTextures)
         {
             // count:bytes:hash of every compressed block the program handed
             // over: two runs of a deterministic load that differ here were
             // given different data by the program itself.
             say(`    compressed textures handed over: ${graphics.compressedTextures}`);
         }
-        if (graphics.playedTextures?.notAnswered)
+        if (!options.digestTexels && options.keepImages.length === 0)
+        {
+            // Said above.
+        }
+        else if (graphics.playedTextures?.notAnswered)
         {
             say(`    textures the graphics worker read: ${graphics.playedTextures.notAnswered}`);
         }
@@ -2181,6 +2197,12 @@ function describe(result, context, calls, symbols){
         }
     }
     const dumps = result.memoryDumps ?? [];
+    const spoiled = dumps.length > 0 ? describeSpoiled(context.instruments) : null;
+    if (spoiled)
+    {
+        say('');
+        say(spoiled);
+    }
     for (const { at, dump } of dumps)
     {
         say('');
@@ -2547,6 +2569,7 @@ export async function game(options){
             maxDraws: options.maxDraws,
             skipTexture: options.skipTexture,
             keepImages: options.keepImages,
+            digestTexels: options.digestTexels,
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
@@ -2643,6 +2666,28 @@ export async function game(options){
             dumping = dumped.then(()=>undefined);
             memoryDumped.push({ at, dumped });
         }, at * 1000));
+        /** @type {Parameters<typeof describeFootprint>[0]} */
+        const footprint = [];
+        const footprintFrom = Date.now();
+        let looking = false;
+        const footprintTimer = setInterval(()=>{
+            // Behind a dump of minutes, one look waits and not one for each interval.
+            if (looking)
+            {
+                return;
+            }
+            looking = true;
+            const at = Math.round((Date.now() - footprintFrom) / 1000);
+            // In the dumps' turn: the browser takes one trace at a time.
+            dumping = dumping.then(()=>footprintNow(/** @type {CdpEndpoint} */ (cdp)))
+                .then(held=>void footprint.push({ at, held }),
+                    e=>void footprint.push({ at, failed: e?.message ?? String(e) }))
+                .then(()=>{
+                    looking = false;
+                });
+        }, FOOTPRINT_EVERY_MS);
+        // A run that fails leaves it: it holds the tool no longer than the browser does.
+        footprintTimer.unref();
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
         /** @type {{ url: string, name: string, profile: any, allocations: any,
@@ -3017,6 +3062,8 @@ export async function game(options){
                 result.heapSnapshots = await Promise.all(heapSnapshots);
             }
             memoryTimers.forEach(clearTimeout);
+            clearInterval(footprintTimer);
+            result.footprint = footprint;
             result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
                 dump: await memoryDumped.find(one=>one.at === at)?.dumped
                     ?? 'not measured: the run ended first' })));
@@ -3284,6 +3331,7 @@ the run as it stands: ${path}`;
             entry: manifest.entry,
             executableBytes: executable.length,
             watchWrites: watching,
+            instruments: options,
             mode: `${options.mode}, ${options.executors || 1} executor(s), cork`
                 + ` ${JSON.stringify(options.corkConfig ?? {})}`,
         }, options.calls, symbols);

@@ -5,7 +5,7 @@
  */
 
 /**
- * Semaphores released and taken in the guest (`semaphore-guest.js`, the
+ * Semaphores released and taken in the guest (`sync-guest.js`, the
  * kernel's `sync-words.js`) against the host's own: the gate of the
  * second path.
  *

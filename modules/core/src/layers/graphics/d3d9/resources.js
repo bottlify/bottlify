@@ -763,8 +763,9 @@ const BI_BITFIELDS = 3;
 
 /**
  * @typedef {Object} TargetPixels
- * @property {(surface: Surface) => Promise<void>} readBack
- *           Settles once the surface's guest bytes hold what the GPU holds.
+ * @property {(surface: Surface) => Promise<void>} [readBack]
+ *           Settles once the surface's guest bytes hold what the GPU holds; none on a
+ *           device that draws elsewhere, whose played one answers with them.
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the GPU's now.
  */
@@ -900,7 +901,7 @@ function lockSurface(how, locks, place, width, height, base, surface, out, rect,
     out.Pitch = pitch;
     out.pBits = base
         + (rect ? offsetOfRect(how.format, pitch, rect) : 0);
-    if (target && how.pixels)
+    if (target && how.pixels?.readBack)
     {
         // The pointer is handed out only once the bytes behind it
         // are the target's pixels; the caller is suspended until then.
@@ -1129,7 +1130,7 @@ class ResourceSurface {
             out.dc = handle;
             return D3D_OK;
         };
-        return how.type === SURFACE_TYPE.RENDER_TARGET && how.pixels
+        return how.type === SURFACE_TYPE.RENDER_TARGET && how.pixels?.readBack
             ? how.pixels.readBack(this).then(answer)
             : answer();
     }

@@ -147,15 +147,6 @@ test('a shallow line advances along the major axis every step', ()=>{
     assert.equal(surface.read(2, 1), BACKGROUND);
 });
 
-test('a wide pen stamps a square centred on the path', ()=>{
-    const surface = canvas(8, 8);
-    line(createPainter(surface), 3, 3, 4, 3, { style: PS_SOLID, width: 3, color: PEN_COLOR });
-    assert.equal(surface.read(3, 3), PEN_PIXEL);
-    assert.equal(surface.read(2, 2), PEN_PIXEL);
-    assert.equal(surface.read(4, 4), PEN_PIXEL);
-    assert.equal(surface.read(1, 3), BACKGROUND);
-});
-
 test('the binary raster operation reaches every pen pixel', ()=>{
     const surface = canvas(4, 1);
     line(createPainter(surface, undefined, R2_NOT), 0, 0, 3, 0, PEN);

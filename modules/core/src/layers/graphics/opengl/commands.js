@@ -44,7 +44,7 @@
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
@@ -682,21 +682,22 @@ export function markRing(records, since, keep){
     {
         return MARKED;
     }
-    const near = placedRecords(records, records.length, PLACED) ? null
+    const near = placedRecords(records, records.byteLength, PLACED) ? null
         : WALKED.of(/** @type {import('../internal/guest-span.js').GuestSpan} */ (records));
     const placed = PLACED.words;
     const all = near ?? placed;
     const base = near ? 0 : PLACED.at;
-    const words = Math.floor(records.length / 4);
+    const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
         const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = length < KEPT_RECORD_WORDS ? undefined
-            : ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -727,8 +728,8 @@ export function markRing(records, since, keep){
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
@@ -822,14 +823,14 @@ function ringRun(context, records, since, named){
     if (marks === 0)
     {
         cuts[0] = 0;
-        cuts[1] = records.length;
+        cuts[1] = records.byteLength;
         kinds[0] = 0;
         pieces.count = 1;
         return context.commands(pieces, null);
     }
     const all = walkWords(records, WALKED);
     const base = wordBase(records);
-    const words = records.length >>> 2;
+    const words = records.byteLength >>> 2;
     /** @type {number[]} */
     const whole = nested ? [] : RUN.whole;
     let count = 0;
@@ -869,7 +870,7 @@ function ringRun(context, records, since, named){
     {
         kinds[count] = 0;
         cuts[count * 2] = from * 4;
-        cuts[count * 2 + 1] = records.length;
+        cuts[count * 2 + 1] = records.byteLength;
         count++;
     }
     pieces.count = count;

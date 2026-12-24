@@ -1824,6 +1824,21 @@ test('a monochrome icon is a mask twice its height, the colour in its lower half
         [1, 1, 255, 255, 255, 255], 'drawn white, opaque, at half the mask\'s height');
 });
 
+test('a standard icon is copied at the size asked for, an icon of its own', ()=>{
+    // Wine's comctl32 misc.c, test_LoadIconWithScaleDown: LoadIconMetric's of IDI_APPLICATION.
+    const { memory, fns } = setup();
+    const [IMAGE_ICON, IDI_APPLICATION] = [1, 32512];
+    for (const size of [16, 32, 42])
+    {
+        const copy = fns.CopyImage.handler([IDI_APPLICATION, IMAGE_ICON, size, size, 0]);
+        assert.ok(copy !== 0 && copy !== IDI_APPLICATION);
+        assert.equal(fns.GetIconInfo.handler([copy, OUT]), 1);
+        assert.deepEqual([0, 4, 8].map(at=>memory.u32(OUT + at)), [1, size >> 1, size >> 1]);
+        assert.equal(fns.DestroyIcon.handler([copy]), 1);
+    }
+    assert.equal(fns.CopyImage.handler([0, IMAGE_ICON, 16, 16, 0]), 0);
+});
+
 test('CopyIcon is a new handle to the same picture, and a standard icon copies too', ()=>{
     /** @type {number[]} */
     const errors = [];
@@ -2043,6 +2058,17 @@ test('a bar takes a row more where its items need one, and only once it is drawn
     assert.equal(height(), one, 'wide enough for both again');
 });
 
+test('GetMenuState of an item with a submenu: its flags low, its items counted above', ()=>{
+    // Microsoft's GetMenuState page; Wine's menu.c, test_GetMenuItemRect.
+    const { memory, fns } = setup();
+    const [menu, popup] = [fns.CreateMenu.handler([]), fns.CreatePopupMenu.handler([])];
+    memory.putString(TITLE, 'Item');
+    fns.AppendMenuA.handler([popup, 0, 1, TITLE]);
+    fns.AppendMenuA.handler([popup, 0, 2, TITLE]);
+    fns.AppendMenuA.handler([menu, MF_POPUP | MF_GRAYED, popup, TITLE]);
+    assert.equal(fns.GetMenuState.handler([menu, 0, MF_BYPOSITION]), 0x200 | MF_POPUP | MF_GRAYED);
+});
+
 test('the menu bar is laid out for GetMenuItemRect, its layout stale once it changes', ()=>{
     const { memory, fns } = setup();
     const OBJID_MENU = -3;
@@ -2087,4 +2113,25 @@ test('the menu bar is laid out for GetMenuItemRect, its layout stale once it cha
     memory.putString(TITLE, 'Edit');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 2, TITLE]), 'text');
     staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 7, TITLE]), 'id');
+    // Wine's menu.c, invalidate_menu_bar: other items of the same text, added in their place.
+    staleAfter(()=>{
+        fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+        fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+    }, 'item');
+    // The same test: these two lay it out again as GetMenuItemRect does.
+    fns.GetMenuItemRect.handler([hwnd, menu, 0, OUT]);
+    const [left, top] = [memory.u32(OUT) | 0, memory.u32(OUT + 4) | 0];
+    for (const [what, call] of /** @type {[string, () => number][]} */ ([
+        ['MenuItemFromPoint', ()=>fns.MenuItemFromPoint.handler([hwnd, menu, left, top]) + 1],
+        ['HiliteMenuItem', ()=>fns.HiliteMenuItem.handler([hwnd, menu, 0, 0x80 | MF_BYPOSITION])]]))
+    {
+        staleAfter(()=>{
+            fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
+            fns.AppendMenuA.handler([menu, 0, 7, TITLE]);
+        }, 'item');
+        assert.equal(call(), 1, what);
+        memory.putU32s(OUT, [32]);
+        fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 1, OUT]);
+        assert.ok(memory.u32(OUT + 12) > 0, `${what} laid it out`);
+    }
 });

@@ -24,14 +24,15 @@
 import { createCorkRuntime, translatorWorkerUrl } from './runtime/runtime.js';
 
 /** The version of the core's engine contract (`ENGINE_CONTRACT` in its `engine.js`) this implements. */
-export const contract = 1;
+export const contract = 2;
 
 /** This package's version, which the core names the processor after. */
 export { VERSION as version } from './version.js';
 import { replaySlice } from './testing/differential.js';
 
 export {
-    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, pageFlagsAt,
+    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, runReaches,
+    NULL_RANGE, pageFlagsAt,
     basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
     tablesSize, blockFields, writeStackBounds, mmuAt, nullFrameOf,
@@ -39,7 +40,7 @@ export {
     STATE_BLOCK_SIZE, STATE_BLOCK_SIZE_64, stateBlockSize, PAGE, apicWord,
 } from './runtime/layout.js';
 export { createWriteTrace, storeObserver, writeTraceBytes } from './runtime/write-trace.js';
-export { interpret, blockState } from './interp.js';
+export { interpret, blockState, forgetRuns } from './interp.js';
 export { interpret64, blockState64 } from './interp64.js';
 export {
     createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,

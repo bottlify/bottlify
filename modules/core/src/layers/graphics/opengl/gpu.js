@@ -6333,13 +6333,22 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * Device buffers of kept ranges let go, for the next range of their size: a program
-     * whose indices move every frame lets go of as many ranges as it keeps, and a buffer
-     * made for each was a device object and its closures every draw. One taken again is
-     * replaced whole, renamed where a draw not yet submitted reads it.
+     * Device buffers of kept ranges let go, for the next range of their size (`keptSize`): a
+     * program whose indices move every frame lets go of as many ranges as it keeps, and a
+     * buffer made for each was a device object and its closures every draw. One taken again
+     * is renamed where a draw not yet submitted reads it.
      * @type {any[]}
      */
     const keptSpares = [];
+    /**
+     * The buffer a kept range is given: its length but for its low bits, an eighth more at
+     * most, so that lists whose lengths differ every frame have one another's.
+     * @param {number} length
+     */
+    const keptSize = length=>{
+        const step = 1 << Math.max(2, 28 - Math.clz32(length - 1));
+        return Math.ceil(length / step) * step;
+    };
     let keptSpareBytes = 0;
     /** @param {number} size */
     const spareKept = size=>{
@@ -6381,8 +6390,9 @@ export function createGpuRenderer(services){
         {
             if (!entry.buffer)
             {
-                const buffer = spareKept(entry.length) ?? backend.createDynamicBuffer({
-                    size: entry.length,
+                const size = keptSize(entry.length);
+                const buffer = spareKept(size) ?? backend.createDynamicBuffer({
+                    size,
                     usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
                         | BufferUsage.COPY_DST | CHECK_USAGE,
                     label: 'gl-kept-client-range', keep: false, gpuOnly: true });

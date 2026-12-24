@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { createEmptyDatabase } from './database.js';
 import { openView } from './query.js';
 import { createSession } from './session.js';
+import { packageDatabase } from './install.fixture.js';
 import { windowsVersion } from '../kernel32/versions.js';
 
 /** @type {import('./session.js').Machine} */
@@ -98,4 +99,30 @@ test('a 64-bit Windows names both widths\' folders: SystemFolder is SysWOW64, Sy
     {
         assert.equal(narrow.getProperty(name), '', `${name}: none on a 32-bit Windows`);
     }
+});
+
+test('a target path a directory already has moves nothing, another takes its tree along', ()=>{
+    // A setup's script sets every directory to the path it has, the root's among them. Program
+    // Files, a child of the root in the table alone, went to the root with it.
+    const session = createSession({ packagePath: 'C:\\a.msi', machine: MACHINE,
+        db: packageDatabase({ Directory: [['Directory', 'Directory_Parent', 'DefaultDir'], [
+            ['TARGETDIR', null, 'SourceDir'],
+            ['ProgramFilesFolder', 'TARGETDIR', '.:PROGRA~1|program files'],
+            ['MAKER', 'ProgramFilesFolder', 'Maker'], ['INSTALLDIR', 'MAKER', 'Product'],
+            ['DATA', 'INSTALLDIR', 'data']]] }) });
+    const target = (/** @type {string} */ key)=>session.folders.get(key)?.target;
+    session.resolveTargets();
+    assert.equal(target('INSTALLDIR'), 'C:\\Program Files\\Maker\\Product\\');
+    for (const same of ['C:\\', 'C:'])
+    {
+        assert.equal(session.setTargetPath('TARGETDIR', same), true);
+        assert.equal(target('ProgramFilesFolder'), 'C:\\Program Files\\', same);
+        assert.equal(target('INSTALLDIR'), 'C:\\Program Files\\Maker\\Product\\', same);
+        assert.equal(session.getProperty('INSTALLDIR'), target('INSTALLDIR'), same);
+    }
+    session.setTargetPath('DATA', 'D:\\Saves');
+    session.setTargetPath('INSTALLDIR', 'C:\\Program Files\\Maker\\Product');
+    assert.equal(target('DATA'), 'D:\\Saves\\', 'a choice made below stands');
+    session.setTargetPath('INSTALLDIR', 'C:\\Elsewhere');
+    assert.equal(target('DATA'), 'C:\\Elsewhere\\data\\', 'a directory that moves takes them');
 });

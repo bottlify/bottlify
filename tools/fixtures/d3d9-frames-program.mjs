@@ -58,11 +58,12 @@ const SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
  *     loading?: number, textures?: number, locked?: number, shaders?: number, drawn?: number,
- *     reserve?: number }} [shape]  `reserve`, `buildExe`'s
+ *     reserve?: number, high?: boolean }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
 export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
-    loading = 0, textures = 0, locked = 0, shaders = 0, drawn = 0, reserve = 0 } = {})
+    loading = 0, textures = 0, locked = 0, shaders = 0, drawn = 0, reserve = 0,
+    high = false } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -72,6 +73,7 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
     }
     return buildExe({
         reserve,
+        high,
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
             'D3D9.dll': ['Direct3DCreate9'],

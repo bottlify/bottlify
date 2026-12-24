@@ -6,8 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDropFunctions, dropPaths } from './drop.js';
-import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { createDropFunctions } from './drop.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 /**
@@ -52,13 +51,14 @@ function drop(paths, { wide = false, outside = false } = {}){
     const fns = createDropFunctions({
         guest: guestOver(memory),
         library: name=>(name === 'KERNEL32.dll' ? kernel32 : undefined),
-    }, decodeAnsi, text=>encodeAnsi(text));
+    });
     return { fns, memory, view, freed };
 }
 
-test('a list of dropped paths ends at its empty one', ()=>{
-    const bytes = Uint8Array.from('a\0bc\0\0zz', c=>c.charCodeAt(0));
-    assert.deepEqual(dropPaths(bytes, false), ['a', 'bc']);
+test('a list of dropped paths ends at its empty one', async()=>{
+    // What lies past the empty path is no path of the list.
+    const m = drop(['a', 'bc', '', 'zz']);
+    assert.equal(await m.fns.DragQueryFileA.handler([0x77, 0xffffffff, 0, 0]), 2);
 });
 
 test('DragQueryFile counts, measures and copies a dropped path', async()=>{

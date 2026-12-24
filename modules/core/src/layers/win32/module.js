@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { openedRights } from './kernel32/access.js';
 import { compileSpace } from './d3dx9/compile-cache.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
@@ -46,7 +47,7 @@ import { createThreadPool } from './kernel32/pool.js';
 import { DEBUG_ATTACH, DEBUG_BREAK, loadedModules, serveCall } from './kernel32/cross-process.js';
 import { VIRTUAL_MEMORY, accessibleSpan } from './kernel32/process-memory.js';
 import { CURRENT_PROCESS, createProcessTarget } from './kernel32/process-target.js';
-import { reportedVersion, windowsVersion } from './kernel32/versions.js';
+import { reportedVersion, windowsNumber, windowsVersion } from './kernel32/versions.js';
 import { createSystemFunctions, imageBits } from './kernel32/system.js';
 import { wow64View } from './kernel32/wow64-files.js';
 import { wow64Hive } from './advapi32/wow64-registry.js';
@@ -834,7 +835,8 @@ export function createWin32Module(){
             // Told apart from the classes of the libraries a making makes on its way.
             /** @type {Set<string>} */
             const servedInside = new Set();
-            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE,
+                windows: windowsNumber(windows),
                 brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
                     const before = new Set(com.registered());
@@ -1256,7 +1258,8 @@ export function createWin32Module(){
                 filesOnly,
                 ()=>systemLibraryNames(),
                 { homeOf: libraryHome, programs: systemProgramFiles, wow64: machine64,
-                    borrow: name=>clientImage(name) ? null
+                    bring: name=>modules.bringSystemImage?.(name) ?? null,
+                    borrow: name=>clientImage(name) || modules.bringSystemImage?.(name) ? null
                         : modules.borrowSystemImage?.(name) ?? null,
                     sizeOf: name=>clientImage(name)?.length
                         ?? modules.systemImageSize?.(name) ?? null,
@@ -1347,7 +1350,8 @@ export function createWin32Module(){
             leaveWindows = ()=>windowDirectory.detach(processId);
             // A process's windows end with it, for every other process too,
             // and so does the table a handle is duplicated into.
-            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames());
+            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames(),
+                ()=>config?.releaseCursor?.());
             // The guest's clock, because a timer is due against the clock the
             // program itself reads, and the input layer's key state, because a
             // hot key fires on a combination and only the layer that sees the
@@ -2580,6 +2584,14 @@ export function createWin32Module(){
                 guest,
                 allocate: bytes=>heap.allocate(bytes),
                 free: address=>heap.free(address),
+                readFile: name=>readIntoHeap(volume, { heap, guest }, locateFile(name, true)),
+                resource: (module, name, type)=>{
+                    const entry = modules.findResource?.(module, type, name) ?? null;
+                    return entry && { at: (modules.moduleBase?.(module) ?? module) + entry.rva,
+                        size: entry.size };
+                },
+                postMessage: (hwnd, message, wParam, lParam)=>
+                    queue.post({ hwnd, message, wParam, lParam }),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>arrived('quartz.dll', ()=>quartz.film()),
@@ -2648,6 +2660,13 @@ export function createWin32Module(){
             const registerNames = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'eip'];
             /** The handler of the dispatch's own frame: ExceptionContinueSearch. */
             let dispatcherFrameTrap = 0;
+            // Read when a fault asks: kernel32's table is built after this.
+            const guardPages = {
+                touch: (/** @type {number} */ address)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.touch(address)),
+                commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
+            };
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2668,13 +2687,7 @@ export function createWin32Module(){
                 currentThread: ()=>kernel.currentThread(),
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
-                // Read when a fault asks: kernel32's table is built after this.
-                guardPages: {
-                    touch: address=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.touch(address)),
-                    commitGuard: page=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.commitGuard(page)),
-                },
+                guardPages,
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
@@ -2747,6 +2760,8 @@ export function createWin32Module(){
                         long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
+                    teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                    guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
                     controlWord: config?.fpu?.controlWord,
                     setControlWord: config?.fpu?.setControlWord,
@@ -3309,6 +3324,21 @@ export function createWin32Module(){
                 registerJScriptClass(scriptHost));
             lazyLibraries.serve('vbscript.dll', ({ registerVBScriptClass })=>
                 registerVBScriptClass(scriptHost));
+
+            /** A file's whole path, its environment variables expanded; null for none. */
+            const imageAt = (/** @type {string} */ path)=>{
+                const whole = filesystem.resolve(/** @type {any} */ (libraries['KERNEL32.dll'])
+                    ?.[EXPAND_ENVIRONMENT]?.(path) ?? path).path;
+                const entry = volume.stat(whole);
+                return entry && !entry.isDirectory ? whole : null;
+            };
+            // What a setup tells Windows of the game it installed: the firewall's
+            // manager and the Games Explorer.
+            lazyLibraries.serve('hnetcfg.dll', ({ registerFirewallClasses })=>
+                registerFirewallClasses({ ...scriptHost, hive, imageAt }));
+            lazyLibraries.serve('gameux.dll', ({ registerGameExplorerClass })=>
+                registerGameExplorerClass({ registry: com, guest, hive, imageAt,
+                    divergence: config?.divergence }));
 
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A
@@ -4295,6 +4325,8 @@ export function createWin32Module(){
                             /** @param {any} node */
                             size: node=>volume.standInSize?.(node)
                                 ?? filesystem.size(node),
+                            /** @param {any} node @param {number} size */
+                            grow: (node, size)=>volume.truncateOrFetch(node, size),
                             /** @param {any} node */
                             retain: node=>volume.retain(node),
                             /** @param {any} node */
@@ -4691,7 +4723,7 @@ export function createWin32Module(){
                         // CreateFileMapping take, and a descriptor closes its
                         // handle through the same CloseHandle a program calls.
                         handles: {
-                            open: file=>handles.open('file', file),
+                            open: file=>handles.open('file', file, openedRights(file)),
                             file: handle=>{
                                 try
                                 {
@@ -6097,6 +6129,7 @@ export function createWin32Module(){
                     moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
                     // Where LoadImage reads a bitmap a program names by its file.
                     files: volume,
+                    sectionFromDib: gdi.sectionFromDib,
                     // A bitmap resource made a bitmap for the display: CreateDIBitmap
                     // on a screen context, as LoadBitmap and LoadImage make one.
                     /** @param {number} info @param {number} bits */
@@ -6118,6 +6151,15 @@ export function createWin32Module(){
                     // are handed down as thunks; a build without one answers what
                     // it answered before, which is that nothing is pressed.
                     cursor: config?.cursor,
+                    whenCursorMoves: config?.whenCursorMoves,
+                    // What user32's guest code reads lies in the program's memory.
+                    userWords: config?.userWords,
+                    // One the run's own thread writes too, where the memory is the run's.
+                    wordsOver: (address, bytes)=>(memory.ramInRun()
+                        ? memory.wordsOver(address, bytes) : null),
+                    allocateCode: bytes=>heap.allocateCode(bytes),
+                    compareExchangeU32: (address, expected, value)=>
+                        memory.compareExchangeU32(address, expected, value),
                     keyState: config?.keyState,
                     // The same state in the other two forms a program reads it:
                     // the async low bit, which the read itself clears, and the
@@ -6941,7 +6983,7 @@ export function createWin32Module(){
             });
 
             // SleepEx(0, FALSE) is Sleep(0), and answered where Sleep's guest code
-            // answers it (`sleepCode`): the entry is the alertable waits', the word
+            // answers it (`sync-guest.js`): the entry is the alertable waits', the word
             // it reads the process functions'.
             const sleep = libraries['KERNEL32.dll'].Sleep;
             const sleepEx = libraries['KERNEL32.dll'].SleepEx;
@@ -6950,6 +6992,7 @@ export function createWin32Module(){
                 libraries['KERNEL32.dll'].SleepEx = {
                     ...sleepEx,
                     guest: (/** @type {any} */ builder)=>sleep.guestEx(builder, sleepEx),
+                    guestLong: true,
                 };
             }
 
@@ -7916,6 +7959,9 @@ export function createWin32Module(){
                     runTables: current ? current.runTables() : null,
                     com: current ? current.comChannel() : null,
                     messages: current ? current.messages() : {},
+                    // Apart from the queues' other figures, which a report leaves out
+                    // as too many and too deep.
+                    looks: current ? current.messages().looks : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely

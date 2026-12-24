@@ -20,7 +20,7 @@
 import { execFileSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
 import { runChecks } from './run-checks.mjs';
 
@@ -28,6 +28,10 @@ import { runChecks } from './run-checks.mjs';
 export const DERIVED = [
     { files: /^modules\/core\/src\/.*\.(?:x86|x64|calls)\.js$/,
         make: 'modules/core/scripts/build-guest-code.mjs' },
+    { files: /^modules\/core\/src\/layers\/win32\/d3dx9\/compiler-version\.js$/,
+        make: 'modules/core/scripts/build-compiler-version.mjs' },
+    { files: /^modules\/core\/src\/process\/library-sizes\.js$/,
+        make: 'modules/core/scripts/build-library-sizes.mjs' },
     { files: /^tools\/README\.md$/, make: 'tools/checks/check-catalog.mjs --write' },
     // Its tables only: the page around them is written by hand, so a conflict there is a source's.
     { files: null, make: 'tools/checks/check-cork-settings.mjs --write' },
@@ -45,6 +49,7 @@ export const BASELINES = {
     'tools/checks/method-signatures-baseline.json': 'tools/checks/check-method-signatures.mjs',
     'tools/checks/pointer-outs-baseline.json': 'tools/checks/check-pointer-outs.mjs',
     'tools/checks/struct-tables-baseline.json': 'tools/checks/check-struct-tables.mjs',
+    'tools/checks/text-pairs-baseline.json': 'tools/checks/check-text-pairs.mjs',
     'tools/checks/tools-types-baseline.json': 'tools/checks/check-tools-types.mjs',
 };
 
@@ -180,7 +185,7 @@ export async function afterMerge(say, where = {}){
         { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
     const names = (/** @type {string[]} */ ...args)=>git(...args).split('\n').filter(Boolean);
     const jobs = availableParallelism();
-    const open = existsSync(join(root, git('rev-parse', '--git-path', 'MERGE_HEAD').trim()));
+    const open = existsSync(resolve(root, git('rev-parse', '--git-path', 'MERGE_HEAD').trim()));
     const [mine, other] = open ? ['HEAD', 'MERGE_HEAD'] : ['HEAD^1', 'HEAD^2'];
     let base;
     try

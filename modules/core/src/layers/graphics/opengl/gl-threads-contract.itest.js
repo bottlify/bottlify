@@ -63,7 +63,7 @@ import { GL_COMMANDS } from './commands.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
-import { testAccount } from '../../cpu/testing.fixture.js';
+import { testAccount, testRun } from '../../cpu/testing.fixture.js';
 import { portThrough } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 
@@ -500,7 +500,7 @@ const pair = (processor, mode)=>{
             return bytes / 4096;
         },
         epochs: ()=>[],
-    });
+    }, testRun);
     /** @param {number} from @param {boolean} routines */
     const library = (from, routines)=>{
         let next = from;

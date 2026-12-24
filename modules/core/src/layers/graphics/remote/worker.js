@@ -109,6 +109,8 @@ import { createParts } from '../../../system/parts.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { LinkClosed, bufferReaching, linkMemoryAt, openRing } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
+import { bitmapMaker } from './pictures.js';
+import { screenHere } from './screen-here.js';
 import { linkSide } from '../../../system/run-link.js';
 
 /** What OpenGL's texel digests are where no OpenGL root was ever played. */
@@ -142,6 +144,7 @@ const MAP_READ = 0x01;
  * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void }} scope
  * @param {{ gpu: any,
  *     canvas?: (width: number, height: number) => any,
+ *     clockAt?: import('./screen-here.js').ClockAt, keptCanvas?: any,
  *     driven?: { borrow: () => import('./lending.js').Borrower,
  *         drain: () => void },
  *     hold?: import('../../cache/scratch.js').Hold,
@@ -150,7 +153,9 @@ const MAP_READ = 0x01;
  *         & { memory: WebAssembly.Memory, parent?: import('@bottlify/cellar').Link,
  *             link?: import('@bottlify/cellar').MemoryHandle['link'] }>,
  *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
- *     `canvas` makes the canvas a frame is copied into to become a picture;
+ *     `canvas` makes the canvas a frame is copied into to become a picture; `clockAt` opens
+ *     the run's frame clock, ticked here where the run's canvas is; `keptCanvas`, that canvas
+ *     where the run before left it here (`leave`);
  *     `driven`, the roots' batches are played when `take` is called rather than
  *     as their bells ring: for a tool that times each batch's play on its own
  *     thread (`tools/read/graphics-replay.mjs`); `hold`, where the roots and the
@@ -180,10 +185,7 @@ export function serveGraphics(scope, deps){
     let opened = null;
     /** Where frames go: back to the program's thread as pictures, or nowhere. */
     let frames = 'none';
-    /** @type {any} */
-    let screen = null;
-    /** @type {string | null} */
-    let configured = null;
+    const toBitmap = bitmapMaker(canvas);
     const { lose, watch: onDeviceLost } = deviceLoss();
     /**
      * @typedef {{ memory: (memory: Uint8Array | null, number: number) => void }} RootControl
@@ -244,6 +246,8 @@ export function serveGraphics(scope, deps){
      * @type {ReturnType<typeof createCapture> | null}
      */
     let capture = null;
+    /** Takes this run's listener off its device. */
+    let deaf = ()=>{};
     /** What told them, for a client that comes after. @type {{ type: 'lost', reason: string, message: string, recent: string[] } | null} */
     let lostWith = null;
     /** What the device holds, weighed (`ledger.js`). @type {ReturnType<typeof trackDevice> | null} */
@@ -347,6 +351,8 @@ export function serveGraphics(scope, deps){
      * @type {number | undefined}
      */
     let playing;
+    /** When the program presented that frame (`presentedAt`). */
+    let playingAt = 0;
 
     /**
      * The backend as a root of one process draws through: the one backend,
@@ -355,8 +361,9 @@ export function serveGraphics(scope, deps){
      * so the process is known by the frame and not by the call.
      *
      * @param {any} backend @param {number | undefined} source
+     * @param {() => number} presentedAt
      */
-    const drawingFor = (backend, source)=>{
+    const drawingFor = (backend, source, presentedAt)=>{
         // The backend's frame is one object, each begun in it, and so is the view of it.
         /** @type {any} */
         let begun = null;
@@ -373,6 +380,7 @@ export function serveGraphics(scope, deps){
                         value: ()=>{
                             const before = playing;
                             playing = source;
+                            playingAt = presentedAt();
                             try
                             {
                                 return frame.end();
@@ -526,6 +534,12 @@ export function serveGraphics(scope, deps){
         {
             return;
         }
+        if (screenOn.showing())
+        {
+            screenOn.put({ surface: frame.surface, frameIndex: frame.frameIndex, source: playing },
+                playingAt, device);
+            return;
+        }
         const { surface } = frame;
         let slot = newest.get(playing);
         if (!slot || slot.width !== surface.width || slot.height !== surface.height
@@ -569,6 +583,17 @@ export function serveGraphics(scope, deps){
         }
     };
 
+    /** The run's canvas, once the engine has given it here. */
+    const screenOn = screenHere({ scope,
+        opened: async()=>{
+            opened ??= open(false);
+            return { run: /** @type {any} */ (await run), device: (await opened).device };
+        },
+        tell: (method, args)=>tellDisplay(method, args, 'screen'),
+        clockAt: deps.clockAt,
+        tryCanvas: canvas,
+        keptCanvas: deps.keptCanvas,
+    });
     /** @type {Slot | null} */
     let next = null;
     /** @param {Slot} slot */
@@ -603,23 +628,7 @@ export function serveGraphics(scope, deps){
             readPixels(surface, surface.frameIndex, serial);
             return;
         }
-        if (!screen || screen.canvas.width !== surface.width
-            || screen.canvas.height !== surface.height)
-        {
-            screen = canvas(surface.width, surface.height).getContext('webgpu');
-            configured = null;
-        }
-        if (configured !== surface.format)
-        {
-            screen.configure({ device, format: surface.format, usage: COPY_DST,
-                alphaMode: 'opaque' });
-            configured = surface.format;
-        }
-        const encoder = device.createCommandEncoder();
-        encoder.copyTextureToTexture({ texture: surface.texture },
-            { texture: screen.getCurrentTexture() }, [surface.width, surface.height]);
-        device.queue.submit([encoder.finish()]);
-        const bitmap = screen.canvas.transferToImageBitmap();
+        const bitmap = toBitmap(device, surface);
         shownBy?.sent(serial, sharedNow(), surface.presentedAt, back);
         scope.postMessage({ type: 'frame', bitmap, frameIndex: surface.frameIndex,
             format: surface.format, dropped, source: surface.source, serial }, [bitmap]);
@@ -702,14 +711,20 @@ export function serveGraphics(scope, deps){
         return buffer;
     };
 
-    /** @param {boolean} software  The browser's software adapter, as the engine's (AppOptions.gpuAdapter). */
-    const open = async software=>{
+    /** The adapter the run asked for: `software` the browser's own (AppOptions.gpuAdapter). */
+    const adapterFor = async(/** @type {boolean} */ software)=>{
         const adapter = await gpu.requestAdapter(software
             ? { forceFallbackAdapter: true } : undefined);
         if (!adapter)
         {
             throw new Error('no GPU adapter answered requestAdapter in the graphics worker');
         }
+        return adapter;
+    };
+
+    /** @param {boolean} software */
+    const open = async software=>{
+        const adapter = await adapterFor(software);
         const memory = await run;
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
@@ -720,6 +735,8 @@ export function serveGraphics(scope, deps){
                 return;
             }
             lose();
+            // For the screen alone: what was drawn with this one stays lost.
+            screenOn.lost(async()=>(await adapterFor(software)).requestDevice());
             lostWith = { type: 'lost', reason: info?.reason ?? 'unknown',
                 message: String(info?.message ?? ''), recent: ledger?.recent() ?? [] };
             tellDisplay('lost', [lostWith.reason, lostWith.message, lostWith.recent]);
@@ -738,7 +755,7 @@ export function serveGraphics(scope, deps){
         // seen and then every 256th, as the device repeats it every frame.
         /** @type {Map<string, number>} */
         const refusals = new Map();
-        device.addEventListener?.('uncapturederror', (/** @type {any} */ event)=>{
+        const refusal = (/** @type {any} */ event)=>{
             const reason = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
             // Count refusals together across the encoder's frame slots.
             const kind = reason.replace(/\d+/g, '#');
@@ -754,7 +771,10 @@ export function serveGraphics(scope, deps){
             {
                 tellOpen(link, 'display', 'refused', [message, seen]);
             }
-        });
+        };
+        device.addEventListener?.('uncapturederror', refusal);
+        // The canvas keeps the last device it was configured with, and that its listeners.
+        deaf = ()=>device.removeEventListener?.('uncapturederror', refusal);
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
@@ -796,6 +816,8 @@ export function serveGraphics(scope, deps){
         let memory = given;
         /** The views of it taken so far, and the mark the reading waits at for the next. */
         let memoryNumber = 0;
+        /** The RAM's end, held: a length past 2^31 is a number made at each ask. */
+        let ramEnd = given?.byteLength ?? 0;
         let waitingFor = 0;
         const [{ device, backend: shared }] = await Promise.all([
             /** @type {Promise<any>} */ (opened), bring(api)]);
@@ -813,7 +835,8 @@ export function serveGraphics(scope, deps){
         const latency = createFrameLatency({ queue: device.queue, lost: device.lost,
             limit: api === 'd3d7' ? 0 : frameLatency });
         // A process may end with its devices held: what they made goes with the root.
-        const backend = (source === undefined ? shared : drawingFor(shared, source)).scope();
+        const backend = (source === undefined ? shared : drawingFor(shared, source,
+            ()=>receiver?.presentedAt() ?? sharedNow())).scope();
         if (source !== undefined)
         {
             rootsOf.set(source, (rootsOf.get(source) ?? 0) + 1);
@@ -858,7 +881,7 @@ export function serveGraphics(scope, deps){
                 return -1;
             }
             const at = placeOf(memory, table, ramStart, address, length, entryBytes, frameCount);
-            return at >= 0 && at + length <= memory.length ? at : -1;
+            return at >= 0 && at + length <= ramEnd ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
@@ -884,7 +907,7 @@ export function serveGraphics(scope, deps){
          * @param {number} block @param {number} measurement @param {number} count
          */
         let words = memory
-            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.length / 4))
+            ? new Int32Array(memory.buffer, memory.byteOffset, Math.floor(memory.byteLength / 4))
             : null;
         /**
          * Whether the count the renderer settled last landed in its block:
@@ -1005,7 +1028,8 @@ export function serveGraphics(scope, deps){
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
-                copies: copyFigures(), scratch: backendRooms.figures() } : null),
+                copies: copyFigures(), scratch: backendRooms.figures(),
+                screen: screenOn.figures() } : null),
             times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.
@@ -1091,11 +1115,12 @@ export function serveGraphics(scope, deps){
             // the mark the sender placed wait for.
             memory: (grown, number)=>{
                 memory = grown ?? memory;
+                ramEnd = memory?.byteLength ?? 0;
                 ramStart = memory === null ? 0 : memory.byteOffset - countedFrom;
                 memoryNumber = Math.max(memoryNumber, number);
                 words = memory
                     ? new Int32Array(memory.buffer, memory.byteOffset,
-                        Math.floor(memory.length / 4))
+                        Math.floor(memory.byteLength / 4))
                     : null;
                 if (waitingFor > 0 && waitingFor <= memoryNumber)
                 {
@@ -1249,6 +1274,7 @@ export function serveGraphics(scope, deps){
             backendCache = channelSpace(space, space);
         },
         ...controls(own),
+        ...screenOn.answers,
         /** @param {number} id @param {number} at */
         async client(id, at){
             const here = await run;
@@ -1438,24 +1464,46 @@ export function serveGraphics(scope, deps){
         }
     }, ()=>{});
 
+    /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
+    const close = ()=>{
+        clearInterval(frozen);
+        // The device outlives this thread only where a test made it.
+        opened?.then(({ backend })=>backend.dispose(), ()=>{});
+        newest.forEach(slot=>slot.texture.destroy());
+        newest.clear();
+        readBack?.buffer.destroy();
+        readBack = null;
+        backendRooms.releaseAll();
+        const before = shownBy;
+        shownBy = null;
+        before?.bell.ring();
+    };
+
     return {
         // Standalone replay calls these in the same thread.
         open: answers.open,
         /** @param {any} data */
         root: data=>takeRoot(data, own),
-        /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
-        close(){
-            clearInterval(frozen);
-            // The device outlives this thread only where a test made it.
-            opened?.then(({ backend })=>backend.dispose(), ()=>{});
-            newest.forEach(slot=>slot.texture.destroy());
-            newest.clear();
-            readBack?.buffer.destroy();
-            readBack = null;
-            backendRooms.releaseAll();
-            const before = shownBy;
-            shownBy = null;
-            before?.bell.ring();
+        close,
+        /**
+         * Ends this run's part of a thread that lives on: its processes' roots, the device and
+         * all that is on it, every wait and place in the run's memory. The next run is served
+         * anew (`joinGraphics`), so nothing here is reached from it but the canvas, answered.
+         */
+        async leave(){
+            await Promise.all([...clients.keys()].map(id=>answers.forget(id)));
+            [...own.ends].forEach(end=>end());
+            await Promise.all(own.pending);
+            const canvasHere = await screenOn.leave();
+            const { device } = await (opened ?? Promise.resolve({ device: null }))
+                .catch(()=>({ device: null }));
+            close();
+            letGoHeld();
+            backendCache?.close();
+            backendCache = null;
+            deaf();
+            device?.destroy?.();
+            return canvasHere;
         },
         /** A replay must let a deferred user release the batch before writing again. */
         pending(){

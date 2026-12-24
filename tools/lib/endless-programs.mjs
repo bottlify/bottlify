@@ -12,7 +12,7 @@
 
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
-import { gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
+import { gdiDepthsProgram, gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
 import { inputProgram } from '../fixtures/input-program.mjs';
 import { threadsProgram } from '../fixtures/threads-program.mjs';
@@ -39,8 +39,18 @@ export const ENDLESS = {
     'sound-stream': { program: ()=>wasapiTone({ endless: true }), heard: true, windows: 'win10' },
     // A 2D game: a whole picture put on its window, and the screen composed of it.
     gdi: { program: gdiFramesProgram, graphics: true },
+    // The same drawn in a sixteen-bit bitmap: points, a masked sprite, a 32-bit picture.
+    'gdi-depths': { program: gdiDepthsProgram, graphics: true },
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),
         graphics: true },
+    // The same with their memory where a game's lies, each address a number V8 boxes.
+    'gl-high': { program: ()=>glFramesProgram({ frames, draws, stream: true, high: true }),
+        graphics: true },
+    // No list has these two yet: the translator leaves their ring routines "held" for seconds,
+    // for as long as the machine is busy (`forcedSteps`), so a run is in one of two states.
+    'd3d8-high': { program: ()=>d3d8FramesProgram({ frames, draws, high: true }), graphics: true },
+    'd3d9-high': { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true,
+        high: true }), graphics: true },
 };

@@ -541,7 +541,7 @@ export async function createRemoteApp(wiring){
          * this side's last relay to the keeper is done, so the keeper holds
          * the tail when this resolves.
          *
-         * @param {{ maxTurns?: number }} [runOptions]
+         * @param {{ maxTurns?: number, timeoutMs?: number | null }} [runOptions]
          * @returns {Promise<number>}
          */
         async run(runOptions){
@@ -637,7 +637,8 @@ export async function createRemoteApp(wiring){
                 ? (/** @type {any[]} */ ...args)=>request(`debug.${name}`, args)
                 : undefined),
         }),
-        /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] }>} */
+        /** @returns {Promise<{ count: number, history: import('./messages.js').Presented[] | null,
+         *     notRecorded?: string }>}  no history where the graphics worker shows the frames */
         presented: ()=>request('presented'),
         frameClock: ()=>request('frameClock'),
 

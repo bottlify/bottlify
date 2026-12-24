@@ -249,6 +249,8 @@ const HANDOFF_MS = 1000;
 const NORMAL_BASE = 8;
 const THREAD_PRIORITY_IDLE = -15;
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
+/** Windows gives a program no memory below this address. */
+const NO_MEMORY_BELOW = 0x10000;
 /** Above anything a thread can ask for: what a starved thread is raised to for its next turn. */
 const STARVED = 16;
 /** And for the rest of its boost (`boostMs`): Windows' own, level with time-critical threads. */
@@ -421,6 +423,8 @@ function isOpen(remotes, index){
  * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
+ * @param {(thread: any) => void} [options.runsAgain]  Told as a thread that waited for a
+ *        mutex begins a slice (`contention.js`).
  * @param {(count: number) => void} [options.readyChanged]  Told how many ready threads a
  *        Sleep(0) could give its turn to, as that changes (`readyCount`).
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
@@ -765,7 +769,8 @@ export function createScheduler(options){
         {
             noteEscape(thread, esp);
         }
-        if (esp < thread.stackLimit && pastItsStack(esp))
+        // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
+        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit && pastItsStack(esp))
         {
             tellOverflow(thread, esp);
         }
@@ -1613,6 +1618,10 @@ export function createScheduler(options){
     /** @param {any} thread */
     const startsRunning = thread=>{
         thread.state = ThreadState.RUNNING;
+        if (thread.meeting !== null)
+        {
+            options.runsAgain?.(thread);
+        }
     };
 
     /**
@@ -3007,6 +3016,8 @@ export function createScheduler(options){
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
+                /** The mutex it waited for, for the report (`contention.js`). */
+                meeting: null,
                 /** Host ms its calls took this executor (`addHostTime`), a number from the start. */
                 hostTotal: 0,
                 /**
@@ -3173,8 +3184,14 @@ export function createScheduler(options){
          * @returns {readonly any[]} */
         walk: ()=>threads,
 
-        /** The processor time the process's threads have taken, in milliseconds. */
-        cpuMs: ()=>times[CPU_MS],
+        /**
+         * The processor time a thread has taken, or the process's threads together, in
+         * milliseconds: this executor's running slice so far with it.
+         *
+         * @param {any} [thread]
+         */
+        cpuMs: thread=>(thread ? thread.cpuMs : times[CPU_MS])
+            + (inSlice && (!thread || thread === current) ? wall() - times[BEGAN] : 0),
 
         /** How many ready threads a Sleep(0) could give its turn to. */
         readyCount: readyNumber,

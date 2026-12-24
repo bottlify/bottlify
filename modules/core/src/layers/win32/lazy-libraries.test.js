@@ -88,6 +88,21 @@ test('a library that reads itself back while patched finds itself, not a second 
     assert.equal(a.self, a);
 });
 
+test('a server of COM classes alone is made by a caller that waits for it, once', async()=>{
+    // MCI plays a film through quartz.dll, which may be the first to ask for it.
+    for (const code of [undefined, { 'Classes.dll': { code: async()=>({ n: 1 }) } }])
+    {
+        const lazy = createLazyLibraries({ code });
+        let served = 0;
+        lazy.serve('Classes.dll', ()=>{
+            served++;
+        });
+        assert.equal(await lazy.arrived('Classes.dll', ()=>served), 1);
+        assert.equal(await lazy.arrived('Classes.dll', ()=>served), 1);
+        assert.equal(lazy.table['Classes.dll'], undefined, 'and is no library to load');
+    }
+});
+
 test('a table merged by its descriptors makes nothing, and forgets a library taken out', ()=>{
     const lazy = createLazyLibraries();
     let makes = 0;

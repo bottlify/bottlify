@@ -10,7 +10,8 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
-    closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables, optionalTables,
+    closeTables, f64Table, i32Table, lastingI32Table, LastingWords, leaveWorkspace, openTables,
+    optionalTables,
     placeWorkspace, placeWorkspaceIn, placeWorkerWorkspace,
     releaseWorkspace, u8Table, workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
@@ -311,4 +312,64 @@ test('lasting words keep what was written as they grow, and take no more than th
     {
         releaseWorkspace();
     }
+});
+
+/** A run whose places are counted. @param {string} name */
+const countedRun = name=>{
+    const memory = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+    let at = 0;
+    const run = { name, memory, held: 0,
+        place(/** @type {number} */ bytes){
+            run.held++;
+            at += bytes;
+            return at - bytes;
+        },
+        give(){ run.held--; },
+        pages: /** @type {any} */ (null) };
+    return run;
+};
+
+/** The memory a translation's tables lie in now. */
+const tablesIn = ()=>{
+    openTables();
+    try
+    {
+        return i32Table(4).buffer;
+    }
+    finally
+    {
+        closeTables();
+    }
+};
+
+test('a run\'s last runtime takes the tables with it, and the next run\'s lie in its own memory',
+    ()=>{
+        const [first, second] = [countedRun('first'), countedRun('second')];
+        placeWorkspaceIn(first);
+        placeWorkspaceIn(first);
+        assert.equal(tablesIn(), first.memory.buffer);
+        leaveWorkspace(first);
+        assert.equal(tablesIn(), first.memory.buffer, 'another runtime of the run is left');
+        leaveWorkspace(first);
+        assert.equal(first.held, 0, 'its range is given back');
+        assert.equal(workspacePlaced(), false, 'and nothing of the run is held');
+        placeWorkspaceIn(second);
+        assert.equal(tablesIn(), second.memory.buffer);
+        leaveWorkspace(second);
+        assert.equal(second.held, 0);
+        assert.equal(workspacePlaced(), false);
+    });
+
+test('a run that ends before another on its thread leaves the tables to the other', ()=>{
+    const [first, second] = [countedRun('first'), countedRun('second')];
+    placeWorkspaceIn(first);
+    placeWorkspaceIn(second);
+    assert.equal(tablesIn(), first.memory.buffer);
+    leaveWorkspace(first);
+    assert.equal(first.held, 0);
+    assert.equal(tablesIn(), second.memory.buffer);
+    leaveWorkspace(first);
+    assert.equal(tablesIn(), second.memory.buffer, 'a run left twice takes nothing more');
+    leaveWorkspace(second);
+    assert.equal(workspacePlaced(), false);
 });

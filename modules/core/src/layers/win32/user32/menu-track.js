@@ -10,7 +10,6 @@
  * the owner is told what is opened and chosen as Windows tells it.
  */
 
-import { decodeAnsi } from '../kernel32/locale.js';
 import { sendDrawItem, measureItem } from './owner-draw.js';
 import { isSeparator, layOutPopup, paintPopup } from './menu-popup.js';
 
@@ -101,7 +100,8 @@ export const POPUP_CLASS = '#32768';
  * A menu open: its window, or the owner's bar; `rects` on the screen's axes from `x`, `y`.
  *
  * @typedef {{ menu: any, hwnd: number, bar: boolean, x: number, y: number,
- *     layout: { rects: Rect[], width: number, height: number }, selected: number }} Level
+ *     layout: { rects: Rect[], width: number, height: number }, selected: number,
+ *     lit?: any }} Level  `lit`, the item hilited
  */
 
 /** @typedef {{ rects: Rect[], width: number, height: number }} Layout */
@@ -109,13 +109,18 @@ export const POPUP_CLASS = '#32768';
 
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
- * next message as GetMessage takes it; `bar`, a window's bar; `lineHeight`, the system font's.
- *
+ * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen;
+ * `laidOut`, told how a popup is shown, for whoever asks once it is not; `lineHeight`, the system
+ * font's, which an item the program measures begins with.
+ */
+
+/**
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
+ *     laidOut: (menu: any, layout: Layout) => void, lineHeight: () => number,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, lineHeight: () => number, repaintBar: (of: any) => any }} TrackingHost
+ *     translate: Function, repaintBar: (of: any) => any }} TrackingHost
  */
 
 /** @param {TrackingHost} given */
@@ -131,12 +136,12 @@ export function createMenuTracking(given){
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed; `typed`, the letter a key opens the bar with, or none for the bar alone;
-     * `place`, where a popup of the size goes. Answers the command, or 0, and
-     * whether there was anything to choose from.
+     * bar pressed, or `typed`, the letter a key opened it with, or none; `place`, where a
+     * popup of the size goes. Answers the command, or 0, and whether there was any to choose.
      *
      * @param {any} owner  The window told of it. @param {any} menu
-     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number, place?: Place }} how
+     * @param {{ bar?: boolean, start?: number, typed?: string, flags?: number,
+     *     place?: Place }} how
      * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
     const follow = async(owner, menu, how, thread)=>{
@@ -161,7 +166,6 @@ export function createMenuTracking(given){
         const redraw = async level=>{
             if (level.bar)
             {
-                owner.barSelected = level.selected;
                 await given.repaintBar(owner);
                 return;
             }
@@ -172,17 +176,38 @@ export function createMenuTracking(given){
             }
         };
 
+        /**
+         * The level's chosen item hilited, as GetMenuState says of it, and the one before no
+         * more.
+         *
+         * @param {Level} level @param {any} item
+         */
+        const light = (level, item)=>{
+            if (level.lit)
+            {
+                level.lit.state &= ~MF_HILITE;
+            }
+            level.lit = item;
+            if (item)
+            {
+                item.state = (item.state ?? 0) | MF_HILITE;
+            }
+        };
+
         /** Closes the levels past the first `count`. @param {number} count */
         const closeTo = async count=>{
             while (levels.length > count)
             {
-                const level = /** @type {Level} */ (levels.pop());
+                const level = levels[levels.length - 1];
+                light(level, null);
                 if (level.hwnd !== 0)
                 {
                     open.delete(level.hwnd);
                     await controls.destroy(level.hwnd);
+                    // Its window is still named as it is told (GetMenuBarInfo), though gone.
                     await say(WM_UNINITMENUPOPUP, level.menu.handle, 0);
                 }
+                levels.pop();
             }
         };
 
@@ -199,8 +224,9 @@ export function createMenuTracking(given){
             }
             await closeTo(depth + 1);
             level.selected = index;
-            await redraw(level);
             const item = level.menu.items[index];
+            light(level, item);
+            await redraw(level);
             if (item)
             {
                 const submenu = item.submenu !== 0;
@@ -243,6 +269,7 @@ export function createMenuTracking(given){
             }
             const layout = layOutPopup(shown.items, text=>host.draw?.measure(0, text).width
                 ?? text.length * 8, item=>sizes.get(item) ?? null, screen.height);
+            given.laidOut(shown, layout);
             const { x, y } = place(layout);
             const at = { x: Math.max(0, Math.min(x, screen.width - layout.width)),
                 y: Math.max(0, Math.min(y, screen.height - layout.height)) };
@@ -424,6 +451,8 @@ export function createMenuTracking(given){
             {
                 await select(depth, index);
                 await key(VK_RETURN);
+                // A gray one is not chosen, and the menu is over all the same.
+                tracked.ended ||= !usable(shown.items[index]);
                 return;
             }
             const answer = await say(WM_MENUCHAR, (levels[depth].bar ? 0 : MF_POPUP) << 16
@@ -444,6 +473,23 @@ export function createMenuTracking(given){
         const letGo = async()=>{
             tracked.holding = false;
             await (controls.capture() === owner.hwnd ? controls.releaseCapture(thread) : 0);
+        };
+
+        /** The bar's item pressed, its popup open. @param {number} index */
+        const pressed = async index=>{
+            await select(0, index, true);
+            await enter(0, index);
+        };
+
+        /** The bar opened by a key: its first item chosen, or the letter's opened. @param {string} typed */
+        const keyed = async typed=>{
+            if (typed === '')
+            {
+                await select(0, next(levels[0], 0, 1));
+                return;
+            }
+            await letter(typed);
+            tracked.ended ||= levels[0].selected < 0;
         };
 
         /**
@@ -486,6 +532,11 @@ export function createMenuTracking(given){
             }
         };
 
+        if (bar)
+        {
+            owner.barTracked = { popup: ()=>levels[1]?.hwnd ?? 0,
+                selected: ()=>levels[0]?.selected ?? -1 };
+        }
         await say(WM_ENTERMENULOOP, bar ? 0 : 1, 0);
         // From here to its release the mouse is the menu's: the program cannot take it.
         tracked.holding = true;
@@ -508,9 +559,7 @@ export function createMenuTracking(given){
                 if (placed)
                 {
                     levels.push({ menu, hwnd: 0, bar: true, ...placed, selected: -1 });
-                    await select(0, start, how.typed === undefined);
-                    await (how.typed === undefined ? enter(0, start)
-                        : how.typed === '' ? 0 : letter(how.typed));
+                    await (how.typed === undefined ? pressed(start) : keyed(how.typed));
                 }
             }
             else
@@ -553,8 +602,7 @@ export function createMenuTracking(given){
                 }
                 else if (message === WM_CHAR || message === WM_SYSCHAR)
                 {
-                    const typedText = entry.unicode ? String.fromCharCode(entry.wParam & 0xffff)
-                        : decodeAnsi(Uint8Array.of(entry.wParam & 0xff));
+                    const typedText = host.guest[entry.unicode ? 'W' : 'A'].char(entry.wParam);
                     await (typedText > ' ' && typedText !== '\x7f' ? letter(typedText) : 0);
                 }
                 else if (message === WM_KEYDOWN || message === WM_SYSKEYDOWN)
@@ -577,11 +625,14 @@ export function createMenuTracking(given){
             active = null;
             if (bar)
             {
-                owner.barSelected = -1;
                 await (live(owner.hwnd) ? given.repaintBar(owner) : 0);
             }
             await (empty ? 0 : say(WM_MENUSELECT, 0xffff0000, 0));
             await say(WM_EXITMENULOOP, bar ? 0 : 1, 0);
+            if (bar)
+            {
+                owner.barTracked = null;
+            }
         }
         if (!chosen)
         {
@@ -688,9 +739,8 @@ export function createMenuTracking(given){
             {
                 return 0;
             }
-            const start = menu.items.findIndex((/** @type {any} */ item)=>!isSeparator(item));
-            return start < 0 ? 0
-                : follow(record, menu, { bar: true, start, typed }, thread).then(()=>0);
+            return menu.items.length === 0 ? 0
+                : follow(record, menu, { bar: true, typed }, thread).then(()=>0);
         },
 
         /**
