@@ -1111,7 +1111,10 @@ test('PlaySound plays a file by name, a bare one as its .wav, and a WAVE resourc
     assert.equal(await play('C:\\T.d\\mysound.', FILENAME | ASYNC), 0,
         'a name ending in a dot is given no extension');
     assert.equal(asked.at(-1), 'C:\\T.d\\mysound.');
-    assert.deepEqual(diverged, []);
+    const noDefault = 'PlaySound: the default sound is not played for one not found';
+    assert.deepEqual(diverged.splice(0), [noDefault]);
+    assert.equal(await play('C:\\T\\none.wav', FILENAME | ASYNC | NODEFAULT), 0);
+    assert.deepEqual(diverged, [], 'SND_NODEFAULT asks for silence');
     assert.equal(await play('mysound.wav', ALIAS | ASYNC | NODEFAULT), 1,
         'an alias that names no system sound is a file');
     assert.equal(diverged.length, 1, 'and the look-up skipped is said');
@@ -1123,6 +1126,10 @@ test('PlaySound plays a file by name, a bare one as its .wav, and a WAVE resourc
     assert.equal(play('TEST_WAV', RESOURCE | ASYNC | NOSTOP, 0x400000), 1);
     assert.deepEqual(asked.at(-1), [0x400000, 'TEST_WAV', 'WAVE']);
     assert.equal(winmm.PlaySoundA.handler([7, 0, RESOURCE | ASYNC]), 0, 'an id nothing has');
+    assert.equal(diverged.at(-1), noDefault);
+    const said = diverged.length;
+    assert.equal(winmm.PlaySoundA.handler([7, 0, RESOURCE | ASYNC | NODEFAULT]), 0);
+    assert.equal(diverged.length, said);
     assert.deepEqual(asked.at(-1), [0, 7, 'WAVE']);
 
     // Without SND_ASYNC the call lasts the sound, or until another call stops it.

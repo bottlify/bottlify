@@ -320,6 +320,7 @@ export function judgeWaveFormat(header, direct){
 
 /** PlaySound's flags: where the sound is, and whether the call waits for it. */
 const SND_ASYNC = 0x0001;
+const SND_NODEFAULT = 0x0002;
 const SND_MEMORY = 0x0004;
 const SND_LOOP = 0x0008;
 const SND_NOSTOP = 0x0010;
@@ -904,6 +905,20 @@ export function createWinmmFunctions(host){
     };
 
     /**
+     * A sound that is not there: Windows plays the default one in its place unless told
+     * not to, and none is defined here.
+     *
+     * @param {number} flags
+     */
+    const notFound = flags=>{
+        if ((flags & SND_NODEFAULT) === 0)
+        {
+            host.divergence?.('PlaySound', 'the default sound is not played for one not found');
+        }
+        return 0;
+    };
+
+    /**
      * A sound file by its name, a name with no extension also as a `.wav`; one
      * ending in a dot has an empty extension and is given none.
      *
@@ -919,7 +934,7 @@ export function createWinmmFunctions(host){
             host.divergence?.('PlaySound', `no room for ${name}`, 'loss');
             return 0;
         }
-        return file ? startSound(file.at, file.size, flags, true) : 0;
+        return file ? startSound(file.at, file.size, flags, true) : notFound(flags);
     };
 
     /**
@@ -947,7 +962,7 @@ export function createWinmmFunctions(host){
         {
             const found = host.resource?.(module, sound < 0x10000 ? sound
                 : guest.text(sound, wide, SOUND_NAME * 2), 'WAVE');
-            return found ? startSound(found.at, found.size, flags) : 0;
+            return found ? startSound(found.at, found.size, flags) : notFound(flags);
         }
         if ((flags & SND_MEMORY) !== 0)
         {
