@@ -143,7 +143,7 @@ export function processController(deps){
             const wakes = [];
             const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
                 wakes };
-            const idle = { ...pending, others: false, sleeps: false };
+            const idle = { ...pending, others: false, sleeps: false, ready: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
@@ -334,16 +334,18 @@ export function processController(deps){
                     // together. The timer is kept for the case it is right for,
                     // which is a machine that really can do nothing until the
                     // host answers.
-                    // A host answer can land during the yield, and its thread is ready then: a
-                    // wait for it would end by the look alone. So both are counted again here,
-                    // after the queued callers have had their look.
+                    // A host answer can land during the yield. Only the fetch count is
+                    // sampled again here, after the queued callers have had their look.
                     idle.fetching = fetching();
                     idle.idlers = queued;
-                    idle.suspended = onHost === 0 ? 0
-                        : Math.max(0, bridge.waitingOnHost() - idlers.value.length);
+                    idle.suspended = onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
                     idle.sleeps = pacing.sleeps?.() ?? false;
+                    // What came by now - an answer in the yield, a message a caller found -
+                    // rang before the wait: its thread is ready, and nothing would end the
+                    // wait but the look. Not twice running for one that then ran nothing.
+                    idle.ready = spun > 0 && !idle.ready && kernel.threadReady();
                     const wait = idleWait(idle);
                     if (wait)
                     {
