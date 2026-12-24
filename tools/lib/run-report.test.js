@@ -104,6 +104,17 @@ test('the run cache line tells the bodies its disk should have had from those le
     assert.ok(older.includes('its disk 0.0 MiB of no bound (full not measured times'), older);
     assert.ok(older.includes('should have had them: not measured; gone else: not measured'),
         'a Cellar that gives no reasons');
+    assert.ok(older.includes('; disk by space not measured; free in its segments: whole pages'
+        + ' between bodies not measured'), 'nor what is free');
+    const whole = describeRunCache({ ...figures, freeInsideBytes: 3 * MIB, freeEndBytes: MIB,
+        holeBytes: 2 * MIB, memoryBytes: 512 * MIB,
+        spacesBack: { texels: { times: 2, bytes: MIB } },
+        spacesWritten: { reads: { times: 0, bytes: 0, unread: 0, unreadBytes: 0 }, late: null,
+            texels: { times: 5, bytes: 4 * MIB, unread: 3, unreadBytes: 2 * MIB } } });
+    assert.ok(whole.includes('; disk by space: late not counted, texels written 5 (4.0 MiB),'
+        + ' gone unread 3 (2.0 MiB), read back 2 (1.0 MiB)'), whole);
+    assert.ok(whole.includes('between bodies 3.0 MiB, past the last 1.0 MiB, in pages a body lies'
+        + ' in 2.0 MiB; the run\'s memory is 512.0 MiB long'), whole);
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{

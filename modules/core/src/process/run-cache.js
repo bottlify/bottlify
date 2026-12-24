@@ -764,6 +764,13 @@ export async function openRunCache(opened = {}){
             // for a space past those counted.
             spacesBack: Object.fromEntries([...spaces].sort()
                 .map(space=>[space, keeper.broughtBackUnder(`${space}/`)])),
+            // What went to the disk, each space's, and of it what left it never read.
+            spacesWritten: Object.fromEntries([...spaces].sort()
+                .map(space=>[space, keeper.diskWritesUnder(`${space}/`)])),
+            // Why the segments hold more than is placed in them, and the memory they lie in: it
+            // never shrinks, so its length and not theirs is what the tab pays for.
+            freeInsideBytes: keeper.freeInsideBytes(), freeEndBytes: keeper.freeEndBytes(),
+            holeBytes: keeper.holeBytes(), memoryBytes: keeper.shared.memory.buffer.byteLength,
             // What each owner whose names are out but not a channel's holds:
             // a process's in a worker of its own, by its prefix.
             ownersOut: Object.fromEntries([...ownersOut].sort()
