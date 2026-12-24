@@ -1324,11 +1324,13 @@ export function createCorkHost(config){
     /** The calls of the space's frames refused room (`roomFor`), and what waiting for it took. */
     let roomsRefused = 0;
     const roomWaits = { count: 0, ms: 0, most: 0 };
-    /** The mappings of files (`sourceRange`): how long they took, and how many were left to
-     * their first access, their bytes on the way. */
-    const mappings = { count: 0, ms: 0, most: 0, left: 0 };
-    /** The fills a source of this thread answered `later`: its bytes are on their way. */
+    /** The mappings of files (`sourceRange`): how long they took, how many met bytes that were
+     * not here, and how many of those were left to their first access. */
+    const mappings = { count: 0, ms: 0, most: 0, missed: 0, left: 0 };
+    /** The fills a source of this thread answered `later`, its bytes on their way, and the
+     * frame of the last. */
     let fillsLater = 0;
+    let lateFrame = -1;
     /** A source whose fills are counted so: each is given to Cellar as this.
      * @param {RangeSource} source @returns {RangeSource} */
     const counted = source=>({ ...source, fill: (frame, bytes)=>{
@@ -1336,6 +1338,7 @@ export function createCorkHost(config){
         if (filled === 'later')
         {
             fillsLater++;
+            lateFrame = frame;
         }
         return filled;
     } });
@@ -1787,6 +1790,7 @@ export function createCorkHost(config){
     const sourceRange = (from, to, made, options = {})=>{
         const source = counted(made);
         const began = performance.now();
+        const fills = fillsLater;
         const { clean = new Int32Array(1), cleanAt = 0, whole = false } = options;
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
@@ -1802,7 +1806,8 @@ export function createCorkHost(config){
             { late });
         /**
          * Bytes not here yet are brought, where they can be while this thread waits, and asked
-         * again; else `filling`: the frames are left to their first access.
+         * again; else, and where they did not come in one wait's time, `filling`: the frames
+         * are left to their first access.
          *
          * @param {boolean} late
          */
@@ -1817,7 +1822,7 @@ export function createCorkHost(config){
                 }
                 // A block that goes again as the next comes is no reason to go on for ever.
                 if (answer !== 'filling' || late || brought > end - first
-                    || typeof broughtFor(source, first) === 'string')
+                    || broughtFor(source, lateFrame) !== true)
                 {
                     return answer;
                 }
@@ -1834,6 +1839,7 @@ export function createCorkHost(config){
         }
         const ms = performance.now() - began;
         mappings.count++;
+        mappings.missed += fillsLater === fills ? 0 : 1;
         mappings.ms += ms;
         mappings.most = Math.max(mappings.most, ms);
         // One filled as it was mapped is its program's already, and none is made so (0).

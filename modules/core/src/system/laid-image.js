@@ -387,9 +387,9 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
      * waited for here by name. Where only this thread's event loop fetches it, the
      * access that waits holds that loop: why it cannot come is answered instead.
      *
-     * @param {string} name
+     * @param {string} name @param {number} until  how long, on `performance.now()`'s clock
      */
-    const broughtBack = name=>{
+    const broughtBack = (name, until)=>{
         const brought = bring?.(name) ?? null;
         if (brought !== null)
         {
@@ -402,7 +402,7 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
         }
         if (waits)
         {
-            return reader.waitFor?.(name, BODY_WAIT_MS) === true;
+            return reader.waitFor?.(name, Math.max(0, until - performance.now())) === true;
         }
         return warm === undefined ? `block ${name} is gone and nothing here fetches it again`
             : `block ${name} is fetched again through this thread's event loop, which the`
@@ -433,22 +433,22 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
             }
             return here;
         },
-        // Every body missed, brought back: true where each is here, false where none was
-        // missing or one did not come in time, else why one cannot (`broughtBack`).
+        // The bodies missed, brought back within one bound for them all: true where each is
+        // here, false where none was missing, else what the first that is not says: false, it
+        // did not come in time, or why it cannot (`broughtBack`). The next read misses the rest.
         wait(){
             const names = [...missing];
             missing.clear();
-            let all = names.length > 0;
+            const until = performance.now() + BODY_WAIT_MS;
             for (const name of names)
             {
-                const came = broughtBack(name);
-                if (typeof came === 'string')
+                const came = broughtBack(name, until);
+                if (came !== true)
                 {
                     return came;
                 }
-                all &&= came;
             }
-            return all;
+            return names.length > 0;
         },
         // Where the body comes through this thread's own event loop: true where it is
         // here now, why it cannot be had, else a promise of its commit to park on; null where

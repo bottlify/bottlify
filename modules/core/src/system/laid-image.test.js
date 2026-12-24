@@ -69,3 +69,26 @@ test('a body that cannot come says why, and is not asked for again by the next w
     assert.equal(file.wait?.(), 'the bundle did not answer');
     assert.equal(file.wait?.(), false);
 });
+
+test('a wait ends at the first body that does not come, and all of them share one bound', ()=>{
+    /** @type {[string, number][]} */
+    const waited = [];
+    let slow = 0;
+    const file = bodiesFile({ with: ()=>undefined, waitFor: (name, ms)=>{
+        waited.push([name, ms]);
+        const until = performance.now() + slow;
+        while (performance.now() < until)
+        {
+            // The body takes its time.
+        }
+        return name !== 'f/2';
+    } }, PLACE, ()=>false, true);
+    slow = 30;
+    file.read(0, new Uint8Array(PLACE.size));
+    assert.equal(file.wait?.(), false);
+    assert.deepEqual(waited.map(([name])=>name), ['f/0', 'f/1', 'f/2'], 'the fourth not waited for');
+    assert.ok(waited[1][1] <= waited[0][1] - 30 && waited[2][1] <= waited[1][1] - 30,
+        `each has what the one before it left: ${waited.map(([, ms])=>ms)}`);
+    assert.equal(file.wait?.(), false, 'and none is missing until a read misses it again');
+    assert.equal(waited.length, 3);
+});

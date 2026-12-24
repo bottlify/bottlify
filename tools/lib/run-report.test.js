@@ -335,9 +335,11 @@ test('a full disk is answered with the option that gives room, by its code alone
 });
 
 test('the mappings line says what mapping files held the thread for, and its waits for pages', ()=>{
-    assert.equal(describeMappings({ mappings: { count: 4, ms: 63.3, most: 40.6, left: 1 },
-        roomWaits: { count: 2, ms: 1100, most: 1000.4, refused: 0 } }),
-    'files mapped: 4, 63 ms in all, the longest 41 ms, 1 left to their first access; the thread'
-        + ' waited for pages 2 times, 1100 ms in all, the longest 1000 ms, 0 refused');
+    const mappings = { count: 4, ms: 63.3, most: 40.6, missed: 3, left: 1 };
+    const roomWaits = { count: 2, ms: 1100, most: 1000.4, refused: 0 };
+    assert.equal(describeMappings({ mappings, roomWaits }),
+        'files mapped: 4, 63 ms in all, the longest 41 ms; 3 met bytes not here yet, 1 of them left'
+        + ' to their first access; the thread waited for pages 2 times, 1100 ms in all, the'
+        + ' longest 1000 ms, 0 refused');
     assert.equal(describeMappings(null), 'files mapped: not measured');
 });

@@ -990,6 +990,64 @@ test('a store into a source\'s frame not filled yet lands where its page lies, o
     assert.deepEqual([...h.readPhysical(0x403f0898, 2)], [0x34, 0x12]);
 });
 
+// Where a range is filled as it is mapped, bytes that do not come hold the thread for one wait,
+// never for one a frame: the mapping stands, and its first access waits, or says why.
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    for (const comes of ['never', 'late'])
+    {
+        test(`a mapping whose bytes come ${comes} costs one wait and stands: ${bits}`, async()=>{
+            const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+                window: bits === 64 ? 2 ** 34 : 2 ** 31 } });
+            /** @type {string[]} */
+            const losses = [];
+            const h = spaceHost({ run, cork: { flatSpace: true },
+                onLoss: (/** @type {string} */ why)=>losses.push(why),
+                ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+            // Within the run its RAM reaches, where a mapping is filled at once.
+            const base = 0x1000000;
+            let mapped = false;
+            /** @type {number[]} */
+            const waited = [];
+            const late = base / 0x10000 + 3;
+            assert.equal(h.source(base, base + 0x100000, {
+                fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                    if (frame >= late && !(mapped && comes === 'late'))
+                    {
+                        return /** @type {const} */ ('later');
+                    }
+                    bytes.fill(frame & 0xff);
+                    return true;
+                },
+                writable: ()=>false,
+                // Not come in the time a wait has; asked by an access, the store says why.
+                wait: (/** @type {number} */ frame)=>{
+                    waited.push(frame);
+                    return mapped ? 'the store does not answer' : false;
+                } }), true, 'the mapping stands');
+            mapped = true;
+            const { mappings, roomWaits } = h.framesFigures();
+            assert.deepEqual([mappings.count, mappings.missed, mappings.left, roomWaits.count],
+                [1, 1, 1, 0], JSON.stringify(waited));
+            assert.equal(waited.length, 1, 'one wait');
+            assert.ok(waited[0] >= late, 'for a frame that is not here');
+            assert.equal(h.readPhysical(base + 0x10004, 1)[0], base / 0x10000 + 1 & 0xff);
+            assert.deepEqual(losses, []);
+            const access = ()=>h.readPhysical(base + 0x50004, 1)[0];
+            if (comes === 'late')
+            {
+                assert.equal(access(), base / 0x10000 + 5 & 0xff, 'its bytes, once they are here');
+                assert.deepEqual(losses, []);
+            }
+            else
+            {
+                assert.throws(access, /no page at 0x1050004/);
+                assert.match(losses.join(), /could not be filled: the store does not answer/);
+            }
+        });
+    }
+}
+
 // A fill whose bytes are on their way answers 'later': the thread waits for them where its
 // source waits, outside its section, and its access then reads them.
 test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
