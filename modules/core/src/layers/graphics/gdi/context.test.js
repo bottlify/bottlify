@@ -2383,7 +2383,7 @@ test('SetPixel makes nothing', async()=>{
         {
             drawing.setPixel(HDC, i & 15, i >> 4 & 15, i & 0xff);
         }
-    }) / PIXELS;
+    }, { windows: 4 }) / PIXELS;
     assert.ok(made < 8, `${made} bytes a pixel`);
 });
 
