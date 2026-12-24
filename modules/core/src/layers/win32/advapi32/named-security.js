@@ -499,7 +499,7 @@ export function createNamedSecurityFunctions(host){
             descriptor])=>{
             const outs = [[OWNER_SECURITY_INFORMATION, owner], [GROUP_SECURITY_INFORMATION, group],
                 [DACL_SECURITY_INFORMATION, dacl], [SACL_SECURITY_INFORMATION, sacl]];
-            if ((descriptor >>> 0) === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
+            if (descriptor === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
                 || outs.some(([bit, out])=>(wanted & bit) !== 0 && (out >>> 0) === 0)))
             {
                 return ERROR_INVALID_PARAMETER;
@@ -524,7 +524,7 @@ export function createNamedSecurityFunctions(host){
                     guest.set32(out, offset === 0 ? 0 : block + offset);
                 }
             }
-            if ((descriptor >>> 0) !== 0)
+            if (descriptor !== 0)
             {
                 guest.setPtr(descriptor, block);
             }
@@ -618,7 +618,7 @@ export function createNamedSecurityFunctions(host){
             {
                 guest.set32(needed, bytes.length);
             }
-            if ((length >>> 0) < bytes.length || (descriptor >>> 0) === 0)
+            if (length < bytes.length || descriptor === 0)
             {
                 return setError(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -698,13 +698,13 @@ export function createNamedSecurityFunctions(host){
             {
                 return ERROR_INVALID_HANDLE;
             }
-            if ((size >>> 0) === 0)
+            if (size === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
             const room = guest.u32(size);
             guest.set32(size, bytes.length);
-            if (room < bytes.length || (descriptor >>> 0) === 0)
+            if (room < bytes.length || descriptor === 0)
             {
                 return ERROR_INSUFFICIENT_BUFFER;
             }

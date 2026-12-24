@@ -325,11 +325,11 @@ export function createSecurityFunctions(host){
             + 'LPTSTR *StringSecurityDescriptor, PULONG StringSecurityDescriptorLen)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, revision, wanted, out, length])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            if ((revision >>> 0) !== SDDL_REVISION_1)
+            if (revision !== SDDL_REVISION_1)
             {
                 return fail(ERROR_UNKNOWN_REVISION);
             }
@@ -371,8 +371,8 @@ export function createSecurityFunctions(host){
             const bytes = encodeText(text, wide);
             const block = host.allocate(bytes.length);
             guest.setBytes(block, bytes);
-            guest.setPtr(wholeAddress(out), block);
-            if ((length >>> 0) !== 0)
+            guest.setPtr(out, block);
+            if (length !== 0)
             {
                 guest.set32(length, text.length + 1);
             }
@@ -421,22 +421,19 @@ export function createSecurityFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [trustee, objects, objectType, inheritedType, sid])=>{
             // Both GUIDs may alias the structure being filled.
-            const object = wholeAddress(objectType);
-            const inherited = wholeAddress(inheritedType);
-            const low = object ? guest.u64(object) : 0;
-            const high = object ? guest.u64(object + 8) : 0;
-            const inheritedLow = inherited ? guest.u64(inherited) : 0;
-            const inheritedHigh = inherited ? guest.u64(inherited + 8) : 0;
-            const at = wholeAddress(objects);
-            verifyGuestRange(guest, at, BY_SID.SIZE, 'write');
-            guest.fill(at, 0, BY_SID.SIZE);
-            guest.set32(at + BY_SID.PRESENT, (object ? ACE_OBJECT_TYPE_PRESENT : 0)
-                | (inherited ? ACE_INHERITED_OBJECT_TYPE_PRESENT : 0));
-            guest.set64(at + BY_SID.OBJECT_TYPE, low);
-            guest.set64(at + BY_SID.OBJECT_TYPE + 8, high);
-            guest.set64(at + BY_SID.INHERITED_TYPE, inheritedLow);
-            guest.set64(at + BY_SID.INHERITED_TYPE + 8, inheritedHigh);
-            guest.setPtr(at + BY_SID.SID, wholeAddress(sid));
+            const low = objectType ? guest.u64(objectType) : 0;
+            const high = objectType ? guest.u64(objectType + 8) : 0;
+            const inheritedLow = inheritedType ? guest.u64(inheritedType) : 0;
+            const inheritedHigh = inheritedType ? guest.u64(inheritedType + 8) : 0;
+            verifyGuestRange(guest, objects, BY_SID.SIZE, 'write');
+            guest.fill(objects, 0, BY_SID.SIZE);
+            guest.set32(objects + BY_SID.PRESENT, (objectType ? ACE_OBJECT_TYPE_PRESENT : 0)
+                | (inheritedType ? ACE_INHERITED_OBJECT_TYPE_PRESENT : 0));
+            guest.set64(objects + BY_SID.OBJECT_TYPE, low);
+            guest.set64(objects + BY_SID.OBJECT_TYPE + 8, high);
+            guest.set64(objects + BY_SID.INHERITED_TYPE, inheritedLow);
+            guest.set64(objects + BY_SID.INHERITED_TYPE + 8, inheritedHigh);
+            guest.setPtr(objects + BY_SID.SID, sid);
             writeTrustee(trustee, TRUSTEE_IS_OBJECTS_AND_SID, objects);
             return 0;
         },
@@ -453,15 +450,15 @@ export function createSecurityFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [trustee, objects, objectType, typeName,
             inheritedName, name])=>{
-            const present = (wholeAddress(typeName) !== 0 ? ACE_OBJECT_TYPE_PRESENT : 0)
-                | (wholeAddress(inheritedName) !== 0 ? ACE_INHERITED_OBJECT_TYPE_PRESENT : 0);
+            const present = (typeName !== 0 ? ACE_OBJECT_TYPE_PRESENT : 0)
+                | (inheritedName !== 0 ? ACE_INHERITED_OBJECT_TYPE_PRESENT : 0);
             const bytes = new Uint8Array(BY_NAME.SIZE);
             const view = new DataView(bytes.buffer);
             view.setUint32(BY_NAME.PRESENT, present, true);
             view.setUint32(BY_NAME.OBJECT_TYPE, objectType, true);
-            width.set(view, BY_NAME.TYPE_NAME, wholeAddress(typeName));
-            width.set(view, BY_NAME.INHERITED_NAME, wholeAddress(inheritedName));
-            width.set(view, BY_NAME.NAME, wholeAddress(name));
+            width.set(view, BY_NAME.TYPE_NAME, typeName);
+            width.set(view, BY_NAME.INHERITED_NAME, inheritedName);
+            width.set(view, BY_NAME.NAME, name);
             guest.setBytes(objects, bytes);
             writeTrustee(trustee, TRUSTEE_IS_OBJECTS_AND_NAME, objects);
             return 0;
@@ -479,13 +476,13 @@ export function createSecurityFunctions(host){
             + 'LPDWORD cchName)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [system, luid, name, size])=>{
-            const machine = (system >>> 0) === 0 ? null
+            const machine = system === 0 ? null
                 : guest.text(system, wide, wide ? 512 : 256);
             if (!isThisMachine(machine))
             {
                 return fail(RPC_S_SERVER_UNAVAILABLE);
             }
-            if ((luid >>> 0) === 0 || (size >>> 0) === 0)
+            if (luid === 0 || size === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -497,7 +494,7 @@ export function createSecurityFunctions(host){
             {
                 return fail(ERROR_NO_SUCH_PRIVILEGE);
             }
-            if (guest.u32(size) <= found.length || (name >>> 0) === 0)
+            if (guest.u32(size) <= found.length || name === 0)
             {
                 guest.set32(size, found.length + 1);
                 return fail(ERROR_INSUFFICIENT_BUFFER);
@@ -523,7 +520,7 @@ export function createSecurityFunctions(host){
         handler: (/** @type {number[]} */ [acl, count, out])=>{
             void wide;
             const aces = acesIn(aclAt(acl) ?? new Uint8Array(0));
-            if (aces === null || (count >>> 0) === 0 || (out >>> 0) === 0)
+            if (aces === null || count === 0 || out === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
@@ -534,7 +531,7 @@ export function createSecurityFunctions(host){
             guest.set32(count, entries.length);
             if (entries.length === 0)
             {
-                guest.setPtr(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return ERROR_SUCCESS;
             }
             const sidsAt = entries.length * ENTRY.SIZE;
@@ -560,7 +557,7 @@ export function createSecurityFunctions(host){
                 sidAtOffset += sid.length;
             });
             guest.setBytes(block, bytes);
-            guest.setPtr(wholeAddress(out), block);
+            guest.setPtr(out, block);
             return ERROR_SUCCESS;
         },
     });
@@ -575,7 +572,7 @@ export function createSecurityFunctions(host){
             + 'BOOL bSaclPresent, PACL pSacl, BOOL bSaclDefaulted)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, present, acl, defaulted])=>{
-            if ((descriptor >>> 0) === 0 || guest.u8(descriptor) !== 1)
+            if (descriptor === 0 || guest.u8(descriptor) !== 1)
             {
                 return fail(ERROR_INVALID_SECURITY_DESCR);
             }
@@ -611,12 +608,12 @@ export function createSecurityFunctions(host){
             + 'PACCESS_MASK pAccessRights)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [acl, trustee, out])=>{
-            if ((trustee >>> 0) === 0 || (out >>> 0) === 0)
+            if (trustee === 0 || out === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
             const form = guest.u32(trustee + ONE.FORM);
-            const named = guest.ptr(wholeAddress(trustee) + ONE.NAME);
+            const named = guest.ptr(trustee + ONE.NAME);
             /** @type {Uint8Array | null} */
             let sid = null;
             if (form === TRUSTEE_IS_SID)
@@ -636,7 +633,7 @@ export function createSecurityFunctions(host){
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            if ((acl >>> 0) === 0)
+            if (acl === 0)
             {
                 guest.set32(out, ALL_RIGHTS);
                 return ERROR_SUCCESS;
@@ -689,7 +686,7 @@ export function createSecurityFunctions(host){
     const trusteeName = {
         sig: 'LPTSTR GetTrusteeName(PTRUSTEE pTrustee)',
         /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [trustee])=>guest.ptr(wholeAddress(trustee) + ONE.NAME),
+        handler: (/** @type {number[]} */ [trustee])=>guest.ptr(trustee + ONE.NAME),
     };
 
     /** The next LUID AllocateLocallyUniqueId hands out: above every privilege's. */
@@ -712,7 +709,7 @@ export function createSecurityFunctions(host){
                     return 0;
                 }
                 verifyGuestRange(guest, sid, 8, 'write');
-                guest.copy(wholeAddress(sid) + 2, authority, 6);
+                guest.copy(sid + 2, authority, 6);
                 guest.set16(sid, 1 | (count & 0xff) << 8);
                 return 1;
             },
@@ -753,7 +750,7 @@ export function createSecurityFunctions(host){
                 {
                     return fail(ERROR_INVALID_SID);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -782,7 +779,7 @@ export function createSecurityFunctions(host){
                 {
                     return fail(ERROR_INVALID_SID);
                 }
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -793,7 +790,7 @@ export function createSecurityFunctions(host){
                 }
                 const room = guest.u32(size);
                 guest.set32(size, domain.length);
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -817,7 +814,7 @@ export function createSecurityFunctions(host){
             /** @param {number[]} args */
             handler: ([type, domain, out, size])=>{
                 const text = WELL_KNOWN_SIDS[type >>> 0] ?? null;
-                if (text === null || wholeAddress(size) === 0)
+                if (text === null || size === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -832,7 +829,7 @@ export function createSecurityFunctions(host){
                     guest.set32(size, sid.length);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -883,7 +880,7 @@ export function createSecurityFunctions(host){
             sig: 'BOOL AllocateLocallyUniqueId(PLUID Luid)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_NOACCESS);
                 }
@@ -934,7 +931,7 @@ export function createSecurityFunctions(host){
                 }
                 if ((kind >>> 0) === AclRevisionInformation)
                 {
-                    if ((length >>> 0) < 4)
+                    if (length < 4)
                     {
                         return fail(ERROR_INSUFFICIENT_BUFFER);
                     }
@@ -943,7 +940,7 @@ export function createSecurityFunctions(host){
                 }
                 if ((kind >>> 0) === AclSizeInformation)
                 {
-                    if ((length >>> 0) < 12)
+                    if (length < 12)
                     {
                         return fail(ERROR_INSUFFICIENT_BUFFER);
                     }
@@ -972,7 +969,7 @@ export function createSecurityFunctions(host){
                 + 'SECURITY_DESCRIPTOR_CONTROL ControlBitsToSet)',
             /** @param {number[]} args */
             handler: ([descriptor, interest, set])=>{
-                if (wholeAddress(descriptor) === 0 || guest.u8(descriptor) !== 1)
+                if (descriptor === 0 || guest.u8(descriptor) !== 1)
                 {
                     return fail(ERROR_INVALID_SECURITY_DESCR);
                 }
@@ -1009,11 +1006,11 @@ export function createSecurityFunctions(host){
                     return fail(ERROR_BAD_DESCRIPTOR_FORMAT);
                 }
                 const bytes = selfRelative(parts);
-                if (wholeAddress(size) === 0)
+                if (size === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if (guest.u32(size) < bytes.length || wholeAddress(out) === 0)
+                if (guest.u32(size) < bytes.length || out === 0)
                 {
                     guest.set32(size, bytes.length);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
@@ -1055,7 +1052,7 @@ export function createSecurityFunctions(host){
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 if (wanted.some(([size, need])=>guest.u32(size) < need)
-                    || wholeAddress(absolute) === 0)
+                    || absolute === 0)
                 {
                     for (const [size, need] of wanted)
                     {
@@ -1101,11 +1098,11 @@ export function createSecurityFunctions(host){
                     return fail(ERROR_INVALID_SECURITY_DESCR);
                 }
                 const bytes = selfRelative(partsAskedFor(parts, wanted));
-                if (wholeAddress(needed) !== 0)
+                if (needed !== 0)
                 {
                     guest.set32(needed, bytes.length);
                 }
-                if ((length >>> 0) < bytes.length || wholeAddress(out) === 0)
+                if (length < bytes.length || out === 0)
                 {
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
@@ -1134,13 +1131,13 @@ export function createSecurityFunctions(host){
                 + 'PSECURITY_DESCRIPTOR pOldSD, PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)',
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [owner, group, , , , , old, size, out])=>{
-                if ((out >>> 0) === 0 || (size >>> 0) === 0)
+                if (out === 0 || size === 0)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
                 /** @type {import('./descriptors.js').DescriptorParts} */
                 let parts = { control: 0 };
-                if ((old >>> 0) !== 0)
+                if (old !== 0)
                 {
                     const held = partsOf(old);
                     if (held === null || (held.control & SE_SELF_RELATIVE) === 0)
@@ -1168,7 +1165,7 @@ export function createSecurityFunctions(host){
                 const block = host.allocate(bytes.length);
                 guest.setBytes(block, bytes);
                 guest.set32(size, bytes.length);
-                guest.setPtr(wholeAddress(out), block);
+                guest.setPtr(out, block);
                 return ERROR_SUCCESS;
             },
         };
