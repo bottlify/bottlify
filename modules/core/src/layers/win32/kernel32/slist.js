@@ -181,6 +181,13 @@ export function createSListFunctions(host){
         },
     };
 
+    const pushListPlain = {
+        ...inGuest('RtlInterlockedPushListSListEx'),
+        /** @param {number[]} args */
+        handler: ([header, first, last, count])=>pushList(wholeAddress(header),
+            wholeAddress(first), wholeAddress(last), count >>> 0),
+    };
+
     return {
         InitializeSListHead: {
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
@@ -209,20 +216,16 @@ export function createSListFunctions(host){
             handler: ([header, entry])=>pushList(wholeAddress(header), wholeAddress(entry),
                 wholeAddress(entry), 1),
             natives: {
+                // x86-64 has the one convention: there it is the other's own code.
                 RtlInterlockedPushListSList: signed(
                     'PSLIST_ENTRY RtlInterlockedPushListSList(PSLIST_HEADER, '
                         + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
-                    pushListFast),
+                    long ? pushListPlain : pushListFast),
                 /** The same push, as an ordinary stdcall. */
-                RtlInterlockedPushListSListEx: {
-                    sig: 'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '
+                RtlInterlockedPushListSListEx: signed(
+                    'PSLIST_ENTRY RtlInterlockedPushListSListEx(PSLIST_HEADER, '
                         + 'PSLIST_ENTRY List, PSLIST_ENTRY ListEnd, ULONG Count)',
-                    ...inGuest('RtlInterlockedPushListSListEx'),
-                    /** @param {number[]} args */
-                    handler: ([header, first, last, count])=>
-                        pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last),
-                            count >>> 0),
-                },
+                    pushListPlain),
             },
         },
 
