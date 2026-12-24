@@ -318,12 +318,20 @@ export function createGdiDrawing(options = {}){
      * @param {{ x: number, y: number }} [moving]
      * @returns {T}
      */
-    const clippedPieces = (context, draw, moving)=>{
+    const clippedPieces = (context, draw, moving)=>(context.clipRects === null
+        ? draw() : eachPiece(context, draw, moving));
+
+    /**
+     * `clippedPieces` where there are several: apart, since what the walk keeps is made on
+     * entry, and a clip is one rectangle most often.
+     *
+     * @template T
+     * @param {any} context @param {() => T} draw
+     * @param {{ x: number, y: number }} [moving]
+     * @returns {T}
+     */
+    const eachPiece = (context, draw, moving)=>{
         const pieces = context.clipRects;
-        if (pieces === null)
-        {
-            return draw();
-        }
         const ordered = moving && (moving.x > 0 || moving.y > 0)
             ? [...pieces].sort((a, b)=>(moving.y > 0 ? b.top - a.top : a.top - b.top)
                 || (moving.x > 0 ? b.left - a.left : a.left - b.left))

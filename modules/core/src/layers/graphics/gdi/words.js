@@ -33,10 +33,11 @@ let draw = 0;
  */
 export function wordsOf(surface){
     const toWord = /** @type {(pixel: number) => number} */ (surface.toWord);
-    if (!surface.palette)
-    {
-        return toWord;
-    }
+    return surface.palette ? searchedOnce(toWord) : toWord;
+}
+
+/** @param {(pixel: number) => number} toWord @returns {(pixel: number) => number} */
+function searchedOnce(toWord){
     const mine = draw = (draw + 1) >>> 0;
     const { pixels, words, draws } = known;
     return pixel=>{
