@@ -905,7 +905,7 @@ export function createCorkHost(config){
     // shared, whose growth leaves every view as it was: the views over the engine's
     // pages are taken once. Those over the RAM are taken again as it grows (`fitRam`).
     const stateBuffer = reaching(memory, Math.max(stateBase + blockSize, layout.regs + 128,
-        layout.xmm + 256));
+        layout.xmm + 256, layout.tsc + 8));
     const block = new Uint8Array(stateBuffer, stateBase, blockSize);
     const blockView = new DataView(stateBuffer, stateBase, blockSize);
     const reg32 = new Int32Array(stateBuffer, layout.regs, 8);
@@ -2715,24 +2715,25 @@ export function createCorkHost(config){
             moved[TSC_SAMPLE] = Math.floor((at - tscBase) * TICKS_PER_MS);
         }
     };
-    /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
-    let tscAnswered = null;
-    /** @param {number} [budget] */
-    const readTsc = budget=>(tscAnswered === null ? countTsc(budget)
-        : tscAnswered(countTsc, budget));
-    /** @param {number} [budget]  From the interpreter every read takes a fresh sample. */
+    /** The counter read, into `moved[LAST_TSC]`: a double handed on by value is an object made
+     * at every read. @param {number} [budget]  From the interpreter every read takes a fresh
+     * sample. */
     const countTsc = budget=>{
         const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
         if (tscLooks++ % TSC_LOOK_EVERY === 0 || ran < 0 || ran >= TSC_LOOK_WORK)
         {
             sampleTsc(budget);
         }
-        const count = shared === null
-            ? Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE])
-            : shared.later(moved[TSC_SAMPLE]);
-        moved[LAST_TSC] = count;
+        if (shared === null)
+        {
+            moved[LAST_TSC] = Math.max(moved[LAST_TSC] + 1, moved[TSC_SAMPLE]);
+        }
+        else
+        {
+            shared.later(moved, TSC_SAMPLE, LAST_TSC);
+        }
         // A read of the shared page after the counter must never go backwards.
-        const milliseconds = Math.floor(count / TICKS_PER_MS);
+        const milliseconds = Math.floor(moved[LAST_TSC] / TICKS_PER_MS);
         if (milliseconds !== mirroredMs)
         {
             mirror ??= shared?.mirrored() ?? null;
@@ -2743,7 +2744,28 @@ export function createCorkHost(config){
                 countForward(mirror.words, mirror.at[1], milliseconds);
             }
         }
-        return count;
+    };
+    /** @param {number} [budget] */
+    const countedTsc = budget=>{
+        countTsc(budget);
+        return moved[LAST_TSC];
+    };
+    /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
+    let tscAnswered = null;
+    /** An interpreted `rdtsc`. */
+    const readTsc = ()=>(tscAnswered === null ? countedTsc() : tscAnswered(countedTsc));
+    const tscWord = new Float64Array(stateBuffer, layout.tsc, 1);
+    /** A translated one (`EngineImports.rdtsc`). @param {number} budget */
+    const putTsc = budget=>{
+        if (tscAnswered === null)
+        {
+            countTsc(budget);
+            tscWord[0] = moved[LAST_TSC];
+        }
+        else
+        {
+            tscWord[0] = tscAnswered(countedTsc, budget);
+        }
     };
     const ports = createPorts(()=>readTsc() / TICKS_PER_MS);
     // A slow slice's account of itself reads the clock around every range the
@@ -2849,7 +2871,7 @@ export function createCorkHost(config){
         },
         imports: {
             trap: raiseTrap,
-            rdtsc: readTsc,
+            rdtsc: putTsc,
         },
         onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
@@ -4322,9 +4344,9 @@ export function createCorkHost(config){
         halted: ()=>halted,
         haltedFlag: ()=>(halted ? 1 : 0),
         /**
-         * Tells `seen` of every store the JavaScript interpreter makes, as `runSlice`'s
-         * `exact` runs all of them: before the first one, for a run that is recorded.
-         * @param {(address: number, length: number) => void} seen
+         * Has every store the JavaScript interpreter makes, as `runSlice`'s `exact` runs all
+         * of them, made by `seen`: before the first one, for a run that is recorded.
+         * @param {(address: number, length: number, store: () => boolean) => void} seen
          */
         watchStores(seen){
             if (trace)
@@ -4334,10 +4356,7 @@ export function createCorkHost(config){
             }
             /** @param {number} address @param {number} length @param {number} _
              * @param {() => boolean} store */
-            const through = (address, length, _, store)=>{
-                seen(address, length);
-                store();
-            };
+            const through = (address, length, _, store)=>seen(address, length, store);
             storesSeen = engine.storeObserver(through);
             interpreter = null;
         },

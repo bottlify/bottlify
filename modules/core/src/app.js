@@ -1413,7 +1413,7 @@ function handedDown(options){
     const all = options.inheritedHandles ?? [
         ...(options.pipeEnds ?? []).map((/** @type {any} */ end)=>({
             handle: end.handle, type: 'pipe', object: pipeStandIn(end.id, end),
-            flags: end.flags })),
+            flags: end.flags, consoleOnly: end.consoleOnly })),
         ...options.inheritedFiles ?? []];
     if (!options.consoleHandles && !options.standardHandles)
     {
@@ -2267,7 +2267,7 @@ async function buildApp(options){
 
     const filesystem = core.api('filesystem');
     const registryInherited = core.api('win32').registryInherited?.() ?? false;
-    const { seeded, saver, stopSavingRegistry } = await openSession({ options, events, filesystem,
+    const { seeded, stopSaving } = await openSession({ options, events, filesystem,
         registry: core.api('win32').registry(), inherited: registryInherited,
         standing: filesystem.inherited?.() ?? false, system: options.system });
     // A saved session restored the registry whole, with the client a past run
@@ -3577,8 +3577,8 @@ async function buildApp(options){
         filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
         image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
-        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
+        options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun,
+        showVideoFrame, soundOutput, stopSaving, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
@@ -5020,12 +5020,13 @@ async function startApp(options, onFailure){
          * them.
          */
         dispose: ()=>stopProcesses()
+            // The last save reads its files of the bundle and the page file.
+            .then(()=>/** @type {any} */ (system).session?.saved)
             .then(()=>{
                 // The run is over: what its last processes held goes with them.
                 [...serving.values()].map(line=>line.current).concat(current)
                     .forEach(processGone);
                 system.bundle?.stop();
-                // Closed once the last save under way has read its files.
                 if (!options.system)
                 {
                     system.processDirectory?.clear();

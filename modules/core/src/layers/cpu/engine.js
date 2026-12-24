@@ -106,6 +106,8 @@ export function engineContractProblem(engineModule, url){
  *     which the retired count is taken from when it leaves for the host.
  * @property {number} [nanFirst]   Cork's own, outside the state block: under `precise`, a NaN
  *     hunt's record (`NanRecord` in cork's emit/x87.js).
+ * @property {number} tsc          Cork's own, outside the state block: f64, the count the host
+ *     puts there for an `rdtsc` in translated code (`EngineImports`).
  * @property {number} tables       Wasm address of the engine's own tables.
  * @property {number} [pageFlags]  Cork's own: where the page flags lie when not in `tables` --
  *     another executor of a process reads and writes the first's (`executorLayout`).
@@ -183,8 +185,10 @@ export function engineContractProblem(engineModule, url){
  *     The trap port write. Answers 1 when the handler moved EIP, so the region goes on
  *     where it points through the entry hash, and 2 (`TRAP_END_TURN`) when the turn is to
  *     end there and the region leaves for the host.
- * @property {() => number} rdtsc      The time-stamp counter `rdtsc` reads: the host's clock, a
- *                                    whole count below 2^53.
+ * @property {(budget: number) => void} rdtsc
+ *     Puts what an `rdtsc` answers, a whole count below 2^53, into the layout's `tsc`: a
+ *     double given back to wasm is an object made at every read. Told what is left of the
+ *     budget.
  */
 
 /**

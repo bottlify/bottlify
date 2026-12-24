@@ -52,7 +52,7 @@ import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
 } from './flags.js';
-import { addSlowCall, emitInstruction, profileCall } from './integer.js';
+import { addSlowCall, emitInstruction, keepSwitchIndex, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
@@ -87,7 +87,8 @@ const I64_WRAP = 0xa7;
 const I32_REINTERPRET_F32 = 0xbc;
 const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
-import { BlockEdges, CARRY, FLAGS, JUMP, TEST } from './edges.js';
+import { BlockEdges, FLAGS, JUMP, TEST } from './edges.js';
+import { owedInto, owesBytes, touch, writesLow } from './low-bytes.js';
 import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
@@ -335,7 +336,8 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31 };
+    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31,
+    switchIndex: 32 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -616,9 +618,10 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
         ? undefined
         : m.importFunction('env', 'trap',
             m.type({ params: [ValType.i32], results: [ValType.i32] }));
-    // A double carries the host clock exactly below 2^53 and avoids a BigInt per read.
+    // The count is left in the state page (`layout.tsc`), as a double, exact below 2^53: one
+    // given back, as a BigInt, would be an object made at every read.
     const rdtsc = m.importFunction('env', 'rdtsc',
-        m.type({ params: [ValType.i32], results: [ValType.f64] }));
+        m.type({ params: [ValType.i32], results: [] }));
     // The transcendentals wasm has no operation for, as the host's Math.
     const unary = m.type({ params: [ValType.f64], results: [ValType.f64] });
     /** @type {Record<string, number>} the others' types, by name */
@@ -1890,6 +1893,16 @@ export class RegionEmitter {
                     long: this.width.bits === 64,
                     readsTested: context.flat !== true || this.layout.runBase !== undefined,
                     codeBase: this.layout.codeBase ?? 0 });
+        /** By block, the low bytes owed as it starts, as bits (`low-bytes.js`); null for none. */
+        this.owedIn = this.width.bits === 32 && context.undo === undefined
+            ? owedInto(this.region.blocks, this.labels) : null;
+        /** The registers whose low byte is owed here, and those it is right in both of. */
+        this.owedBytes = 0;
+        this.heldBytes = 0;
+        /** Whether a byte the current instruction writes may be owed. */
+        this.owing = false;
+        /** The locals of the low bytes of eax to ebx, -1 until made. */
+        this.byteLocals = i32Table(4).fill(-1);
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
         this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
@@ -1932,7 +1945,7 @@ export class RegionEmitter {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.runTop + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -2210,20 +2223,13 @@ export class RegionEmitter {
         /** Instructions retired in the current block so far, to charge at its end. */
         this.blockRetired = 0;
         /**
-         * Of `blockRetired`, the instructions of the block before that the block
-         * charges for it (`planCarries`), until its first charge.
+         * Of `blockRetired`, the instructions of the blocks before that the block
+         * charges for them (`planCounts`), until its first charge.
          */
         this.blockCarried = 0;
-        const count = this.region.blocks.length;
-        /** By block, the one block whose count it charges with its own (`planCarries`), -1
-         * for none; what the way into it left uncharged (`carryInto`), -1 for nothing; the
-         * ways into it emitted so far (`wayInto`). For the whole translation, as their
-         * emitter is (`lastingI32Table`). */
-        this.carries = lastingI32Table(count).fill(-1);
-        this.owed = lastingI32Table(count).fill(-1);
-        this.waysIn = lastingI32Table(count).fill(0);
-        /** The block the way being made carries the count into (`carryInto`), or -1. */
-        this.carrying = -1;
+        /** By block, the count of the blocks before it that it charges with its own
+         * (`planCounts`). @type {Int32Array} */
+        this.countIn = lastingI32Table(this.region.blocks.length).fill(0);
         /** Each block's marks made so far, in a build that marks them (`markBlock`).
          * @type {Map<number, number> | null} */
         this.marksMade = null;
@@ -2384,6 +2390,99 @@ export class RegionEmitter {
                 this.pendingLows.delete(index);
             }
         }
+    }
+
+    /** The local a register's low byte lies in, zero-extended. @param {number} r */
+    byteLocal(r){
+        if (this.byteLocals[r] < 0)
+        {
+            this.byteLocals[r] = this.localTypes.length + STATE_PARAMS;
+            this.localTypes.push(ValType.i32);
+        }
+        return this.byteLocals[r];
+    }
+
+    /** Whether that local has the byte as it is. @param {number} r */
+    hasByte(r){
+        return ((this.owedBytes | this.heldBytes) >> r & 1) !== 0;
+    }
+
+    /** Its byte is in the local alone. @param {number} r */
+    oweByte(r){
+        this.owedBytes |= 1 << r;
+        this.heldBytes &= ~(1 << r);
+    }
+
+    /** The register is written whole: nothing is owed to it. @param {number} r */
+    dropByte(r){
+        this.owedBytes &= ~(1 << r);
+        this.heldBytes &= ~(1 << r);
+    }
+
+    /**
+     * An owed low byte put into its register. In a branch only that way has it, so it stays
+     * owed: paid twice it is the same.
+     *
+     * @param {number} r
+     */
+    payByte(r){
+        const local = this.width.regLocal[r];
+        this.b.localGet(local).i32const(0xffffff00 | 0).op(I32.and).localGet(this.byteLocal(r))
+            .op(I32.or).localSet(local);
+        if (this.controls.length === this.blockDepth)
+        {
+            this.owedBytes &= ~(1 << r);
+            this.heldBytes |= 1 << r;
+        }
+    }
+
+    /** Every low byte owed, paid. */
+    payBytes(){
+        for (let r = 0; r < 4; r++)
+        {
+            if ((this.owedBytes >> r & 1) !== 0)
+            {
+                this.payByte(r);
+            }
+        }
+    }
+
+    /** Takes a register's low byte out into its local. @param {number} r */
+    takeByte(r){
+        this.b.localGet(this.width.regLocal[r]).i32const(0xff).op(I32.and)
+            .localSet(this.byteLocal(r));
+        if (this.controls.length === this.blockDepth)
+        {
+            this.heldBytes |= 1 << r;
+        }
+    }
+
+    /**
+     * The low bytes as the block at `label` takes them, before a way into it: those it
+     * starts with owed in their locals, the others in their registers.
+     *
+     * @param {number} label
+     */
+    bringBytes(label){
+        const wanted = this.owedIn?.[label] ?? 0;
+        for (let r = 0; r < 4; r++)
+        {
+            const bit = 1 << r;
+            if ((wanted & bit) !== 0 && !this.hasByte(r))
+            {
+                this.takeByte(r);
+            }
+            else if ((wanted & bit) === 0 && (this.owedBytes & bit) !== 0)
+            {
+                this.payByte(r);
+            }
+        }
+    }
+
+    /** The low bytes as block `index` starts with them. @param {number} index */
+    startBytes(index){
+        this.owedBytes = this.owedIn?.[index] ?? 0;
+        this.heldBytes = 0;
     }
 
     /** The i32 local a run of pushes keeps esp as it is after the run in (`stackRun`). */
@@ -2677,7 +2776,7 @@ export class RegionEmitter {
         }
         if (!this.copyFunction)
         {
-            this.planCarries();
+            this.planCounts();
         }
         this.ranges = [];
         this.emitRange(0, blocks.length - 1, false);
@@ -2815,6 +2914,19 @@ export class RegionEmitter {
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
+        // Any block may be the one entered: the bytes one of them starts with owed.
+        let owed = 0;
+        for (let i = this.owedIn === null ? -1 : this.owedIn.length - 1; i >= 0; i--)
+        {
+            owed |= /** @type {Uint8Array} */ (this.owedIn)[i];
+        }
+        for (let r = 0; r < 4; r++)
+        {
+            if ((owed >> r & 1) !== 0)
+            {
+                this.takeByte(r);
+            }
+        }
     }
 
     /**
@@ -5783,81 +5895,68 @@ export class RegionEmitter {
     }
 
     /**
-     * The blocks that charge the count of the one block before them with
-     * their own: a block inside a loop, not a loop's head -- the dispatch
-     * never enters it -- whose one way in is from a block emitted before it,
-     * and none of whose instructions looks at the budget before charging it
-     * (a string instruction's turns, a port's call to the host). The way in
-     * leaves its count uncharged (`carryInto`), so a straight run of blocks,
-     * a turn of a loop's body down its common path, takes one `sub` off the
-     * budget where it took one a block; every way out of the block charges
-     * the count it carries as its own, and a jump back or a call charges
-     * before it looks at the budget, so every count stays exact.
+     * What each block's ways in leave uncharged for it to charge with its own (`countIn`), so
+     * a turn of a loop down its common path takes one `sub` off the budget where it took one a
+     * block. That is what the likeliest way brings - the block falling into it, else the first
+     * to jump there - and any other way pays the difference (`bringCount`), so every count
+     * stays exact. Only for a block inside a loop, not a loop's head - the dispatch never
+     * enters it - none of whose instructions looks at the budget before charging it (a string
+     * instruction's turns, a port's call to the host).
      */
-    planCarries(){
+    planCounts(){
         const blocks = this.region.blocks;
         if (!this.copies.length && !this.closed.length)
         {
             return;
         }
-        // Repeated ways from the same block still have one predecessor.
-        const { order, first, to, placed, use } = this.labels;
-        const from = i32Table(blocks.length).fill(-1);
-        for (let s = 0; s < blocks.length; s++)
-        {
-            const source = order[s];
-            for (let k = first[source]; k < first[source + 1]; k++)
-            {
-                if (use[k] & CARRY)
-                {
-                    const t = placed[to[k]];
-                    from[t] = from[t] === -1 || from[t] === s ? s : -2;
-                }
-            }
-        }
+        const { first, to } = this.labels.lists(FLAGS, true);
+        /** By block, whether it looks at the budget itself: 0 not asked yet, 1 no, 2 yes. */
+        const asked = u8Table(blocks.length);
+        const stops = (/** @type {number} */ i)=>{
+            asked[i] ||= 1 + Number(blocks[i].instructions.some(({ op })=>CARRY_STOPS.has(op)));
+            return asked[i] === 2;
+        };
         for (let t = 0; t < blocks.length; t++)
         {
-            if (!interior(this.copyIndex[t]))
+            // A block emitted twice (a hoisted loop's copies) starts at no count of one way.
+            if (!interior(this.copyIndex[t]) || this.loopEnds.has(t) || this.loopsOntoItself(t)
+                || stops(t))
             {
                 continue;
             }
-            const s = from[t];
-            // A block emitted twice (a hoisted loop's copies) has two ways out.
-            if (s >= 0 && s < t && !this.loopEnds.has(t)
-                && !this.loopsOntoItself(t) && !this.loopsOntoItself(s)
-                && blocks[t].instructions.every(ins=>!CARRY_STOPS.has(ins.op)
-                    && !ins.prefixes.rep && !ins.prefixes.repne))
+            let likeliest = -1;
+            for (let k = first[t]; k < first[t + 1]; k++)
             {
-                this.carries[t] = s;
+                const s = to[k];
+                if (s < t && (likeliest < 0 || s === t - 1 && blocks[s].exit.kind !== 'jump')
+                    && !this.loopsOntoItself(s) && !stops(s))
+                {
+                    likeliest = s;
+                }
+            }
+            if (likeliest >= 0)
+            {
+                this.countIn[t] = this.countIn[likeliest] + blocks[likeliest].instructions.length;
             }
         }
     }
 
-    /**
-     * Whether the current block's way into the block at `target` leaves its
-     * count for that block to charge (`planCarries`).
-     *
-     * @param {number} target
-     */
-    carriesInto(target){
-        const at = this.labels.get(target);
-        // A loop run two turns a wasm turn has two ways out to each block after it.
-        return at !== undefined && this.carries[at] === this.blockIndex && !this.copying
-            && this.controls.length === this.blockDepth
-            && (this.pairing === null || at >= this.pairing.lo && at <= this.pairing.hi);
+    /** The count the block at `target` takes over from a way into it. @param {number} target */
+    countInto(target){
+        return this.copying ? 0 : this.countIn[this.labels.get(target) ?? -1] ?? 0;
     }
 
     /**
-     * The way into `target` (`carriesInto`, `goOn`), leaving the block's
-     * count owed to it where the way gets there: an x87 edge that leaves
-     * instead charges it on its way out.
+     * Charges what the block has not, but for the `left` that the block gone to charges: a
+     * way that brings less pays the difference back.
      *
-     * @param {number} target @param {number} falls
+     * @param {number} left
      */
-    carryInto(target, falls){
-        this.carrying = /** @type {number} */ (this.labels.get(target));
-        this.goOn(target, falls);
-        this.carrying = -1;
+    bringCount(left){
+        this.blockRetired -= left;
+        this.charge();
+        this.blockRetired = left;
+        this.blockCarried = Math.min(this.blockCarried, left);
     }
 
     /** On to the block at `target`: falling into it, where it is `falls`, else by a jump.
@@ -5872,25 +5971,6 @@ export class RegionEmitter {
     }
 
     /**
-     * A way into block `index` from inside the function, counted: a block
-     * that carries a count must have one (`planCarries`), as a way the plan
-     * did not see would come in with the count charged.
-     *
-     * @param {number} index
-     */
-    wayInto(index){
-        if (!this.copying)
-        {
-            this.waysIn[index]++;
-        }
-        if (this.carrying === index)
-        {
-            this.owed[index] = this.blockRetired;
-            this.carrying = -1;
-        }
-    }
-
-    /**
      * A block's entry test: the windows it takes from the block before it,
      * tested where it is entered otherwise -- by the dispatch, from another
      * region, from the host -- and left untranslated at its start when one is
@@ -5902,9 +5982,10 @@ export class RegionEmitter {
         const block = this.region.blocks[index];
         // The test runs where the block is entered: what came into it.
         this.openSegment(index, null, true);
-        this.blockRetired = this.copying ? 0 : Math.max(this.owed[index], 0);
+        this.blockRetired = this.copying ? 0 : this.countIn[index];
         this.blockCarried = this.blockRetired;
         this.staleCheck = false;
+        this.startBytes(index);
         this.current = block.instructions[0];
         if (this.x87.active)
         {
@@ -5952,7 +6033,6 @@ export class RegionEmitter {
             this.exitAt(start, Exit.UNTRANSLATED);
             return;
         }
-        this.wayInto(index);
         this.fallInto(index);
     }
 
@@ -5963,6 +6043,8 @@ export class RegionEmitter {
      * @param {number} index  the block fallen into
      */
     fallInto(index){
+        this.bringBytes(index);
+        this.bringCount(this.copying ? 0 : this.countIn[index]);
         if (this.takesFrom(index))
         {
             this.b.br(this.depthOf(controlName(this.copying ? 'c'
@@ -6132,16 +6214,11 @@ export class RegionEmitter {
         this.fcmp = null;
         this.carryBit = -1;
         this.dead = false;
-        this.blockRetired = this.copying ? 0 : Math.max(this.owed[index], 0);
+        this.blockRetired = this.copying ? 0 : this.countIn[index];
         this.blockCarried = this.blockRetired;
-        if (this.owed[index] >= 0 && this.waysIn[index] !== 1)
-        {
-            throw new Error(`block ${index}: its count carried, ${this.waysIn[index]} ways in`);
-        }
-        this.owed[index] = -1;
-        this.waysIn[index] = 0;
         this.blockDepth = this.controls.length;
         this.blockIndex = index;
+        this.startBytes(index);
         this.at = -1;
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
@@ -6756,6 +6833,8 @@ export class RegionEmitter {
         {
             this.lows.clear();
         }
+        // Another copy of the block, in a loop hoisted, starts as the first did.
+        this.startBytes(index);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.markBlocks)
         {
             // By the block's place in the region as formed, which its reader
@@ -6802,7 +6881,29 @@ export class RegionEmitter {
             {
                 emitGroupChecks(this, windows);
             }
+            // With no byte apart and none written there is nothing to owe or to pay.
+            this.owing = this.width.bits === 32 && this.context.undo === undefined
+                && ((this.owedBytes | this.heldBytes) !== 0 || writesLow(instruction))
+                && owesBytes(instruction);
+            if (!this.owing && this.owedBytes !== 0)
+            {
+                this.payBytes();
+                this.owedBytes = 0;
+            }
+            keepSwitchIndex(this, instruction);
             const done = emitInstruction(this, instruction, flagsLive);
+            if (this.owing)
+            {
+                // Paid by the instruction as it read the register, or written whole.
+                const { changed } = touch(instruction);
+                this.owedBytes &= ~changed;
+                this.heldBytes &= ~changed;
+                this.owing = false;
+            }
+            else
+            {
+                this.heldBytes = 0;
+            }
             if (this.frames !== null)
             {
                 this.frames.armed = -1;
@@ -6870,6 +6971,11 @@ export class RegionEmitter {
             }
         }
         this.settleLows(null, true);
+        if (this.loopsOntoItself(index))
+        {
+            // Its way back may be a branch of the loop's own making.
+            this.bringBytes(index);
+        }
         return true;
     }
 
@@ -7047,7 +7153,7 @@ export class RegionEmitter {
         {
             this.open(controlName('entry', k), EMPTY);
         }
-        b.localGet(this.width.regLocal[table.index]);
+        b.localGet(registerLocal(this, table.index));
         b.brTable(table.entries.map((_, i)=>{
             const k = arms.indexOf(i);
             return k < 0 ? this.depthOf('switchOn') : this.depthOf(controlName('entry', k));
@@ -7102,12 +7208,6 @@ export class RegionEmitter {
             {
                 const target = exit.targets[0];
                 const falls = exit.kind === 'fallthrough' && next?.start === target ? after : -1;
-                if (this.carriesInto(target))
-                {
-                    this.carryInto(target, falls);
-                    return;
-                }
-                this.charge();
                 this.goOn(target, falls);
                 return;
             }
@@ -7148,41 +7248,18 @@ export class RegionEmitter {
                     this.emitFusedSwitch(block, after, next);
                     return;
                 }
-                // A way that carries the count (`planCarries`) leaves it owed;
-                // the other charges it on its own path.
-                const intoTaken = taken !== notTaken && this.carriesInto(taken);
-                const intoNext = taken !== notTaken && this.carriesInto(notTaken);
-                if (!intoTaken && !intoNext)
+                if (this.countInto(taken) === 0 && this.countInto(notTaken) === 0)
                 {
+                    // Neither block charges any of it: once, for both ways.
                     this.charge();
                 }
                 this.pushBranchCondition(last);
                 this.openIf('taken');
                 this.payResultFor(taken);
-                if (intoTaken)
-                {
-                    this.carryInto(taken, -1);
-                }
-                else
-                {
-                    // Charged inside the `if`, the count stays the block's for
-                    // the way on; the jump's own exits charge nothing more.
-                    const retired = this.blockRetired;
-                    this.charge();
-                    this.blockRetired = 0;
-                    this.jumpTo(taken);
-                    this.blockRetired = retired;
-                }
+                this.jumpTo(taken);
                 this.close();
                 this.payResultFor(notTaken);
-                const falls = next?.start === notTaken ? after : -1;
-                if (intoNext)
-                {
-                    this.carryInto(notTaken, falls);
-                    return;
-                }
-                this.charge();
-                this.goOn(notTaken, falls);
+                this.goOn(notTaken, next?.start === notTaken ? after : -1);
                 return;
             }
             case 'cut':
@@ -7259,7 +7336,7 @@ export class RegionEmitter {
         const wide = !instruction.prefixes.address;
         const long = this.width.bits === 64;
         const quad = long && wide;
-        b.localGet(this.width.regLocal[1]);
+        b.localGet(registerLocal(this, 1));
         if (long && !wide)
         {
             b.op(I64.wrap);
@@ -7313,6 +7390,20 @@ export class RegionEmitter {
      * @param {number} target
      */
     jumpTo(target){
+        // In a branch the count stays the block's for the way on.
+        const retired = this.blockRetired;
+        /** @type {number} */
+        const carried = this.blockCarried;
+        this.leaveFor(target);
+        if (this.controls.length !== this.blockDepth)
+        {
+            this.blockRetired = retired;
+            this.blockCarried = carried;
+        }
+    }
+
+    /** `jumpTo`'s way, whose own exits charge what is left of the count. @param {number} target */
+    leaveFor(target){
         this.freezeKill();
         const { b } = this;
         const label = this.labels.get(target);
@@ -7328,6 +7419,7 @@ export class RegionEmitter {
             this.exitAt(target, Exit.UNTRANSLATED);
             return;
         }
+        this.bringBytes(label);
         if (this.x87.active && !x87Edge(this, label))
         {
             // The target block is compiled for another top than the one
@@ -7343,6 +7435,7 @@ export class RegionEmitter {
         }
         if (this.pairing?.turn === 1 && label === this.pairing.lo)
         {
+            this.bringCount(0);
             // The first turn's jump back: on into the second turn's head.
             this.countMechanism(Mechanism.JUMP_LOOP);
             b.br(this.depthOf(controlName('d', label)));
@@ -7369,7 +7462,7 @@ export class RegionEmitter {
                 if (label >= range.lo && label <= range.hi && at < items.length
                     && (kind !== ITEM_LOOP || start === label))
                 {
-                    this.wayInto(label);
+                    this.bringCount(this.countIn[label]);
                     if (kind === 0 && !this.takesFrom(label) && this.entryTested(label))
                     {
                         this.passTested(label);
@@ -7388,6 +7481,7 @@ export class RegionEmitter {
         // to a block the dispatch does not hold, out through the entry hash:
         // a copy's (`emitCopies`), or, from a copy, the region's own.
         const around = !this.copying && this.inLoopAt(label);
+        this.bringCount(0);
         this.spentTest();
         this.openGuard('spent');
         this.exitAfterEdge(target, Exit.BUDGET);
@@ -7422,6 +7516,7 @@ export class RegionEmitter {
         {
             return false;
         }
+        this.bringCount(0);
         this.b.br(this.depthOf(controlName(this.takesFrom(label) || !this.entryTested(label)
             ? 'c' : 'q', label)));
         return true;
@@ -7625,6 +7720,7 @@ export class RegionEmitter {
         }
         // This way out has the owed lanes; the block's way on still owes them.
         this.settleLows(null, false);
+        this.payBytes();
         if (this.staleCheck)
         {
             // The instruction stored and leaves in the same breath (a call):
@@ -8454,9 +8550,9 @@ const READ_LOOP_OPS = new Set(['mov', 'movzx', 'movsx', 'add', 'sub', 'adc', 'sb
 /** How a block of a loop run two turns a wasm turn may leave (`pairs`). */
 const PAIRED_EXITS = new Set(['fallthrough', 'jump', 'jcc', 'loop']);
 
-/** Instructions that look at the budget before they charge it (`planCarries`). */
-const CARRY_STOPS = new Set(['movs', 'stos', 'lods', 'cmps', 'scas', 'ins', 'outs', 'in', 'out',
-    'int', 'int1', 'int3', 'into', 'syscall', 'sysenter', 'hlt']);
+/** Instructions that look at the budget before they charge it (`planCounts`). */
+const CARRY_STOPS = new Set(['ins', 'outs', 'in', 'out', 'int', 'int1', 'int3', 'into',
+    'syscall', 'sysenter', 'hlt']);
 
 /** The entry tests a region's function keeps a local for, at most (`planTestedOnce`). */
 const TESTED_ONCE_MAX = 16;

@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { formRegion } from '../region.js';
+import { regionModule } from '../region-module.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { ownLayout, sharedLayout } from './layout.js';
@@ -275,9 +276,17 @@ const EMITTED = {
     242: '4a692567d6edda63',
     // A 32-bit rep counts one and looks at no budget.
     243: 'be780e0c884622fb',
+    // A block charges the count its likeliest way in brings, at a join too.
+    244: '3ad3675554ade839',
+    // A low byte lies apart from its register until that is read whole.
+    245: '3bc9f5553c0086e2',
+    // Long mode's switch over a loaded entry is picked by its index.
+    246: '4ba3de46c4c4c705',
+    // An rdtsc's count is read from the state page, not given back by the host's import.
+    247: 'fc6780efa43fa15e',
     // Flat code over a run names its region as it leaves, and at 64 bits there is such code:
     // no module here is made over one.
-    244: 'be780e0c884622fb',
+    248: 'fc6780efa43fa15e',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -332,6 +341,7 @@ function digest(){
     const trapped = [0xbb, 1, 0, 0, 0, 0x66, 0xba, 0x77, 0xb0, 0xb8, 7, 0, 0, 0, 0xef, 0x43, 0xf4];
     for (const [name, bytes] of /** @type {const} */ ([['trap', trapped],
         ['trap x87', [0xd9, 0xe8, ...trapped]],
+        ['counter', [0x0f, 0x31, 0xf4]],                        // rdtsc; hlt
         ['strings', [0xf3, 0xab, 0xf3, 0xa5, 0xf2, 0xae, 0xf3, 0xa6, 0xf3, 0xac, 0xf4]]]))
     {
         const call = formRegion(address=>bytes[address - 0x1000] ?? 0, 0x1000, {});
@@ -343,6 +353,13 @@ function digest(){
         calls.exportFunction('region', atCall.functionIndex);
         hash.update(`${name}:`).update(calls.toBytes());
     }
+    // Long mode's switch whose index its load writes over (`SwitchTable.before`):
+    // lea rdx, [rip + 0x19]; and ecx, 1; movsxd rcx, [rdx + rcx*4]; add rcx, rdx; jmp rcx;
+    // two cases: inc eax; hlt; and the table at 0x1020.
+    hash.update('switch64:').update(regionModule({ at: 0x1000, bits: 64, hostFeatures: FEATURES,
+        code: [0x48, 0x8d, 0x15, 0x19, 0, 0, 0, 0x83, 0xe1, 0x01, 0x48, 0x63, 0x0c, 0x8a, 0x48,
+            0x01, 0xd1, 0xff, 0xe1, 0xff, 0xc0, 0xf4, 0xff, 0xc0, 0xf4, 0, 0, 0, 0, 0, 0, 0,
+            0xf3, 0xff, 0xff, 0xff, 0xf6, 0xff, 0xff, 0xff] }).wasm);
     // A direct call to an import thunk, formed as the call through its slot (`thunkCall`):
     // call 0x1010; hlt; at 0x1010 jmp [0x1100], whose slot names 0x1200: mov eax, [ecx+8]; ret.
     // Formed in from the slot, and with a callee too large to form in, as a wasm call.

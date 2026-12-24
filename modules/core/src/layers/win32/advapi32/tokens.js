@@ -239,6 +239,8 @@ const PRIVILEGE_SET_LIST = 8;
  * how the calling thread's token has a privilege, for the calls that need one.
  */
 export const PRIVILEGE_STATE = Symbol('privilegeState');
+/** The key it carries the reading of a descriptor's DACL under, for authz.dll. */
+export const DESCRIPTOR_RIGHTS = Symbol('descriptorRights');
 /**
  * The privileges an administrator's token holds, and which of them are on
  * from the start: change-notify, as on every token, and the ones an
@@ -2090,6 +2092,49 @@ export function createTokenFunctions(host){
     const statusOf = code=>(code === ERROR_SUCCESS ? STATUS_SUCCESS
         : STATUS_OF_ERROR.get(code) ?? STATUS_ACCESS_VIOLATION);
 
+    /** What an object with no DACL, or a null one, grants: every right there is. */
+    const EVERY_RIGHT = -1;
+    /**
+     * The rights a DACL grants whoever `member` says a SID means: EVERY_RIGHT with
+     * no DACL, null for what is no ACL. The first word on a right decides it.
+     *
+     * @param {NonNullable<ReturnType<typeof anyDescriptor>>} held
+     * @param {(sid: Uint8Array | SidFields) => boolean} member
+     * @param {number[]} map  What each generic right is for the object.
+     * @returns {number | null}
+     */
+    const rightsBy = (held, member, map)=>{
+        const dacl = held.part(SD.DACL);
+        if ((held.control & SE_DACL_PRESENT) === 0 || dacl === 0)
+        {
+            return EVERY_RIGHT;
+        }
+        const aces = acesOf(dacl);
+        if (aces === null)
+        {
+            return null;
+        }
+        let allowed = 0;
+        let denied = 0;
+        for (const ace of aces)
+        {
+            if (ace.type > ACCESS_DENIED_ACE_TYPE || ace.sid === null || !member(ace.sid))
+            {
+                continue;
+            }
+            const rights = mapGeneric(ace.mask, map);
+            if (ace.type === ACCESS_ALLOWED_ACE_TYPE)
+            {
+                allowed |= rights & ~denied;
+            }
+            else
+            {
+                denied |= rights & ~allowed;
+            }
+        }
+        return allowed >>> 0;
+    };
+
     /**
      * The access an object's DACL grants a token, as both AccessCheck (a
      * BOOL and win32 error) and NtAccessCheck (an NTSTATUS) need it: the two
@@ -2132,44 +2177,15 @@ export function createTokenFunctions(host){
         }
         const map = [0, 4, 8, 12].map(offset=>guest.u32(mapping + offset));
         const wanted = mapGeneric(desired >>> 0, map);
-        const control = held.control;
-        const dacl = held.part(SD.DACL);
-        let allowed = 0;
-        let denied = 0;
-        if ((control & SE_DACL_PRESENT) === 0 || dacl === 0)
+        const rights = rightsBy(held, isTokenMember, map);
+        if (rights === null)
         {
-            // Everything the object's rights come to, and anything asked for
-            // by name besides.
-            allowed = (map[3] | wanted & ~MAXIMUM_ALLOWED) >>> 0;
+            return { code: ERROR_INVALID_ACL };
         }
-        else
-        {
-            const aces = acesOf(dacl);
-            if (aces === null)
-            {
-                return { code: ERROR_INVALID_ACL };
-            }
-            for (const ace of aces)
-            {
-                // An audit or alarm ACE says what to record, not who is let in.
-                if (ace.type > ACCESS_DENIED_ACE_TYPE || ace.sid === null
-                    || !isTokenMember(ace.sid))
-                {
-                    continue;
-                }
-                // What an ACE already allowed stays allowed, as the DACL is
-                // read in order and the first word on a right decides it.
-                const rights = mapGeneric(ace.mask, map);
-                if (ace.type === ACCESS_ALLOWED_ACE_TYPE)
-                {
-                    allowed |= rights & ~denied;
-                }
-                else
-                {
-                    denied |= rights & ~allowed;
-                }
-            }
-        }
+        // Everything the object's rights come to, and anything asked for by
+        // name besides, where no DACL says otherwise.
+        const allowed = rights === EVERY_RIGHT ? (map[3] | wanted & ~MAXIMUM_ALLOWED) >>> 0
+            : rights;
         const asked = (wanted & MAXIMUM_ALLOWED) !== 0 ? (wanted & ~MAXIMUM_ALLOWED) : wanted;
         const ok = (asked & ~allowed) === 0 && (wanted === MAXIMUM_ALLOWED ? allowed !== 0 : true);
         const answer = (wanted & MAXIMUM_ALLOWED) !== 0 ? allowed >>> 0 : asked;
@@ -2265,6 +2281,18 @@ export function createTokenFunctions(host){
                 | ((parts.control & SE_DACL_PRESENT) !== 0 ? DACL_SECURITY_INFORMATION : 0)
                 | ((parts.control & SE_SACL_PRESENT) !== 0 ? SACL_SECURITY_INFORMATION : 0);
             storeParts(object, parts, wanted);
+        },
+
+        /** @type {import('./descriptors.js').DescriptorRights} */
+        [DESCRIPTOR_RIGHTS]: {
+            sidAt,
+            isToken,
+            /** The generic rights are the caller's to have mapped: none are here. */
+            granted: (descriptor, member)=>{
+                const held = anyDescriptor(descriptor);
+                const rights = held && rightsBy(held, member, [0, 0, 0, 0]);
+                return rights === null ? null : rights >>> 0;
+            },
         },
 
         /** @param {string} name @returns {'missing' | 'held' | 'enabled'} */

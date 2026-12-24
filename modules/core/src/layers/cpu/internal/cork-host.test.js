@@ -24,7 +24,8 @@ import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { spaceEnded } from '../module.js';
-import { backDisjoint, testAccount, testPageFile, testRun } from '../testing.fixture.js';
+import { backDisjoint } from '../disjoint-frames.fixture.js';
+import { testAccount, testPageFile, testRun } from '../testing.fixture.js';
 import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';

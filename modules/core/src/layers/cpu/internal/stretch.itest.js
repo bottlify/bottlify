@@ -105,11 +105,13 @@ test('a stretch without the pages its program never meets plays as the whole one
     await assert.rejects(played(other, {}), /stretch: /);
 });
 
-for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
+for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
+    'drawsAdds']))
 {
     test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of'
         + ` the loop where it was cut${{ draws: '', still: ', its registers the same at every one',
-            copies: ', a rep in every one' }[turn]}`,
+            copies: ', a rep in every one', adds: ', counting in an SSE register',
+            drawsAdds: ', an SSE register with a part in it that others have too' }[turn]}`,
     async()=>{
         await engine.loadInterpreter();
         const app = await createApp({ executable: spinProgram({ rounds: 4, turn }),
@@ -120,6 +122,7 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         const { record } = await asked;
         await app.dispose();
         const { cuts, cutAt } = record.header;
+        const tellsInRegisters = turn === 'draws' || turn === 'drawsAdds' || turn === 'adds';
         assert.ok(cuts >= 2, `${cuts} cuts`);
         assert.equal(cutAt.length, cuts);
         const bytes = Buffer.concat(packStretch(record));
@@ -132,13 +135,39 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies']))
         const bare = openStretch(new Uint8Array(bytes));
         bare.header.cutAt.forEach((/** @type {any} */ cut)=>Object.assign(cut,
             { stores: [], sum: 0 }));
-        if (turn !== 'draws')
+        if (!tellsInRegisters)
         {
             await assert.rejects(played(bare, {}), /stretch: the memory at/);
         }
         else
         {
             await played(bare, {});
+        }
+        // A byte of an SSE register that has no part in the loop may be a stale one, and is told;
+        // a general register is never excused, told by the loop or not.
+        const stale = openStretch(new Uint8Array(bytes));
+        const [{ state, tells }] = stale.header.cutAt;
+        // The SSE registers lie 179 bytes into the state.
+        const [EDI, XMM1, XMM7] = [7 * 4, 179 + 16, 179 + 7 * 16];
+        assert.ok(!tells.includes(EDI) && !tells.includes(XMM7), 'no part of the loop');
+        state[XMM7] ^= 1;
+        const { excused } = await played(stale, {});
+        assert.ok(excused.includes('xmm'), `${excused}`);
+        for (const byte of [EDI, ...tells.slice(0, 1)])
+        {
+            state[byte] ^= 1;
+            await assert.rejects(played(stale, {}), /stretch: not measured/);
+            state[byte] ^= 1;
+        }
+        // What the loop adds up in xmm1 is asked for where it alone tells a turn, and not
+        // where eax does as well: a known routine leaves such a register otherwise.
+        assert.equal(tells.includes(XMM1), turn === 'adds');
+        if (turn === 'adds' || turn === 'drawsAdds')
+        {
+            state[XMM7] ^= 1;
+            state[XMM1] ^= 1;
+            await (turn === 'adds' ? assert.rejects(played(stale, {}), /stretch: not measured/)
+                : played(stale, {}));
         }
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));
@@ -155,6 +184,8 @@ test('a record of another form is refused by name, one from before cuts had thei
             packStretch({ header: { ...header, ...how }, ...pieces }))));
         assert.throws(()=>as({ version: 2, cutAt: [[1, 2, 3]] }),
             /not measured, a record of version 2 with its cuts in another form/);
+        assert.throws(()=>as({ version: 3, cutAt: [{ state: [1] }] }), /in another form/);
+        await played(as({ version: 3, cutAt: [] }), {});
         assert.throws(()=>as({ version: 1, cutAt: undefined }), /not measured, .* version 1,/);
         await played(as({ version: 2, cutAt: undefined }), {});
     });

@@ -275,6 +275,10 @@ export const LOW_STATE = 4096;
  */
 export const WRAP_WORD = 4092;
 
+/** Where in it the host puts the count an `rdtsc` answers (`layout.tsc`), past the executors'
+ * words (`executorControls`). */
+const TSC_COUNT = 2064;
+
 /** The widest access most reads make: the word `runTop` names is short of the top by it. */
 export const WIDEST = 16;
 
@@ -439,6 +443,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         stackRoom: state + 504,
         // Past the state block, so a thread switch does not carry it.
         nanFirst: state + 1024,
+        tsc: state + TSC_COUNT,
         tables: tablesAt ?? (stateAt === undefined ? ramBase + ramSize : stateAt + PAGE),
         ...wide,
         ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
@@ -519,6 +524,7 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         // and carry in as dwords, result and operands as quadwords.
         flagRecord: state + 768,
         nanFirst: state + STATE_BLOCK_SIZE_64,
+        tsc: state + TSC_COUNT,
         tables: tablesAt ?? ramBase + ramSize,
         ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         hashShift: 32 - Math.log2(hashSlots),
@@ -646,7 +652,7 @@ const STATE_FIELDS = Object.freeze(['regs', 'eip', 'previousIp', 'eflags', 'flag
     'x87', 'x87Top', 'x87Empty', 'x87Control', 'x87Status', 'x87Exact', 'xmm', 'mxcsr',
     'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'stackLo', 'stackHi', 'stackSafe',
     'stackRoom',
-    'nanFirst', 'interrupt',
+    'nanFirst', 'tsc', 'interrupt',
     'apic', 'runTop']);
 
 /**
