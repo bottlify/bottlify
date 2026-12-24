@@ -623,3 +623,55 @@ test('a resource nobody maps holds its bytes from the first call that looks at t
         assert.equal(losses.length, 2, 'and room found later is used');
     }
 });
+
+test('a texture the GPU refuses to destroy is a loss: bytes let go of after it still go back at '
+    + 'once, and the frames after it are drawn', async()=>{
+    for (const underWay of [false, true])
+    {
+        const scratches = createScratches((await testCache()).space('scratch').hold);
+        /** @type {string[]} */
+        const losses = [];
+        const { gpu, device, context } = deviceOf('d3d11', (name, length)=>
+            scratches.hold(name, length), undefined, (_, detail, severity)=>{
+            if (severity === 'loss')
+            {
+                losses.push(detail);
+            }
+        });
+        const texture = ()=>{
+            const out = /** @type {any} */ ({});
+            assert.equal(device.CreateTexture2D({ Width: 64, Height: 64, MipLevels: 1,
+                ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
+                SampleDesc: { Count: 1, Quality: 0 }, BindFlags: D3D10_BIND.RENDER_TARGET,
+                CPUAccessFlags: 0, MiscFlags: 0 }, null, out), S_OK);
+            return out.resource;
+        };
+        const kept = texture();
+        const bad = texture();
+        gpu.of('createTexture').at(-1).texture.destroy = ()=>{
+            throw new Error('refused');
+        };
+        if (underWay)
+        {
+            context.CopyResource(kept, bad);
+        }
+        bad.release();
+        context.Flush();
+        await device.idle();
+        assert.equal(losses.length, 1, `${losses}`);
+        assert.match(losses[0], /not destroyed: refused/);
+        const staging = /** @type {any} */ ({});
+        assert.equal(device.CreateBuffer({ ByteWidth: 1 << 20, Usage: D3D10_USAGE.STAGING,
+            BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.READ, MiscFlags: 0 }, null, staging),
+        S_OK);
+        assert.equal(scratches.figures().held, 1);
+        staging.resource.release();
+        assert.equal(scratches.figures().held, 0, 'at once: no frame is taken for under way');
+        const copies = gpu.count('copyTextureToTexture');
+        context.CopyResource(kept, texture());
+        context.Flush();
+        await device.idle();
+        assert.equal(gpu.count('copyTextureToTexture'), copies + 1);
+        assert.equal(losses.length, 1);
+    }
+});
