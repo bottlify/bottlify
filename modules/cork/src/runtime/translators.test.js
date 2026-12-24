@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.js';
 import { WORKER_WORKSPACE_BYTES, workspaceRun } from '../emit/workspace.js';
 import { relinkBatch } from './emit-built.js';
+import { growElsewhere } from '../../../core/src/system/memory-reach.fixture.js';
 import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 
@@ -188,6 +189,35 @@ test('a worker that says it goes on keeps its batch past the limit, and the answ
             await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
             assert.ok(m.runtime.entryOf(0x2000) >= 0, 'published from the late answer');
             assert.ok(!fake.terminated());
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
+test('a worker is given the whole memory, though this thread sees it as before another grew it',
+    async()=>{
+        // Node hands a worker the whole of a short buffer; Chrome as short as it is here, and
+        // a page past its end read as zeros is a batch refused.
+        const m = machine({ worker: true, translators: 0 }, { shared: true, room: 1 });
+        const fake = fakeTranslator();
+        try
+        {
+            m.runtime.attachTranslator?.(fake.adapter);
+            m.write(0x2000, piece(1, 100, 3).code);
+            const { at, buffer } = growElsewhere(m.memory, 1);
+            assert.equal(m.memory.buffer.byteLength, at);
+            m.runtime.noteHot(0x2000, 0, 2);
+            while (fake.batches.length === 0)
+            {
+                await m.runtime.translatePending();
+                await later(5);
+            }
+            const [{ id, relink, layout, features, options }] = fake.batches;
+            assert.equal(relink.ram.buffer.byteLength, buffer.byteLength);
+            fake.say({ id, batch: relinkBatch(relink, layout, features, options), compiled: null });
+            await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
         }
         finally
         {

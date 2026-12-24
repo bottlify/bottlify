@@ -47,7 +47,7 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
-import { deadlineOf } from '@bottlify/cellar';
+import { bufferReaching, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
@@ -384,7 +384,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     // If the run is full the frame must still release its caller.
     const sampleAt = run?.place(8 * SAMPLE_WORDS, { wait: false }) ?? -1;
     const sample = !run ? new Float64Array(SAMPLE_WORDS)
-        : sampleAt < 0 ? null : new Float64Array(run.memory.buffer, sampleAt, SAMPLE_WORDS);
+        : sampleAt < 0 ? null : new Float64Array(bufferReaching(run.memory,
+            sampleAt + 8 * SAMPLE_WORDS), sampleAt, SAMPLE_WORDS);
     if (sample)
     {
         sample.fill(0);

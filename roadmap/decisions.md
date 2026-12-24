@@ -3266,3 +3266,12 @@ back is still coming to is held until it has come, and another thread may take w
 device without surfaces, or with addresses no longer its own, would be written through by the
 program all the same. It takes a moment's 6 to 25 MB; a program in a bottle with less left than
 that is refused a mode Windows would have set. *2026-12-24.*
+
+**A322. A Direct3D 10 or 11 call past the pipeline's slots is ignored whole where it sets, and
+answered for the slots there are where it gets.** The documentation gives each count its range
+(from 0 to the kind's slots less the first) and does not say what a call outside it does; none of
+Wine's tests makes one, and no real Windows was asked. A setter does nothing at all, as the runtime
+does with too many viewports; a getter writes as many places as there are slots at the most, null
+for a slot that is not there, so that a program releasing what it was handed finds nothing of its
+own memory. Each is said once (`d3d10/slot-calls.js`). Direct3D 10.0's sixteen vertex buffers are
+held to 10.1's thirty-two. *2026-12-24.*

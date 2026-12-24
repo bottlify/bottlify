@@ -556,3 +556,152 @@ for (const [name, steps] of Object.entries(DIRECTED))
         assert.ok(compared >= 2, `${compared} draws compared`);
     });
 }
+
+/**
+ * The fixed pipeline's texture units set every way, none of it a program pair's business: the
+ * textures bound, which a fragment program samples whether or not a unit is enabled, stay.
+ *
+ * @param {() => number} random @returns {Step}
+ */
+function unitCall(random){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const small = ()=>Math.round(random() * 4) / 4;
+    return pick([
+        [pick(['glEnable', 'glDisable']), pick([GL.TEXTURE_2D, GL.TEXTURE_CUBE_MAP,
+            GL.TEXTURE_GEN_S, GL.TEXTURE_GEN_T])],
+        [pick(['glEnable', 'glDisable']), GL.TEXTURE_2D],
+        ['glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+            pick([GL.MODULATE, GL.REPLACE, GL.ADD, GL.BLEND, GL.COMBINE])],
+        ['glTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [small(), small(), small(), 1]],
+        ['glTexGeni', pick([GL.S, GL.T]), GL.TEXTURE_GEN_MODE,
+            pick([GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP])],
+        ['glTexGenfv', pick([GL.S, GL.T]), pick([GL.OBJECT_PLANE, GL.EYE_PLANE]),
+            [small(), 1, 0, small()]],
+    ]);
+}
+
+/**
+ * Which stages a draw has a program for, of the two the caps switch: 1 one, 0 none, 2 a name
+ * never loaded, whose stage stays fixed.
+ */
+const PAIRS = /** @type {const} */ ([[1, 1], [1, 0], [0, 1], [0, 0], [2, 1], [1, 2]]);
+
+test('the fixed pipeline\'s texture units are nothing to a draw under two programs, neither what '
+    + 'it is given nor its pipeline, and all to one with a fixed stage', async()=>{
+    for (const [vertex, fragment] of PAIRS)
+    {
+        let parted = 0;
+        for (let seed = 1; seed <= 6; seed++)
+        {
+            const random = seeded(seed);
+            /** @type {Step[]} */
+            const plain = [[vertex ? 'glEnable' : 'glDisable', GL.VERTEX_PROGRAM_ARB],
+                [fragment ? 'glEnable' : 'glDisable', GL.FRAGMENT_PROGRAM_ARB],
+                ['glBindProgramARB', GL.VERTEX_PROGRAM_ARB, vertex === 2 ? 9 : 1],
+                ['glBindProgramARB', GL.FRAGMENT_PROGRAM_ARB, fragment === 2 ? 9 : 2],
+                ['glEnableClientState', GL.TEXTURE_COORD_ARRAY],
+                ['glTexCoordPointer', 2, GL.FLOAT, 48, 28], ['glBindTexture', GL.TEXTURE_2D, 1]];
+            const units = [...plain];
+            for (let k = 0; k < 24; k++)
+            {
+                const others = /** @type {Step[]} */ ([['glColor4f', random(), 0, 0, 1],
+                    ['glBindTexture', GL.TEXTURE_2D, 1 + k % 3],
+                    ['glDrawElements', GL.TRIANGLES, 3 + k % 2 * 3, GL.UNSIGNED_SHORT, 0]]);
+                units.push(unitCall(random), unitCall(random), ...others);
+                plain.push(...others);
+            }
+            const [set, unset] = [await run(units), await run(plain)];
+            assert.equal(set.given.length, unset.given.length);
+            const same = difference(set.given.join('|'), unset.given.join('|'));
+            parted += same === 'the same' ? 0 : 1;
+            if (vertex === 1 && fragment === 1)
+            {
+                assert.equal(same, 'the same', `seed ${seed}`);
+                assert.equal(set.stats.pipelines, unset.stats.pipelines,
+                    `seed ${seed}: pipelines made`);
+            }
+        }
+        // The calls do say something: a stage left fixed goes by them.
+        assert.ok(vertex === 1 && fragment === 1 || parted >= 5,
+            `${vertex}${fragment}: ${parted} parted`);
+    }
+});
+
+/** A shader pair that reads every built-in uniform a texture unit fills. */
+const UNIT_VERTEX = `#version 120
+void main() {
+    vec4 eye = gl_ModelViewMatrix * gl_Vertex;
+    gl_TexCoord[0] = vec4(dot(gl_Vertex, gl_ObjectPlaneS[1]), dot(eye, gl_EyePlaneT[1]), 0.0, 1.0);
+    gl_TexCoord[1] = gl_TextureMatrix[1] * gl_MultiTexCoord0;
+    gl_TexCoord[2] = gl_TextureMatrixInverse[1] * gl_MultiTexCoord0;
+    gl_Position = ftransform();
+}`;
+const UNIT_FRAGMENT = `#version 120
+void main() {
+    gl_FragColor = gl_TextureEnvColor[1] + gl_TexCoord[0] + gl_TexCoord[1] + gl_TexCoord[2];
+}`;
+
+test('a shader pair reads a texture unit\'s state by its built-ins as it stands at each draw, and '
+    + 'one pipeline draws it', async()=>{
+    const r = await rig();
+    const { context } = r;
+    const name = context.glCreateProgram();
+    for (const [type, text] of [[GL.VERTEX_SHADER, UNIT_VERTEX],
+        [GL.FRAGMENT_SHADER, UNIT_FRAGMENT]])
+    {
+        const shader = context.glCreateShader(type);
+        context.glShaderSource(shader, [text]);
+        context.glCompileShader(shader);
+        assert.deepEqual(context.glGetShaderiv(shader, GL.COMPILE_STATUS), [1],
+            context.glGetShaderInfoLog(shader));
+        context.glAttachShader(name, shader);
+    }
+    context.glLinkProgram(name);
+    assert.deepEqual(context.glGetProgramiv(name, GL.LINK_STATUS), [1],
+        context.glGetProgramInfoLog(name));
+    context.glUseProgram(name);
+    context.glActiveTextureARB(GL.TEXTURE1);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glEnable(GL.TEXTURE_2D);
+    context.glMatrixMode(GL.TEXTURE);
+    /** Values of each draw's own, by the built-in that reads them. @type {[number, number][]} */
+    const values = [0, 1, 2, 3].map(k=>[0.15625 + k / 8, 5.25 + k]);
+    values.forEach(([part, whole], k)=>{
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, [part, 0, 0, 1]);
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE,
+            [GL.MODULATE, GL.REPLACE, GL.ADD, GL.BLEND][k]);
+        context.glTexGenfv(GL.S, GL.OBJECT_PLANE, [whole, 0, 0, 1]);
+        context.glTexGenfv(GL.T, GL.EYE_PLANE, [0, whole + 0.5, 0, 1]);
+        context.glLoadIdentity();
+        context.glTranslatef(whole + 0.25, 0, 0);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    });
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    r.renderer.present(context);
+    await r.renderer.settled();
+    context.destroy();
+    /** Every float the uniform blocks bound at each draw hold. @type {Set<number>[]} */
+    const read = [];
+    /** @type {Map<number, number[]>} */
+    const bound = new Map();
+    for (const call of r.gpu.calls)
+    {
+        if (call.op === 'setBindGroup')
+        {
+            bound.set(call.index, call.resolved.flatMap((/** @type {any} */ { range })=>
+                Array.from(new Float32Array(range.slice().buffer))));
+        }
+        else if (call.op === 'draw')
+        {
+            read.push(new Set([...bound.values()].flat()));
+        }
+    }
+    values.forEach(([part, whole], k)=>{
+        for (const value of [part, whole, whole + 0.5, whole + 0.25, -whole - 0.25])
+        {
+            assert.ok(read[k].has(value), `draw ${k} is given ${value}`);
+        }
+    });
+    // The frame's own is the other.
+    assert.equal(r.renderer.diagnostics().pipelines, 2);
+});

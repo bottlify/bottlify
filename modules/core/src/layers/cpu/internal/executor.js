@@ -212,6 +212,9 @@ export function createBell(run){
     };
 }
 
+/** How long a slice waited for with the event loop held may say nothing (`runSlice`). */
+const SILENT_MS = 60_000;
+
 /**
  * Opens executor `index` of the process whose first executor is `host`.
  *
@@ -752,12 +755,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             return slice;
         },
         /**
-         * Runs a slice to its end, answering what it raises.
+         * Runs a slice to its end, answering what it raises. It holds the event loop, by which
+         * the word comes that a worker is gone: past `silentMs` with nothing rung it is over.
          *
-         * @param {number} budget
+         * @param {number} budget @param {number} [silentMs]
          * @returns {RemoteSlice}
          */
-        runSlice(budget){
+        runSlice(budget, silentMs = SILENT_MS){
             executor.start(budget);
             for (;;)
             {
@@ -767,7 +771,12 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 {
                     return ended;
                 }
-                bell.wait(seen);
+                bell.wait(seen, silentMs);
+                if (bell.rung() === seen)
+                {
+                    throw new Error(`executor ${index}: no word of its slice for ${silentMs} ms,`
+                        + ' its worker gone or stuck');
+                }
             }
         },
         /**

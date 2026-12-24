@@ -156,16 +156,16 @@ export function formatText(message, args){
  */
 export function createJournal(options){
     const now = options.now;
-    const memory = placeJournalMemory(options.run, {
+    const placed = placeJournalMemory(options.run, {
         records: options.capacity ?? 4096,
         bytes: options.bytes,
         dictionary: options.dictionary,
         sequenceBase: options.sequenceBase,
     });
-    const writer = createJournalWriter(memory, options.run.identity);
+    const writer = createJournalWriter(placed, options.run.identity);
     // This thread's own reader, for the sinks and the calls that still ask
     // the engine directly. It costs nothing until one of them is made.
-    const cursor = createJournalCursor(memory);
+    const cursor = createJournalCursor(placed);
 
     /** @type {Map<string, number>} */
     const levels = new Map(Object.entries(options.categories ?? {}));
@@ -179,7 +179,7 @@ export function createJournal(options){
     const sinks = [];
     // The first flush delivers from where this block begins, which is not zero
     // when it continued a journal whose reader is still holding a cursor.
-    let delivered = memory.sequenceBase ?? 0;
+    let delivered = placed.sequenceBase ?? 0;
     let lost = 0;
     let rejected = 0;
     /**
@@ -265,7 +265,7 @@ export function createJournal(options){
         Level,
 
         /** The block the records live in, for whoever reads them elsewhere. */
-        memory: ()=>memory.buffer,
+        memory: ()=>placed.buffer,
 
         /**
          * The id a word is known by in the block, for a table that wants to
@@ -456,7 +456,7 @@ export function createJournal(options){
 
         diagnostics(){
             return {
-                capacity: memory.records,
+                capacity: placed.records,
                 written: writer.written(),
                 // Records lapped before a sink saw them: the honest answer to
                 // "why is there a gap", rather than a silently shorter log.

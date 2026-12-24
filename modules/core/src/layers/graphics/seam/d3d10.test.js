@@ -68,6 +68,7 @@ import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { REFRESH_HZ, displayModes } from '../../win32/user32/display.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { callPastSlots } from './slot-runs.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
 const E_NOTIMPL = 0x80004001;
@@ -2925,4 +2926,36 @@ test('UpdateSubresource hands the device the program\'s bytes where they lie, co
         [0, D3D10_MAP.READ, 0, mapped]), S_OK);
     assert.deepEqual([...readMemory(h.box.memory.readU32(mapped), 64)], [...texels]);
     assert.deepEqual(h.divergences, []);
+});
+
+test('a Direct3D 10 run past the slots is held to them before a list is made of it', async()=>{
+    const h = seamed();
+    const { device } = h.createDeviceAndSwapChain();
+    const met = await callPastSlots({ names: ID3D10DEVICE_SLOTS.map(([name])=>name),
+        place: h.box.place, readU32: h.box.memory.readU32, divergences: h.divergences,
+        call: (name, args)=>h.device(device, name, args) });
+    assert.equal(met.length, 3 * 3 * 2 + 8);
+});
+
+test('a factory\'s window association names no window, and refuses nowhere to say it', ()=>{
+    // Wine's dxgi.c test_window_association.
+    const h = seamed();
+    const factoryAt = h.box.place([0]);
+    h.dxgi.CreateDXGIFactory.handler([h.box.placeGuid(IID.IDXGIFactory), factoryAt]);
+    const factory = h.box.memory.readU32(factoryAt);
+    /** @param {string} name @param {number[]} args */
+    const call = (name, args)=>h.box.call(factory, slot(IDXGIFACTORY_SLOTS, name), args);
+    const WINDOW = 0x1234;
+    assert.equal(call('GetWindowAssociation', [0]), DXGI_ERROR_INVALID_CALL);
+    for (const window of [0, WINDOW])
+    {
+        for (let flags = 0; flags <= 7; flags++)
+        {
+            assert.equal(call('MakeWindowAssociation', [window, flags]), S_OK);
+            const out = h.box.place([0xdeadbeef]);
+            assert.equal(call('GetWindowAssociation', [out]), S_OK);
+            assert.equal(h.box.memory.readU32(out), 0);
+        }
+        assert.equal(call('MakeWindowAssociation', [window, 8]), DXGI_ERROR_INVALID_CALL);
+    }
 });

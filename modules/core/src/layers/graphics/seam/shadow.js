@@ -541,6 +541,23 @@ export function createCommandReader(deps){
 const UNNAMED = 'another host call';
 
 /**
+ * `settledAfter` for an answer still to come. Apart from it, as the function that waits
+ * holds its caller's arguments on the heap, and a call answered at once made them too.
+ *
+ * @param {Promise<any>} answer
+ * @param {{ settled: () => void } | null | undefined} shadow
+ * @param {number[]} [args] @param {(value: any, args: number[]) => void} [report]
+ */
+const settledLater = (answer, shadow, args, report)=>answer.then(value=>{
+    shadow?.settled();
+    if (report && args)
+    {
+        report(value, args);
+    }
+    return value;
+});
+
+/**
  * Plays the guest's commands, then the host call; its answer refreshes the mirror first.
  * @template T
  * @param {{ sync: (why?: string) => void, settled: () => void } | null | undefined} shadow
@@ -559,14 +576,8 @@ export function settledAfter(shadow, call, device, args, report, why){
     }
     if (answer instanceof Promise)
     {
-        return /** @type {T} */ (/** @type {unknown} */ (answer.then(value=>{
-            shadow?.settled();
-            if (report && args)
-            {
-                report(value, args);
-            }
-            return value;
-        })));
+        return /** @type {T} */ (/** @type {unknown} */ (settledLater(answer, shadow, args,
+            report)));
     }
     shadow?.settled();
     if (report && args)

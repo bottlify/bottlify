@@ -10,6 +10,7 @@
  * (`test/page/game`), so that a run measures the waits a player has.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { ringPacing } from './ring-pacing.js';
 
@@ -46,8 +47,10 @@ export function enginePacing({ run, link, turn, concurrency = 1, threaded, hidde
         return { pacing: pagePacing({ macrotask: turn, hidden, now,
             signalled: ()=>!link.closed() && link.pump() > 0, yieldMs, inbound: link }) };
     }
+    // Placed before the buffer is asked for, which the place may grow.
+    const postedAt = run.place(4);
     const posted = { buffer: /** @type {SharedArrayBuffer} */ (
-        /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
+        /** @type {unknown} */ (bufferReaching(run.memory, postedAt + 4))), index: postedAt / 4 };
     return {
         pacing: ringPacing({ inbound: link, macrotask: turn, now, intervalMs: yieldMs, posted }),
         cork: { ...cork, config: { ...cork?.config,

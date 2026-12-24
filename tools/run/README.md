@@ -262,7 +262,10 @@ the second is the one a person sees.
 ## [`browser.mjs`](../lib/browser.mjs): launching a browser that has a GPU
 
 `findBrowser()` takes `CDP_TEST_CHROME` or `CHROME_BIN`, then the usual Chrome
-and Edge install paths. Two launchers:
+and Edge install paths, then Playwright's Chromium; never Chromium's headless
+shell where a whole browser is, as its renderer dies of a wasm access out of
+bounds, which a translation worker makes on purpose. What was launched is said
+on stderr and in the report (`browser`). Two launchers:
 
 - `launch()`: headless, `--disable-gpu`. Right for the ping probe, fatal for
   anything that draws.
