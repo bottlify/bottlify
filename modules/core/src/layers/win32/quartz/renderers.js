@@ -13,7 +13,7 @@ import {
     FORMAT_VIDEO_INFO, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, mediaType,
     serialReceiver, waitForFilter, wakeFilter,
 } from './filter.js';
-import { audioControls, audioFormat, basicAudio, playSample } from './controls.js';
+import { audioControls, audioFormat, basicAudio, loadAudioDevice, playSample } from './controls.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
@@ -206,11 +206,14 @@ export function createRenderers(base, host, passThru){
         return S_OK;
     };
 
+    const device = base.persistBag((_filter, [bag, log])=>loadAudioDevice(host, base, bag, log));
+
     /**
      * The graph recognizes a renderer by its pins. Seeking goes to the source.
      * @param {RendererSpec} spec @param {import('./filter.js').Filter} filter
      */
     const faces = (spec, filter)=>[
+        ...spec.clsid === CLSID_DSOUND_RENDER ? [device] : [],
         ...spec.audio || spec.video ? [base.qualityControl] : [],
         ...passThru.seekingFaces(()=>filter.pins[0]?.peer ?? 0),
         ...spec.video ? [describe(IID_IQUAL_PROP, IQUAL_PROP_SLOTS, {

@@ -2053,6 +2053,8 @@ export function createWin32Module(){
                         guest,
                         openOutput: config?.openOutput,
                         automation: ()=>arrived('OLEAUT32.dll', ole=>ole[TYPE_LIBRARIES]),
+                        clearVariant: (/** @type {number} */ at)=>arrived('OLEAUT32.dll',
+                            ole=>ole.VariantClear.handler([at])),
                         // A filter's streaming - samples pushed downstream, the end of
                         // a stream - is made from the graph's streaming thread.
                         notices: {

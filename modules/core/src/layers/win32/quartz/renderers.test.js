@@ -10,6 +10,8 @@ import { createFilterBase, GUID_NULL, FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO, ME
     FORMAT_VIDEO_INFO } from './filter.js';
 import { CLSID_DSOUND_RENDER, CLSID_NULL_RENDERER, createRenderers } from './renderers.js';
 import { createComObject } from '../ole32/objects.js';
+import { SOUND_DEVICE_GUID } from '../devices.js';
+import { VARIANT } from '../common/variant.js';
 import { parseGuid } from '../../../system/guid.js';
 import { createComRegistry } from '../ole32/objects.js';
 import { registerQuartzClasses } from './graph.js';
@@ -355,4 +357,51 @@ testAtWidths('the renderer feeds complete PCM frames into the mixer at the selec
         assert.equal(await pin.spec.receive(pin, sample), 0);
         assert.deepEqual([...new Float32Array(pcm.buffer)], [-0.5, 0.25]);
         await pin.spec.disconnected(pin);
+    });
+
+testAtWidths('the renderer takes a playback device from a property bag and clears the BSTR',
+    async width=>{
+        const guest = guestOver(new Uint8Array(4096), width);
+        const layout = VARIANT.at(width);
+        let cleared = 0;
+        let freed = 0;
+        let answer = 0;
+        let id = SOUND_DEVICE_GUID;
+        const bag = 128;
+        const table = 256;
+        const text = 1024;
+        guest.setPtr(bag, table);
+        guest.setPtr(table + 3 * width, 42);
+        const make = renderersOver({
+            guest, allocate: ()=>512, currentThread: ()=>null,
+            free: (/** @type {number} */ at)=>{
+                assert.equal(at, 512);
+                freed++;
+            },
+            clearVariant: (/** @type {number} */ at)=>{
+                assert.equal(guest.ptr(at + layout.value), text);
+                cleared++;
+            },
+            callGuest: (/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+                assert.equal(entry, 42);
+                assert.equal(guest.wstr(args[1]), 'DSGuid');
+                assert.equal(guest.u16(args[2] + layout.vt), 8);
+                assert.equal(args[3], 70);
+                guest.writeWide(text, id);
+                guest.setPtr(args[2] + layout.value, text);
+                return answer;
+            },
+        }).get(CLSID_DSOUND_RENDER);
+        assert.ok(make);
+        const object = createComObject(CLSID_DSOUND_RENDER, make());
+        const face = object.interfaceFor('{37D84F60-42CB-11CE-8135-00AA004BB851}');
+        const load = face?.methods.find(m=>m.name === 'Load');
+        assert.ok(load?.invoke);
+        assert.equal(await load.invoke(object, [bag, 70]), 0);
+        id = '{DEF00001-9C6D-47ED-AAF1-4DDA8F2B5C03}';
+        assert.equal(await load.invoke(object, [bag, 70]) >>> 0, 0x80040256);
+        answer = 0x80070057;
+        assert.equal(await load.invoke(object, [bag, 70]) >>> 0, answer);
+        assert.equal(cleared, 3);
+        assert.equal(freed, 3);
     });
