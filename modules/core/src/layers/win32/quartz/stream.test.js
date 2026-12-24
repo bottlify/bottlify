@@ -13,7 +13,7 @@ import { IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { packBottomUpRgb24 } from './stream.js';
 import {
     CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, CLSID_FILTER_GRAPH_NO_THREAD, IID_IBASE_FILTER,
-    IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
+    FILTER_INFO, IID_IFILTER_GRAPH2, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN, PIN_INFO,
 } from './interfaces.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
@@ -775,3 +775,72 @@ test('Run keeps its caller when another thread resumes during Pause', async()=>{
     assert.equal(await m.invoke(control, 'Run'), S_OK);
     assert.deepEqual(seen.states, ['pause', 'run']);
 });
+
+testAtWidths('the graph finds the name it assigned and releases each FILTER_INFO graph',
+    async width=>{
+        const m = machine(width);
+        const { guest, stream } = m.host;
+        const registry = createComRegistry();
+        registerQuartzClasses(registry, /** @type {any} */ (m.host));
+        const object = registry.create(CLSID_FILTER_GRAPH);
+        assert.ok(object);
+        const graph = stream.publish(object, IID_IFILTER_GRAPH2);
+        const name = m.allocate(64);
+        const out = m.allocate(width);
+        let held = 0;
+        const ignored = ()=>0x80004001;
+        const owner = m.guestObject([ignored, ()=>++held, ()=>--held]);
+        const member = ()=>{
+            let refs = 0;
+            let label = '';
+            const filter = m.guestObject([ignored, ()=>++refs, ()=>--refs,
+                ignored, ignored, ignored, ignored, ignored, ignored, ignored, ignored, ignored,
+                ([, info])=>{
+                    const fields = FILTER_INFO.at(width);
+                    guest.writeWide(info + fields.achName, label);
+                    guest.setPtr(info + fields.pGraph, owner);
+                    held++;
+                    return S_OK;
+                },
+                ([, joined, at])=>{
+                    if (joined)
+                    {
+                        assert.equal(joined, graph);
+                        label = at ? guest.wstr(at, 256) : '';
+                    }
+                    return S_OK;
+                }]);
+            return { filter, refs: ()=>refs, label: ()=>label };
+        };
+        const first = member();
+        const second = member();
+        const third = member();
+        /** @param {string} text */
+        const lookup = async text=>{
+            guest.writeWide(name, text);
+            guest.setPtr(out, 1);
+            const result = await m.invoke(graph, 'FindFilterByName', [name, out]);
+            assert.equal(held, 0);
+            return result >>> 0;
+        };
+        assert.equal(await lookup('screen'), VFW_E_NOT_FOUND);
+        assert.equal(guest.ptr(out), 0);
+        assert.equal(await m.invoke(graph, 'AddFilter', [first.filter, name]), S_OK);
+        assert.equal(first.label(), 'screen');
+        assert.equal(await m.invoke(graph, 'AddFilter', [second.filter, 0]), S_OK);
+        assert.equal(second.label(), '0001');
+        assert.equal(await m.invoke(graph, 'AddFilter', [third.filter, name]), 0x4022d);
+        assert.notEqual(third.label(), first.label());
+        for (const item of [first, second, third])
+        {
+            assert.equal(await lookup(item.label()), S_OK);
+            assert.equal(guest.ptr(out), item.filter);
+            assert.equal(item.refs(), 2);
+            await stream.callGuest(guest.method(item.filter, 2), [item.filter]);
+            assert.equal(await m.invoke(graph, 'RemoveFilter', [item.filter]), S_OK);
+            assert.equal(item.refs(), 0);
+            assert.equal(await lookup(item.label()), VFW_E_NOT_FOUND);
+            assert.equal(guest.ptr(out), 0);
+        }
+        await releaseAll(object);
+    });

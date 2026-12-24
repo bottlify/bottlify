@@ -1039,7 +1039,7 @@ function createQuartz(host, base){
             }
             const source = sources.createSource(clip, file, label, ()=>{
                 self.addRef();
-                return stream.publish(self, IID_IFILTER_GRAPH);
+                return stream.publish(self, IID_IFILTER_GRAPH2);
             });
             graph.source = source;
             graph.sourceAt = graph.filters.length;
@@ -1107,7 +1107,8 @@ function createQuartz(host, base){
             {
                 return S_OK;
             }
-            return streaming.join(filter, stream.publish(self, IID_IFILTER_GRAPH), name)
+            return streaming.join(graph.filters, graph.source, filter,
+                stream.publish(self, IID_IFILTER_GRAPH2), name)
                 .then(result=>{
                     if ((result | 0) >= 0)
                     {
@@ -1181,7 +1182,9 @@ function createQuartz(host, base){
         },
 
         /** HRESULT FindFilterByName(LPCWSTR pName, IBaseFilter **ppFilter) */
-        FindFilterByName: (graph, [, out])=>refuse(out, VFW_E_NOT_FOUND),
+        FindFilterByName: (graph, [name, out])=>streaming
+            ? streaming.findByName(graph.filters, graph.source, name, out)
+            : refuse(out, VFW_E_NOT_FOUND),
 
         /** HRESULT SetDefaultSyncSource(void) */
         SetDefaultSyncSource: ()=>S_OK,

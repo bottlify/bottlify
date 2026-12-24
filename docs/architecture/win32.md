@@ -242,6 +242,9 @@ sequenceDiagram
   when aggregated. The enumerator retains the inner graph until its own release.
   After the graph changes, Next and Skip give VFW_E_ENUM_OUT_OF_SYNC until
   Reset. A clone shares the graph but has its own cursor.
+  AddFilter uses the supplied name or the filter's own name. The graph assigns
+  a numeric suffix to resolve duplicates and a number to an unnamed filter.
+  FindFilterByName reads the live names and returns one filter reference.
   The graph follows connected pins to pause, run and stop downstream filters
   first. A producer can send a segment and samples before Pause returns.
   Both passes of Run stay on the calling thread.

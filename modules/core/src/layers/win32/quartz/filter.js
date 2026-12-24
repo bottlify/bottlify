@@ -19,7 +19,7 @@ import { describe, handlersOf } from '../common/com-interface.js';
 import {
     CLSID_MEMORY_ALLOCATOR, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
-    MAX_NAME, PIN_INFO, VTABLE,
+    FILTER_INFO, MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -329,14 +329,6 @@ const EMPTY_FORMAT = new Uint8Array(0);
  * @property {(filter: Filter) => void} [destroy]
  * @property {boolean} [aggregatable]
  */
-
-/** @param {string} text @param {number} units the buffer's, terminator included */
-const wideInline = (text, units)=>{
-    const bytes = new Uint8Array(units * 2);
-    const view = new DataView(bytes.buffer);
-    [...text.slice(0, units - 1)].forEach((ch, at)=>view.setUint16(at * 2, ch.charCodeAt(0), true));
-    return bytes;
-};
 
 /**
  * A media type with every field given, the rest defaulted.
@@ -1216,7 +1208,8 @@ export function createFilterBase(host){
             guest.setPtr(out + info.pFilter, handFilter(pin.filter));
             guest.set32(out + info.dir,
                 pin.spec.direction === 'output' ? PINDIR_OUTPUT : PINDIR_INPUT);
-            guest.setBytes(out + info.achName, wideInline(pin.spec.name, MAX_NAME));
+            guest.fill(out + info.achName, 0, NAME_BYTES);
+            guest.writeWide(out + info.achName, pin.spec.name, MAX_NAME);
             return S_OK;
         },
         /** HRESULT QueryDirection(PIN_DIRECTION *pPinDir) */
@@ -1499,10 +1492,10 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            // The name comes first, so the graph's pointer is at the same
-            // offset at either width.
-            guest.setBytes(out, wideInline(filter.name, MAX_NAME));
-            guest.setPtr(out + NAME_BYTES, filter.graph);
+            const info = FILTER_INFO.at(guest.pointerSize);
+            guest.fill(out + info.achName, 0, NAME_BYTES);
+            guest.writeWide(out + info.achName, filter.name, MAX_NAME);
+            guest.setPtr(out + info.pGraph, filter.graph);
             if (filter.graph !== 0)
             {
                 await addRef(filter.graph);

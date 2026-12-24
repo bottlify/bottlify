@@ -45,7 +45,7 @@ import {
     CLSID_ASYNC_READER, IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER,
     IID_IMEDIA_SAMPLE, IID_IMEM_ALLOCATOR, IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN,
     IMEDIA_FILTER_SLOTS, IMEDIA_SAMPLE_SLOTS, IMEM_ALLOCATOR_SLOTS, IPIN_SLOTS,
-    MAX_NAME, PIN_INFO, VTABLE,
+    FILTER_INFO, MAX_NAME, PIN_INFO, VTABLE,
 } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -55,6 +55,8 @@ const VFW_S_STATE_INTERMEDIATE = 0x00040237;
 /** IMediaFilter::GetState, IUnknown's three and IPersist's one before it. */
 const FILTER_GET_STATE = 7;
 const E_OUTOFMEMORY = 0x8007000e;
+const VFW_S_DUPLICATE_NAME = 0x0004022d;
+const VFW_E_DUPLICATE_NAME = 0x8004022d;
 const E_POINTER = 0x80004003;
 const E_UNEXPECTED = 0x8000ffff;
 const VFW_E_NOT_FOUND = 0x80040216;
@@ -99,6 +101,7 @@ const FRAMES_PER_TICK = 4;
 
 /**
  * @typedef {Object} Source
+ * @property {string} name
  * @property {string} path
  * @property {VideoClip | null} clip
  * @property {ComObject} filter
@@ -416,7 +419,7 @@ export function createStreaming(host){
         const size = stride * height;
         /** @type {Source} */
         const source = /** @type {any} */ ({
-            path, clip, filterState: STATE_STOPPED, width, height, stride, size,
+            path, name, clip, filterState: STATE_STOPPED, width, height, stride, size,
             buffer: host.allocate(size), actual: 0,
             discontinuity: true, peer: 0, memInput: 0, busy: false, receiving: null, ended: false,
             shown: 0, startedAt: null,
@@ -566,9 +569,9 @@ export function createStreaming(host){
                 {
                     return E_POINTER;
                 }
-                guest.fill(out, 0, MAX_NAME * 2);
-                guest.writeWide(out, name, MAX_NAME);
-                return answerPointer(out + MAX_NAME * 2, graph());
+                guest.fill(out, 0, filterInfo.SIZE);
+                guest.writeWide(out + filterInfo.achName, s.name, MAX_NAME);
+                return answerPointer(out + filterInfo.pGraph, graph());
             },
             JoinFilterGraph: ()=>S_OK,
         };
@@ -678,16 +681,177 @@ export function createStreaming(host){
         return result;
     };
 
-    /** The program's own filter, now in a graph. @param {number} filter @param {number} graph @param {number} name */
-    const join = async(filter, graph, name)=>{
-        const thread = host.currentThread();
-        await call(thread, filter, VTABLE.AddRef);
-        const joined = await call(thread, filter, VTABLE.FilterJoinGraph, [graph, name]);
-        if (failed(joined))
+    const filterInfo = FILTER_INFO.at(guest.pointerSize);
+
+    /** QueryFilterInfo hands out a graph reference along with the name.
+     * @param {any} thread @param {number} filter @param {number} at */
+    const readName = async(thread, filter, at)=>{
+        guest.set16(at + filterInfo.achName, 0);
+        guest.setPtr(at + filterInfo.pGraph, 0);
+        if (failed(await call(thread, filter, VTABLE.FilterQueryInfo, [at])))
         {
-            await call(thread, filter, VTABLE.Release);
+            return false;
         }
-        return joined;
+        const graph = guest.ptr(at + filterInfo.pGraph);
+        if (graph)
+        {
+            await call(thread, graph, VTABLE.Release);
+        }
+        return true;
+    };
+
+    /** @param {number} a @param {number | string} b */
+    const sameName = (a, b)=>{
+        for (let offset = 0; offset < MAX_NAME * 2; offset += 2)
+        {
+            const unit = guest.u16(a + offset);
+            const other = typeof b === 'string' ? b.charCodeAt(offset / 2) || 0
+                : guest.u16(b + offset);
+            if (unit !== other)
+            {
+                return false;
+            }
+            if (!unit)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /**
+     * The filters own their names after JoinFilterGraph. Query them in place
+     * so the graph never keeps a caller's string or a second list of names.
+     * @param {any} thread @param {number[]} filters @param {Source | null} source
+     * @param {number} name @param {number} at
+     */
+    const named = async(thread, filters, source, name, at)=>{
+        for (let i = filters.length - 1; i >= 0; --i)
+        {
+            const filter = filters[i];
+            if (await readName(thread, filter, at) && sameName(name, at + filterInfo.achName))
+            {
+                return filter;
+            }
+        }
+        return source && sameName(name, source.name) ? source.filter : 0;
+    };
+
+    /**
+     * @param {number[]} filters @param {Source | null} source
+     * @param {number} name @param {number} out
+     */
+    const findByName = async(filters, source, name, out)=>{
+        if (!out)
+        {
+            return E_POINTER;
+        }
+        guest.setPtr(out, 0);
+        if (!name)
+        {
+            return E_POINTER;
+        }
+        const thread = host.currentThread();
+        const at = host.allocate(filterInfo.SIZE);
+        if (!at)
+        {
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            const match = await named(thread, filters, source, name, at);
+            if (!match)
+            {
+                return VFW_E_NOT_FOUND;
+            }
+            if (typeof match === 'number')
+            {
+                await call(thread, match, VTABLE.AddRef);
+                return answerPointer(out, match);
+            }
+            await match.addRef(IID_IBASE_FILTER);
+            return answerPointer(out, host.publish(match, IID_IBASE_FILTER));
+        }
+        finally
+        {
+            host.free(at);
+        }
+    };
+
+    /**
+     * @param {number[]} filters @param {Source | null} source @param {number} filter
+     * @param {number} graph @param {number} name
+     */
+    const join = async(filters, source, filter, graph, name)=>{
+        const thread = host.currentThread();
+        const scratch = host.allocate(filterInfo.SIZE * 2);
+        if (!scratch)
+        {
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            const generated = scratch + filterInfo.SIZE + filterInfo.achName;
+            if (!name)
+            {
+                await readName(thread, filter, scratch + filterInfo.SIZE);
+            }
+            let label = name || generated;
+            const occupied = guest.u16(label)
+                && await named(thread, filters, source, label, scratch);
+            if (occupied || !guest.u16(label))
+            {
+                // Leave room for a space, four decimal digits and the terminator.
+                let length = 0;
+                while (length < MAX_NAME - 6 && guest.u16(label + length * 2))
+                {
+                    length++;
+                }
+                if (length)
+                {
+                    if (label !== generated)
+                    {
+                        guest.copy(generated, label, length * 2);
+                    }
+                    guest.set16(generated + length++ * 2, 32);
+                }
+                label = generated;
+                guest.set16(label + (length + 4) * 2, 0);
+                let serial = 0;
+                do {
+                    if (++serial > 9999)
+                    {
+                        return VFW_E_DUPLICATE_NAME;
+                    }
+                    let value = serial;
+                    for (let i = 3; i >= 0; --i)
+                    {
+                        guest.set16(label + (length + i) * 2, 48 + value % 10);
+                        value = Math.floor(value / 10);
+                    }
+                }
+                while (await named(thread, filters, source, label, scratch));
+            }
+            await call(thread, filter, VTABLE.AddRef);
+            let accepted = false;
+            try
+            {
+                const joined = await call(thread, filter, VTABLE.FilterJoinGraph, [graph, label]);
+                accepted = !failed(joined);
+                return accepted && name && occupied ? VFW_S_DUPLICATE_NAME : joined;
+            }
+            finally
+            {
+                if (!accepted)
+                {
+                    await call(thread, filter, VTABLE.Release);
+                }
+            }
+        }
+        finally
+        {
+            host.free(scratch);
+        }
     };
 
     /** Out of the graph, from any thread: queued. @param {number} filter @param {boolean} running */
@@ -838,6 +1002,7 @@ export function createStreaming(host){
         }
     };
 
-    return { createSource, connect, feed, restart, close, each, states, join, leave, remove,
+    return { createSource, connect, feed, restart, close, each, states, join, findByName,
+        leave, remove,
         teardown };
 }

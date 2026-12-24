@@ -414,6 +414,7 @@ export const IPIN_SLOTS = [
 
 /** FILTER_INFO and PIN_INFO hold their names inline, this many wide characters. */
 export const MAX_NAME = 128;
+export const FILTER_INFO = struct([['achName', 'u16', MAX_NAME], ['pGraph', 'ptr']]);
 export const PIN_INFO = struct([['pFilter', 'ptr'], ['dir', 'u32'], ['achName', 'u16', MAX_NAME]]);
 
 /** Slot numbers in a vtable, IUnknown's three counted, for calling a program's own objects. */
@@ -427,6 +428,7 @@ export const VTABLE = {
     FilterRun: 6,
     FilterSetSyncSource: 8,
     FilterEnumPins: 10,
+    FilterQueryInfo: 12,
     FilterJoinGraph: 13,
     /** IEnumPins */
     EnumNext: 3,
