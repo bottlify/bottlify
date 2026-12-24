@@ -71,14 +71,16 @@ export class BindingRun {
     }
 
     /**
-     * A buffer bound from its start, at an offset given with the draw and no part of the group.
+     * What a shader declares of a constant buffer, from `at`: an offset given with the draw and no
+     * part of the group, where the layout takes one.
      *
-     * @param {number} binding @param {any} buffer @param {number} size
-     * @param {number} dynamicOffset
+     * @param {import('./wgsl.js').BindGroupLayoutEntry} entry @param {any} buffer
+     * @param {number} at
      */
-    putAtOffset(binding, buffer, size, dynamicOffset){
-        const range = this.#rangeOf(buffer, 0, size);
-        range.dynamicOffset = dynamicOffset;
+    putConstants({ binding, buffer: layout }, buffer, at){
+        const moves = layout?.hasDynamicOffset === true;
+        const range = this.#rangeOf(buffer, moves ? 0 : at, layout?.minBindingSize ?? 16);
+        range.dynamicOffset = moves ? at : undefined;
         this.put(binding, range);
     }
 

@@ -35,6 +35,9 @@ import {
 /** The registers each stage's shaders declare, by slot: past LAID_BYTES, and more than offsets. */
 const DECLARED = [[1, 4], [2, 1, 3], [6, 1, 1, 1, 1, 2, 1], [1100, 2]];
 
+/** What a window the renderer cannot hold a shader to says. */
+const SAID = /a window of a constant buffer the GPU wrote/;
+
 /** @param {number[]} registers @param {boolean} vertex */
 const shaderOf = (registers, vertex)=>assemble({
     kind: vertex ? SHADER_KIND.VERTEX : SHADER_KIND.PIXEL,
@@ -135,13 +138,13 @@ async function run(seed, { offsets, recorded }){
     written.resource = create('CreateBuffer', { ByteWidth: written.content.length,
         Usage: D3D10_USAGE.DEFAULT, BindFlags: D3D11_BIND_UNORDERED_ACCESS, CPUAccessFlags: 0,
         MiscFlags: 0 }, { pSysMem: given(written.content), SysMemPitch: 0, SysMemSlicePitch: 0 });
-    /** @type {(typeof buffers[number] | null)[][]} */
+    /** @type {({ of: typeof buffers[number], first: number, count: number } | null)[][]} */
     const bound = [new Array(8).fill(null), new Array(8).fill(null)];
     /** The shader of each stage. */
     const shaders = [stages[0][0], stages[1][0]];
     /** @type {string[]} */
     const trace = [];
-    /** What each draw is to read: by stage, by slot. @type {string[][][]} */
+    /** What each draw is to read: by stage, by slot. @type {(string | null)[][][]} */
     const wanted = [];
     const choose = ()=>shaders.forEach((one, stage)=>{
         context[stage === 0 ? 'VSSetShader' : 'PSSetShader'](one.shader);
@@ -150,13 +153,18 @@ async function run(seed, { offsets, recorded }){
     choose();
     /** What each read, as `wanted`. @type {Map<number, string>[][]} */
     const drawn = [];
-    /** The frame onto the GPU's queue, and what its draws read before a next one writes there. */
-    const submit = async()=>{
-        context.Flush();
-        await device.idle();
+    const { queue } = gpu;
+    const submitted = queue.submit;
+    queue.submit = (/** @type {any[]} */ lists)=>{
+        submitted.call(queue, lists);
+        // Now, before a next frame writes there or a buffer outgrown in this one goes.
         boundAtDraws(gpu.calls).slice(drawn.length).forEach(groups=>drawn.push(groups.map(group=>
             new Map(group.map(({ binding, range })=>
                 [binding, Buffer.from(range).toString('hex')])))));
+    };
+    const submit = async()=>{
+        context.Flush();
+        await device.idle();
     };
     for (let step = 0; step < 90; step++)
     {
@@ -168,9 +176,20 @@ async function run(seed, { offsets, recorded }){
             const stage = pick.below(2);
             const slot = pick.below(8);
             const next = pick.below(6) === 0 ? null : one;
-            bound[stage][slot] = next;
-            context[stage === 0 ? 'VSSetConstantBuffers' : 'PSSetConstantBuffers'](slot,
-                [next?.resource ?? null]);
+            const call = stage === 0 ? 'VSSetConstantBuffers' : 'PSSetConstantBuffers';
+            const window = pick.below(2) === 0 ? null : [16 * pick.below(pick.below(4) * 26 + 1),
+                16 * pick.below(5) ** 2];
+            if (window && pick.below(8) === 0)
+            {
+                // A window of no whole sixteens: the call is dropped.
+                window[pick.below(2)]++;
+                context[call](slot, [next?.resource ?? null], [window[0]], [window[1]]);
+                continue;
+            }
+            bound[stage][slot] = next && { first: window?.[0] ?? 0,
+                count: window?.[1] ?? 4096, of: next };
+            window ? context[call](slot, [next?.resource ?? null], [window[0]], [window[1]])
+                : context[call](slot, [next?.resource ?? null]);
         }
         else if (what < 6 && one.dynamic)
         {
@@ -221,8 +240,17 @@ async function run(seed, { offsets, recorded }){
             context.Draw(3, 0);
             wanted.push(shaders.map(({ registers }, stage)=>registers.map((size, slot)=>{
                 const read = new Uint8Array(size * 16);
-                const { content } = bound[stage][slot] ?? { content: new Uint8Array(0) };
-                read.set(content.subarray(0, read.length));
+                const window = bound[stage][slot];
+                if (window?.of.copied && window.count < size)
+                {
+                    // Its bytes are the GPU's, which reads on past the window: said (`SAID`).
+                    return null;
+                }
+                if (window)
+                {
+                    read.set(window.of.content.subarray(window.first * 16,
+                        window.first * 16 + Math.min(read.length, window.count * 16)));
+                }
                 return Buffer.from(read).toString('hex');
             })));
         }
@@ -242,10 +270,14 @@ for (const recorded of [false, true])
             {
                 const { gpu, said, trace, wanted, drawn } = await run(seed, { offsets, recorded });
                 assert.deepEqual(gpu.errors, [], `seed ${seed}`);
-                assert.deepEqual(said, [], `seed ${seed}`);
+                assert.deepEqual(said.filter(line=>!SAID.test(line)), [], `seed ${seed}`);
                 assert.equal(drawn.length, wanted.length, `seed ${seed}: every draw is drawn`);
                 drawn.forEach((groups, draw)=>wanted[draw].forEach((slots, stage)=>
                     slots.forEach((bytes, slot)=>{
+                        if (bytes === null)
+                        {
+                            return;
+                        }
                         reads++;
                         const read = groups[stage].get(slot)?.slice(0, bytes.length);
                         read === bytes || assert.fail(`seed ${seed}, draw ${draw}, stage ${stage},`
