@@ -1694,7 +1694,7 @@ export function createScheduler(options){
     };
 
     /** The executors asked for in this turn, a bit each: one a thread. */
-    let asked = 0;
+    let askedFor = 0;
     /**
      * Asks for an executor that is not open and that `thread` may run on, the
      * lowest no other thread has asked for in this turn.
@@ -1706,10 +1706,10 @@ export function createScheduler(options){
         const count = cpu.processors();
         for (let index = 1; index < count; index++)
         {
-            if ((asked >>> index & 1) === 0 && allowedOn(thread, index)
+            if ((askedFor >>> index & 1) === 0 && allowedOn(thread, index)
                 && !isOpen(remotes, index) && cpu.wantExecutor(index))
             {
-                asked |= 1 << index;
+                askedFor |= 1 << index;
                 return true;
             }
         }
@@ -1731,7 +1731,7 @@ export function createScheduler(options){
             return false;
         }
         // Two threads pinned to one processor wait for the same executor.
-        asked = 0;
+        askedFor = 0;
         return askFor(thread, remotes);
     };
 
@@ -2289,7 +2289,7 @@ export function createScheduler(options){
             }
         }
         awaitingExecutor = here.length < candidates.length;
-        asked = 0;
+        askedFor = 0;
         // Everyone but one asks. The one who runs here meanwhile is one that
         // gets no other: bound to the host, or its mask names none.
         let stays = false;
@@ -2646,7 +2646,7 @@ export function createScheduler(options){
         // may run on it (`askFor`); until they open they take turns. One bound
         // to the host waits for this executor and wants no other, and so does
         // one that waits for a visitor to go (`waitsHere`).
-        asked = 0;
+        askedFor = 0;
         let left = false;
         for (let at = 0; at < candidates.length; at++)
         {
