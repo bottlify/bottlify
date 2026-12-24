@@ -250,6 +250,8 @@ const IMPORTS = {
  * takes first where two export the same name; a `library` is a DLL entered at `library`.
  */
 const PROGRAMS = [
+    { name: 'variadic', source: 'variadic.c', cxx: false },
+    { name: 'variadic64', source: 'variadic.c', cxx: false, x64: true },
     { name: 'seh', source: 'seh.c', cxx: false },
     { name: 'cxxeh', source: 'cxxeh.cpp', cxx: true },
     { name: 'unhandled', source: 'unhandled.cpp', cxx: true },

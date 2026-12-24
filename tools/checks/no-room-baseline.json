@@ -30,7 +30,7 @@
  "MSVCP71.dll": 30,
  "MSVCP80.dll": 30,
  "MSVCP90.dll": 30,
- "MSVCR120.dll": 633,
+ "MSVCR120.dll": 632,
  "MSVCR71.dll": 533,
  "MSVCR80.dll": 562,
  "MSVCR90.dll": 562,
@@ -107,6 +107,6 @@
  "shdocvw.dll": 1,
  "steamclient.dll": 13,
  "steamclient64.dll": 13,
- "ucrtbase.dll": 1085,
+ "ucrtbase.dll": 1084,
  "vulkan-1.dll": 147
 }

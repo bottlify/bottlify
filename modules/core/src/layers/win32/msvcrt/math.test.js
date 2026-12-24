@@ -13,6 +13,7 @@ import { COMPILED as MATH_CODE } from './inguest-math.x86.js';
 import { GUEST_EXCEPTION } from '../common/raise.js';
 import { EDOM, ERANGE } from './globals.js';
 import { fakeMemory, fakeFpu, doubleSlots } from './harness.test.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { guestWindow } from './guest-window.fixture.js';
 import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
@@ -37,6 +38,21 @@ test('a double argument arrives as two slots, low half first', ()=>{
     table.sqrt.handler(doubleSlots(2));
     assert.equal(fpu.result, Math.SQRT2);
     assert.equal(argBytesOf(table.sqrt), 8, 'one double is eight bytes of arguments');
+});
+
+test('a 64-bit msvcrt has modff, a 32-bit one leaves it to the header', ()=>{
+    assert.equal(build().table.modff, undefined);
+    const bytes = new Uint8Array(0x100);
+    const guest = guestOver(bytes, 8);
+    const fpu = fakeFpu();
+    const { modff } = /** @type {Record<string, any>} */ (createMathFunctions({ guest, fpu }));
+    const word = (/** @type {number} */ x)=>new Uint32Array(Float32Array.of(x).buffer)[0];
+    for (const [x, whole, fraction] of [[1.6, 1, Math.fround(Math.fround(1.6) - 1)],
+        [-2.25, -2, -0.25], [4, 4, 0], [-Infinity, -Infinity, -0], [Infinity, Infinity, 0]])
+    {
+        modff.handler([word(x), 0x40]);
+        assert.deepEqual([guest.f32(0x40), fpu.result], [whole, fraction], String(x));
+    }
 });
 
 test('the result goes to the FPU rather than to EAX', ()=>{
