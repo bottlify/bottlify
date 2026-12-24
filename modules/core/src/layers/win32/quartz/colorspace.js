@@ -55,7 +55,7 @@ const BITMAP_AT = VIDEOINFOHEADER.bmiHeader;
 const BITMAP_BYTES = BITMAPINFOHEADER.SIZE;
 const B = BITMAPINFOHEADER;
 /** The 565 masks a BI_BITFIELDS 16-bit frame carries after its header. */
-const MASKS_565 = [0xf800, 0x07e0, 0x001f];
+export const MASKS_565 = [0xf800, 0x07e0, 0x001f];
 
 /** IMediaSample's slots the converter reads. */
 const SAMPLE = { GetPointer: 3, GetTime: 5, IsSyncPoint: 7, GetActualDataLength: 11,

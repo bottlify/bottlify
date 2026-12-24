@@ -237,6 +237,12 @@ sequenceDiagram
   over msvfw32, the ACM Wrapper over msacm32, the Color Space Converter, the renderers) are one base, `quartz/filter.js`: pins, media type
   negotiation, allocators. If `IEnumPins::Skip` asks for more pins than remain, it returns
   `S_FALSE` and leaves the cursor in place for a retry.
+  The AVI Decompressor checks the input subtype against the bitmap header. Its output pin
+  proposes CLJR, UYVY, YUY2 and RGB formats before the codec's current choice. The codec
+  decides which proposals it accepts. An output pin tries the receiver's preferred types
+  first. The AVI allocator uses the negotiated sample size for fixed-size samples only.
+  A pin that exhausts the choices for a partial type
+  returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
   Each is registered as DllRegisterServer registers it, its moniker's
   property bag answering the FilterData a program reads (`devenum.js`); the devices devenum
   lists itself (the audio renderers, each installed video compressor) are `@device:cm:` monikers

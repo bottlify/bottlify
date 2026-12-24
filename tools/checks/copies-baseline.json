@@ -285,10 +285,6 @@
    "read branched": 1,
    "read uses": 1
   },
-  "layers/win32/quartz/transforms.js": {
-   "read handed": 1,
-   "read uses": 1
-  },
   "layers/win32/rpcrt4/midl.js": {
    "read kept": 1,
    "read stored": 1,
