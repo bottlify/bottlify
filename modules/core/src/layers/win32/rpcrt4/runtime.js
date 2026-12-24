@@ -161,20 +161,20 @@ export function createRuntime(host){
 
     /**
      * A function's spec with each address it is handed made whole before its
-     * handler has it.
+     * handler has it, with where it was called from.
      *
-     * @template {{ handler: (args: number[]) => any }} T
+     * @template {{ handler: (args: number[], caller?: any) => any }} T
      * @param {T} spec
      * @returns {T}
      */
     const wholeAddressed = spec=>{
         const addresses = shapeOf(/** @type {any} */ (spec)).addresses ?? [];
-        return { ...spec, handler: (/** @type {number[]} */ args)=>{
+        return { ...spec, handler: (/** @type {number[]} */ args, /** @type {any} */ caller)=>{
             for (const at of addresses)
             {
                 args[at] = wholeAddress(args[at] ?? 0);
             }
-            return spec.handler(args);
+            return spec.handler(args, caller);
         } };
     };
 
@@ -998,7 +998,7 @@ export function createRuntime(host){
             ...width === 4 ? { argBytes: 12, addresses: [0, 1, 2] }
                 : { argBytes: 20, addresses: [0, 1, 2], quadwords: [3] },
             /** @param {number[]} args @param {{ callerStack: number }} caller */
-            handler: ([descriptor, format, first, secondLow, secondHigh], { callerStack })=>{
+            handler: ([descriptor, format, first, secondLow, secondHigh], caller)=>{
                 if ((guest.u8(format + 1) & OI_OBJECT) === 0)
                 {
                     report('NdrClientCall2: an RPC stub that is no COM proxy is not interpreted');
@@ -1010,7 +1010,7 @@ export function createRuntime(host){
                     return proxyCall(descriptor, format, first, thread);
                 }
                 // Past the return address and the home slots of RCX and RDX.
-                const frame = callerStack + 3 * 8;
+                const frame = caller.callerStack + 3 * 8;
                 setPtr(frame, first);
                 w32(frame + 8, secondLow);
                 w32(frame + 12, secondHigh);

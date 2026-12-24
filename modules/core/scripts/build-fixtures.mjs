@@ -134,7 +134,7 @@ const IMPORTS = {
             'CStdStubBuffer_CountRefs@4', 'CStdStubBuffer_DebugServerQueryInterface@8',
             'CStdStubBuffer_DebugServerRelease@8', 'RpcBindingFromStringBindingA@8',
             'NdrClientInitializeNew@16', 'NdrGetBuffer@12', 'NdrSendReceive@8',
-            'NdrFreeBuffer@4',
+            'NdrFreeBuffer@4', 'NdrClientCall2',
         ],
     },
     'USER32.dll': {

@@ -256,12 +256,24 @@ static const MIDL_STUBLESS_PROXY_INFO proxyInfo = { &stubDescriptor,
 static const MIDL_SERVER_INFO serverInfo = { .pStubDesc = &stubDescriptor,
     .ProcString = (const unsigned char *)&procedures, .FmtStringOffset = places };
 
-/* The proxy's vtable, each method of its own left to the runtime. */
+/* A method's proxy with code of its own, as MIDL writes one past the stubless: the
+ * arguments' place on a 32-bit stack, the arguments themselves at 64 bits. */
+static long __stdcall FillProxy(IProxied *This, ULONG count, const LONG *from, LONG *to)
+{
+#ifdef _WIN64
+    return (long)NdrClientCall2(&stubDescriptor, procedures.fill, This, count, from, to);
+#else
+    (void)count; (void)from; (void)to;
+    return (long)NdrClientCall2(&stubDescriptor, procedures.fill, &This);
+#endif
+}
+
+/* The proxy's vtable, every other method left to the runtime. */
 #define STUBLESS ((void *)-1)
 static CINTERFACE_PROXY_VTABLE(METHODS) proxyVtbl = { { &proxyInfo, &IID_IProxied },
     { IUnknown_QueryInterface_Proxy, IUnknown_AddRef_Proxy, IUnknown_Release_Proxy, STUBLESS,
-        STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS,
-        STUBLESS, STUBLESS, STUBLESS, STUBLESS } };
+        STUBLESS, STUBLESS, (void *)FillProxy, STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS,
+        STUBLESS, STUBLESS, STUBLESS, STUBLESS, STUBLESS } };
 static const CInterfaceStubVtbl stubVtbl = { { &IID_IProxied, &serverInfo, METHODS, 0 },
     { CStdStubBuffer_METHODS } };
 
