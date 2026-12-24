@@ -2,6 +2,20 @@
  "about": "Every tool under tools/: its category (the folder it lives in), the question it answers, how it is run and its tests. An instrument carries a real output sample from this machine and how to read it; tools/README.md is written from this file by tools/checks/check-catalog.mjs --write, and check:boundaries holds the two to each other and to the tree.",
  "tools": [
   {
+   "path": "tools/run/load-garbage.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "What garbage does a program that loads make, by function and thread: at the start, and for each megabyte read, unpacked, translated and uploaded?",
+   "command": "node tools/run/load-garbage.mjs [--megabytes 48] [--top 15] [--interval 8192] [--json]",
+   "tests": [
+    "tools/run/load-garbage.test.js"
+   ],
+   "sample": "loads of 12 and 48 steps, a MB read and a MB viewed each: 3.4 and 6.9 s, 773 and 3097 regions, 48 MB of the bund\n\nengine: 2192.8 KB a step, 139.47 MB to start\n  KB a step\n    262.4  (no JS caller)  by (V8 API)\n    158.5  recode modules/core/src/storage.js:113  by withResolvers\n    152.3  handler modules/core/src/layers/win32/kernel32/files.js:5974  by next\n     92.5  applyBuilt modules/cork/src/runtime/publish.js:140  by next\n     75.9  copied modules/cork/src/runtime/summary.js:528\n     64.1  regionOfSummary modules/cork/src/runtime/summary.js:503  by slice\n...\n  MB to start\n    8.55   paramsOf modules/core/src/system/signature.js:81  by exec\n    6.31   pointerWords modules/core/src/system/signature.js:349  by next\n    6.22   returnsPointer modules/core/src/system/signature.js:291\n    4.20   shape modules/core/src/layers/bridge/internal/dispatch.js:1858  by values",
+   "source": "The default run on dev e5d3f1aa5 with Cellar 782db88, Node 24.22.3 x64, 4 cores with typechecks running beside it, 2026-12-24; cut to its first lines",
+   "read": "A step is a MB read from a bundle (half by 64 KB, half by 4 KB) and a MB of a mapped file looked at, unpacked by the program, 64 routines met for the first time, a 1 MB texture and a frame. Two loads, one four times the other, each in a process of its own: a step is the slope between them, the start what is left. So a start's figure takes in the first compiling of the code, and a site of a few KB a step is within the noise: three runs gave the engine 2241 to 2304 KB a step, its sites within a tenth or two. `(no JS caller)` is the VM's own work: scripts read at the start, wasm modules made after. The GPU and the graphics worker's port are stand-ins and left out."
+  },
+  {
    "path": "tools/run/game.mjs",
    "category": "run",
    "browser": true,
@@ -2381,6 +2395,15 @@
    "tests": [],
    "path": "tools/fixtures/input-program.mjs",
    "question": "A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame"
+  },
+  {
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "command": "",
+   "tests": [],
+   "path": "tools/fixtures/load-program.mjs",
+   "question": "A program that loads as a game does, a megabyte a step, and ends: files read by pieces and by views, unpacked, new code run hot, textures uploaded"
   },
   {
    "path": "tools/fixtures/gl-glsl-program.mjs",

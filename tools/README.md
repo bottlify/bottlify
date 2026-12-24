@@ -28,6 +28,31 @@ runners are in [`run/README.md`](run/README.md), the live switches in
 
 ## Questions
 
+### What garbage does a program that loads make, by function and thread: at the start, and for each megabyte read, unpacked, translated and uploaded?
+
+[`run/load-garbage.mjs`](run/load-garbage.mjs): `node tools/run/load-garbage.mjs [--megabytes 48] [--top 15] [--interval 8192] [--json]`
+
+```
+loads of 12 and 48 steps, a MB read and a MB viewed each: 3.4 and 6.9 s, 773 and 3097 regions, 48 MB of the bund
+
+engine: 2192.8 KB a step, 139.47 MB to start
+  KB a step
+    262.4  (no JS caller)  by (V8 API)
+    158.5  recode modules/core/src/storage.js:113  by withResolvers
+    152.3  handler modules/core/src/layers/win32/kernel32/files.js:5974  by next
+     92.5  applyBuilt modules/cork/src/runtime/publish.js:140  by next
+     75.9  copied modules/cork/src/runtime/summary.js:528
+     64.1  regionOfSummary modules/cork/src/runtime/summary.js:503  by slice
+...
+  MB to start
+    8.55   paramsOf modules/core/src/system/signature.js:81  by exec
+    6.31   pointerWords modules/core/src/system/signature.js:349  by next
+    6.22   returnsPointer modules/core/src/system/signature.js:291
+    4.20   shape modules/core/src/layers/bridge/internal/dispatch.js:1858  by values
+```
+
+From `The default run on dev e5d3f1aa5 with Cellar 782db88, Node 24.22.3 x64, 4 cores with typechecks running beside it, 2026-12-24; cut to its first lines`. A step is a MB read from a bundle (half by 64 KB, half by 4 KB) and a MB of a mapped file looked at, unpacked by the program, 64 routines met for the first time, a 1 MB texture and a frame. Two loads, one four times the other, each in a process of its own: a step is the slope between them, the start what is left. So a start's figure takes in the first compiling of the code, and a site of a few KB a step is within the noise: three runs gave the engine 2241 to 2304 KB a step, its sites within a tenth or two. `(no JS caller)` is the VM's own work: scripts read at the start, wasm modules made after. The GPU and the graphics worker's port are stand-ins and left out.
+
 ### Does a title run in a browser, and what did the run do?
 
 [`run/game.mjs`](run/game.mjs): `npm run cdp:game -- <bundle-id> [flags]  (flags: tools/run/README.md)`
@@ -1308,6 +1333,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
+- [`fixtures/load-program.mjs`](fixtures/load-program.mjs) - A program that loads as a game does, a megabyte a step, and ends: files read by pieces and by views, unpacked, new code run hot, textures uploaded
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program
 - [`fixtures/fake-graphics-worker.mjs`](fixtures/fake-graphics-worker.mjs) - A graphics worker over the fake GPU, for tests
