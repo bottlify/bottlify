@@ -940,7 +940,7 @@ test('a watched unlock fills GPU staging from individual guest pages at a lock o
     };
     /** @type {{ buffer?: any }} */
     const out = {};
-    assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
+    assert.equal(h.device.CreateVertexBuffer(0x12000, 0x200, FVF_QUAD, D3DPOOL.DEFAULT, out),
         D3D_OK);
     /** @type {{ pBits?: number }} */
     const locked = {};
