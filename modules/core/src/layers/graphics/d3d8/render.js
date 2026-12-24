@@ -7286,11 +7286,10 @@ export function createRenderer(options){
 
     /**
      * The scissor a draw runs under: under D3DRS_SCISSORTESTENABLE the
-     * scissor rectangle cut to the viewport, which is what the draw may
-     * touch; otherwise the viewport's own, which setting the viewport set.
-     * The recording remembers which is in force (null for the viewport's),
-     * so a run of draws under one scissor sets it once. Beside a depth buffer larger than the
-     * target a draw ends at the target's edges, its depth too (Wine's d3d9 test_null_format).
+     * scissor rectangle cut to the viewport, otherwise the viewport's own, which
+     * setting it set. Beside a depth buffer larger than the target a draw ends at the
+     * target's edges, its depth too (Wine's d3d9 test_null_format). The recording
+     * remembers which is in force (null for the viewport's), to set each once.
      *
      * @param {RenderModel} model
      * @param {any} frame  the recording, with the model's viewport applied

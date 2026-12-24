@@ -2405,9 +2405,10 @@ test('a draw into a target smaller than its depth buffer writes no depth past th
         assert.deepEqual(h.gpu.errors, []);
         const calls = h.gpu.calls.filter((/** @type {any} */ call)=>
             ['setScissorRect', 'draw'].includes(call.op));
-        const last = calls.findLastIndex((/** @type {any} */ call)=>call.op === 'draw');
-        const { rect } = calls.slice(0, last).findLast((/** @type {any} */ call)=>
-            call.op === 'setScissorRect');
+        // The last call of all is the program's draw, the one before what it is cut to.
+        assert.equal(calls.pop().op, 'draw');
+        const { rect } = calls.filter((/** @type {any} */ call)=>
+            call.op === 'setScissorRect').at(-1);
         const attached = h.gpu.of('beginRenderPass').at(-1).descriptor.depthStencilAttachment;
         const { size, label } = attached.view.texture.descriptor;
         return { cut: rect, depth: [size.width, size.height, label] };
