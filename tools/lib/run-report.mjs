@@ -139,6 +139,25 @@ export function describeStoresOnCode(own, remotes){
 }
 
 /**
+ * The regions let go and asked for again (cork's `returns`): how many, after how long, and
+ * how many of them had been let go before.
+ *
+ * @param {{ regions: number, afterSeconds: Record<string, number>,
+ *     byTime: Record<string, number> } | undefined} returns
+ * @returns {string}
+ */
+export function describeReturns(returns){
+    if (returns === undefined)
+    {
+        return 'not measured';
+    }
+    const { regions, afterSeconds: { more, ...ages }, byTime } = returns;
+    return regions === 0 ? '0' : `${regions} regions (gone ${Object.entries(ages)
+        .map(([age, n])=>`up to ${age} s ${n}`).join(', ')}, longer ${more}; for the first time`
+        + ` ${byTime[1]}, the second ${byTime[2]}, the third ${byTime[3]}, later ${byTime.more})`;
+}
+
+/**
  * The translator's wasm modules in one line: the instances and compiled modules made, how
  * many the engine collected, and of those alive how many no region holds (cork's
  * `moduleLives`, `heldModules`). Alive past held is code something keeps after a relink
