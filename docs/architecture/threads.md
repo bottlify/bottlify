@@ -201,7 +201,8 @@ holder cork keeps for the store on that thread, where its own runtimes keep and 
 from the tab's account (`translation`) as each is kept and given back as it goes, so a later process that compiles the same bytes from the store gets the code V8 compiled and
 tiered up for the first, since V8 keeps one compiled module for the bytes of any module still
 alive in the browser's process. When a process replaces a module in a relink or evicts it, it asks the holder to
-retire the code too (`retire`). A module in use stays until its last user releases it. Where
+retire the code too (`retire`). One no process compiled again for cork's `coldMs` goes by a timer,
+whether or not another comes. A module in use stays until its last user releases it. Where
 another engine runs, none being known to do so, no module is posted or kept.
 The run's two accounts, Cellar's ([account](https://github.com/bottlify/cellar/blob/dev/docs/account.md)),
 made once by the run ([`cache/account.js`](../../modules/core/src/layers/cache/account.js)
