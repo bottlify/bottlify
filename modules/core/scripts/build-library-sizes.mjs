@@ -84,7 +84,8 @@ export async function measured(bits, windows, order = records=>records){
     };
     const executable = new Uint8Array(await readFile(
         new URL(`../test/fixtures/${PROGRAMS[bits]}`, import.meta.url)));
-    const app = await createApp(/** @type {any} */ ({ executable, windows,
+    // An NVIDIA card, whose driver has a library of its own.
+    const app = await createApp(/** @type {any} */ ({ executable, windows, gpuProfile: 'sm4',
         libraryPlaces: places }));
     await app.dispose();
     return new Map(regions.map(region=>[region, took.get(region)]));

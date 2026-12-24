@@ -434,6 +434,9 @@
    "block into block (.set)": 2,
    "cloned to another thread (postMessage)": 1
   },
+  "src/layers/graphics/seam/adapter.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/graphics/seam/cursor.js": {
    "guest -> new host destination": 1
   },
@@ -463,11 +466,9 @@
   },
   "src/layers/graphics/seam/d3d8.js": {
    "block copied (TypedArray.from)": 1,
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 6
   },
   "src/layers/graphics/seam/d3d9.js": {
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 7
   },
   "src/layers/graphics/seam/d3dcompiler.js": {
@@ -477,7 +478,6 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/graphics/seam/ddraw.js": {
-   "block into block (.set)": 1,
    "host -> guest (writeMemory)": 6
   },
   "src/layers/graphics/seam/exports.js": {
@@ -1637,7 +1637,7 @@
   },
   "src/layers/win32/ole32/dxdiag.js": {
    "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/ole32/functions.js": {
    "block into a JS array ([...])": 2,

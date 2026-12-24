@@ -63,6 +63,7 @@ import { spaceLending } from '../remote/lending.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
+import { videoCard } from '../../win32/devices.js';
 
 /** D3D11_SDK_VERSION. */
 const D3D11_SDK_VERSION = 7;
@@ -261,7 +262,7 @@ function machineOn(space, guestCode, worker, eleven = false){
                 lent));
             },
             available: ()=>false,
-            adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
+            card: ()=>videoCard({ vendor: 'nvidia' }),
         },
         only: [eleven ? 'D3D11.dll' : 'D3D10.dll', 'DXGI.dll'],
         memory,

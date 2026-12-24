@@ -23,41 +23,51 @@
  * @property {readonly string[]} libraries  The system libraries the bottle has.
  * @property {readonly string[]} apis       The roots the drawing layer builds.
  * @property {'7' | '8' | '9' | null} directx  The release reported; null keeps the default.
- * @property {number} videoMemory  Megabytes of video memory the card reports: a card
- *     of the choice's era. A program sizes its texture budget, and picks its
- *     settings, from it -- and some refuse a card below what they were made for.
+ * @property {string} card  The one shown where the bottle names none: of the choice's years
+ *     (`win32/devices.js` `VIDEO_CARDS`), or 'host', the browser's.
  */
 
-/** What a machine with no choice reports, a DirectX 9 card's. */
-export const DEFAULT_VIDEO_MEMORY = 256;
+/** The card of a DirectX 9 bottle, and of one that chose no graphics. */
+const DIRECTX9_CARD = 'host';
 
 /** DirectX 7 is DirectDraw, which carries Direct3D 7 and every one before it. */
-const DIRECTX7 = { libraries: ['DDRAW.dll'], apis: ['ddraw'], videoMemory: 64 };
+const DIRECTX7 = { libraries: ['DDRAW.dll'], apis: ['ddraw'] };
 const DIRECTX8 = {
-    libraries: [...DIRECTX7.libraries, 'D3D8.dll'], apis: [...DIRECTX7.apis, 'd3d8'],
-    videoMemory: 128 };
+    libraries: [...DIRECTX7.libraries, 'D3D8.dll'], apis: [...DIRECTX7.apis, 'd3d8'] };
 const DIRECTX9 = {
-    libraries: [...DIRECTX8.libraries, 'D3D9.dll'], apis: [...DIRECTX8.apis, 'd3d9'],
-    videoMemory: DEFAULT_VIDEO_MEMORY };
+    libraries: [...DIRECTX8.libraries, 'D3D9.dll'], apis: [...DIRECTX8.apis, 'd3d9'] };
 
 /** @type {Readonly<Record<GraphicsChoice, GraphicsStack>>} */
 export const GRAPHICS_CHOICES = Object.freeze({
-    directx7: Object.freeze({ ...DIRECTX7, directx: '7' }),
-    directx8: Object.freeze({ ...DIRECTX8, directx: '8' }),
-    directx9: Object.freeze({ ...DIRECTX9, directx: '9' }),
+    directx7: Object.freeze({ ...DIRECTX7, directx: '7', card: 'sm1' }),
+    directx8: Object.freeze({ ...DIRECTX8, directx: '8', card: 'sm1' }),
+    directx9: Object.freeze({ ...DIRECTX9, directx: '9', card: DIRECTX9_CARD }),
     // Vista and later still report 9.0c in the registry.
     directx10: Object.freeze({
         libraries: [...DIRECTX9.libraries, 'D3D10.dll', 'D3D10_1.dll', 'DXGI.dll',
             'D3DCompiler_43.dll', 'D3DCOMPILER_47.dll'],
-        apis: [...DIRECTX9.apis, 'd3d10'], directx: '9', videoMemory: 1024 }),
+        apis: [...DIRECTX9.apis, 'd3d10'], directx: '9', card: 'sm4' }),
     // Direct3D 11 is the same root as 10 (`d3d10/root.js`), with its library.
     directx11: Object.freeze({
         libraries: [...DIRECTX9.libraries, 'D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
             'D3DCompiler_43.dll', 'D3DCOMPILER_47.dll'],
-        apis: [...DIRECTX9.apis, 'd3d10'], directx: '9', videoMemory: 2048 }),
+        apis: [...DIRECTX9.apis, 'd3d10'], directx: '9', card: 'sm5' }),
     opengl: Object.freeze({ libraries: ['OPENGL32.dll', 'GLU32.dll'], apis: ['opengl'],
-        directx: null, videoMemory: DEFAULT_VIDEO_MEMORY }),
+        directx: null, card: 'host' }),
 });
+
+/**
+ * Which card a bottle's video adapter is shown as, for every layer that answers for it to make
+ * its record from (`win32/devices.js` `videoCard`).
+ *
+ * @param {{ gpuProfile?: string, graphicsApi?: GraphicsChoice,
+ *     graphics?: { videoMemory?: number } | null,
+ *     device?: { adapter?: { vendor?: string } | null } | null }} options
+ * @returns {import('../win32/devices.js').ShownCard}
+ */
+export const shownCard = ({ gpuProfile, graphicsApi, graphics, device })=>({
+    profile: gpuProfile ?? (graphicsApi ? GRAPHICS_CHOICES[graphicsApi].card : DIRECTX9_CARD),
+    vendor: device?.adapter?.vendor, memory: graphics?.videoMemory });
 
 /**
  * The choice itself, or undefined for none. Anything else is refused, naming

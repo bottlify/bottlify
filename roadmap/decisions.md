@@ -187,7 +187,7 @@ the method's own trap. Measured on one title's menu; the block takes a dedicated
 writing it never evicts compiled guest code sitting next to the routines that write it. *2026-09-10,
 `109d90f6`.*
 
-**A29. Video memory is a constant 256 MiB that creating a surface or texture never reduces.**
+**A29. Video memory is a constant, the card's, that creating a surface or texture never reduces.**
 `GetAvailableTextureMem` (Direct3D 8 and 9) and `GetAvailableVidMem` (DirectDraw) answer the same
 number however much has been created, and WMI's `Win32_VideoController.AdapterRAM` gives the
 same figure, where Wine's tests (`d3d9/tests/device.c`, `ddraw/tests/ddraw7.c` and its older
@@ -195,7 +195,7 @@ siblings) see it fall as render targets are made. A program
 asks to size a cache, and what it does with a falling answer is evict and reload; here nothing is
 ever evicted, because a texture's storage is the guest's own memory and its GPU copy lives as long
 as it does, so a shrinking figure would make a program work around a pressure that does not exist.
-The figure sits well below a signed 32-bit boundary so a caller treating it as signed cannot go
+Every card's figure sits below a signed 32-bit boundary so a caller treating it as signed cannot go
 negative. Revisit if a program is found that checks the figure falls, or that refuses to run when
 it doesn't. *Recorded 2026-09-26; the choice predates this repository's history (`7a469c3`).*
 
@@ -1860,18 +1860,13 @@ a region's prologue uses the delta only where the stack's window of accesses lie
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
-**B14. A 64-bit process's first thread begins a frame, 64 KiB, below its stack's top.** Windows
-leaves it a few hundred bytes, and so do we at 32 bits, where one run needs no frame table. The
-stack's last frame is followed by none of its own, so its frame table entry has SEAM, and each
-access to it by a pointer takes the slow branch: a decompressor whose window lay there ran 15.0
-machine instructions a guest instruction of its translated code, 8.1 a frame lower. The thread block
-names the same base, the stack is reserved a frame larger, so all a program's header asks for lies
-below its start, and an access past the top faults as before (`stack-edge.itest.js`). The frame is
-the stack's to a program: committed to VirtualQuery with the rest, and zeros to one that reads from
-its stack pointer up to the base, as a collector does. What it can see is the distance, 64 KiB more,
-and a reserve as much larger. The price is 64 KiB of RAM a process. The threads it makes later begin
-at their top still, with the same bit up there.
-*2026-12-23.*
+**B14. Withdrawn 2026-12-23** (the first thread begun a frame, 64 KiB, below its stack's top, for a
+day): the stack's last frame has SEAM in the frame table and is dear to reach through it, but a
+process lies in one run at both widths now (A288), whose code looks at no SEAM, and a program can
+see how far its stack pointer is from its thread block's StackBase, where a packed one's loader may
+look. What reads the table still pays, a process with no run or a region gone from it: 15.0 machine
+instructions for 8.1 where a decompressor's window lies in that frame
+([`long-space-runs.md`](long-space-runs.md)).
 
 ## C. Process model and porting
 
@@ -1997,17 +1992,31 @@ installed effect compiler then made fx_2_0 bytecode our D3DXCreateEffect was ask
 (the installed runtime in `system32` is what loads): for a name the table answers, it is not,
 whichever way the library is reached. *2026-10-11.*
 
-**The video adapter is shown with a profile: a known card of a shader model, by its PCI ids and
-with its shader versions; the launcher shows model 2 (a Radeon 9800 Pro) unless a bottle
-chooses another.** The adapter keeps its own name. A program that picks its render path from a
+**The machine has one card, one record that everyone who is asked reads.** `win32/devices.js`
+(`VIDEO_CARDS`) holds a known card a shader model - PCI vendor, device, subsystem and revision, the
+driver's version and date, the memory, the shader versions - and DirectDraw, Direct3D 8 to 11,
+DXGI, the driver's file, EnumDisplayDevices, SetupAPI and the registry, WMI and DxDiag answer from
+it (`video-card.itest.js` asks each, at both widths). A program that picks its render path from a
 card database knows the cards of its years and takes its weakest path on one it does not: shown
-the browser's vendor (Apple, or none) with device id zero, Far Cry took a GeForce 4 path with
-pixel shaders 1.1; shown a GeForce 6800 it took a TNT2 one with no pixel shaders; shown a Radeon
-9800 with model 3 beside it, its 2004 Cg compiler, asked for the newest profile, knew none and
-failed. Model 2 is the card most games of DirectX 9's years know; a title that wants another
-gets it from the bottle's "Shader profile" (`gpuProfile` sm1-sm4, or `host` for the browser's
-vendor and model 3, the engine's own default). Which card real Windows reports is the card's;
-none was measured against hardware. *2026-10-12.*
+the browser's vendor with device id zero, Far Cry took a GeForce 4 path; shown a Radeon 9800 with
+model 3 beside it, its 2004 Cg compiler knew no newest profile and failed. The name stays
+Bottlify's everywhere, the driver's file too, whose version is the card's.
+The ids are pci.ids'; subsystem, revision, driver version and date are what DxDiag wrote on one
+machine each, as posted: a GeForce4 Ti 4600 (matrixgames.com, t=69238), a Radeon 9800 Pro
+(matrixgames.com, t=71727), a GeForce 7800 GTX (doom9.org, t-111073), a GeForce 8800 GTX
+(vistax64.com, 99499) and a GeForce GTX 480 (community.telltalegames.com, 508676). The memory is the board's: 128 MB for the first two (the same reports), 256,
+768 and 1536 (Wikipedia's lists of the series). A driver is the card's whatever Windows the bottle has,
+so an 8800 on XP names a Vista driver. `graphics.videoMemory` stands above the card's memory.
+A bottle that names no card (`gpuProfile`) is shown one of its graphics' years: the GeForce4 for
+DirectX 7 and 8, the 8800 for 10, the GTX 480 for 11. DirectX 9 and no choice keep the browser's
+card until games have been run with each (`choice.js` `DIRECTX9_CARD`), and so does OpenGL.
+`nvapi.dll` and `nvapi64.dll` are beside an NVIDIA card alone, as its driver brings them, from
+release 81.20 on (NVIDIA's own system requirements for them), so not beside the GeForce4: they give
+the driver, the one GPU and its name, and no SLI. An interface they lack is absent and said, the
+driver's version among them for the browser's card, whose driver is not known.
+A card changed under a bottle - by its settings or by a later version of this engine - is another
+card to a program at its next start, as a card exchanged in a machine is: one that kept the old
+answer in its settings asks or sets itself up again. SetupAPI has the new one alone. *2026-12-24.*
 
 **On XP the DirectX libraries carry the system's build, not the DirectX version.** DirectX 9.0c is
 part of Windows XP, and its files there are at the system's build: Service Pack 3's 5.3.2600.5512
@@ -2860,7 +2869,10 @@ because the host reads some by a dword: a size past it is refused as memory it d
 reservation, a view and a copy between processes take theirs whole (`wholeSizes`). A 16 GiB space's tables take
 29 MiB of the bottle (a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
 (Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
-*2026-11-24, 2026-12-07, 2026-12-22.*
+Since 2026-12-23 what lies below 2 GiB has its home in the run's window as a 32-bit process's has
+(`flatSpace`), found at a constant with no entry read; a region that keeps reaching past it, or a
+frame off its home, reads the table as above, that region alone (`runMissed`).
+*2026-11-24, 2026-12-07, 2026-12-22, 2026-12-23.*
 
 **A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
 had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler

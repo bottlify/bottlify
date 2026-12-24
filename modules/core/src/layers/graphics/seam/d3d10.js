@@ -48,7 +48,6 @@ const NARROW = new Set(['ClearDepthStencilView']);
 import { ID3D10DEVICE_SLOTS } from '../d3d10/slots.js';
 import { createEffectSeam } from './d3d10-effect.js';
 import { readGuid } from '../../../system/guid.js';
-import { describeAdapter } from './adapter.js';
 import { createFields } from './structs.js';
 import { SHADER_KIND } from '../d3d10/dxbc.js';
 import {
@@ -77,6 +76,7 @@ import { wholeAddress } from '../../../system/address.js';
 import { slotsOf } from '../../../system/signature.js';
 import { struct } from '../../../system/layout.js';
 import { labelAt } from '../internal/guest-text.js';
+import { videoCard } from '../../win32/devices.js';
 
 /**
  * A method here may answer nothing: the setters of this API are `void`, and
@@ -272,8 +272,6 @@ const DXGI_OUTPUT_DESC_64 = Object.freeze({ ...DXGI_OUTPUT_DESC, SIZE: 0x60 });
 const PREEMPTION_DMA_BUFFER = 0;
 const PREEMPTION_DISPATCH = 1;
 
-/** What the adapter claims to have, in bytes: enough that no program budgets down. */
-const REPORTED_VIDEO_MEMORY = 1 << 30;
 
 // --- slot tables, after IUnknown's three ---
 
@@ -855,10 +853,8 @@ export const ID3D10DEVICE1_SLOTS = [
  * @property {() => { width: number, height: number, displayWidth?: number,
  *                     displayHeight?: number }} [screen]
  *     The desktop user32 reports, which DXGI's one output shows.
- * @property {() => import('./adapter.js').AdapterIdentity | null} [identity]
- * @property {() => number | null} [videoMemory]  The card's memory in bytes, as the
- *           graphics layer reports it to every API; null keeps this seam's own figure.
- *     The hardware behind the GPU, which DXGI's adapter reports as Direct3D 9's does.
+ * @property {import('./adapter.js').VideoCard} [card]
+ *     The card DXGI's adapter reports, as Direct3D 9's does.
  * @property {import('../d3d10/dxgi.js').FactoryOptions['resolution']} [resolution]
  *     Told the mode a fullscreen swap chain takes the screen at, as Direct3D 9 tells it.
  * @property {import('./ddraw.js').SurfaceDcServices} [gdi]
@@ -898,7 +894,7 @@ export function updateSpan(packed, depth, rowPitch, depthPitch){
  * @param {Deps} deps
  */
 export function createDirect3D10Seam({ publisher, memory, allocate, free, root: makeRoot,
-    divergence, factoryOptions: given, screen, identity, videoMemory, resolution, gdi,
+    divergence, factoryOptions: given, screen, card = videoCard(), resolution, gdi,
     ringAllocate, allocateCode, traps = new Set(), ringBytes, floatResult, events,
     sharedHandles, callGuest, currentThread, shownIn, presented: framePresented, pointerSize = 4 })
 {
@@ -1086,7 +1082,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const factoryOptions = {
         ...(screen ? { display: ()=>screen() } : {}),
         ...(resolution ? { resolution } : {}),
-        ...(identity ? { vendorId: ()=>describeAdapter(identity()).vendorId } : {}),
+        card,
         ...(events ? { createEvent: events.create } : {}),
         ...given,
     };
@@ -1573,9 +1569,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
         wideField(out + ADAPTER_DESC.Description, held.desc.Description, 128);
         const memories = {
-            DedicatedVideoMemory: videoMemory?.() ?? REPORTED_VIDEO_MEMORY,
+            DedicatedVideoMemory: card.memory,
             DedicatedSystemMemory: 0,
-            SharedSystemMemory: videoMemory?.() ?? REPORTED_VIDEO_MEMORY,
+            SharedSystemMemory: card.memory,
         };
         fields.writeStruct(out, ADAPTER_DESC, {
             VendorId: held.desc.VendorId,
@@ -1665,7 +1661,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 return E_INVALIDARG;
             }
             const answer = adapter.QueryVideoMemoryInfo(node >>> 0, group >>> 0,
-                videoMemory?.() ?? REPORTED_VIDEO_MEMORY);
+                card.memory);
             if (answer.hr === S_OK && answer.info)
             {
                 const { budget, usage, reservable, reserved } = answer.info;
