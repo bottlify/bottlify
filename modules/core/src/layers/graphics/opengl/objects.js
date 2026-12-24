@@ -35,6 +35,9 @@
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { visitRecords } from '../internal/guest-records.js';
+import { hasFourthColour } from '../webgpu/internal/astc.js';
 
 /**
  * An incomplete texture -- one whose minification filter wants mipmaps it
@@ -80,6 +83,8 @@ const MIPMAP_FILTERS = new Set([
  *           kept as its own bytes in (`formats.js`), or absent for one kept as RGBA
  * @property {Uint8Array | null} [data]  that format's bytes, slices one after another,
  *           or null where this context keeps none
+ * @property {boolean} [fourthColour]  whether a DXT1 level was given a block with a texel of its
+ *           fourth colour (`noteBlocks`)
  * @property {(level: TextureLevel) => void} [releaseHome]  gives up this level's device copy
  * @property {TextureLevel} [source]  the level a texture view's level reads its bytes
  *           from (`texture-views.js`)
@@ -145,6 +150,7 @@ export class Level
         this.compressedFormat = fields.compressedFormat;
         this.compressedBytes = fields.compressedBytes;
         this.source = fields.source;
+        this.fourthColour = false;
         /** @type {TextureLevel['releaseHome']} */
         this.releaseHome = undefined;
         /** @type {TextureLevel['blockWrites']} */
@@ -457,7 +463,7 @@ export class TextureLevels extends TextureMap
  * @property {boolean} complete  whether it can be sampled at all
  * @property {number} baseLevel  GL_TEXTURE_BASE_LEVEL
  * @property {import('./formats.js').SizedFormat | null | undefined} baseSized  its base level's
- * @property {string} swizzle  as `swizzleCode`
+ * @property {string} swizzle  as `swizzleCode`, with what its format's alpha asks
  * @property {boolean} compares  whether its comparison is on (GL_TEXTURE_COMPARE_MODE)
  * @property {{ buffer: number, internal: number, offset: number, size: number | null,
  *     version: number }} [store]  a buffer texture's (3.1): the buffer object its texels
@@ -671,20 +677,90 @@ const SWIZZLES = [GL.TEXTURE_SWIZZLE_R, GL.TEXTURE_SWIZZLE_G, GL.TEXTURE_SWIZZLE
 const SWIZZLE_LETTERS = new Map([[GL.RED, 'r'], [GL.GREEN, 'g'], [GL.BLUE, 'b'],
     [GL.ALPHA, 'a'], [GL.ZERO, '0'], [GL.ONE, '1']]);
 
+/** The DXT1 formats, and whether each has alpha. @type {ReadonlyMap<number, boolean>} */
+const DXT1_ALPHA = new Map([[GL.COMPRESSED_RGB_S3TC_DXT1_EXT, false],
+    [GL.COMPRESSED_RGBA_S3TC_DXT1_EXT, true], [TEX.COMPRESSED_SRGB_S3TC_DXT1, false],
+    [TEX.COMPRESSED_SRGB_ALPHA_S3TC_DXT1, true]]);
+
+/**
+ * Notes what blocks given to a level hold (`fourthColour`): asked as they come, since the
+ * device may hold them alone afterwards. It stays noted where they are written over.
+ *
+ * @param {TextureLevel} level
+ * @param {import('../internal/guest-span.js').ByteSource | null | undefined} blocks
+ */
+export function noteBlocks(level, blocks){
+    if (!blocks || level.fourthColour || !DXT1_ALPHA.has(level.internalFormat))
+    {
+        return;
+    }
+    const look = (/** @type {Uint8Array} */ part)=>{
+        if (hasFourthColour(part))
+        {
+            noteFourthColour(level);
+        }
+    };
+    if (blocks instanceof GuestSpan)
+    {
+        visitRecords(blocks.guest.foldBytes, blocks.address, blocks.length >>> 3, 8, look);
+    }
+    else
+    {
+        look(blocks);
+    }
+}
+
+/** @param {TextureLevel} level  given a block with a texel of its fourth colour */
+export function noteFourthColour(level){
+    if (!level.fourthColour)
+    {
+        level.fourthColour = true;
+        textureEdits++;
+    }
+}
+
+/**
+ * Whether the device's copy of a texture may read an alpha its format has not: the fourth
+ * colour of a DXT1 texture without alpha is black and opaque, and WebGPU has one BC1 format,
+ * where it is transparent (EXT_texture_compression_s3tc).
+ *
+ * @param {TextureObject} texture
+ */
+function strayAlpha(texture){
+    const base = baseLevelOf(texture);
+    if (!base || DXT1_ALPHA.get(base.internalFormat) !== false)
+    {
+        return false;
+    }
+    for (const level of texture.levels.values())
+    {
+        if ((level.source ?? level).fourthColour)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * A texture's swizzle (3.3) as four letters, red's source to alpha's: `r`,
  * `g`, `b`, `a`, `0` or `1`; empty for the identity, which every reader
  * skips.
  *
  * @param {Map<number, number>} parameters
+ * @param {boolean} [opaque]  its alpha is one, whatever its texels say (`strayAlpha`)
  * @returns {string}
  */
-export function swizzleCode(parameters){
+export function swizzleCode(parameters, opaque = false){
     // Asked for every sampled texture of every draw: the identity makes no string.
     const r = swizzleLetter(parameters, 0);
     const g = swizzleLetter(parameters, 1);
     const b = swizzleLetter(parameters, 2);
     const a = swizzleLetter(parameters, 3);
+    if (opaque)
+    {
+        return (r + g + b + a).replace(/a/g, '1');
+    }
     return r === 'r' && g === 'g' && b === 'b' && a === 'a' ? '' : r + g + b + a;
 }
 
@@ -703,6 +779,18 @@ function swizzleLetter(parameters, k){
 export function swizzleTexel(texel, code, one){
     return [...code].map(letter=>(letter === '0' ? 0 : letter === '1' ? one
         : texel['rgba'.indexOf(letter)]));
+}
+
+/**
+ * A vector's components remapped by a swizzle code (`swizzleCode`), in WGSL: each a component of
+ * `value`, which is a name read as many times as the code says, or a constant.
+ *
+ * @param {string} value @param {string} code @param {string} scalar
+ * @returns {string}
+ */
+export function swizzledTexel(value, code, scalar){
+    return `vec4<${scalar}>(${[...code].map(letter=>(letter === '0' ? `${scalar}(0)`
+        : letter === '1' ? `${scalar}(1)` : `${value}.${letter}`)).join(', ')})`;
 }
 
 /**
@@ -837,7 +925,7 @@ export function knownOf(texture){
     texture.complete = completeNow(texture);
     texture.baseLevel = texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0;
     texture.baseSized = baseLevelOf(texture)?.sized;
-    texture.swizzle = swizzleCode(texture.parameters);
+    texture.swizzle = swizzleCode(texture.parameters, strayAlpha(texture));
     texture.compares = texture.parameters.get(TEX.TEXTURE_COMPARE_MODE)
         === TEX.COMPARE_REF_TO_TEXTURE;
     return texture;

@@ -191,6 +191,7 @@ export async function layerConfig(deps){
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
+            executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,

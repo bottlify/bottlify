@@ -645,6 +645,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(node: any, kind: any) => any} [section]  a node of its own for a section
  * @property {(name: string) => LibraryReader | null} [borrowLibrary]
  * @property {(node: any) => number | null} [standInSize]
+ * @property {(node: any) => number | undefined} [sizeOf]  an open file's size now, by its node
+ *           rather than its name; undefined where the volume has none
  * @property {(path: string) => boolean} remove
  * @property {(path: string, modified: number) => boolean} [setModified]
  * @property {(path: string) => boolean} mkdir
@@ -1040,6 +1042,12 @@ export function withSystemLibraries(real, libraries, where = {}){
             return held ? held.image?.length ?? where.sizeOf?.(held.name) ?? SYSTEM_LIBRARY_SIZE
                 : null;
         },
+        ...real.sizeOf ? {
+            /** @param {any} node */
+            sizeOf(node){
+                return this.standInSize(node) ?? real.sizeOf?.(node);
+            },
+        } : {},
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
             const held = opened.get(node);
@@ -1737,15 +1745,16 @@ export function createFileFunctions(host){
     const streams = [nulStream, ...host.streams ?? []];
 
     /**
-     * The size the filesystem currently reports for an open file. Taken by path
+     * The size the filesystem currently reports for an open file. Asked each time
      * rather than remembered, because a second handle onto the same file, or a
      * SetEndOfFile through one of them, changes it under us. A volume with no
      * size for a file still open is a loss: the call goes on as with an empty file.
      *
-     * @param {{ path: string }} file
+     * @param {{ path: string, node?: any }} file
      */
     const sizeOf = file=>{
-        const size = files.stat(file.path)?.size;
+        const size = file.node && files.sizeOf ? files.sizeOf(file.node)
+            : files.stat(file.path)?.size;
         if (size === undefined)
         {
             host.divergence?.('file size', `${file.path}: the volume has no size for the open file`,

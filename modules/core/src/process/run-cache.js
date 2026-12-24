@@ -221,6 +221,7 @@ export function placedPeak(keeper, weigh){
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
  *     sweepMs?: number, blocksHot?: number, now?: () => number,
+ *     watchLeft?: import('@bottlify/cellar').KeeperOptions['watchLeft'],
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
@@ -268,6 +269,7 @@ export async function openRunCache(opened = {}){
         // With no disk one gone for it would be fetched again.
         ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
         ...now ? { now } : {},
+        ...opened.watchLeft ? { watchLeft: opened.watchLeft } : {},
         ...memory ? { memory } : {},
         // The frames' commit comes first of the disk, the cache's bodies keep to the rest.
         ...pages ? { diskCharged: ()=>pages.committedNow() * PAGE_BYTES } : {},
