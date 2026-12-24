@@ -1867,6 +1867,7 @@ test(UNFLUSHED, async()=>{
     assert.deepEqual(wrong, []);
 });
 
+const UNKEPT = 'buffers bound and arrays enabled that no draw of the ring reads';
 /**
  * What the engine's own context leaves to its twin (`PASSED`) is known to it all the same: a
  * run its routines have all seen, its calls in an order that shows which object or unit each
@@ -1909,6 +1910,13 @@ const LEFT = /** @type {Record<string, (first: boolean) => [string, ...number[]]
         ['glProgramLocalParameter4fARB', GL.FRAGMENT_PROGRAM_ARB, 1, f(first ? 1 : 2), 0, 0, 0],
         ['glProgramEnvParameter4fARB', GL.VERTEX_PROGRAM_ARB, 3, 0, f(first ? 3 : 4), 0, 0],
     ],
+    [UNKEPT]: first=>[
+        ['glBindBufferARB', GL.PIXEL_UNPACK_BUFFER, first ? 1 : 2],
+        ['glBindBufferARB', GL.PIXEL_PACK_BUFFER, first ? 0 : 2],
+        ...[GL.INDEX_ARRAY, GL.EDGE_FLAG_ARRAY, GL.FOG_COORDINATE_ARRAY, GL.SECONDARY_COLOR_ARRAY]
+            .map(array=>/** @type {[string, ...number[]]} */ (
+                [first ? 'glEnableClientState' : 'glDisableClientState', array])),
+    ],
     'the arrays, their buffers and enables': first=>[
         ['glBindBufferARB', GL.ARRAY_BUFFER, first ? 1 : 2],
         ['glVertexPointer', first ? 2 : 3, GL.FLOAT, VERTEX_BYTES, first ? 0 : 4],
@@ -1926,6 +1934,10 @@ const LEFT = /** @type {Record<string, (first: boolean) => [string, ...number[]]
 /** What `snapshot` reads of neither unit nor array. @type {[string, number[], number][]} */
 const LEFT_READ = [
     ['glGetIntegerv', [GL.ACTIVE_TEXTURE], 4],
+    ['glGetIntegerv', [GL.PIXEL_UNPACK_BUFFER_BINDING], 4],
+    ['glGetIntegerv', [GL.PIXEL_PACK_BUFFER_BINDING], 4],
+    ...[GL.INDEX_ARRAY, GL.EDGE_FLAG_ARRAY, GL.FOG_COORDINATE_ARRAY, GL.SECONDARY_COLOR_ARRAY].map(
+        array=>/** @type {[string, number[], number]} */ (['glIsEnabled', [array], 0])),
     ...[0, 1].flatMap(unit=>/** @type {[string, number[], number][]} */ ([
         ['glActiveTextureARB', [GL.TEXTURE0 + unit], 0],
         ['glClientActiveTextureARB', [GL.TEXTURE0 + unit], 0],
@@ -1983,8 +1995,9 @@ for (const [what, round] of Object.entries(LEFT))
             // nothing back.
             ...between, ...made(false), ...between, ...other, ...other, ...read], false, 'worker');
         assert.deepEqual(outcome.wrong, []);
-        assert.ok(outcome.left >= 2 * round(true).length, `${outcome.left} calls of runs in no`
-            + ' doubt');
+        // A buffer bound where the block keeps none is a doubt each time: all but one glLineWidth.
+        assert.ok(what === UNKEPT ? outcome.left === 1 : outcome.left >= 2 * round(true).length,
+            `${outcome.left} calls of runs in no doubt`);
     });
 }
 
