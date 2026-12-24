@@ -335,6 +335,36 @@ export function describeNeed(need, room = null){
         spun.map(([name, seconds])=>`${name} ${seconds}`).join(', ')}`]];
 }
 
+/**
+ * How long a thread stood between the end of its wait and its first instruction: on the process's
+ * own executor, and on another until its slice was given there, with what the other then took.
+ *
+ * @param {{ boundsUs: number[], here: Woken, elsewhere: Woken } | null | undefined} wakes
+ *     The scheduler's `wakes`.
+ * @param {({ slices: number, takenAfterMs?: number } | null | undefined)[]} [spent]  Each other
+ *     executor's account.
+ * @typedef {{ count: number, ms: number, under: number[] }} Woken
+ * @returns {string[]}
+ */
+export function describeWakes(wakes, spent = []){
+    if (!wakes)
+    {
+        return ['woken threads: not measured'];
+    }
+    const mean = (/** @type {number} */ ms, /** @type {number} */ count)=>
+        (count === 0 ? 'none' : `${(ms * 1000 / count).toFixed(0)} us each`);
+    const line = (/** @type {Woken} */ { count, ms, under })=>`${count}, ${mean(ms, count)}${
+        count === 0 ? '' : ` (${wakes.boundsUs.map((bound, at)=>`<${bound} us ${under[at]}`)
+            .join(', ')}, longer ${under.at(-1)})`}`;
+    const taken = spent.filter(one=>one?.takenAfterMs !== undefined);
+    const slices = taken.reduce((sum, one)=>sum + /** @type {any} */ (one).slices, 0);
+    const after = taken.length === 0 ? 'not measured'
+        : mean(taken.reduce((sum, one)=>sum + Number(one?.takenAfterMs), 0), slices);
+    return [`woken threads run here: ${line(wakes.here)}`,
+        `  given to another executor: ${line(wakes.elsewhere)};`
+            + ` a slice given is taken there after ${after}`];
+}
+
 /** How long after an executor opened its cost to the frames is looked for, and before it. */
 const OPENING_MS = 5000;
 

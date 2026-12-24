@@ -19,7 +19,7 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, clockUs, framesPrefix, lookFor,
     signalStopped } from './executor-channel.js';
 import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
@@ -660,6 +660,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             running = true;
             state.store(Word.RETIRED, 0);
             link.request[0] = budget;
+            state.store(Word.GIVEN, clockUs());
             try
             {
                 link.sendWords();
