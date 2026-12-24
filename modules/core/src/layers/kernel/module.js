@@ -467,6 +467,13 @@ export function createKernelModule(){
              * rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+            /**
+             * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
+             * thread that has ended, whose last call another executor may still be answering.
+             *
+             * @param {any} thread
+             */
+            const waits = thread=>live() && thread.state !== ThreadState.TERMINATED;
             // Per-consumer notifications, not a new waiter for each thread.
             /** @type {((thread: any) => void)[]} */
             const endListeners = [];
@@ -1161,7 +1168,7 @@ export function createKernelModule(){
                  *   to expire in guest time like any other.
                  */
                 block: (thread, reason, timed)=>{
-                    if (live())
+                    if (waits(thread))
                     {
                         state.scheduler.block(thread, reason, timed);
                     }
@@ -1291,9 +1298,9 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 wait: (object, thread, timed)=>
-                    live() ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.wait(object, thread, timed) : WaitResult.FAILED,
                 /** @param {any} object @param {any} thread */
-                poll: (object, thread)=>(live()
+                poll: (object, thread)=>(waits(thread)
                     ? state.sync.poll(object, thread) : WaitResult.FAILED),
 
                 /**
@@ -1306,7 +1313,7 @@ export function createKernelModule(){
                  * @param {any} thread @param {number} milliseconds
                  */
                 sleep(thread, milliseconds){
-                    if (!live())
+                    if (!waits(thread))
                     {
                         return;
                     }
@@ -1323,16 +1330,16 @@ export function createKernelModule(){
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
                 waitAll: (objects, thread, timed)=>
-                    live() ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
+                    waits(thread) ? state.sync.waitAll(objects, thread, timed) : WaitResult.FAILED,
                 /**
                  * @param {any[]} objects @param {any} thread
                  * @param {{ deadline?: number, result?: number }} [timed]
                  */
-                waitAny: (objects, thread, timed)=>live()
+                waitAny: (objects, thread, timed)=>waits(thread)
                     ? state.sync.waitAny(objects, thread, timed)
                     : { index: -1, result: WaitResult.FAILED },
                 /** @param {any[]} objects @param {any} thread */
-                pollAny: (objects, thread)=>(live()
+                pollAny: (objects, thread)=>(waits(thread)
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
                 setEvent: (/** @type {any} */ object)=>{
