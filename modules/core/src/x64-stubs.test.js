@@ -25,6 +25,7 @@ import {
 } from './layers/win32/kernel32/thread-calls.js';
 import { LONG_CALL_CODE, createCallbacks } from './layers/bridge/internal/callback.js';
 import { ENDED, RAN, RUN, jobLoopCode } from './layers/win32/common/job-loop.js';
+import { stackByEsp } from './layers/cpu/stack-pointer.fixture.js';
 
 const RAX = 0;
 const RCX = 1;
@@ -375,7 +376,7 @@ test('a callback in a 64-bit process enters its routine in the x64 convention', 
     /** @type {Uint8Array[]} */
     const placed = [];
     const callbacks = createCallbacks({
-        cpu: { readReg32: ()=>0, bits: ()=>64 },
+        cpu: { ...stackByEsp, readReg32: ()=>0, bits: ()=>64 },
         kernel: {
             threads: ()=>[worker],
             /** @param {any} thread @param {any} where */

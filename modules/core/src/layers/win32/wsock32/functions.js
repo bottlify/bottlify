@@ -275,6 +275,7 @@ class PendingSend extends ByteRange {
  *           Where a readiness notification goes -- the same window queue
  *           PostMessage uses, so a program's own PeekMessage loop sees it.
  * @property {(handle: number) => void} signalEvent
+ * @property {(handle: number) => void} resetEvent
  *           Signals a kernel event object by its guest handle, for
  *           WSAEventSelect. A stale or mistyped handle is the program's
  *           mistake, not a fault here.
@@ -335,7 +336,7 @@ const BASE_PROTOCOLS = Object.freeze([
  * @param {WinsockHost} host
  */
 export function createWinsockFunctions(host){
-    const { guest, registry, post, signalEvent } = host;
+    const { guest, registry, post, signalEvent, resetEvent } = host;
 
     /**
      * The last error, per thread.
@@ -1159,11 +1160,21 @@ export function createWinsockFunctions(host){
      */
     const eventOf = overlapped=>(guest.u32(overlapped + WSAOVERLAPPED.hEvent) & ~1) >>> 0;
 
-    /** An operation begun and not yet done, as Internal says while it lasts. */
-    const begin = (/** @type {number} */ overlapped)=>{
+    /**
+     * An operation begun and not yet done, as Internal says while it lasts.
+     * Its event is cleared: one left signalled by the operation before would
+     * end the wait for this one.
+     *
+     * @param {number} overlapped @param {number} event
+     */
+    const begin = (overlapped, event)=>{
         failures.delete(overlapped);
         guest.set32(overlapped + WSAOVERLAPPED.Internal, STATUS_PENDING);
         guest.set32(overlapped + WSAOVERLAPPED.InternalHigh, 0);
+        if (event !== 0)
+        {
+            resetEvent(event);
+        }
     };
 
     /**
@@ -1316,7 +1327,7 @@ export function createWinsockFunctions(host){
             // Pending: the counts belong to the completion, and writing them
             // now is what makes a program read a byte count for data that has
             // not arrived. A socket closed under the operation aborts it.
-            begin(overlapped);
+            begin(overlapped, event);
             const record = { kind: 'recv', overlapped, buffers: taken };
             socket.pending.push(record);
             inFlight.set(overlapped, until(socket, attempt).then(outcome=>{
@@ -1403,7 +1414,7 @@ export function createWinsockFunctions(host){
         }
         // Preserve the tail before writing any overlapping status fields.
         const pending = sendRest(socket, bytes, sent);
-        begin(overlapped);
+        begin(overlapped, event);
         inFlight.set(overlapped, pending.then(outcome=>{
             complete(overlapped, event, outcome.error
                 ? { error: outcome.error === WSAENOTSOCK ? WSA_OPERATION_ABORTED : outcome.error,
@@ -3447,7 +3458,7 @@ export function createWinsockFunctions(host){
                     return fail(outcome.error === WSAEWOULDBLOCK
                         ? WSA_IO_PENDING : outcome.error, 0);
                 }
-                begin(overlapped);
+                begin(overlapped, event);
                 inFlight.set(overlapped, until(listener,
                     ()=>registry.accept(listener, accepting), accepting)
                     .then(arrived=>{
@@ -3592,7 +3603,7 @@ export function createWinsockFunctions(host){
                 {
                     return result.then(answer);
                 }
-                begin(overlapped);
+                begin(overlapped, event);
                 inFlight.set(overlapped, result.then(made=>{
                     complete(overlapped, event, made, socket, false);
                 }));

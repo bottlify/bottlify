@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { PAGE_BYTES, createMemory } from '@bottlify/cellar';
+import { PAGE_BYTES, createMemory, openMemory } from '@bottlify/cellar';
 import { createCacheTranslationStore }
     from '../../../core/src/layers/cpu/internal/translation-store.js';
 import { fullOfFrames } from '../../../core/src/process/full-of-frames.fixture.js';
@@ -274,6 +274,60 @@ test('a batch takes only pages free now, a share of them: no frame of the progra
     assert.deepEqual(emits(), { here: true, pages: 2 }, 'an eighth of those free each time');
     await turn();
     assert.equal(run.pages.free(), free, 'given back');
+});
+
+test('beside a program\'s homes a batch has the cache move nothing and waits for none of it,'
+    + ' whichever thread the cache is kept on', async t=>{
+    const run = await createMemory({ memory: { hot: 256 << 20, window: 1 << 30,
+        limit: 768 << 20 }, threads: 4 });
+    t.after(()=>run.close());
+    const keeper = await run.openKeeper({ disk: null });
+    const reader = run.reader({ ...keeper.calls });
+    for (let n = 0; n < 60; n++)
+    {
+        assert.ok(reader.put(`body/${n}`, new Uint8Array(1 << 20)));
+    }
+    // Below the homes nothing is free but what the cache's bodies would leave, as beside a
+    // program's tables and libraries; past them the free pages lie one to three in a row.
+    const { pages } = run;
+    const fill = ()=>{
+        for (let page = pages.first; page < pages.homesAt; page++)
+        {
+            pages.takeAt(page, 1);
+        }
+    };
+    fill();
+    const next = random(0x5ca1e);
+    for (let page = pages.homesAt; page < pages.first + pages.count;
+        page += 2 + Math.floor(next() * 3))
+    {
+        pages.takeAt(page, 1);
+    }
+    const { wait } = Atomics;
+    t.after(()=>{ Atomics.wait = wait; });
+    let waits = 0;
+    Atomics.wait = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
+        waits++;
+        return Reflect.apply(wait, Atomics, args);
+    });
+    // The second is a thread's the cache is not kept on, which can only wait for it.
+    for (const on of [run, openMemory(run.memory)])
+    {
+        const rooms = createBatchRooms(on, reason=>assert.fail(reason));
+        const { moved } = keeper.figures();
+        for (let batch = 0; batch < 8; batch++)
+        {
+            const ranges = rooms.forBatch(16);
+            rooms.answered(ranges, 16, undefined);
+            await turn();
+            assert.equal(rooms.lent(), 0);
+            fill();
+        }
+        const { none, ranges } = rooms.figures();
+        assert.deepEqual({ none, waits, moved: keeper.figures().moved - moved },
+            { none: 0, waits: 0, moved: 0 });
+        assert.ok(ranges >= 8, `${ranges} ranges`);
+    }
 });
 
 /** Programs down the translation worker, by what the run gives its batches. */

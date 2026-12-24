@@ -749,7 +749,7 @@ test('a number given out and attributes set are changes the session hears', ()=>
     const heard = [];
     const { source } = mounted();
     const tree = createOverlay({ source, writable: createMemoryStore(),
-        onChanged: change=>heard.push(change) });
+        onChanged: (path, kind)=>heard.push({ path, kind }) });
     tree.fileId(['Readme.TXT']);
     tree.fileId(['Readme.TXT']);
     assert.deepEqual(heard, [{ path: 'Readme.TXT', kind: 'named' }], 'once, when it is given');

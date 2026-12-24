@@ -46,6 +46,8 @@ function machine(options = {}){
         // executable and asking for execute rejects a real handler.
         /** @param {number} at */
         isMapped: at=>at > 0 && at < bytes.length,
+        /** @param {number} at @param {number} length */
+        writable: (at, length)=>at > 0 && at + length <= bytes.length,
         teb: ()=>TEB,
         registers: ()=>({ ...registers }),
         // What the bridge does with such an answer once the caller resumes.
@@ -881,7 +883,7 @@ test('a stack overflow reaches the last-chance filter where there is stack left 
     assert.equal(m.get(m.get(m.called[0].args[0]) + RECORD.CODE), STATUS.STACK_OVERFLOW);
     assert.deepEqual(ended.splice(0), [STATUS.STACK_OVERFLOW], 'which declined it');
 
-    await overflow({ isMapped: ()=>false });
+    await overflow({ writable: ()=>false });
     assert.equal(m.called.length, 1, 'with none left it is not called');
     assert.deepEqual(ended, ['overflowed', STATUS.STACK_OVERFLOW], 'and the process ends');
 });

@@ -33,6 +33,7 @@ import {
 import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
 import * as structs from './structs.js';
+import { testDirectory } from '../user32/directory.fixture.js';
 
 const [PSP, PSH] = [structs.PROPSHEETPAGE.at(4), structs.PROPSHEETHEADER.at(4)];
 /** A page's and a sheet's description in their first versions. */
@@ -340,7 +341,7 @@ function setup({ modal = false, guest = false } = {}){
         },
     });
 
-    const fns = createWindowFunctions({
+    const fns = createWindowFunctions({ directory: testDirectory(),
         guest: memory.guest,
         handles,
         queue,

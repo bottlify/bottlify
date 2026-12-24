@@ -27,7 +27,7 @@ import {
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from './remote/direct3d.js';
 import { sharedGuest } from './remote/lending.fixture.js';
 import { createBackend } from './webgpu/backend.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { portOver } from '../memory/pointers.fixture.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 
