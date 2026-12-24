@@ -291,6 +291,38 @@ test('an access over a 4 GiB boundary faults at its first missing byte, and stor
         Array.from({ length: 16 }, ()=>0xee), 'a masked store over both');
 });
 
+test('fxsave writes sixteen vector registers in long mode, and fxrstor reads them back', ()=>{
+    // fninit; fld1; fxsave [rsi]; fninit; xorps xmm15, xmm15; ldmxcsr [rsi + 512]; fxrstor [rsi]
+    const IMAGE = 0x300000;
+    const code = [0xdb, 0xe3, 0xd9, 0xe8, 0x0f, 0xae, 0x06, 0xdb, 0xe3, 0x45, 0x0f, 0x57, 0xff,
+        0x0f, 0xae, 0x96, 0, 2, 0, 0, 0x0f, 0xae, 0x0e];
+    /** @param {number} at */
+    const machineAt = at=>{
+        const { layout, memory, view, state } = machine();
+        const bytes = new Uint8Array(memory.buffer);
+        bytes.set(code, CODE);
+        for (let i = 0; i < 16; i++)
+        {
+            bytes.fill(0x10 + i, layout.xmm + 16 * i, layout.xmm + 16 * i + 16);
+        }
+        view.setUint32(IMAGE + 512, 0x1fbf, true);
+        view.setBigUint64(layout.regs + 6 * 8, BigInt(at), true);
+        state.syncIn();
+        return { layout, bytes, view, state };
+    };
+    const { layout, bytes, view, state } = machineAt(IMAGE);
+    const before = bytes.slice(layout.xmm, layout.xmm + 256);
+    interpret64(state, 7);
+    state.syncOut();
+    assert.deepEqual(bytes.slice(IMAGE + 160, IMAGE + 416), before, 'XMM0 to XMM15');
+    assert.equal(view.getBigUint64(IMAGE + 32, true), 0x8000000000000000n, 'ST(0), its mantissa');
+    assert.deepEqual(bytes.slice(layout.xmm, layout.xmm + 256), before, 'and back');
+    assert.equal(view.getUint32(layout.mxcsr, true), 0x1f80);
+    const off = machineAt(IMAGE + 8);
+    assert.throws(()=>interpret64(off.state, 7), e=>e instanceof Fault && e.vector === 13,
+        'an image off sixteen bytes');
+});
+
 test('a masked store goes where rdi says, whatever the instruction before it reached', ()=>{
     // movdqu xmm0, [rsi]; pcmpeqd xmm1, xmm1 (mm1); maskmovdqu xmm0, xmm1 (maskmovq mm1, mm1)
     const [HIGHER, LOWER] = [0x500000, 0x300000];

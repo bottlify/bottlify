@@ -962,15 +962,16 @@ function conditionBits(state, a, c, ordered, t1){
 /**
  * `fxsave`: the 512-byte x87/SSE image -- control and status words, the
  * abridged tag byte (a bit per physical register, set when it holds a value),
- * MXCSR and its mask, ST(0)..ST(7) in 16-byte slots and XMM0..XMM7. The
+ * MXCSR and its mask, ST(0)..ST(7) in 16-byte slots and the XMM registers,
+ * eight of them or, in long mode, sixteen (`xmms`). The
  * instruction and operand pointers are zero, as the rest of the model keeps
  * none, and the reserved tail is left as it was. The mask leaves out DAZ
  * (0xffbf), which the SSE model does not implement, so a program that tests it
  * before setting it does not.
  *
- * @param {import('./ir.js').EvalState} state @param {number} where
+ * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
-export function fxsave(state, where){
+export function fxsave(state, where, xmms = 8){
     /** @param {number} offset @param {number} size @param {number} value */
     const put = (offset, size, value)=>state.memory.write(where + offset, size, value >>> 0);
     state.memory.probeStore?.(where, 512);
@@ -990,19 +991,19 @@ export function fxsave(state, where){
         writeF80(state, where + 32 + 16 * i, scratchU32);
         put(32 + 16 * i + 10, 2, 0);
         put(32 + 16 * i + 12, 4, 0);
-        for (let j = 0; j < 4; j++)
-        {
-            put(160 + 16 * i + 4 * j, 4, state.xmm[i * 4 + j]);
-        }
+    }
+    for (let j = 0; j < xmms * 4; j++)
+    {
+        put(160 + 4 * j, 4, state.xmm[j]);
     }
 }
 
 /**
  * `fxrstor`: the image `fxsave` writes, read back.
  *
- * @param {import('./ir.js').EvalState} state @param {number} where
+ * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
-export function fxrstor(state, where){
+export function fxrstor(state, where, xmms = 8){
     state.control = state.memory.read(where, 2);
     const word = state.memory.read(where + 2, 2);
     state.status = word & ~0x3800;
@@ -1013,10 +1014,10 @@ export function fxrstor(state, where){
     for (let i = 0; i < 8; i++)
     {
         restoreF80(state, (state.top + i) & 7, where + 32 + 16 * i);
-        for (let j = 0; j < 4; j++)
-        {
-            state.xmm[i * 4 + j] = state.memory.read(where + 160 + 16 * i + 4 * j, 4) >>> 0;
-        }
+    }
+    for (let j = 0; j < xmms * 4; j++)
+    {
+        state.xmm[j] = state.memory.read(where + 160 + 4 * j, 4) >>> 0;
     }
 }
 

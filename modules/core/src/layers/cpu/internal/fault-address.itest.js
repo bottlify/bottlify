@@ -40,9 +40,10 @@ const le = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value 
 
 /**
  * An instruction on [esi], how many bytes it reaches, what leaves the x87 stack as it was;
- * `left` for one that long mode leaves to the interpreter (`emit/long-ops.js`).
+ * `left` for one that long mode leaves to the interpreter (`emit/long-ops.js`), or both widths do;
+ * `step` for one whose address must be aligned to it.
  *
- * @type {[string, number, number[], { long?: boolean, left?: boolean,
+ * @type {[string, number, number[], { long?: boolean, left?: boolean | 'both', step?: number,
  *     before?: number[], after?: number[] }?][]}
  */
 const ACCESSES = [
@@ -66,6 +67,7 @@ const ACCESSES = [
     ['fbstp m80', 10, [0xdf, 0x36], { before: [0xd9, 0xe8], left: true }],
     ['fnstenv m', 28, [0xd9, 0x36], { left: true }],
     ['fnsave m', 108, [0xdd, 0x36], { left: true }],
+    ['fxsave m', 512, [0x0f, 0xae, 0x06], { left: 'both', step: 16 }],
     ['movq m, mm', 8, [0x0f, 0x7f, 0x06], { after: [0x0f, 0x77] }],
     ['movhps m, x', 8, [0x0f, 0x17, 0x06]],
     // [edi], where the loop counts: the address and the count change places round it.
@@ -132,14 +134,15 @@ for (const [bits, spaced] of /** @type {[32 | 64, boolean][]} */ ([[32, false], 
             const wrong = [];
             let least = 1;
             let cases = 0;
-            for (const [name, size, access, { long = false, left = false, ...round } = {}]
+            for (const [name, size, access, { long = false, left = false, step = 1,
+                ...round } = {}]
                 of ACCESSES)
             {
                 if (long && bits === 32)
                 {
                     continue;
                 }
-                for (const from of new Set([-size, 1 - size, -size >> 1, -1, 0]))
+                for (const from of new Set([-size, step - size, -size >> 1, -step, 0]))
                 {
                     for (const closed of [[0], [1], [0, 1]])
                     {
@@ -165,7 +168,10 @@ for (const [bits, spaced] of /** @type {[32 | 64, boolean][]} */ ([[32, false], 
                         }
                         const fault = h.fault();
                         const { translatedShare } = h.cork().diagnostics();
-                        least = left && bits === 64 ? least : Math.min(least, translatedShare);
+                        if (left !== 'both' && !(left && bits === 64))
+                        {
+                            least = Math.min(least, translatedShare);
+                        }
                         // An access that reaches no closed page runs, and the loop to its end.
                         const right = missing === undefined ? h.halted() && !fault
                             : fault?.address === missing && fault.vector === 14
