@@ -7373,6 +7373,49 @@ test('an MDI child brought to the top is told WM_CHILDACTIVATE and becomes the a
     assert.deepEqual(told, [], 'SWP_NOACTIVATE: nothing said');
 });
 
+test('Alt+F4 and the close box are the window menu\'s Close, where there is one', async()=>{
+    // The menu's own text names the shortcut (Close, Alt+F4); a CS_NOCLOSE class has no Close.
+    const [SYSKEYDOWN, SYSCOMMAND, CLOSE, NCLBUTTONDOWN] = [0x0104, 0x0112, 0x0010, 0x00a1];
+    const [F4, SC_CLOSE, HTCLOSE, ALT_HELD, CS_NOCLOSE] = [0x73, 0xf060, 20, 0x20000000, 0x200];
+    /** @type {number[][]} */
+    const seen = [];
+    const { fns, memory } = listening(({ hwnd, message, wParam })=>{
+        if (message === SYSCOMMAND || message === CLOSE)
+        {
+            seen.push([hwnd, message, wParam & 0xfff0]);
+        }
+        return message === CLOSE ? 0 : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    /** @param {number} to @param {number} message @param {number} wParam @param {number} lParam */
+    const told = async(to, message, wParam, lParam)=>{
+        seen.length = 0;
+        await fns.SendMessageA.handler([to, message, wParam, lParam]);
+        return seen.splice(0);
+    };
+    const closed = [[hwnd, SYSCOMMAND, SC_CLOSE], [hwnd, CLOSE, 0]];
+    assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), closed);
+    assert.deepEqual(await told(child, SYSKEYDOWN, F4, ALT_HELD), closed, 'the top-level window');
+    assert.deepEqual(await told(hwnd, NCLBUTTONDOWN, HTCLOSE, 0), closed);
+    assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, 0), [], 'F4 with nobody focused, no Alt');
+    const menu = fns.GetSystemMenu.handler([hwnd, 0]);
+    for (const [what, change, back] of /** @type {[string, () => any, () => any][]} */ ([
+        ['grayed', ()=>fns.EnableMenuItem.handler([menu, SC_CLOSE, 1]),
+            ()=>fns.EnableMenuItem.handler([menu, SC_CLOSE, 0])],
+        ['taken out', ()=>fns.DeleteMenu.handler([menu, SC_CLOSE, 0]),
+            ()=>fns.GetSystemMenu.handler([hwnd, 1])],
+        ['of a CS_NOCLOSE class', ()=>fns.SetClassLongA.handler([hwnd, -26, CS_NOCLOSE]),
+            ()=>fns.SetClassLongA.handler([hwnd, -26, 0])]]))
+    {
+        change();
+        assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), [], what);
+        assert.deepEqual(await told(hwnd, NCLBUTTONDOWN, HTCLOSE, 0), [], what);
+        back();
+        assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), closed, `not ${what} again`);
+    }
+});
+
 test('a window draws around a sibling over a child that clips its siblings, and its children'
     + ' under WS_CLIPCHILDREN, and under a top-level window over it', ()=>{
     // Inside one top-level window a visible region leaves out what is over

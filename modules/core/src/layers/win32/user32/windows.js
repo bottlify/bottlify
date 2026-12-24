@@ -181,6 +181,12 @@ const SC_MOUSEMENU = 0xf090;
 const SC_KEYMENU = 0xf100;
 const VK_MENU = 0x12;
 const VK_F10 = 0x79;
+const VK_F4 = 0x73;
+/** A system key message's lParam bit: ALT was down as the key was pressed. */
+const ALT_HELD = 0x20000000;
+/** A class whose windows have no Close. */
+const CS_NOCLOSE = 0x0200;
+const [MF_GRAYED, MF_DISABLED] = [0x0001, 0x0002];
 const SPACE = 0x20;
 /** The keys that open a window's menu when let go alone. */
 const MENU_KEYS = new Set([VK_MENU, VK_F10]);
@@ -6550,6 +6556,19 @@ export function createWindowFunctions(host){
     };
     let printSaid = false;
 
+    /**
+     * Whether a window's menu has Close to choose, which its box and Alt+F4 are too: not in a
+     * CS_NOCLOSE class, nor where the program grayed the item or took it out.
+     *
+     * @param {any} record
+     */
+    const closes = record=>{
+        const menu = menus.menuOf(record.systemMenu ?? 0);
+        const item = menu?.items.find((/** @type {any} */ each)=>each.id === SC_CLOSE);
+        return ((record.cls ?? classNamed(record.className))?.style & CS_NOCLOSE) === 0
+            && (!menu || Boolean(item) && ((item.state ?? 0) & (MF_GRAYED | MF_DISABLED)) === 0);
+    };
+
     /** The key of `MENU_KEYS` held with nothing pressed since, or 0. */
     let menuKey = 0;
     /**
@@ -6659,7 +6678,8 @@ export function createWindowFunctions(host){
                 }
                 if (hit === HTCLOSE)
                 {
-                    return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
+                    return !closes(record) ? 0 : send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE,
+                        message.lParam, thread);
                 }
                 if (hit === HTMENU)
                 {
@@ -6678,6 +6698,13 @@ export function createWindowFunctions(host){
             case WM_KEYDOWN:
             case WM_SYSKEYDOWN:
                 menuKey = MENU_KEYS.has(message.wParam & 0xff) ? message.wParam & 0xff : 0;
+                // Alt+F4, the window menu's shortcut for Close.
+                if (message.message === WM_SYSKEYDOWN && (message.wParam & 0xff) === VK_F4
+                    && (message.lParam & ALT_HELD) !== 0)
+                {
+                    const top = topLevelOf(record);
+                    return closes(top) ? send(top.hwnd, WM_SYSCOMMAND, SC_CLOSE, 0, thread) : 0;
+                }
                 return 0;
             case WM_SYSKEYUP: {
                 const alone = menuKey !== 0 && menuKey === (message.wParam & 0xff);
