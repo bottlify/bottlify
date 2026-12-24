@@ -12,7 +12,7 @@ import { callExport } from './internal/host-call.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';
-import { isDeclared, shapeOf } from '../../system/signature.js';
+import { argBytesOf } from '../../system/signature.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -466,11 +466,9 @@ export function createBridgeModule(){
                     convention = Convention.STDCALL, handler,
                     preserveResult = false, lastError = true,
                 } = spec;
-                const form = { thiscall: convention === Convention.THISCALL,
+                const argBytes = argBytesOf(spec, { thiscall: convention === Convention.THISCALL,
                     // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) };
-                const declared = shapeOf(spec, form);
-                const { argBytes } = declared;
+                    name: name.slice(name.indexOf('!') + 1) });
                 if (argBytes === undefined)
                 {
                     throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
@@ -491,11 +489,8 @@ export function createBridgeModule(){
                 state.callbacks.reserve();
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
-                state.dispatcher.register(id,
-                    { name, convention, handler, lastError, ...declared,
-                        // The engine's own traps, which no program's name reaches, aside.
-                        undeclared: spec.undeclared
-                            ?? (name.includes('!') && !isDeclared(spec, form)) });
+                state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
+                    spec });
                 state.dispatcher.placed(address, name);
                 return address;
             };

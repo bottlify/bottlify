@@ -14,12 +14,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HIGH, layerAt } from './check-wide-addresses.mjs';
 import { createBridgeModule } from '../../modules/core/src/layers/bridge/module.js';
+import { createDispatcher } from '../../modules/core/src/layers/bridge/internal/dispatch.js';
+import { argBytesOf } from '../../modules/core/src/system/signature.js';
 import { testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
 
 test('the bridge registers every function of a 64-bit process\'s libraries', async()=>{
     const { libraries } = await layerAt(HIGH);
     let traps = 0;
+    // A signature is read at a function's first call: each entry is made here as that makes it.
+    const dispatcher = createDispatcher(/** @type {any} */ ({ cpu: { bits: ()=>64 },
+        memory: { writer: ()=>-1 }, parking: {} }));
     const log = await testLog();
     const cpu = { bits: ()=>64, onTrap: ()=>{},
         registerTrap: ()=>({ id: ++traps, address: 0x1000 + traps * 16 }) };
@@ -43,6 +48,11 @@ test('the bridge registers every function of a 64-bit process\'s libraries', asy
             try
             {
                 bridge.register(`${library}!${name}`, spec);
+                const { convention = 'stdcall', handler } = spec;
+                dispatcher.register(registered, { name: `${library}!${name}`, convention, handler,
+                    spec,
+                    argBytes: argBytesOf(spec, { thiscall: convention === 'thiscall', name }) });
+                dispatcher.entry(registered);
             }
             catch (e){
                 refused.push(String(/** @type {Error} */ (e).message));
