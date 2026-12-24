@@ -165,7 +165,11 @@ const sources = directory=>readdirSync(directory).flatMap(name=>{
         : name.endsWith('.js') && !/\.(test|itest|fixture|x86)\.js$/.test(name) ? [path] : [];
 });
 
-/** Each library's places: a directory of win32, or a layer beside it. */
+/**
+ * Each library's places: a directory of win32, or a layer beside it.
+ *
+ * @returns {Map<string, Place[]>}
+ */
 function scan(){
     /** @type {Map<string, string[]>} */
     const libraries = new Map();
@@ -178,7 +182,8 @@ function scan(){
             libraries.set(library, [...libraries.get(library) ?? [], readFileSync(path, 'utf8')]);
         }
     }
-    return new Map([...libraries].map(([library, texts])=>[library, placesIn(texts)])
+    return new Map([...libraries].map(([library, texts])=>
+        /** @type {[string, Place[]]} */ ([library, placesIn(texts)]))
         .filter(([, places])=>places.length > 0));
 }
 

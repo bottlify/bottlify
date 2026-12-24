@@ -41,7 +41,6 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { guestPut, writeAt } from '../kernel32/vfs.js';
 import { bufferPort, verifyGuestRange, writeRange } from '../../../system/port.js';
-import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -262,20 +261,6 @@ const dwords = (...values)=>new Uint8Array(Uint32Array.from(values, value=>value
 const fourccOf = (name, upper)=>{
     const bytes = encodeAnsi((upper ? name.toUpperCase() : name).slice(0, 4).padEnd(4, ' '));
     return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
-};
-
-/**
- * A name as a terminated string of either width. Narrowed, it is in the ANSI
- * page, a character the page lacks as the default character.
- *
- * @param {string} text @param {boolean} wide
- */
-const encode = (text, wide)=>{
-    if (!wide)
-    {
-        return encodeAnsi(`${text}\0`);
-    }
-    return utf16z(text);
 };
 
 /**
@@ -975,7 +960,8 @@ export function createMmioFunctions(host){
         if (procedure !== null)
         {
             own = (host.allocate?.(MMIOINFO.size) ?? 0) >>> 0;
-            const text = path === null ? null : encode(path, procedure.wide);
+            const text = path === null ? null
+                : (procedure.wide ? guest.W : guest.A).encode(path, true);
             name = own === 0 || text === null ? 0 : (host.allocate?.(text.length) ?? 0) >>> 0;
             if (own === 0 || (text !== null && name === 0))
             {
@@ -1184,7 +1170,8 @@ export function createMmioFunctions(host){
                 + 'which this build cannot call');
             return MMIOERR_CANNOTOPEN;
         }
-        const blocks = [MMIOINFO.size, ...[from, to].map(name=>encode(name, procedure.wide))]
+        const blocks = [MMIOINFO.size, ...[from, to].map(name=>
+            (procedure.wide ? guest.W : guest.A).encode(name, true))]
             .map(what=>{
                 const bytes = typeof what === 'number' ? new Uint8Array(what) : what;
                 const block = (host.allocate?.(bytes.length) ?? 0) >>> 0;
@@ -1256,14 +1243,15 @@ export function createMmioFunctions(host){
      * MMIO_PARSE: the name made whole over the caller's. One too long for the
      * buffer is refused, cut to fit by the wide call and left alone by the ANSI one.
      *
-     * @param {number} address @param {string} name @param {number} info @param {boolean} wide
+     * @param {number} address @param {string} name @param {number} info
+     * @param {import('../common/text.js').Text} text  The call's.
      */
-    const parseName = (address, name, info, wide)=>{
+    const parseName = (address, name, info, text)=>{
         const whole = locate(name, false);
-        const fits = encode(whole, wide).length <= PARSED_NAME * (wide ? 2 : 1);
-        if (fits || wide)
+        const fits = text.length(whole) < PARSED_NAME;
+        if (fits || text.wide)
         {
-            guest.setBytes(address, encode(whole.slice(0, PARSED_NAME - 1), wide));
+            text.write(address, whole, PARSED_NAME);
         }
         if (!fits && info !== 0)
         {
@@ -1283,7 +1271,8 @@ export function createMmioFunctions(host){
         /** @param {number[]} args */
         handler: ([name, info, flags])=>{
             const text = !name ? null : guest.text(name, wide, wide ? MAX_PATH * 2 : WHOLE_NAME);
-            return text !== null && (flags & MMIO_PARSE) !== 0 ? parseName(name, text, info, wide)
+            return text !== null && (flags & MMIO_PARSE) !== 0
+                ? parseName(name, text, info, wide ? guest.W : guest.A)
                 : openFile(text, info, flags >>> 0, wide);
         },
     });
