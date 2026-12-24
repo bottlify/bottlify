@@ -1373,6 +1373,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
+- [`fixtures/vulkan-program.mjs`](fixtures/vulkan-program.mjs) - A Vulkan program that shows frames of colour
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program

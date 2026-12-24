@@ -2567,6 +2567,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/vulkan-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Vulkan program that shows frames of colour",
+   "command": "",
+   "tests": []
+  },
+  {
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,

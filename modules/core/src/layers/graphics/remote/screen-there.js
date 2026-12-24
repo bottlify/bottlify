@@ -90,7 +90,6 @@ export async function surfacesThere(run, there, source){
 
 /**
  * The first process's display and the screen there, as the presenter's half beside it calls them.
- *
  * @param {RunMemory} run @param {any} worker  which `giveCanvas` gave the canvas
  * @param {ScreenLink} there @param {number} source
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} windows
