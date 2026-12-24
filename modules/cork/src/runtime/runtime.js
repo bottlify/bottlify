@@ -245,8 +245,8 @@ export function createCorkRuntime(env){
         }
     };
     /** By how much more a block inside a region is met at a further top before it has a region
-     * of its own there: the function it is in is met as often, and holds it. */
-    const INNER = 8;
+     * of its own there: the function it is in is met as often, first, and holds it. */
+    const INNER = 2;
     /**
      * How often an address is met at a top it has no entry for before a region is asked for:
      * once where none runs at any top, and as often as any code where one does, as a program
@@ -646,10 +646,12 @@ export function createCorkRuntime(env){
          */
         framesWritten: rt.framesWritten,
         noteHot(eip, top = 0, hotness = 0){
-            // The host counts an address to 255, whatever top it is met at (`arrivalsAt`);
-            // 256 is the runtime's own word for code it dropped.
+            // The host has counted an address since it had an entry (`onPublished`): what is met
+            // interpreted from then on is met at another top. 256 is the runtime's own word
+            // for code it dropped.
             const arrivals = hotness > 255 ? 1 : arrivalsAt(eip);
-            if (arrivals === 1 || (variantHeat.get(keyOf(eip, top & 7)) ?? 0) >= arrivals)
+            if (hotness >= arrivals || arrivals === 1
+                || (variantHeat.get(keyOf(eip, top & 7)) ?? 0) >= arrivals)
             {
                 note(eip, top, hotness);
             }
