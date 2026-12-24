@@ -2385,6 +2385,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/many-functions-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program whose frames call hundreds of functions, from one frame on by a second thread too, its frames' times left in a file",
+   "command": "",
+   "tests": []
+  },
+  {
    "category": "fixtures",
    "kind": "fixture",
    "browser": false,

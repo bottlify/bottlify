@@ -1309,6 +1309,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program
 - [`fixtures/file-rounds-program.mjs`](fixtures/file-rounds-program.mjs) - A program that reads a file by 4 KB into its heap and writes each piece to another, for ever
+- [`fixtures/many-functions-program.mjs`](fixtures/many-functions-program.mjs) - A program whose frames call hundreds of functions, from one frame on by a second thread too, its frames' times left in a file
 - [`fixtures/input-program.mjs`](fixtures/input-program.mjs) - A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame
 - [`fixtures/gl-glsl-program.mjs`](fixtures/gl-glsl-program.mjs) - An OpenGL 2.0 GLSL test program (also triangle.mjs --glsl)
 - [`fixtures/spawn-program.mjs`](fixtures/spawn-program.mjs) - A parent-process test program

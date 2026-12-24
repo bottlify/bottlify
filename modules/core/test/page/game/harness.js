@@ -2270,6 +2270,7 @@ export function createHarness(canvas, how = {}){
                     // Why its last report was not answered, where it was not.
                     answer: one.answer ?? null, unanswered: one.unanswered ?? null,
                     answeredMsAgo: one.answeredMsAgo ?? null,
+                    opened: one.opened ?? null, ahead: one.ahead ?? null,
                     // Its own translator's account, less the lists a profile run fills.
                     cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
                         : null })),

@@ -71,8 +71,17 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
             }
         }
     };
+    /** @type {Uint8Array} */
+    let marked = new Uint8Array(0);
     /** @param {number} entry */
-    const marksOf = entry=>new Uint8Array(buffer(), at + usedSlot(entry), 1)[0];
+    const marksOf = entry=>{
+        // A memory of one thread that grew left the view with no length.
+        if (marked.length === 0)
+        {
+            marked = new Uint8Array(buffer(), at, Tables.USED_SIZE);
+        }
+        return marked[usedSlot(entry)];
+    };
     return {
         /** Ends the window that is over, where one is: between slices. */
         step(){
