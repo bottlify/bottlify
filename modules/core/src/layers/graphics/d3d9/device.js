@@ -111,6 +111,10 @@ import {
 import {
     D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY, addDirect3D9StageDefaults, isSampler,
 } from './samplerstates.js';
+import { copyFloats } from '../../../system/floats.js';
+
+/** A clip plane never set. */
+const NO_PLANE = new Float32Array(4);
 
 /** D3DUSAGE_QUERY_SRGBREAD and D3DUSAGE_QUERY_SRGBWRITE, asked of CheckDeviceFormat. */
 const USAGE_QUERY_SRGBREAD = 0x00010000;
@@ -3438,7 +3442,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         GetTransform(type, out){
             // A seam consumes the read-only matrix before returning to the program.
             const matrix = transforms.get(type) ?? IDENTITY;
-            out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
+            out.matrix = out.borrow ? matrix : new Float32Array(matrix);
             return D3D_OK;
         },
 
@@ -3505,10 +3509,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const at = clipPlaneAt(index);
             if (recording)
             {
-                recording.clipPlanes.set(at, Float32Array.from(plane));
+                recording.clipPlanes.set(at, new Float32Array(plane));
                 return D3D_OK;
             }
-            clipPlanes.set(at, Float32Array.from(plane));
+            clipPlanes.set(at, new Float32Array(plane));
             return stateChanged(false);
         },
 
@@ -3521,7 +3525,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.plane = Float32Array.from(clipPlanes.get(clipPlaneAt(index)) ?? [0, 0, 0, 0]);
+            out.plane = new Float32Array(clipPlanes.get(clipPlaneAt(index)) ?? NO_PLANE);
             return D3D_OK;
         },
 
@@ -5498,8 +5502,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const at = register * width;
             if (which === 'floats')
             {
-                map.set(start + register, Float32Array.from(
-                    { length: 4 }, (_, i)=>values[at + i]));
+                const floats = new Float32Array(4);
+                copyFloats(floats, 0, values, at, 4);
+                map.set(start + register, floats);
             }
             else if (which === 'ints')
             {

@@ -2189,6 +2189,27 @@ function programRig(r){
     r.words(0x2000, [0, 1, 2]);
 }
 
+test('a program\'s parameters reach the GPU bit for bit', async()=>{
+    const r = rig();
+    programRig(r);
+    // Signalling NaNs: patterns a JavaScript number does not carry.
+    const [local, env] = [[0x7f812345, 0xff800001, 0x7fa00000, 0xffffffff],
+        [0xff800002, 0x7f800003, 0x7f800004, 0xffbfffff]].map(bits=>new Uint32Array(bits));
+    r.context.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1,
+        /** @type {any} */ (new Float32Array(local.buffer)));
+    r.context.glProgramEnvParameter4fARB(GL.VERTEX_PROGRAM_ARB, 2,
+        /** @type {any} */ (new Float32Array(env.buffer)));
+    r.context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    r.renderer.present(r.context);
+    await r.renderer.settled();
+    const sent = r.gpu.of('writeBuffer').map(({ bytes })=>Buffer.from(bytes));
+    for (const given of [local, env])
+    {
+        assert.ok(sent.some(bytes=>bytes.includes(Buffer.from(given.buffer))),
+            [...given].map(word=>word.toString(16)).join());
+    }
+});
+
 /** @param {ReturnType<typeof rig>} r */
 function recordPrograms(r, seed = 41){
     const c = r.context;

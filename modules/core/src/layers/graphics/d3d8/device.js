@@ -91,6 +91,10 @@ import {
     REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, parseShader,
 } from '../d3d9/shader.js';
 import { D3D8_COMMANDS, commandRefusals } from './commands.js';
+import { copyFloats, sameFloats } from '../../../system/floats.js';
+
+/** A clip plane never set. */
+const NO_PLANE = new Float32Array(4);
 
 export { DEVICE_STATE, LIGHT_ENABLED };
 
@@ -1533,8 +1537,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         }
         for (let at = 0; at < registers; at++)
         {
-            recording[recorded].set(register + at,
-                Float32Array.from({ length: 4 }, (_, index)=>values[at * 4 + index]));
+            const floats = new Float32Array(4);
+            copyFloats(floats, 0, values, at * 4, 4);
+            recording[recorded].set(register + at, floats);
         }
         return D3D_OK;
     };
@@ -2293,7 +2298,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             // A seam consumes the read-only matrix before returning to the program.
             const matrix = transforms.get(type) ?? IDENTITY;
-            out.matrix = out.borrow ? matrix : Float32Array.from(matrix);
+            out.matrix = out.borrow ? matrix : new Float32Array(matrix);
             return D3D_OK;
         },
 
@@ -2684,14 +2689,13 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             if (recording)
             {
-                recording.clipPlanes.set(index, Float32Array.from(plane));
+                recording.clipPlanes.set(index, new Float32Array(plane));
                 return D3D_OK;
             }
-            const held = clipPlanes.get(index);
-            if (held === undefined || held.some((value, at)=>
-                !Object.is(value, Math.fround(plane[at]))))
+            const [held, given] = [clipPlanes.get(index), new Float32Array(plane)];
+            if (held === undefined || !sameFloats(held, given))
             {
-                clipPlanes.set(index, Float32Array.from(plane));
+                clipPlanes.set(index, given);
                 drawStateVersion++;
             }
             return D3D_OK;
@@ -2708,7 +2712,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.plane = Float32Array.from(clipPlanes.get(index) ?? [0, 0, 0, 0]);
+            out.plane = new Float32Array(clipPlanes.get(index) ?? NO_PLANE);
             return D3D_OK;
         },
 

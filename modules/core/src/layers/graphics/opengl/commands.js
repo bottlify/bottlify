@@ -562,13 +562,14 @@ function addUniforms(){
         {
             // The values as the vector form's are given: a view of that many, filled again.
             const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
+            // Filled by its words, of either kind: a NaN's bits do not outlive a number.
+            const words = new Int32Array(values.buffer);
             TABLE[`glUniform${n}${kind}`] = {
                 args: 1 + n,
                 make: (context, c)=>{
-                    const given = kind === 'f' ? c.argFloats : c.argInts;
                     for (let k = 0; k < n; k++)
                     {
-                        values[k] = given[1 + k];
+                        words[k] = c.argInts[1 + k];
                     }
                     return context.uniform(c.arg(0) | 0, 1, values, kind, n);
                 },

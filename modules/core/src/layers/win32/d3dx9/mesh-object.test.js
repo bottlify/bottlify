@@ -393,6 +393,14 @@ test('a clone converts each vertex to its declaration and keeps the faces and at
         assert.deepEqual([0, 1, 2, 3].map(k=>to.getFloat32(k * 4, true)),
             [1, 0.4, 0.2, 0].map(Math.fround),
             'a colour, B G R A in memory, as R G B A floats');
+
+        // FLOAT3 to FLOAT4: what is there bit for bit, NaNs no number carries among it.
+        const wider = vertexConverter(/** @type {any} */ ([{ stream: 0, offset: 0, type: 2,
+            method: 0, usage: 5, usageIndex: 0 }]), /** @type {any} */ ([{ stream: 0, offset: 0,
+            type: 3, method: 0, usage: 5, usageIndex: 0 }]));
+        const bits = new Uint32Array([0x7f812345, 0xff800001, 0xffffffff]);
+        wider(new DataView(bits.buffer), to);
+        assert.deepEqual([0, 1, 2, 3].map(k=>to.getUint32(k * 4, true)), [...bits, 0x3f800000]);
     });
 
 test('a mesh clone converts whole vertices and clears gaps across reused chunks', async()=>{

@@ -190,6 +190,14 @@ void main() { c = colour * float(k + v.y + m[1][1]) * f; }`]])
     assert.deepEqual([...gl.getUniform(program, k).values], [Math.fround(1 / 3)],
         'kept as the shader carries it');
     assert.deepEqual([...gl.getUniform(program, m).values], [1, 3, 2, 4], 'given row by row');
+    // An integer put there for floatBitsToInt: a NaN's bits, and another NaN over them.
+    for (const bits of [0x7f812345, 0x7fc00000, 0xff800001])
+    {
+        gl.uniform(f, 1, new Float32Array(new Uint32Array([bits]).buffer), 'f', 1);
+        const { values } = gl.getUniform(program, f);
+        assert.equal(new Uint32Array(Float32Array.from(values).buffer)[0].toString(16),
+            bits.toString(16));
+    }
     gl.uniform(k, 1, [1], 'f', 1);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'a float call for a double');
     gl.uniform(f, 1, [1], 'd', 1);

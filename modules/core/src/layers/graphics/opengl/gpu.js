@@ -108,6 +108,7 @@ import {
     GLSL_IMAGE_BINDING, GLSL_STORAGE_BINDING, GLSL_VERTEX_BINDING, feedbackWrites,
     samplerTypeOf, textureLayoutOf,
 } from './glsl-wgsl.js';
+import { wordsOf } from '../../../system/floats.js';
 
 /**
  * A framebuffer object is drawn upside down -- its first row GL's bottom
@@ -712,9 +713,10 @@ const NO_CONTEXT = Object.freeze({});
 
 /**
  * Four floats of a parameter file into a uniform block, element by element: a view of the
- * four made for each parameter of each draw was much of what a frame allocated.
+ * four made for each parameter of each draw was much of what a frame allocated. Both as words
+ * (`wordsOf`), which keeps a NaN's bits.
  *
- * @param {Float32Array} to @param {number} at @param {Float32Array} from @param {number} start
+ * @param {Int32Array} to @param {number} at @param {Int32Array} from @param {number} start
  */
 const copyFour = (to, at, from, start)=>{
     to[at] = from[start];
@@ -4467,6 +4469,8 @@ export function createGpuRenderer(services){
             cached?.block ?? null);
         // Written where the slot lies in its page, rather than through a view made for it.
         const block = placed.page.floats;
+        const [words, local, env] = [wordsOf(block), wordsOf(program.local),
+            wordsOf(program.env)];
         const base = placed.dynamicOffset >>> 2;
         for (let index = 0; index < needs.params.length; index++)
         {
@@ -4475,10 +4479,10 @@ export function createGpuRenderer(services){
             switch (slot.source)
             {
                 case 'local':
-                    copyFour(block, base + index * 4, program.local, at);
+                    copyFour(words, base + index * 4, local, at);
                     break;
                 case 'env':
-                    copyFour(block, base + index * 4, program.env, at);
+                    copyFour(words, base + index * 4, env, at);
                     break;
                 case 'constant':
                     block.set(/** @type {readonly number[]} */ (slot.values), base + index * 4);
