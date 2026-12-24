@@ -335,7 +335,8 @@ export function createStore(state){
             form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
-                : { holderAt: entries.holderAt, holds: rt.facts.holds },
+                : { holderAt: entries.holderAt, holds: rt.facts.holds,
+                    switchOnce: settings.switchOnce === true },
             note(region, stops){
                 counts.formedBlocks += region.blocks.length;
                 for (const block of region.blocks)

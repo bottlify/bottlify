@@ -27,7 +27,8 @@ import { stopsOf } from './translated-once.js';
  *     note?: (region: Region, unrun: number[]) => void }} Surroundings
  */
 /** @typedef {{ holderAt: (address: number, top: number) => number,
- *     holds: (facts: number, address: number) => boolean }} Running */
+ *     holds: (facts: number, address: number) => boolean, switchOnce?: boolean }} Running
+ *     `switchOnce`: the setting */
 
 /**
  * @param {Surroundings} around @param {number} entryTop
@@ -45,7 +46,7 @@ export function formFirst({ form, seen, running, note }, entryTop, seam){
         : stops.filter(address=>address !== seam);
     note?.(reachable, unrun);
     const held = running === null ? []
-        : stopsOf(reachable, entryTop, running.holderAt, running.holds);
+        : stopsOf(reachable, entryTop, running.holderAt, running.holds, running.switchOnce);
     if (held.length === 0)
     {
         return { region: reachable, unrun, held };
