@@ -51,6 +51,7 @@
  * flag every routine checks first, and leaves to the trap.
  */
 
+import { GuestBlock } from '../../../system/guest-block.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
@@ -317,6 +318,9 @@ export function createCommandReader(deps){
     const wordAt = address=>(ramWords !== null
         ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
+    // Made once: a sum made at each take is a number on the heap past 2 GiB.
+    const pendingAt = block + SHADOW.DRAWS_PENDING;
+    const headAt = block + SHADOW.COMMAND_HEAD;
     let tail = 0;
     /**
      * How far the ring is zero again. A record not written yet has no length, so what was read
@@ -331,7 +335,8 @@ export function createCommandReader(deps){
      * The records being taken, named by their place: the ring is one, and what reads them
      * keeps none of them past `take`. One of its own for a take made inside another.
      */
-    const span = new GuestSpan(guest, ring, 0);
+    const opened = new GuestBlock(guest, ring, bytes);
+    const span = new GuestSpan(guest, ring, 0, opened);
     /** Where the unread records' words lie, the ring read through the memory, and if they do. */
     /** @type {{ words: Int32Array, at: number }} */
     const unread = { words: new Int32Array(0), at: 0 };
@@ -343,7 +348,7 @@ export function createCommandReader(deps){
             unread.words = ramWords;
             unread.at = (ringAt + tail) / 4;
         }
-        together = ramWords !== null || guest.placedWords(ring + tail, count, unread);
+        together = ramWords !== null || opened.placedWords(tail, count, unread);
     };
     /**
      * The length in words of the record `at` words into the unread ones, read in order as the
@@ -359,12 +364,12 @@ export function createCommandReader(deps){
     const takeSpan = length=>{
         if (reading)
         {
-            return take(new GuestSpan(guest, ring + tail, length));
+            return take(new GuestSpan(guest, ring + tail, length, opened, tail));
         }
         reading = true;
         try
         {
-            span.address = ring + tail;
+            span.offset = tail;
             span.length = length;
             return take(span);
         }
@@ -379,15 +384,15 @@ export function createCommandReader(deps){
          *     before they are made
          */
         take(before){
-            const pending = readWord(block + SHADOW.DRAWS_PENDING);
+            const pending = readWord(pendingAt);
             if (pending !== 0)
             {
                 raised ||= pending;
                 // Lowered before the head is read: a draw written after this
                 // raises it again, and one before it is read now.
-                guest.set32(block + SHADOW.DRAWS_PENDING, 0);
+                guest.set32(pendingAt, 0);
             }
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = readWord(headAt);
             if (head === tail)
             {
                 return;
@@ -449,7 +454,7 @@ export function createCommandReader(deps){
                 // another executor may have taken space since the head was read
                 // here: the head goes back only from where it was read, as one
                 // compare-and-swap, and otherwise the next take starts it over.
-                if (guest.compareExchange32(block + SHADOW.COMMAND_HEAD, head, 0) === head)
+                if (guest.compareExchange32(headAt, head, 0) === head)
                 {
                     tail = 0;
                     cleared = 0;
@@ -466,7 +471,7 @@ export function createCommandReader(deps){
         taken: ()=>taken,
         /** The bytes of records written and not taken yet. */
         waiting(){
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = readWord(headAt);
             return head > tail && head <= bytes ? head - tail : 0;
         },
         /**
@@ -476,7 +481,7 @@ export function createCommandReader(deps){
          * @param {(word: number) => boolean} test
          */
         holds(test){
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = readWord(headAt);
             if (head <= tail || head > bytes)
             {
                 return false;
@@ -497,7 +502,7 @@ export function createCommandReader(deps){
          * leaves them there.
          */
         queued(){
-            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            const head = readWord(headAt);
             if (head <= tail || head > bytes)
             {
                 return 0;

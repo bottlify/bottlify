@@ -11,13 +11,31 @@ import { guestFields, verifyGuestRange, writeRange } from './port.js';
  * A source used synchronously by a guest API. Resource creation can
  * allocate guest storage before consuming it, so carry the address until
  * the destination is ready. Deferred calls must own the bytes they record.
+ * One of a block opened once (`GuestBlock`) is read by its offset there.
  */
 export class GuestSpan {
-    /** @param {import('./port.js').Port} guest @param {number} address @param {number} length */
-    constructor(guest, address, length){
+    /**
+     * @param {import('./port.js').Port} guest @param {number} address @param {number} length
+     * @param {import('./guest-block.js').GuestBlock | null} [block] @param {number} [offset]
+     */
+    constructor(guest, address, length, block = null, offset = 0){
         this.guest = guest;
-        this.address = address;
         this.length = length;
+        this.block = block;
+        this.offset = offset;
+        /** What `offset` is from: the block's address, made once, or the span's own. */
+        this.origin = block ? block.address : address - offset;
+    }
+
+    get address(){
+        return this.origin + this.offset;
+    }
+
+    /** Moved by its address, it is of no block any more. */
+    set address(address){
+        this.block = null;
+        this.offset = 0;
+        this.origin = address;
     }
 
     /**
@@ -32,7 +50,8 @@ export class GuestSpan {
     subarray(from = 0, end = this.length){
         const low = from < 0 ? Math.max(this.length + from, 0) : Math.min(from, this.length);
         const high = end < 0 ? this.length + end : Math.min(end, this.length);
-        return new GuestSpan(this.guest, this.address + low, Math.max(0, high - low));
+        return new GuestSpan(this.guest, this.address + low, Math.max(0, high - low), this.block,
+            this.offset + low);
     }
 }
 
@@ -118,7 +137,14 @@ export function putBytes(into, at, source, from = 0, length = source.byteLength 
         const size = Math.min(length, source.byteLength - from);
         if (size > 0)
         {
-            source.guest.snapshot(source.address + from, size, into, at);
+            if (source.block)
+            {
+                source.block.snapshot(source.offset + from, size, into, at);
+            }
+            else
+            {
+                source.guest.snapshot(source.address + from, size, into, at);
+            }
         }
     }
     else if (from === 0 && length >= source.byteLength)

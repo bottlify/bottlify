@@ -281,7 +281,9 @@ export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.o
 export const placedRecords = (records, length, into)=>{
     if (records instanceof GuestSpan)
     {
-        return records.guest.placedWords(records.address, Math.floor(length / 4), into);
+        const count = Math.floor(length / 4);
+        return records.block ? records.block.placedWords(records.offset, count, into)
+            : records.guest.placedWords(records.address, count, into);
     }
     if (records.byteOffset % 4 !== 0)
     {
@@ -538,8 +540,7 @@ export function commandSet(slots, table){
         const whole = placedRecords(records, end, run.lie);
         const placed = run.lie.words;
         const base = whole ? run.lie.at : 0;
-        const near = whole ? null : run.near.lay(/** @type {GuestSpan} */ (records).guest,
-            /** @type {GuestSpan} */ (records).address, end);
+        const near = whole ? null : run.near.of(/** @type {GuestSpan} */ (records), end);
         run.records = records;
         run.objects = objects;
         run.next = 0;

@@ -975,9 +975,14 @@ export function createMemoryModule(){
                  * @param {number} address @param {number} count
                  * @param {{ words: Int32Array, at: number }} into
                  */
-                placedWords: (address, count, into)=>{
-                    const from = wholeAddress(address);
-                    const at = live() && from % 4 === 0 ? placedRun(from, count * 4) : -1;
+                placedWords: function placedWords(address, count, into){
+                    if (address < 0)
+                    {
+                        return placedWords(wholeAddress(address), count, into);
+                    }
+                    // Handed on as it came: made whole here it would be another number on the
+                    // heap at every call past 2 GiB.
+                    const at = live() && address % 4 === 0 ? placedRun(address, count * 4) : -1;
                     const shared = at >= 0 ? sharedWords(at + count * 4) : null;
                     if (shared === null || !within(shared, at, count * 4))
                     {

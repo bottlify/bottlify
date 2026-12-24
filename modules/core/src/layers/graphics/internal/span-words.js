@@ -42,15 +42,22 @@ export class SpanWords {
         this.reach = WORDS;
         this.guest = /** @type {import('../../../system/port.js').Port | null} */ (null);
         this.address = 0;
+        /** The block the span is of, if it is of one, and where in it. */
+        this.block = /** @type {import('../../../system/guest-block.js').GuestBlock | null} */ (
+            null);
+        this.offset = 0;
         /** The span's whole dwords, and those copied: the first one's index, and how many. */
         this.length = 0;
         this.from = 0;
         this.count = 0;
     }
 
-    /** @param {GuestSpan} span @returns {SpanWords} */
-    of(span){
-        return this.lay(span.guest, span.address, span.length);
+    /** @param {GuestSpan} span @param {number} [length]  of it, from its start */
+    of(span, length = span.length){
+        this.lay(span.guest, span.address, length);
+        this.block = span.block;
+        this.offset = span.offset;
+        return this;
     }
 
     /**
@@ -60,6 +67,7 @@ export class SpanWords {
     lay(guest, address, length){
         this.guest = guest;
         this.address = address;
+        this.block = null;
         this.length = length >>> 2;
         this.from = this.count = 0;
         this.reach = WORDS;
@@ -68,7 +76,7 @@ export class SpanWords {
 
     /** Lets go of the memory it read. */
     leave(){
-        this.guest = null;
+        this.guest = this.block = null;
         this.length = this.count = 0;
     }
 
@@ -120,7 +128,9 @@ export class SpanWords {
     put(index, count, into, to){
         const { guest } = this;
         const take = index >= 0 ? Math.max(0, Math.min(count, this.length - index)) : 0;
-        if (take > 0 && guest?.placedWords(this.address + index * 4, take, PLACE))
+        if (take > 0 && (this.block
+            ? this.block.placedWords(this.offset + index * 4, take, PLACE)
+            : guest?.placedWords(this.address + index * 4, take, PLACE)))
         {
             const { words, at } = PLACE;
             for (let k = 0; k < take; k++)
