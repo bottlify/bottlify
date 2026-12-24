@@ -1,0 +1,295 @@
+<!doctype html>
+<!--
+  Copyright © 2026 Bottlify Project
+  Licensed under the Mozilla Public License, version 2.0
+  See LICENSE for details
+
+  What a browser's graphics process keeps of WebGPU objects a page is done with. No engine: each
+  button makes many of one kind and lets go of them, by destroy() where there is one, else by
+  forgetting them. A page cannot read the graphics process, so that is read outside: before,
+  after each button, after "Destroy the device", and after the tab is closed.
+
+  By address: ?do=buffers,groups runs those in order and then stands still (the state is in
+  document.title and window.answer); &times=N does each N times; &worker=1 in a worker, as the
+  engine draws; &end=1 destroys the device and unconfigures the canvas after them. One file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU held probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 60em; }
+  button { font: inherit; padding: 6px 10px; margin: 0 6px 6px 0; }
+  canvas { width: 160px; height: 100px; display: block; margin: 8px 0; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>GPU held probe</h1>
+<div id="steps"></div>
+<canvas id="canvas" width="1280" height="800"></canvas>
+<pre id="out"></pre>
+<script type="module">
+/** All of it in one function: its text is the worker's too. @returns the steps by name */
+async function open(canvas, refused){
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter)
+    {
+        throw new Error('no WebGPU adapter here');
+    }
+    const device = await adapter.requestDevice();
+    const { queue } = device;
+    device.addEventListener('uncapturederror', ({ error })=>refused(error.message));
+    const done = ()=>queue.onSubmittedWorkDone();
+    const turn = ()=>new Promise(resolve=>setTimeout(resolve));
+    const KB = 1024;
+    const layout = device.createBindGroupLayout({ entries: [
+        { binding: 0, visibility: 3, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: 2, texture: {} }, { binding: 2, visibility: 2, sampler: {} }] });
+    const module = device.createShaderModule({ code: `
+        @group(0) @binding(0) var<uniform> tint: vec4f;
+        @group(0) @binding(1) var picture: texture_2d<f32>;
+        @group(0) @binding(2) var how: sampler;
+        @vertex fn vs(@builtin(vertex_index) k: u32) -> @builtin(position) vec4f {
+            return vec4f(f32(k & 1) * 4 - 1, f32(k >> 1) * 4 - 1, tint.w, 1); }
+        @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+            return textureSample(picture, how, at.xy / 64) * tint; }` });
+    const pipeline = await device.createRenderPipelineAsync({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets: [{ format: 'rgba8unorm' }] } });
+    const uniform = device.createBuffer({ size: 256, usage: 0x40 | 0x08 });
+    const sampler = device.createSampler({});
+    const textureOf = (size = 64)=>device.createTexture({ size: [size, size],
+        format: 'rgba8unorm', usage: 0x10 | 0x04 | 0x02 });
+    const [picture, target] = [textureOf(), textureOf()];
+    const groupOf = ()=>device.createBindGroup({ layout, entries: [
+        { binding: 0, resource: { buffer: uniform } },
+        { binding: 1, resource: picture.createView() }, { binding: 2, resource: sampler }] });
+    const pixels = new Uint8Array(64 * KB);
+    /** `count` times `one`, `part` of them a submit, the GPU waited for after each. */
+    const rounds = async(count, part, one, waits = true)=>{
+        for (let at = 0; at < count; at += part)
+        {
+            const encoder = device.createCommandEncoder();
+            const spent = [];
+            for (let k = 0; k < part; k++)
+            {
+                spent.push(one(encoder, at + k));
+            }
+            queue.submit([encoder.finish()]);
+            spent.forEach(each=>each?.destroy?.());
+            await (waits ? done() : turn());
+        }
+        await done();
+    };
+    const passTo = (encoder, view)=>encoder.beginRenderPass({ colorAttachments: [{ view,
+        loadOp: 'clear', storeOp: 'store' }] });
+    const buffer = (size = KB)=>{
+        const made = device.createBuffer({ size, usage: 0x20 | 0x08 });
+        queue.writeBuffer(made, 0, pixels, 0, size);
+        return made;
+    };
+    const texture = ()=>{
+        const made = textureOf();
+        queue.writeTexture({ texture: made }, pixels, { bytesPerRow: 256 }, [64, 64]);
+        return made;
+    };
+    /** Drawn with once, as the engine's are. */
+    const draw = (encoder, groups)=>{
+        const pass = passTo(encoder, target.createView());
+        pass.setPipeline(pipeline);
+        groups.forEach(group=>{
+            pass.setBindGroup(0, group);
+            pass.draw(3);
+        });
+        pass.end();
+    };
+    let context = null;
+    const STEPS = {
+        buffers: ['100,000 buffers of 1 KB, written, destroyed', ()=>
+            rounds(100_000, 500, ()=>buffer())],
+        'buffers-dropped': ['20,000 buffers of 1 KB, written, forgotten without destroy()', ()=>
+            rounds(20_000, 500, ()=>void buffer())],
+        write: ['writeBuffer, 1 GB by 64 KB into one buffer, the GPU waited for every 16 MB', async()=>{
+            const into = buffer(64 * KB);
+            await rounds(16 * KB, 256, ()=>void queue.writeBuffer(into, 0, pixels));
+            into.destroy();
+        }],
+        'write-ahead': ['The same, no wait between', async()=>{
+            const into = buffer(64 * KB);
+            await rounds(16 * KB, 256, ()=>void queue.writeBuffer(into, 0, pixels), false);
+            into.destroy();
+        }],
+        groups: ['100,000 bind groups, made and forgotten, never drawn with', ()=>
+            rounds(100_000, 500, ()=>void groupOf())],
+        'groups-drawn': ['100,000 bind groups, each drawn with once, forgotten', ()=>
+            rounds(200, 1, encoder=>void draw(encoder, Array.from({ length: 500 }, groupOf)))],
+        'group-kept': ['100,000 draws with one bind group', ()=>{
+            const group = groupOf();
+            return rounds(200, 1, encoder=>void draw(encoder, new Array(500).fill(group)));
+        }],
+        textures: ['10,000 textures of 64 x 64, written, destroyed', ()=>
+            rounds(10_000, 100, texture)],
+        'textures-dropped': ['10,000 textures, written, forgotten without destroy()', ()=>
+            rounds(10_000, 100, ()=>void texture())],
+        views: ['100,000 views of one texture, forgotten', ()=>
+            rounds(100_000, 500, ()=>void picture.createView())],
+        staging: ['10,000 buffers of 64 KB mapped at creation, copied from, destroyed', async()=>{
+            const into = buffer(64 * KB);
+            await rounds(10_000, 100, encoder=>{
+                const made = device.createBuffer({ size: 64 * KB, usage: 0x04,
+                    mappedAtCreation: true });
+                new Uint8Array(made.getMappedRange()).fill(1);
+                made.unmap();
+                encoder.copyBufferToBuffer(made, 0, into, 0, 64 * KB);
+                return made;
+            });
+            into.destroy();
+        }],
+        map: ['mapAsync, 3,000 read-backs of 1 MB through a ring of three', async()=>{
+            const from = device.createBuffer({ size: KB * KB, usage: 0x04 | 0x08 });
+            const ring = [0, 1, 2].map(()=>device.createBuffer({ size: KB * KB,
+                usage: 0x01 | 0x08 }));
+            for (let k = 0; k < 3000; k++)
+            {
+                const one = ring[k % 3];
+                const encoder = device.createCommandEncoder();
+                encoder.copyBufferToBuffer(from, 0, one, 0, KB * KB);
+                queue.submit([encoder.finish()]);
+                await one.mapAsync(1);
+                one.getMappedRange();
+                one.unmap();
+            }
+            [from, ...ring].forEach(each=>each.destroy());
+        }],
+        encoders: ['20,000 command encoders with a pass each, a submit each', ()=>
+            rounds(20_000, 1, encoder=>void passTo(encoder, target.createView()).end(), false)],
+        canvas: ['1,000 frames on the canvas', async()=>{
+            context ??= canvas.getContext('webgpu');
+            context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+            for (let k = 0; k < 1000; k++)
+            {
+                const encoder = device.createCommandEncoder();
+                passTo(encoder, context.getCurrentTexture().createView()).end();
+                queue.submit([encoder.finish()]);
+                await (globalThis.requestAnimationFrame && !globalThis.document?.hidden
+                    ? new Promise(requestAnimationFrame) : turn());
+            }
+            await done();
+        }],
+        end: ['Unconfigure the canvas and destroy the device', async()=>{
+            await done();
+            context?.unconfigure();
+            device.destroy();
+        }],
+    };
+    return STEPS;
+}
+
+const asked = new URLSearchParams(location.search);
+const out = document.getElementById('out');
+const say = line=>{
+    out.textContent += `${line}\n`;
+    document.title = line;
+};
+/** The first few refusals: an object the browser refused was never made. */
+const refusals = [];
+const refused = message=>{
+    refusals.push(message);
+    if (refusals.length <= 3)
+    {
+        say(`refused: ${message}`);
+    }
+};
+const canvas = document.getElementById('canvas');
+/** What runs a step, by its name, here or in a worker; and every step's words. */
+async function player(){
+    if (asked.get('worker') !== '1')
+    {
+        const steps = await open(canvas, refused);
+        return { words: Object.entries(steps).map(([name, [words]])=>[name, words]),
+            run: name=>steps[name][1]() };
+    }
+    const text = `const opened = ${open};
+        let steps = null;
+        onmessage = async({ data })=>{
+            try
+            {
+                if (data.canvas)
+                {
+                    steps = await opened(data.canvas, refused=>postMessage({ refused }));
+                    postMessage({ words: Object.entries(steps).map(([name, [words]])=>[name, words]) });
+                    return;
+                }
+                await steps[data.name][1]();
+                postMessage({ done: true });
+            }
+            catch (e){
+                postMessage({ failed: String(e?.message ?? e) });
+            }
+        };`;
+    const worker = new Worker(URL.createObjectURL(new Blob([text], { type: 'text/javascript' })));
+    const ask = (message, transfer = [])=>new Promise((resolve, reject)=>{
+        worker.onerror = e=>reject(new Error(e.message));
+        worker.onmessage = ({ data })=>{
+            if (data.refused)
+            {
+                refused(data.refused);
+                return;
+            }
+            data.failed ? reject(new Error(data.failed)) : resolve(data);
+        };
+        worker.postMessage(message, transfer);
+    });
+    const off = canvas.transferControlToOffscreen();
+    const { words } = await ask({ canvas: off }, [off]);
+    return { words, run: name=>ask({ name }) };
+}
+let busy = Promise.resolve();
+try
+{
+    const { words, run } = await player();
+    const times = Math.max(1, Number(asked.get('times')) || 1);
+    const go = (name, of)=>{
+        busy = busy.then(async()=>{
+            const began = performance.now();
+            for (let k = 0; k < (name === 'end' ? 1 : times); k++)
+            {
+                say(`${name}: running${times > 1 ? ` ${k + 1} of ${times}` : ''}`);
+                await run(name);
+            }
+            say(`${name}: done, ${of}; ${((performance.now() - began) / 1000).toFixed(1)} s, ${
+                refusals.length} refused`);
+        }).catch(e=>say(`${name}: FAILED ${e?.message ?? e}`));
+        return busy;
+    };
+    for (const [name, of] of words)
+    {
+        const button = document.createElement('button');
+        button.textContent = `${name}: ${of}`;
+        button.onclick = ()=>go(name, of);
+        document.getElementById('steps').append(button);
+    }
+    const listed = (asked.get('do') ?? '').split(',').filter(Boolean);
+    if (asked.get('end') === '1')
+    {
+        listed.push('end');
+    }
+    const known = new Map(words);
+    for (const name of listed)
+    {
+        await (known.has(name) ? go(name, known.get(name)) : say(`${name}: no such step`));
+    }
+    say(listed.length > 0 ? `all done: ${listed.join(', ')}` : 'ready: press one at a time');
+    globalThis.answer = { ran: listed, refused: refusals, text: out.textContent };
+}
+catch (e){
+    say(`not measured: ${e?.message ?? e}`);
+    globalThis.answer = { error: String(e?.message ?? e) };
+}
+</script>
+</body>
+</html>
