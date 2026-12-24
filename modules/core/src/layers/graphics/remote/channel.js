@@ -743,8 +743,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /**
      * Waits until a block let go of that the played side still reads
      * is read and given back, and answers whether one was: the heap has no
-     * room, or too much waits (`leavingMost`). Their lends are all sent: before a record
-     * opens (`writing`), and here outside one.
+     * room, or too much waits (`leavingMost`). Inside an open record nothing can be sent, so
+     * only a block whose lends are all sent is waited for. A lend not sent is not claimed
+     * either: one made ahead is found by its address, stashed or not.
      */
     const takeBack = ()=>{
         const before = lender?.leaving() ?? 0;
@@ -756,14 +757,18 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         {
             flush();
         }
+        if (!lender?.leavingSent())
+        {
+            return false;
+        }
         const deadline = now() + FENCE_MS;
         for (;;)
         {
             whileFull?.();
             const seen = back.seen();
             back.drain();
-            lender?.giveRead();
-            if ((lender?.leaving() ?? 0) < before)
+            lender.giveRead();
+            if (lender.leaving() < before)
             {
                 return true;
             }

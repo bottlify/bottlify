@@ -218,6 +218,8 @@ export function placeLending(run){
  *     nothing is out. A lend made ahead is read where its range lies, which a block given back
  *     to the heap no longer says: it read as zeros
  * @property {() => number} leaving  how many blocks wait so
+ * @property {() => boolean} leavingSent  whether one of them waits only for lends that are sent:
+ *     no other can be read while a record is open
  * @property {() => boolean} leavingMost  whether they hold more than the stash would: their pages
  *     are pinned, and a program whose next blocks find none left faults at its first store there
  * @property {() => void} giveRead  those the played side has read by now given back. Never from
@@ -642,6 +644,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
         },
         leaving: ()=>leaving.length,
+        leavingSent: ()=>leaving.some(({ lends })=>!lends.some(lend=>unsent.includes(lend))),
         leavingMost: ()=>leavingBytes > STASH_BYTES,
         claim,
         claimAtEnd,
