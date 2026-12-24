@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
+import { testRun } from '../../cpu/testing.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
     GUARD_PAGES, IMAGE_MAPPED, PROCESS_ALLOCATE, RELEASE_PART, TABLES, arenaRegion,
@@ -2787,7 +2788,7 @@ test('GetWriteWatch over the write clock: every page written since its last repo
                 return count;
             },
             epochs: ()=>[],
-        });
+        }, testRun);
         const fns = createHeapFunctions({ ...host, setLastError: ()=>{},
             watchWrites: (from, length)=>clock.watch(from, length) });
         const view = new DataView(host.bytes.buffer);

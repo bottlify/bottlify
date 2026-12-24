@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { testRun } from '../testing.fixture.js';
 import { createWriteClock } from './write-clock.js';
 
 /**
@@ -46,7 +47,8 @@ function marks(){
 }
 
 /** @param {ReturnType<typeof marks>} engine */
-const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engine.epochs });
+const clockOver = engine=>createWriteClock({ take: engine.take, epochs: ()=>engine.epochs },
+    testRun);
 
 test('every watch takes the engine\'s marks into the clock\'s one scratch list', ()=>{
     const lists = new Set();
@@ -58,7 +60,7 @@ test('every watch takes the engine\'s marks into the clock\'s one scratch list',
             return 1;
         },
         epochs: ()=>[],
-    });
+    }, testRun);
     const first = clock.watch(4096, 4);
     const second = clock.watch(8192, 4);
     assert.deepEqual([...first.take(4096, 4)], [1]);
@@ -421,4 +423,43 @@ test('watches over blocks of pages answer what a clock asked page by page answer
         }
         assert.ok(found > 400, `seed ${seed}: ${found} pages found`);
     }
+});
+
+test('where the run has no room for a block its pages are written at every look, and once there is'
+    + ' room every one of them once more', ()=>{
+    const engine = marks();
+    let room = false;
+    /** @type {number[]} */
+    const places = [];
+    const clock = createWriteClock({ take: engine.take, epochs: ()=>engine.epochs }, {
+        memory: testRun.memory,
+        place(bytes, options){
+            assert.deepEqual(options, { wait: false }, 'a look waits for no room');
+            const at = room ? testRun.place(bytes) : -1;
+            places.push(at);
+            return at;
+        },
+    });
+    // Two blocks, all their pages found written at the first look, as never armed.
+    const whole = clock.watch(0x700000, 0x102000);
+    const part = clock.watch(0x700000, 2 * 4096);
+    whole.take(0x700000, 0x102000);
+    const all = Array.from({ length: 258 }, (_, k)=>0x700 + k);
+    engine.tested(0x701);
+    assert.deepEqual(whole.take(0x700000, 0x102000), all, 'found written, with no room to say so');
+    assert.deepEqual(whole.take(0x700000, 0x102000), all, 'and never as clean from then on');
+    assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
+    const before = clock.lastWrite(0x700000, 4096);
+    assert.ok(clock.lastWrite(0x700000, 4096) > before, 'written since, at every asking');
+    room = true;
+    engine.tested(0x702);
+    assert.deepEqual(whole.take(0x700000, 0x102000), all, 'which were written is not known');
+    assert.deepEqual(whole.take(0x700000, 0x102000), [0x800, 0x801], 'the other has none yet');
+    engine.tested(0x801);
+    assert.deepEqual(whole.take(0x700000, 0x102000), [0x800, 0x801]);
+    assert.deepEqual(whole.take(0x700000, 0x102000), []);
+    assert.deepEqual(part.take(0x700000, 2 * 4096), [0x700, 0x701]);
+    assert.deepEqual(part.take(0x700000, 2 * 4096), []);
+    assert.equal(clock.lastWrite(0x700000, 4096), clock.lastWrite(0x700000, 4096));
+    assert.equal(places.filter(at=>at >= 0).length, 2);
 });

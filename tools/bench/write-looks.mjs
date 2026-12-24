@@ -58,7 +58,7 @@ const clock = createWriteClock({
         epochs[1] += 2;
         return epochs;
     },
-});
+}, run);
 const watch = clock.watch(at, whole);
 watch.take(at, whole);
 watch.take(at, whole);
