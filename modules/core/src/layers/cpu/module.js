@@ -29,6 +29,7 @@ import {
     SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
+import { readWaited } from '../../system/waited.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -1211,7 +1212,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const warmBody = (space, key)=>{
-                        if (cache.space(space).with(key, ()=>true, { wait: true }) === true)
+                        if (readWaited(cache.space(space), key, ()=>true) === true)
                         {
                             return true;
                         }
@@ -1226,8 +1227,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const bringBody = (space, key)=>{
-                        const here = ()=>cache.space(space).with(key, ()=>true, { wait: true })
-                            === true;
+                        const here = ()=>readWaited(cache.space(space), key, ()=>true) === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
