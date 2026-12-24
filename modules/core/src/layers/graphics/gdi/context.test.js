@@ -2283,3 +2283,21 @@ test('a colour with the low bit of its top byte is a palette index, whatever the
         assert.equal(drawing.setPixel(HDC, 0, 0, (top << 24 | 1) >>> 0), 1);
     }
 });
+
+test('a mirrored DC paints a rectangle on its mirrored pixels, and a region a column before', ()=>{
+    // Wine's dib.c "rtl": PatBlt and Rectangle, and PaintRgn beside them.
+    const { fns, screen } = wiredGdi();
+    const hdc = fns.GetDC.handler([0]);
+    fns.SelectObject.handler([hdc, fns.CreateSolidBrush.handler([RED_COLOR])]);
+    fns.SelectObject.handler([hdc, fns.CreatePen.handler([0, 1, RED_COLOR])]);
+    fns.SetLayout.handler([hdc, 1]);
+    const columns = (/** @type {number} */ y)=>[...new Array(16).keys()]
+        .filter(x=>(screen.read(x, y) & 0xffffff) === RED_PIXEL);
+    fns.PatBlt.handler([hdc, 2, 1, 3, 1, PATCOPY]);
+    fns.PatBlt.handler([hdc, 5, 2, -3, 1, PATCOPY]);
+    fns.Rectangle.handler([hdc, 2, 3, 5, 5]);
+    assert.deepEqual([1, 2, 3].map(columns), [[11, 12, 13], [11, 12, 13], [11, 12, 13]]);
+    const region = fns.CreateRectRgn.handler([2, 6, 5, 7]);
+    fns.PaintRgn.handler([hdc, region]);
+    assert.deepEqual(columns(6), [10, 11, 12]);
+});

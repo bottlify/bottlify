@@ -754,6 +754,17 @@ export function createDrawingFunctions(
             ? mappedView(dc, interfaces) : interfaces;
     };
 
+    /**
+     * A region's rectangles on the device, each by its two corners.
+     *
+     * @param {number} handle @param {import('./rects.js').Rect[]} area
+     */
+    const regionPieces = (handle, area)=>area.map(piece=>{
+        const [a, b] = [{ x: piece.left, y: piece.top }, { x: piece.right, y: piece.bottom }]
+            .map(corner=>toDevice(dcOf(handle), corner));
+        return orderedRect(a.x, a.y, b.x, b.y);
+    });
+
     /** Whether text drawn into a path has been reported. */
     let textInPathSaid = false;
 
@@ -926,12 +937,16 @@ export function createDrawingFunctions(
     const mappedView = (dc, interfaces)=>{
         /** @param {number} x @param {number} y */
         const point = (x, y)=>toDevice(dc, { x: x | 0, y: y | 0 });
+        // A mirrored layout maps an edge onto the pixel it begins, so that a rectangle's
+        // pixels, mirrored, are one column on from its mapped edges; a region's are not
+        // moved (`regionPieces`; Wine's dib.c "rtl").
+        const mirrored = (dc.layout & 1) !== 0 ? 1 : 0;
         /** @param {{ left: number, top: number, right: number, bottom: number }} rect */
         const area = rect=>{
             const a = point(rect.left, rect.top);
             const b = point(rect.right, rect.bottom);
-            return { left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
-                right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y) };
+            return { left: Math.min(a.x, b.x) + mirrored, top: Math.min(a.y, b.y),
+                right: Math.max(a.x, b.x) + mirrored, bottom: Math.max(a.y, b.y) };
         };
         // A width and height are the far corner's distance, sign and all: a
         // negative extent is a mirrored stretch, which a mapping can make.
@@ -1003,8 +1018,9 @@ export function createDrawingFunctions(
                     maskX, maskY, rop);
             },
             patBlt: (hdc, x, y, width, height, rop)=>{
-                const [dx, dy, dw, dh] = box(x, y, width, height);
-                return interfaces.patBlt(hdc, dx, dy, dw, dh, rop);
+                const { left, top, right, bottom } = area({ left: x | 0, top: y | 0,
+                    right: (x | 0) + (width | 0), bottom: (y | 0) + (height | 0) });
+                return interfaces.patBlt(hdc, left, top, right - left, bottom - top, rop);
             },
             floodFill: (hdc, x, y, color, type)=>{
                 const at = point(x, y);
@@ -3326,12 +3342,12 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region, brush])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || !interfaces || objects.get(brush)?.type !== 'brush')
                 {
                     return 0;
                 }
-                for (const piece of area)
+                for (const piece of regionPieces(handle, area))
                 {
                     interfaces.fillRect(handle >>> 0, piece, brush >>> 0);
                 }
@@ -3358,12 +3374,12 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || !interfaces)
                 {
                     return 0;
                 }
-                for (const piece of area)
+                for (const piece of regionPieces(handle, area))
                 {
                     interfaces.invertRect(handle >>> 0, piece);
                 }
@@ -3386,7 +3402,7 @@ export function createDrawingFunctions(
             /** @param {number[]} args */
             handler: ([handle, region, brush, width, height])=>{
                 const area = areaOfRegion(region);
-                const interfaces = bound(handle);
+                const interfaces = pixelsOf(handle, true, false);
                 if (!area || objects.get(brush)?.type !== 'brush' || !interfaces)
                 {
                     return 0;
@@ -3398,7 +3414,8 @@ export function createDrawingFunctions(
                 const inner = [[across, 0], [-across, 0], [0, down], [0, -down]]
                     .reduce((kept, [dx, dy])=>combineAreas(kept, offsetArea(area, dx, dy),
                         RGN_AND) ?? [], area);
-                for (const piece of combineAreas(area, inner, RGN_DIFF) ?? [])
+                for (const piece of regionPieces(handle,
+                    combineAreas(area, inner, RGN_DIFF) ?? []))
                 {
                     interfaces.fillRect(handle >>> 0, piece, brush >>> 0);
                 }
