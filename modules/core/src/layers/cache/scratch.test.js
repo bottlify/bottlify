@@ -12,7 +12,7 @@ import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { cacheSpace, createCacheModule } from './module.js';
 import { grainsOf } from '@bottlify/cellar';
 
-import { NoRoom, createScratches, heldLine } from './scratch.js';
+import { NoRoom, SETTLE_FRAMES, createScratches, heldLine } from './scratch.js';
 import { testCache } from './testing.fixture.js';
 import { fullOfFrames } from '../../process/full-of-frames.fixture.js';
 
@@ -426,3 +426,30 @@ test('several holders\' rooms are said by name together, with the most of each',
     assert.equal(line, 'uniforms 2: 2.00 MiB (most 4.00); rows 1: 0.50 MiB (most 0.50)');
     assert.equal(heldLine([]), 'nothing');
 });
+
+test('a scratch far larger than its use of late is let go of as frames are shown, one in use not',
+    async()=>{
+        const cache = await testCache();
+        const rooms = createScratches(cache.space('scratch').hold);
+        const scratch = rooms.scratch('rows');
+        /** @param {number} frames @param {(frame: number) => number} length  asked, 0 none */
+        const play = (frames, length)=>{
+            for (let frame = 0; frame < frames; frame++)
+            {
+                length(frame) && scratch.bytes(length(frame));
+                scratch.shown();
+            }
+            return rooms.figures().heldBytes;
+        };
+        scratch.shown();
+        scratch.bytes(1 << 20);
+        assert.equal(play(SETTLE_FRAMES - 2, ()=>0), 1 << 20, 'kept through the window');
+        assert.equal(play(SETTLE_FRAMES + 1, ()=>0), 0, 'gone after one with no use');
+        // The largest level now and then among small ones keeps its room and asks for none.
+        play(1, ()=>1 << 20);
+        const { grows } = rooms.figures();
+        assert.equal(play(6 * SETTLE_FRAMES, frame=>(frame % 50 === 0 ? 600_000 : 4096)), 1 << 20);
+        assert.equal(rooms.figures().grows, grows);
+        assert.equal(play(2 * SETTLE_FRAMES, ()=>4096), 4096, 'then of the small ones\' size');
+        assert.equal(rooms.figures().grows, grows + 1);
+    });

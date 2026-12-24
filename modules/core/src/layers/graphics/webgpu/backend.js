@@ -1706,6 +1706,7 @@ export function createBackend(options){
             encoder = timing = presenting = replayed = occlusion = occlusionAsked = null;
             if (shown)
             {
+                uniforms.shown();
                 profiler.phaseBegin('present');
                 shownFrame.surface = shown;
                 shownFrame.frameIndex = index;

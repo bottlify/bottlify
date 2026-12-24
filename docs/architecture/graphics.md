@@ -214,7 +214,10 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  the frame that read it replayed, and all of them when the device goes. What a level's load
+  needed goes back as the game is played, by one rule (`cache/scratch.js` `Use`): once in 120
+  frames shown, an upload's room, an arena or a page of the uniform ring that is over twice the
+  most asked of it in them is let go of, and an arena no frame took in them. A draw takes a block
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed

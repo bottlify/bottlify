@@ -37,6 +37,40 @@ import { grainsOf, zero } from '@bottlify/cellar';
  */
 export const roomFor = length=>grainsOf(Math.max(1, length));
 
+/** How many frames shown a room is judged by: two seconds at 60 a second. */
+export const SETTLE_FRAMES = 120;
+
+/**
+ * Whether what is kept from frame to frame is still of a size with its use: a room made for a
+ * level's load stayed at that size as the game was played. Judged once in `SETTLE_FRAMES`, so
+ * one used every frame, or grown by doubling, is never given back to be asked for again.
+ */
+export class Use {
+    /** The most used in one go since it was last judged, and the frames since. */
+    most = 0;
+    frames = 0;
+
+    /** @param {number} amount */
+    took(amount){
+        this.most = Math.max(this.most, amount);
+    }
+
+    /**
+     * A frame shown: the most used of late where `kept` is over twice that, or -1 to keep it.
+     *
+     * @param {number} kept
+     */
+    settled(kept){
+        if (++this.frames < SETTLE_FRAMES)
+        {
+            return -1;
+        }
+        const { most } = this;
+        this.frames = this.most = 0;
+        return kept > 2 * most ? most : -1;
+    }
+}
+
 /**
  * Memory of `length` bytes held under `key`, or null (or the cache's `NoRoom`
  * thrown, where it was `urgent`) where there is none to hold: a `CacheSpace`'s `hold`.
@@ -57,6 +91,8 @@ const URGENT = Object.freeze({ urgent: true });
  * @property {(length: number) => Uint8Array} bytes  a view of `length` bytes, valid until the
  *     next `bytes` of this scratch or its `release`; `NoRoom` thrown where the cache has none
  * @property {() => void} release  its room let go; a later `bytes` holds one anew
+ * @property {() => void} shown  a frame was shown, said by a holder that reads no view past the
+ *     call that asked for it: a room far larger than its use of late is let go of (`Use`)
  */
 
 /**
@@ -402,6 +438,7 @@ export function createScratches(hold){
             /** @type {(() => void) | null} */
             let letGo = null;
             let grows = 0;
+            const use = new Use();
             const release = ()=>{
                 if (letGo !== null)
                 {
@@ -416,6 +453,7 @@ export function createScratches(hold){
             /** @type {Scratch} */
             const scratch = {
                 bytes(length){
+                    use.took(roomFor(length));
                     if (length > room.length)
                     {
                         const size = roomFor(length);
@@ -434,6 +472,12 @@ export function createScratches(hold){
                     return view;
                 },
                 release,
+                shown(){
+                    if (use.settled(room.length) >= 0)
+                    {
+                        release();
+                    }
+                },
             };
             return scratch;
         },
