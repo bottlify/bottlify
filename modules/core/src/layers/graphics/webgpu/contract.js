@@ -97,7 +97,8 @@
 
 /**
  * What `presentTo` receives, and what `lastPresented()` returns: one record, filled again by
- * the next frame, so whoever keeps a frame copies it.
+ * the next frame. Its surface's texels stand until the microtasks queued in `presentTo` have
+ * run; who needs them later copies them.
  *
  * @typedef {Object} PresentedFrame
  * @property {Surface} surface
