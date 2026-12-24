@@ -2327,6 +2327,8 @@ export class RegionEmitter extends Reused {
         this.blockDepth = 0;
         /** @type {number[]} */
         this.localTypes = [...this.width.locals];
+        /** The v128 scratch locals the code names, as bits (`vecTempLocal`). */
+        this.vecTemps = 0;
         this.entryTop = entryTop;
         if (context.features.simd)
         {
@@ -2721,6 +2723,7 @@ export class RegionEmitter extends Reused {
 
     /** One of the three v128 scratch locals. @param {number} which */
     vecTempLocal(which){
+        this.vecTemps |= 1 << which;
         return Local.vec + which;
     }
 
@@ -2849,9 +2852,25 @@ export class RegionEmitter extends Reused {
         }
         this.epilogue();
         this.fillDeferred();
+        this.dropVecTemps();
         return this.context.m.function(
             this.context.regionType, this.localTypes, this.b,
             { hints: this.b.hints, ...this.selfIndex >= 0 ? { at: this.selfIndex } : {} });
+    }
+
+    /**
+     * The v128 scratch locals the code never named are declared i32, each in its place. WebKit
+     * compiles a function with a v128 anywhere ahead of its first run, used or not: 4.9 bytes
+     * of a tab a byte of it, where one its interpreter takes costs 1.2.
+     */
+    dropVecTemps(){
+        for (let which = 0; this.context.features.simd && which < 3; which++)
+        {
+            if ((this.vecTemps & 1 << which) === 0)
+            {
+                this.localTypes[Local.vec + which - STATE_PARAMS] = ValType.i32;
+            }
+        }
     }
 
     // --- control structure bookkeeping ---
