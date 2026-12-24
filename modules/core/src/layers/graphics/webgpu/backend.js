@@ -529,7 +529,7 @@ export function createBackend(options){
     /** @type {any} */
     let openFrame = null;
     /** What `presentTo` is handed, read before it returns and filled again by the next frame. */
-    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0 };
+    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0, at: 0 };
     /** `shownFrame` while its surface lives, else null. @type {any} */
     let lastPresented = null;
     /** What a submit is handed, alone or after the frame's carries: the queue reads the list
@@ -1659,6 +1659,7 @@ export function createBackend(options){
             // would otherwise count as a frame its recording has not
             // reached, and hand back a backing a later frame's draws
             // still read. Cuts are replayed in the order they are made.
+            const cutAt = typeof replaying === 'number' ? replayed.timeOf(replaying) : 0;
             if (typeof replaying === 'number')
             {
                 replayed.submitted(replaying, presenting !== null);
@@ -1710,6 +1711,7 @@ export function createBackend(options){
                 profiler.phaseBegin('present');
                 shownFrame.surface = shown;
                 shownFrame.frameIndex = index;
+                shownFrame.at = cutAt;
                 lastPresented = shownFrame;
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                 {
@@ -1768,11 +1770,11 @@ export function createBackend(options){
          *
          * @param {any} owner  the scope that recorded it
          * @param {number} [cut]  what `openRecording` numbered it
-         * @returns {number} the cut, which the frame that replays it names
-         *     to `beginFrame`
+         * @param {number} [time]  when, which the frame shown of it says (`presentTo`)
+         * @returns {number} the cut, which the frame that replays it names to `beginFrame`
          */
-        markPresent({ frames }, cut){
-            return frames.mark(cut);
+        markPresent({ frames }, cut, time){
+            return frames.mark(cut, time);
         },
 
         /** A recording begun beside others (`Cuts.open`). @param {any} owner */

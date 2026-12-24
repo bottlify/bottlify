@@ -1302,8 +1302,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** Presents finish in their order, whatever order their answers settle in.
      * @type {Promise<void> | null} */
     let presents = null;
-    /** When those not finished were sent, the oldest first. @type {number[]} */
-    const presentsSent = [];
     let outstanding = 0;
     let immediate = 0;
 
@@ -1377,7 +1375,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
     };
     const complete = ()=>{
-        presentsSent.shift();
         if (--outstanding === 0)
         {
             presents = null;
@@ -1392,7 +1389,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return;
         }
         outstanding++;
-        presentsSent.push(batch.sentAt);
         const done = presents ? presents.then(()=>held) : held;
         presents = done.then(complete, fail);
     };
@@ -1586,10 +1582,10 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         },
 
         /**
-         * When the program presented the frame that ends now, on its thread's clock: a Present
-         * sends its batch at once, and one that waits for a pipeline ends in its turn.
+         * When the calls being played were sent, on their thread's clock: a Present sends its
+         * batch at once, so as it is played that is when the program presented.
          */
-        presentedAt: ()=>(batch.taking || !presentsSent.length ? batch.sentAt : presentsSent[0]),
+        sentAt: ()=>batch.sentAt,
 
         /** Settles once the root's ring of calls is closed and read to its end. */
         served: ()=>serving,

@@ -233,8 +233,8 @@
    "path": "tools/run/webkit-probe/tail-calls.html",
    "category": "run",
    "browser": true,
-   "question": "What does a phone's browser keep, which wasm tail call takes its page down, and does a buffer written after a submit change what that submit draws?",
-   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html or buffer-order.html from the launcher on the phone",
+   "question": "What does a phone's browser keep, which wasm tail call takes its page down, and do draws go wrong as the buffers they read are written about their submit?",
+   "command": "open tools/run/webkit-probe/tail-calls.html, storage.html, buffer-order.html or index-order.html from the launcher on the phone",
    "tests": [],
    "parts": [
     "tools/run/webkit-probe/"

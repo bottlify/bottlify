@@ -581,6 +581,14 @@ the engine does, and counts the frames with a dark cell, on the page and in a wo
 rows named CHECK say whether it can answer: the first is bad in every frame, the second in none.
 Any other bad frame is the browser's, and its first dark cell says how far the GPU had come.
 
+## `../webkit-probe/index-order.html`: do draws by index go missing as their buffer is written
+
+One file, opened as it is or served (`?frames=N`, 600 by default). 400 draws by index a frame, the
+index buffer written between the encoding and the submit, as the engine does, before the encoding,
+or a new one each frame; every frame read back, its missing draws counted and its time beside them,
+on the page and in a worker. The two rows named CHECK say whether it can answer. WebGPU allows each
+of these orders, so a missing draw in any other row is the browser's.
+
 ## `../webkit-probe/storage.html`: what the origin keeps in a browser with no devtools
 
 Served the same way (`/probe/storage.html`): what `navigator.storage.estimate()` says is used and
