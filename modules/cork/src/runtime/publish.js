@@ -144,15 +144,15 @@ export function createPublish(state){
         // regions the guest ran past and keep sources on previously dropped pages.
         const keepsSources = region.sources !== undefined && touched(region.pages);
         const moved = one.stamp !== stamp(region.pages) || one.waited === true || keepsSources;
+        const outdated = one.loose === true && !rt.loose || one.wrapped === true && rt.readsChecked
+            || one.flat === true && rt.mapped;
         if ((moved && (region.sources !== undefined
             ? sourcesChanged(region.sources, 0, 0x100000000)
             : one.stamp !== stamp(region.pages) || hashRegion(read, region) !== region.hash))
             || ((one.wide === true || one.narrow === true)
                 && precisionOf(region) !== (one.wide === true ? 'wide' : 'narrow'))
             || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
-            || (one.loose && !rt.loose)
-            || (one.wrapped && rt.readsChecked)
-            || (one.flat && rt.mapped)
+            || outdated
             || rt.spansSeam(region.entry, one.entryTop, region.stops)
             || (one.checked !== true && checkedAt(region, one.entryTop))
             || (((one.frameFallback ?? 0)
@@ -160,9 +160,14 @@ export function createPublish(state){
                 !== (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
             || (one.ownWindows !== true && ownKeys.has(keyOf(region.entry, one.entryTop))))
         {
-            // A page of it was written while the batch was built.
+            // A page of it was written while the batch was built, or code is made otherwise by
+            // now: then it is asked for again, its start counted hot once and for all.
             counts.publishMs += clock() - publishAt;
             counts.dropped++;
+            if (outdated)
+            {
+                rt.runtimeApi?.noteHot(region.entry, one.entryTop, 256);
+            }
             return 0;
         }
         const cut = built.cut.length ? new Set(built.cut) : null;

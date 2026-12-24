@@ -2021,10 +2021,10 @@ export function createCorkHost(config){
         return unmapped;
     };
     /**
-     * Refuses a host write into a frame of the space not backed: every region is
-     * declared, and backed, before the host writes into it (`memory.register`, an
-     * allocator's `back`), so one not is a region nobody declared. A source's clean
-     * frame written is made its program's own first (`owning`).
+     * Refuses a host write into a frame of the space not backed. The memory layer is
+     * asked first (`onUnbacked`): in an arena it is the program's fault, and raised so.
+     * Any other region is backed as it is declared (`memory.register`), so one not is a
+     * region nobody declared. A source's clean frame written is made its program's own.
      *
      * @param {number} from @param {number} to
      */
@@ -2034,6 +2034,7 @@ export function createCorkHost(config){
         {
             if (!isBacked(frame))
             {
+                unbackedHandler?.(Math.max(from, frame * 0x10000), to);
                 throw new Error(`cork-host: a host write at 0x${from.toString(16)}`
                     + ` into 0x${(frame * 0x10000).toString(16)}, which no region holds`);
             }
@@ -2575,6 +2576,8 @@ export function createCorkHost(config){
      * @type {((address: number) => boolean) | null}
      */
     let heldPageHandler = null;
+    /** @type {((address: number, end: number) => void) | null} */
+    let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
     // The block's instruction word is exact if folds are less than 2^32 instructions apart.
     const totals = { retired: 0, lastWord: 0, hot: 0, decayedAt: 0, writes: 0, writtenBytes: 0 };
@@ -2687,6 +2690,40 @@ export function createCorkHost(config){
         return changed;
     };
 
+    /** How many bytes of the space's one run its memory reaches, as last seen. */
+    const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
+        .bytes : topSeen * 0x10000);
+    /**
+     * Whether esp lies where code read as the space's one run cannot go: its accesses through
+     * esp are plain ones, which trap past what the memory reaches. Where memory of the program's
+     * lies there it is a stack of its own, and the code gives way to the frame table at once;
+     * elsewhere esp is a number, and what runs until it is an address again is interpreted.
+     */
+    const stackPastRun = ()=>{
+        if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE)
+        {
+            return false;
+        }
+        const esp = blockView.getUint32(inBlock.regs + 4 * 4, true);
+        if (engine.runReaches(esp, runEnd()))
+        {
+            return false;
+        }
+        followTop();
+        if (engine.runReaches(esp, runEnd()))
+        {
+            return false;
+        }
+        // The engine has memory of its own in the null range, where no stack lies.
+        if (esp > engine.NULL_RANGE && isBacked(esp - 1 >>> 16))
+        {
+            leftFor = 'a stack lies where its run does not reach';
+            runtime.runLeft?.(true);
+            return false;
+        }
+        return true;
+    };
+
     /** The trap the call channel reaches: run the handler, answer whether to leave
      * -- 1 where the handler moved EIP, 2 where the turn is to end (a stop, a halt),
      * which a region answers by going back to the loop rather than on to the
@@ -2709,8 +2746,11 @@ export function createCorkHost(config){
             }
         }
         // A call that changed how the run is read ends the turn: the code that made it, and
-        // its callers waiting in wasm, read as it was.
-        return followRun() || halted || stopped ? 2 : eip() !== at ? 1 : 0;
+        // its callers waiting in wasm, read as it was. So does one that comes back on a stack
+        // past the run.
+        const left = runLeft;
+        const off = stackPastRun() || runLeft !== left;
+        return followRun() || off || halted || stopped ? 2 : eip() !== at ? 1 : 0;
     };
 
     /**
@@ -2950,6 +2990,9 @@ export function createCorkHost(config){
             trap: raiseTrap,
             rdtsc: putTsc,
         },
+        // To below the count a start is asked for at, which each comes to again as it runs.
+        onRegionsDropped: ()=>halveCounts(hotWords,
+            32 - Math.clz32(Math.floor(255 / hotThreshold))),
         onFramesMapped: (/** @type {boolean} */ strayed)=>{
             if (spaceRun === null || runLeft !== null)
             {
@@ -2957,7 +3000,7 @@ export function createCorkHost(config){
             }
             if (strayed && leftFor === NOT_FOUND)
             {
-                leftFor = 'another executor of it met too many accesses its run does not have';
+                leftFor = 'another executor of it met what its run does not have';
             }
             fold();
             runLeft = { why: leftFor, after: totals.retired, ...homesNow() };
@@ -3936,7 +3979,21 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
+            const off = stackPastRun();
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
+            if (entry >= 0 && off)
+            {
+                const forced = interpretRange(at, remaining, true);
+                noteStray(forced);
+                remaining -= forced;
+                ran += forced;
+                jumpedIn = false;
+                if (forced === 0 && eip() === at)
+                {
+                    break;
+                }
+                continue;
+            }
             if (entry >= 0)
             {
                 // With `timings`: what the tier ran in place of the run's misses,
@@ -5077,6 +5134,15 @@ export function createCorkHost(config){
          */
         onHeldPage(handler){
             heldPageHandler = handler;
+        },
+        /**
+         * Who is told a host write reaches `[address, end)` of the space where nothing
+         * is backed, before a byte is stored: raises the program's fault where it is one.
+         *
+         * @param {((address: number, end: number) => void) | null} handler
+         */
+        onUnbacked(handler){
+            unbackedHandler = handler;
         },
         /**
          * An access another executor of the process found held, waited out here.

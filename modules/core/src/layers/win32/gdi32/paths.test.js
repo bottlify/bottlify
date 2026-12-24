@@ -16,6 +16,7 @@ import {
     PT_BEZIERTO, PT_CLOSEFIGURE, PT_LINETO, PT_MOVETO, createPath, ellipseCurves, figuresOf,
     pathClose, pathFigure, pathLineTo, pathMoved, widened,
 } from './paths.js';
+import { HAIRLINE } from './wide.js';
 import { painted, pens } from './fixtures.test.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -118,7 +119,7 @@ test('an ellipse is four curves round its box, and figures take them to lines', 
 test('a widened line covers the pen\'s width either side of it, and round its ends', ()=>{
     const path = createPath();
     pathFigure(path, [p(10, 10), p(30, 10)]);
-    const wide = widened(path, 4);
+    const wide = widened(path, { ...HAIRLINE, width: 4 });
     assert.ok(wide.points.length > 2);
     const figures = figuresOf(wide);
     assert.ok(figures.every(figure=>figure.closed && figure.points.length === 4),

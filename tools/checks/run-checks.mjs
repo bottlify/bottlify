@@ -76,6 +76,7 @@ export const CHECKS = [
     'tools/checks/check-store-protocol.mjs',
     'tools/checks/check-struct-tables.mjs',
     'tools/checks/check-text-codecs.mjs',
+    'tools/checks/check-text-pairs.mjs',
     'tools/checks/check-top-loops.mjs',
     'tools/checks/check-volume-spread.mjs',
     'tools/checks/check-wall-bounds.mjs',

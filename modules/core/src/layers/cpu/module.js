@@ -502,6 +502,7 @@ export function createCpuModule(){
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
+             *          unbackedHandler: ((address: number, end: number) => void) | null,
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
@@ -601,6 +602,7 @@ export function createCpuModule(){
                 writes: null,
                 faultHandler: null,
                 heldPageHandler: null,
+                unbackedHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
                 creditGuest: null,
@@ -1357,6 +1359,8 @@ export function createCpuModule(){
                     state.host.onFault?.((/** @type {any} */ fault)=>state.faultHandler?.(fault) === true);
                     state.host.onHeldPage?.((/** @type {number} */ address)=>
                         state.heldPageHandler?.(address) === true);
+                    state.host.onUnbacked?.((/** @type {number} */ address,
+                        /** @type {number} */ end)=>state.unbackedHandler?.(address, end));
                 },
 
                 booted: ()=>state.host !== null,
@@ -2440,6 +2444,17 @@ export function createCpuModule(){
                 onHeldPage(handler){
                     state.heldPageHandler = handler;
                 },
+                /**
+                 * Who is told of a host write where the space has nothing backed, before a
+                 * byte is stored, and raises the program's fault where it is one.
+                 *
+                 * @param {((address: number, end: number) => void) | null} handler
+                 */
+                onUnbacked(handler){
+                    state.unbackedHandler = handler;
+                },
+                /** Whether an address has memory behind it. @param {number} address */
+                backed: address=>state.host?.backed?.(Math.floor(address / 0x10000)) !== false,
                 /**
                  * Where a read the engine does not test finds `address` in RAM (the
                  * host's `wrappedAddress`); null before the engine is up or from one

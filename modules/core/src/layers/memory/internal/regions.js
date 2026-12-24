@@ -47,6 +47,9 @@ export const Access = {
     READ_WRITE_EXECUTE: 'rwx',
 };
 
+/** What an arena is held by. */
+const FRAME = 0x10000;
+
 const PERMITS = {
     [Access.NONE]: { read: false, write: false, execute: false },
     [Access.READ]: { read: true, write: false, execute: false },
@@ -66,8 +69,11 @@ const PERMITS = {
 
 /**
  * Creates an empty region map.
+ *
+ * @param {{ backed?: (address: number) => boolean }} [memory]  Whether an address has
+ *     memory behind it, by 64 KiB frame: what an arena holds of its span.
  */
-export function createRegionMap(){
+export function createRegionMap({ backed = ()=>true } = {}){
     /** @type {Region[]} */
     const regions = [];
     /**
@@ -306,17 +312,31 @@ export function createRegionMap(){
 
         /**
          * Where the run of regions side by side from `address` that permit
-         * `mode` ends: how far a scan from it may read. `address` itself where
-         * it is not there or not for this.
+         * `mode` ends, looked for up to `limit`: how far a scan from it may read. An
+         * arena is there only where it holds memory. `address` itself where it is
+         * not there or not for this.
          *
-         * @param {number} address @param {'read' | 'write'} mode
+         * @param {number} address @param {'read' | 'write'} mode @param {number} [limit]
          */
-        extent(address, mode){
+        extent(address, mode, limit = Infinity){
             let at = address;
-            for (let region = this.find(at); region && PERMITS[region.access][mode];
+            for (let region = this.find(at); at < limit && region && PERMITS[region.access][mode];
                 region = this.find(at))
             {
-                at = region.base + region.size;
+                const end = region.base + region.size;
+                if (region.kind !== RegionKind.ARENA)
+                {
+                    at = end;
+                    continue;
+                }
+                while (at < end && at < limit)
+                {
+                    if (!backed(at))
+                    {
+                        return at;
+                    }
+                    at = Math.min(end, (Math.floor(at / FRAME) + 1) * FRAME);
+                }
             }
             return at;
         },

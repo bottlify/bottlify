@@ -294,6 +294,10 @@ export const NULL_RANGE = 0x10000;
  */
 export const runReach = top=>top - NULL_RANGE - WIDEST + 1;
 
+/** Whether a plain access at `address` lies in such a run. @param {number} address
+ * @param {number} top */
+export const runReaches = (address, top)=>(address - NULL_RANGE) >>> 0 < runReach(top);
+
 /**
  * What a growing memory holds past the RAM the wrap reaches: a read wrapped to
  * the RAM's last byte reads up to sixteen bytes on, and a field folded off a
