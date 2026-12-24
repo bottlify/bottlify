@@ -16,7 +16,8 @@ import { overlappedLayout } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS } from './sync-guest.js';
+import { EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLOTS }
+    from './sync-guest.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
@@ -989,7 +990,9 @@ export function createThreadingFunctions(host){
             const allocateCode = host.allocateCode ?? host.allocate;
             const at = words === null || !allocateCode ? trap
                 : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
-                    { allocateCode, guest }, { HANDLE_WORDS: words });
+                    { allocateCode, guest }, { HANDLE_WORDS: words,
+                        ...name === 'WaitForSingleObject' && (kernel.processors?.() ?? 1) > 1
+                            ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
             placedRoutines.set(name, at);
             return at;
         },

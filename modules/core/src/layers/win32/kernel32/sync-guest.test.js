@@ -31,6 +31,8 @@ const TABLE = DATA;
 const WORDS = DATA + 0x100;
 const PREVIOUS = DATA + 0x200;
 const READY = DATA + 0x208;
+/** Few enough for a word no other thread changes here. */
+const LOOKS = 3;
 const THREADS = [DATA + 0x400, DATA + 0x800];
 const HANDLES = 32;
 /** Where a 32-bit thread's last error is. */
@@ -42,10 +44,12 @@ const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
     Object.entries(COMPILED).map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
         return [name, { ...record, code: compiledAt(record, 0, 0,
-            name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE }) }];
+            name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE,
+                ...name === 'WaitForSingleObject' ? { MUTEX_LOOKS: LOOKS } : {} }) }];
     }));
 sources.HANDLE_WORDS[0] = TABLE;
 sources.READY_WORD[0] = READY;
+sources.MUTEX_LOOKS[0] = LOOKS;
 const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
     /** @type {any} */ (placedOf(64)));
 /** The host's stand-in: here only that it was reached. */
@@ -59,7 +63,8 @@ test('the constants the guest code reads are the kernel\'s', async()=>{
     for (const [name, value] of Object.entries({ EVENT_TAG, MUTEX_TAG, SEMAPHORE_TAG,
         CLEAR: MIRROR.CLEAR, SET: MIRROR.SET, INVALID: MIRROR.INVALID,
         SIGNALLED: EVENT_WORD.SIGNALLED, MANUAL: EVENT_WORD.MANUAL,
-        RECURSION: MUTEX_WORD.RECURSION, OWNER_SHIFT: MUTEX_WORD.OWNER_SHIFT,
+        RECURSION: MUTEX_WORD.RECURSION, MUTEX_HOST: MUTEX_WORD.HOST,
+        OWNER_SHIFT: MUTEX_WORD.OWNER_SHIFT,
         HOST: SEMAPHORE_WORD.HOST, COUNT: SEMAPHORE_WORD.COUNT }))
     {
         assert.equal(literal(name), value, name);
@@ -209,6 +214,45 @@ test('a mutex is taken free or by its owner again, and given back by its owner a
         assert.deepEqual(calls('SetEvent', MUTEX_TAG, word).slice(0, 2), ['host', word]);
     }
 });
+
+test('a wait looks at a mutex another holds as often as it is told, and takes it once it is free',
+    ()=>{
+        // The JavaScript alone, over a word another thread lets go of at the
+        // nth look: the bytes are held to it above.
+        /** @param {number} timeout @param {number} freeAt @param {number} [kept] */
+        const wait = (timeout, freeAt, kept = 0)=>{
+            let looks = 0;
+            let word = mine(OTHER, 1) | kept;
+            const answer = sources.WaitForSingleObject(/** @type {any} */ ({
+                pointerBytes: 4, teb: ()=>THREADS[0], host: ()=>'host',
+                u32: (/** @type {number} */ at)=>{
+                    if (at === TABLE + 4)
+                    {
+                        return (WORDS | MUTEX_TAG) >>> 0;
+                    }
+                    if (at !== WORDS)
+                    {
+                        return ME;
+                    }
+                    word = looks++ >= freeAt ? 0 : word;
+                    return word >>> 0;
+                },
+                /** @param {number} _at @param {number} expected @param {number} value */
+                compareExchange: (_at, expected, value)=>{
+                    const held = word >>> 0;
+                    word = held === expected ? value : word;
+                    return held;
+                },
+            }), 4, timeout);
+            return [answer, looks, word >>> 0];
+        };
+        assert.deepEqual(wait(FOREVER, 2), [0, 3, mine(ME, 1)], 'free at the second look again');
+        assert.deepEqual(wait(FOREVER, LOOKS), [0, LOOKS + 1, mine(ME, 1)], 'at the last');
+        assert.deepEqual(wait(FOREVER, 99), ['host', LOOKS + 1, mine(OTHER, 1)], 'never');
+        assert.deepEqual(wait(0, 2), ['host', 1, mine(OTHER, 1)], 'a poll looks once');
+        assert.deepEqual(wait(FOREVER, 99, MUTEX_WORD.HOST).slice(0, 2), ['host', 1],
+            'one a thread is queued on is the host\'s at once');
+    });
 
 test('a handle with no word of its own, NULL and what is no handle of the table\'s', ()=>{
     const of = (/** @type {string} */ name, /** @type {number} */ handle,

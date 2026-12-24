@@ -39,6 +39,7 @@ const SIGNALLED = 1;
 const MANUAL = 2;
 /** A mutex's (`MUTEX_WORD`): takes below its bits, the owner's id above. */
 const RECURSION = 0x7f;
+const MUTEX_HOST = 0x80;
 const OWNER_SHIFT = 8;
 /** A semaphore's first word (`SEMAPHORE_WORD`): the host keeps it; its count. */
 const HOST = 0x80000000;
@@ -55,6 +56,15 @@ const ERROR_INVALID_HANDLE = 6;
 export const HANDLE_WORDS = new Uint32Array(1);
 /** The kernel's word of how many threads wait to run with no executor: its address, the same way. */
 export const READY_WORD = new Uint32Array(1);
+/**
+ * How often a wait looks again at a mutex another thread holds before the host
+ * queues it: `LOOKS_BESIDE` where that thread may be running on another executor,
+ * none on one alone. Queued, a thread is given the mutex while it is off the
+ * processor, and the next to come waits for it to run.
+ */
+export const MUTEX_LOOKS = new Uint32Array(1);
+/** Chosen by a sweep of 0 to 4000 over holds of 200 to 8000 instructions. */
+export const LOOKS_BESIDE = 4000;
 
 /**
  * DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)
@@ -87,7 +97,7 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
     }
     const kind = word & 3;
     const at = (word - kind) >>> 0;
-    const state = u32(at);
+    let state = u32(at);
     let next = state;
     if (kind === EVENT_TAG)
     {
@@ -111,6 +121,12 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
     else if (kind === MUTEX_TAG)
     {
         const mine = u32(teb() + (pointerBytes === 8 ? 0x48 : 0x24)) << OWNER_SHIFT;
+        for (let looks = timeout === 0 ? 0 : MUTEX_LOOKS[0]; looks !== 0 && state !== 0
+            && (state & MUTEX_HOST) === 0 && ((state ^ mine) >>> 0) >= RECURSION;
+            looks = (looks - 1) >>> 0)
+        {
+            state = u32(at);
+        }
         // Free, or the caller's already: any other word differs past the count.
         if (state !== 0 && ((state ^ mine) >>> 0) >= RECURSION)
         {

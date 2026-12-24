@@ -268,7 +268,9 @@ sequenceDiagram
   flag) while a thread is queued on the event, since only the host wakes a waiter. A mutex nobody
   else wants is taken and given back in the guest the same way, on a word of the mutex's own,
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
-  touches it; a semaphore's count is taken and given back so too. All of these run in 32-bit and
+  touches it. With several executors a wait looks at a mutex another thread holds some thousands
+  of times before the host queues it: its owner may be running beside it, and a queued thread is
+  given the mutex while off the processor. A semaphore's count is taken and given back so too. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
   drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
