@@ -265,8 +265,10 @@ test('one-, four- and twenty-four-bit DIB sections are drawn into and blitted fr
 
         const nibbles = section(h, { width: 4, height: -1, bitCount: 4,
             colors: [0, 0x00ff0000, 0x00ffffff] });
+        // Every bit of the index set, whatever colour that entry is: Windows' picture of all the
+        // operations on a five-colour bitmap is this one (Wine's dib.c "solid patblt").
         assert.equal(fns.PatBlt.handler([nibbles.dc, 0, 0, 4, 1, WHITENESS]), 1);
-        assert.deepEqual([...ram.subarray(nibbles.bits, nibbles.bits + 2)], [0x22, 0x22]);
+        assert.deepEqual([...ram.subarray(nibbles.bits, nibbles.bits + 2)], [0xff, 0xff]);
         assert.equal(fns.SetPixel.handler([nibbles.dc, 1, 0, 0x000000f0]), 0x000000ff);
 
         const deep = section(h, { width: 2, height: -1, bitCount: 24 });

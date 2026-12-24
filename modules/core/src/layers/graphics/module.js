@@ -988,6 +988,7 @@ export function createGraphicsModule(){
                     skipTexture: knobs?.skipTexture,
                     probeTexture: knobs?.probeTexture,
                     keepImages: knobs?.keepImages,
+                    digestTexels: knobs?.digestTexels === true,
                     // Which window a DC belongs to is GDI's knowledge, and the
                     // pixel format belongs to the window: without this every DC
                     // would be a drawable of its own and a format set on one

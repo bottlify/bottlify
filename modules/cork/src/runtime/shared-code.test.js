@@ -145,13 +145,15 @@ test('threads writing and looking at once: a store marked before a look is seen 
     const m = memory();
     const reader = executor(m, 0);
     const [code, said] = [0, 1].map(()=>new Int32Array(new SharedArrayBuffer(PAGES * 4)));
-    const done = new Int32Array(new SharedArrayBuffer(4));
+    // How many writers ended, and whether the reader has met them at work: on a machine with no
+    // core to spare they were through before it looked, so they go on until it has.
+    const done = new Int32Array(new SharedArrayBuffer(8));
     const workers = Array.from({ length: WRITERS }, (_, i)=>new Worker(`
         const { workerData: { m, code, said, done, url, i, WRITERS, PAGES, ROUNDS } }
             = require('node:worker_threads');
         import(url).then(({ createSharedCode })=>{
             const own = createSharedCode(m, 0, i + 1);
-            for (let n = 1; n <= ROUNDS; n++)
+            for (let n = 1; n <= ROUNDS || Atomics.load(done, 1) === 0; n++)
             {
                 const page = i + WRITERS * (n % 50 === 0 ? n / 50 % (PAGES / WRITERS) : n % 2);
                 code[page] = n;
@@ -181,6 +183,7 @@ test('threads writing and looking at once: a store marked before a look is seen 
         {
             look();
         }
+        Atomics.store(done, 1, Number(reader.counts().looks > 100));
         await new Promise(resolve=>setImmediate(resolve));
     }
     await ended;

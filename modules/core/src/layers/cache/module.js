@@ -150,7 +150,7 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
         waitFor: (key, timeoutMs)=>reader.waitFor(named(key), timeoutMs),
         waitForAsync: (key, timeoutMs)=>reader.waitForAsync(named(key), timeoutMs),
         put: (key, bytes, options)=>writes.put(named(key), bytes, options),
-        fill: (key, length, write)=>writes.write(named(key), length, write),
+        fill: (key, length, write)=>writes.write(named(key), length, write) === true,
         room: (key, length)=>writes.room(named(key), length),
         drop: key=>reader.drop(named(key)),
         dropPrefix: prefix=>dropCommitted(reader, `${name}/${prefix}`),

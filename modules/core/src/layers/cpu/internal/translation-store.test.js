@@ -90,13 +90,47 @@ test('a record the cache has no room for is said once, counted each time, and th
         await store.put('module/b', SMALL);
         assert.equal(store.stats().refused, 2);
         assert.equal(said.length, 1);
-        assert.match(said[0], /did not write module\/a: no room/);
+        assert.match(said[0], /did not write module\/a: no room for its \d+ bytes/);
+        assert.equal(store.stats().keptElsewhere, 0);
         full = false;
         await store.put('module/a', LARGE);
         assert.deepEqual(store.getNow('module/a'), LARGE);
         await store.close();
         run.close();
     });
+
+test('a record another writer has under way, or was given meanwhile, is no loss: counted apart, and'
+    + ' there to read once kept', async()=>{
+    const run = await runOn(null);
+    /** Another put of the name taking it back from this one before it is committed. */
+    let taken = false;
+    const reader = { ...run.reader, commit: (/** @type {string} */ name)=>{
+        if (!taken)
+        {
+            return run.reader.commit(name);
+        }
+        run.reader.abandon(name);
+        return false;
+    } };
+    const store = await resolveTranslationStore('local', 'game', { ...run, reader }, framesOf,
+        detail=>assert.fail(detail));
+    assert.ok(store?.stats && store.getNow && store.roomFor && store.close);
+    const room = store.roomFor('module/a', SMALL.length);
+    assert.ok(room);
+    await store.put('module/a', SMALL);
+    assert.deepEqual([store.stats().refused, store.stats().keptElsewhere], [0, 1], 'under way');
+    taken = true;
+    room.done(true);
+    await store.put('module/b', SMALL);
+    assert.deepEqual([store.stats().refused, store.stats().keptElsewhere], [0, 3],
+        'given to another');
+    taken = false;
+    await store.put('module/b', SMALL);
+    assert.deepEqual(store.getNow('module/b'), SMALL);
+    assert.equal(store.stats().puts, 1);
+    await store.close();
+    run.close();
+});
 
 test('opening and reporting count only live records without collecting their names', async()=>{
     const run = await runOn(null);

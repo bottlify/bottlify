@@ -92,7 +92,7 @@ import { classServers } from './process/servers.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import {
-    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, isVirtual,
+    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, STOPPED_CODE, isVirtual,
 } from './process/process-layout.js';
 import {
     buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
@@ -102,7 +102,7 @@ import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
 import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
-import { processController } from './process/controller.js';
+import { processController, runStopped } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
@@ -494,15 +494,6 @@ export function spaceAbove(imageEnd, imageBase = 0){
  * roadmap/decisions.md (A42).
  */
 export const MINIMUM_STACK_RESERVE = 0x100000;
-
-/**
- * How far below its stack's top the first thread begins, a frame more of stack for it. The
- * frame at the top is followed by none of the stack's, so its entry in the frame table has
- * SEAM: every access to it by a pointer is looked at apart, twice the instructions of a loop
- * over a buffer there. Left empty, it still ends the stack where the thread block says. In a
- * 64-bit process alone: a 32-bit one's run has no such entry.
- */
-const ABOVE_FIRST_FRAME = 0x10000;
 
 /**
  * The stack a thread of an image linked for `reserve` gets.
@@ -1550,9 +1541,7 @@ async function buildApp(options){
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
     const STACK_POOL_WHOLE = 0x04000000;
-    const aboveFirst = long ? ABOVE_FIRST_FRAME : 0;
-    const mainStack = placeMainStack(mainImage.stackReserve + aboveFirst, STACK_POOL_START,
-        STACK_POOL_WHOLE);
+    const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
     // What each of them gets: what the image was linked to expect, floored so a
@@ -1722,7 +1711,7 @@ async function buildApp(options){
         return {
             images,
             mainStack: mainStack.initialStack === undefined
-                ? Math.max(mainImage.stackReserve >>> 0, 0x10000) + aboveFirst
+                ? Math.max(mainImage.stackReserve >>> 0, 0x10000)
                 : mainStack.initialStack - STACK_POOL_START,
             heap: heapTouched(),
         };
@@ -2411,8 +2400,7 @@ async function buildApp(options){
     // layout question rather than something to honour silently.
     const stackRoom = initialStack - (mainStack.initialStack === undefined
         ? thunkBase + cpu.layout.thunkCapacity : STACK_POOL_START);
-    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve) + aboveFirst,
-        stackRoom);
+    const stackSize = Math.min(stackReserveOf(mainImage.stackReserve), stackRoom);
 
     memory.register({
         name: 'entry-vector', base: entryVector, size: long ? 8 : 4,
@@ -3268,8 +3256,7 @@ async function buildApp(options){
     // Its id the one the parent was told, for a child.
     const mainThread = kernel.createThread({
         entry: start,
-        stackTop: initialStack - aboveFirst,
-        stackBase: initialStack,
+        stackTop: initialStack,
         stackLimit: initialStack - stackSize,
         name: 'main',
         id: options.mainThreadId,
@@ -4848,6 +4835,9 @@ async function startApp(options, onFailure){
         return screen;
     };
 
+    /** The run under way, and whether it was asked to stop. @type {{ value: boolean } | null} */
+    let stopAsked = null;
+
     const stopProcesses = async()=>{
         // Includes children still building and workers outside standing.
         for (const child of reachable.values())
@@ -5017,13 +5007,59 @@ async function startApp(options, onFailure){
         /**
          * Runs the program, and whatever replaces it, to completion.
          *
-         * @param {Object} [runOptions]
+         * @param {Object} [runOptions]  a limit for who names one (`controller.js` `run`)
          * @param {number} [runOptions.maxTurns]
+         * @param {number | null} [runOptions.timeoutMs]
          * @returns {Promise<number>} the last program's exit code
          */
         async run(runOptions){
             runOptionsNow = runOptions;
-            return rootAcross ? runRoot() : runProcesses(runOptions);
+            const asked = stopAsked = { value: false };
+            try
+            {
+                const code = await (rootAcross ? runRoot() : runProcesses(runOptions));
+                if (!asked.value)
+                {
+                    return code;
+                }
+            }
+            catch (e){
+                if (!asked.value || /** @type {any} */ (e)?.reason !== 'stopped')
+                {
+                    throw e;
+                }
+            }
+            finally
+            {
+                stopAsked = null;
+            }
+            while (besides.size > 0)
+            {
+                await Promise.allSettled([...besides]);
+            }
+            throw runStopped();
+        },
+
+        /**
+         * Ends the run: every process of it, wherever it runs, paused or still being built.
+         * `run` then rejects with the reason `stopped`; the engine answers on until it is
+         * disposed. Nothing where no run is under way.
+         */
+        stop(){
+            if (stopAsked === null)
+            {
+                return;
+            }
+            stopAsked.value = true;
+            for (const child of reachable.values())
+            {
+                child.terminate(STOPPED_CODE);
+            }
+            for (const one of new Set([current, ...standing,
+                ...[...serving].map(line=>line.current)]))
+            {
+                one.stop();
+            }
         },
 
         /**

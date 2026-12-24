@@ -51,6 +51,7 @@ import {
     ellipseCurves, figuresOf, flattened, pathBezierTo, pathClose, pathFigure, pathLineTo,
     pathMoved, roundRectCurves, widened,
 } from './paths.js';
+import { HAIRLINE, nibOf } from './wide.js';
 import {
     BITMAP,
     BITMAP64,
@@ -71,6 +72,8 @@ import {
     readPoints,
     isDashed,
 } from './structs.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /**
  * iUsage of the DIB functions: a colour table of RGBQUADs, or of WORD
@@ -1696,9 +1699,15 @@ export function createDrawingFunctions(
             const back = { ...dc.position };
             for (const { points, closed } of figures)
             {
+                if (closed && points.length > 1)
+                {
+                    // Joined where it began, where a stroke that comes back would have two caps.
+                    interfaces.polyPolygon(handle >>> 0, [points], undefined,
+                        { fill: false, stroke: true });
+                    continue;
+                }
                 interfaces.moveToEx(handle >>> 0, points[0].x, points[0].y);
-                interfaces.strokeTo(handle >>> 0, closed ? [...points.slice(1), points[0]]
-                    : points.slice(1));
+                interfaces.strokeTo(handle >>> 0, points.slice(1));
             }
             dc.position = back;
         }
@@ -2756,7 +2765,8 @@ export function createDrawingFunctions(
                     return pathRefused(handle);
                 }
                 const pen = objects.get(dc.pen);
-                dc.path = widened(dc.path, Math.max(1, pen?.attributes?.width | 0));
+                dc.path = widened(dc.path, nibOf(pen?.attributes ?? {}, dc.miterLimit)
+                    ?? HAIRLINE);
                 return 1;
             },
         },
@@ -3110,8 +3120,7 @@ export function createDrawingFunctions(
 
         /**
          * A limit below one is refused with the old one left unwritten: a
-         * miter is never shorter than the line is wide. Nothing drawn here
-         * joins lines by it yet; the value is kept, saved and answered.
+         * miter is never shorter than the line is wide.
          */
         SetMiterLimit: {
             sig: 'BOOL SetMiterLimit(HDC hdc, FLOAT limit, PFLOAT old)',
@@ -4118,13 +4127,13 @@ export function createDrawingFunctions(
         GetObjectA: {
             sig: 'int GetObjectA(HGDIOBJ h, int c, LPVOID pv)',
             /** @param {number[]} args */
-            handler: args=>getObject(args, false),
+            handler: args=>getObject(args, guest.A),
         },
 
         GetObjectW: {
             sig: 'int GetObjectW(HGDIOBJ h, int c, LPVOID pv)',
             /** @param {number[]} args */
-            handler: args=>getObject(args, true),
+            handler: args=>getObject(args, guest.W),
         },
 
         /**
@@ -4858,12 +4867,12 @@ export function createDrawingFunctions(
 
     /**
      * @param {number[]} args  The object, the room the caller has, its buffer.
-     * @param {boolean} wide
+     * @param {Text} text
      */
-    const getObject = ([handle, size, out], wide)=>{
+    const getObject = ([handle, size, out], text)=>{
         const record = objects.get(handle);
         const shape = record
-            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, wide,
+            ? describeObject(record, (out >>> 0) === 0 ? 0 : size | 0, text,
                 guest.pointerSize === 8)
             : null;
         if (!shape)
@@ -4989,12 +4998,12 @@ export function createDrawingFunctions(
  * @param {number} room  What the caller has space for. A DIB section is a
  *        DIBSECTION to a caller with room for one and a BITMAP to any other,
  *        a null buffer's question included.
- * @param {boolean} wide  GetObjectW: a font's face name is UTF-16.
+ * @param {Text} text  What a font's face name is written in.
  * @param {boolean} [long]  For a 64-bit process, whose BITMAP, DIBSECTION,
  *        LOGBRUSH and EXTLOGPEN have their pointer-sized fields eight bytes wide.
  * @returns {Uint8Array | null}
  */
-function describeObject(record, room, wide, long = false){
+function describeObject(record, room, text, long = false){
     const attributes = record.attributes ?? {};
     switch (record.type){
         // LOGPEN: style, POINT width, colour.
@@ -5038,7 +5047,7 @@ function describeObject(record, room, wide, long = false){
             return describeBitmap(attributes,
                 room >= (long ? DIBSECTION64 : DIBSECTION).SIZE, long);
         case 'font':
-            return logFontBytes(attributes, wide);
+            return logFontBytes(attributes, text);
         // A palette is the WORD count of its entries.
         case 'palette':
             return new Uint8Array([attributes.entries.length & 0xff,

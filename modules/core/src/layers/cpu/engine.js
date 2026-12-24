@@ -150,9 +150,10 @@ export function engineContractProblem(engineModule, url){
  * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
- * @property {(strayed: boolean) => void} [onFramesMapped]  Told as the executor's code reads the
- *     frame table from then on, whichever executor of the process found that it has to;
- *     `strayed`: for what one's flat code left to the interpreter.
+ * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
+ *     from then on, whichever executor of the process found that it has to.
+ * @property {() => void} [onRegionsDropped]  Told where a change of how code is made took the
+ *     regions made before it: the host counts what runs anew, or none is asked for again.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -212,8 +213,8 @@ export function engineContractProblem(engineModule, url){
  *     instruction leaves undefined left as the instruction model leaves them rather than as the
  *     cheapest code does. Default false, as games run; the
  *     corpora run with it.
- * @property {boolean} [flatSpace]  A 32-bit process's memory asked for as one run of the run's
- *     memory (Cellar's `Frames.window`), which translated code addresses with no table read.
+ * @property {boolean} [flatSpace]  A process's memory asked for as one run of the run's memory
+ *     (Cellar's `Frames.window`), which translated code addresses with no table read.
  *     Default true; false: every access goes through the frame table.
  * @property {boolean} [checkReads]      An instruction that only reads tests its pages as a store
  *     does, so a page the program cannot reach -- a reservation's page not committed, one
@@ -880,9 +881,14 @@ export function engineContractProblem(engineModule, url){
  *     pages until `runWhole` is told again.
  * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:
  *     a read past them leaves for the interpreter, and nothing is translated again.
- * @property {(strayed?: boolean) => void} [runLeft]  The space's frames lie in one run no more
- *     (`inRun`), or its code left too much to the interpreter (`strayed`): translated code reads
- *     the frame table from now on.
+ * @property {() => void} [runLeft]  The space's frames lie in one run no more (`inRun`): all
+ *     translated code reads the frame table from now on.
+ * @property {(at: number) => void} [runMissed]  The host's interpreter made the access a region
+ *     left before at `at`, which the space's run does not have: a region that keeps missing reads
+ *     the frame table from then on, no other.
+ * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
+ * @property {() => void} [stackOffRun]  A stack lies where the space's run does not reach:
+ *     accesses through esp are tested from now on, as any other.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.
