@@ -1003,6 +1003,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         ended: ()=>ended,
         /** What the played side's diagnostics said last. */
         reported: ()=>diagnostics,
+        /** Why the played side stopped before its end, or null. */
+        stopped: ()=>failure,
 
         /**
          * Ends both rings: the played side ends the root, and nothing more comes back. The
