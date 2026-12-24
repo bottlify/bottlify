@@ -15,6 +15,7 @@
  */
 
 import { HANDLE_CHANGE } from './handles.js';
+import { createContention } from './contention.js';
 
 /**
  * A local thread or a stand-in on a link leaves the same queue.
@@ -129,8 +130,11 @@ export function signalledNow(object){
  *     (`sync-words.js`): told of each object made, and asked after every call
  *     here and every wait run out to hand back to the guest the words of
  *     objects nobody is queued on
+ * @param {() => number} [options.wall]  host time in ms, for what a report says of waits
  */
-export function createSyncObjects({ scheduler, remote = null, eventChanged, words = null }){
+export function createSyncObjects({ scheduler, remote = null, eventChanged, words = null,
+    wall = ()=>performance.now() })
+{
     // Objects owned by the run are plain. Only this process's own objects
     // need a local word and an entry to settle at process exit.
     /** @type {Set<any>} */
@@ -149,6 +153,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             eventChanged?.(this);
         },
     };
+    /** Who waited for whom at each mutex. */
+    const contention = createContention(wall);
     /** How many of each kind were ever made; the cheap answer about the table. */
     const created = {
         [SyncKind.EVENT]: 0, [SyncKind.MUTEX]: 0, [SyncKind.SEMAPHORE]: 0, [SyncKind.TIMER]: 0,
@@ -515,6 +521,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         // waiting machine has the tokens and the link that registered them.
         thread.remoteSet?.withdraw(thread, -1);
         leaveQueues(thread, object);
+        contention.handed(thread);
         if (set?.all === true)
         {
             let result = WaitResult.OBJECT_0;
@@ -1090,6 +1097,10 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             }
 
             countWait(object.kind, 'blocked');
+            if (object.kind === SyncKind.MUTEX && object.owner !== null)
+            {
+                contention.met(object, thread);
+            }
             thread.waitSet = null;
             thread.queuedOn = object;
             object.waiters.push(thread);
@@ -1395,6 +1406,12 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             return previous;
         },
 
+        /** Who waited for whom at which mutex (`contention.js`). */
+        contended: ()=>contention.report(),
+
+        /** A thread that waited for a mutex runs again. @param {any} thread */
+        runsAgain: thread=>contention.runs(thread),
+
         /** The counts alone: what a snapshot taken often can afford. */
         summary(){
             return { objects: objects.size, ...created, ...unchanged, ...releases,
@@ -1438,8 +1455,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
     {
         for (const [name, call] of Object.entries(api))
         {
-            // `owns` reads no state a word holds.
-            if (typeof call === 'function' && name !== 'owns')
+            // These read no state a word holds.
+            if (typeof call === 'function' && !['owns', 'runsAgain', 'contended'].includes(name))
             {
                 /** @type {any} */ (api)[name] = (/** @type {any[]} */ ...args)=>{
                     try

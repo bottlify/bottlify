@@ -32,11 +32,12 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
         ? (x & 0xffff | y << 16) >>> 0 : CURSOR_UNKNOWN);
 
 /**
- * `userWords: false`: no words. `whenCursorMoves` tells its listener where the cursor is, now
- * and at every move. `wordsOver`: a word the run's thread can write, or null.
+ * `userWords`: `true` for every word, the names of the calls answered by one, or none.
+ * `whenCursorMoves` tells its listener where the cursor is, now and at every move.
+ * `wordsOver`: a word the run's thread can write, or null.
  *
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
- *     userWords?: boolean, allocate?: Bytes, allocateCode?: Bytes,
+ *     userWords?: boolean | string[], allocate?: Bytes, allocateCode?: Bytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
  *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void,
  *     wordsOver?: (address: number, bytes: number) => Int32Array | null }} UserWordsHost
@@ -50,7 +51,8 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
  */
 export function createUserWords(host, mirrorForeground){
     const { guest, allocate, allocateCode, compareExchangeU32 } = host;
-    const usable = host.userWords !== false && allocate !== undefined
+    const { userWords: wanted = false } = host;
+    const usable = wanted !== false && allocate !== undefined
         && allocateCode !== undefined && compareExchangeU32 !== undefined;
     /** The block's address: 0 before the first bind, and where memory has no room. */
     let block = 0;
@@ -151,17 +153,23 @@ export function createUserWords(host, mirrorForeground){
          * @param {keyof typeof COMPILED} [routine]  the export's own name unless given
          * @returns {T}
          */
-        inGuest: (name, entry, routine = /** @type {keyof typeof COMPILED} */ (name))=>(!usable ? entry : {
-            ...entry,
-            guestLong: true,
-            /** @param {{ register: (name: string, entry: any) => number }} builder */
-            guest: builder=>{
-                const trap = builder.register(`USER32.dll!${name}`, entry);
-                place();
-                const compiled = COMPILED[routine].at(host.pointerSize === 8 ? 64 : 32);
-                return block === 0 ? trap : placeCompiled(compiled, trap, { allocateCode, guest },
-                    compiled?.tables ? { USER_WORDS: block } : {});
-            },
-        }),
+        inGuest(name, entry, routine = /** @type {keyof typeof COMPILED} */ (name)){
+            if (!usable || wanted !== true && !wanted.includes(routine))
+            {
+                return entry;
+            }
+            return {
+                ...entry,
+                guestLong: true,
+                /** @param {{ register: (name: string, entry: any) => number }} builder */
+                guest: builder=>{
+                    const trap = builder.register(`USER32.dll!${name}`, entry);
+                    place();
+                    const compiled = COMPILED[routine].at(host.pointerSize === 8 ? 64 : 32);
+                    return block === 0 ? trap : placeCompiled(compiled, trap,
+                        { allocateCode, guest }, compiled?.tables ? { USER_WORDS: block } : {});
+                },
+            };
+        },
     };
 }

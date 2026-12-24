@@ -20,7 +20,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FRAME, at, held, random, run, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
+import { FRAME, at, held, random, run as runProgram, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
 
 const CROSSED = /!(GetCursorPos|ShowCursor)$/;
 const OPS = ['count', 'count', 'count', 'count', 'put', 'put', 'read', 'read', 'read', 'null',
@@ -91,6 +91,10 @@ function cursorProgram(seed, count, bits){
 }
 
 const IN_HOST = { win32: { userWords: false } };
+
+/** A run with the guest's words, unless its options say otherwise. @type {typeof runProgram} */
+const run = (executable, crossed, options = {}, during = undefined)=>runProgram(executable, crossed,
+    { ...options, win32: { userWords: true, ...options.win32 } }, during);
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {

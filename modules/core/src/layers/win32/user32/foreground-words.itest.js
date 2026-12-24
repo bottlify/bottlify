@@ -19,10 +19,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
-import { at, held, random, run, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
+import { at, held, random, run as runProgram, widthProgram } from '../../../../../../tools/fixtures/width-program.mjs';
 
 const ASKS = /!GetForegroundWindow$/;
 const IN_HOST = { win32: { userWords: false } };
+
+/** A run with the guest's words, unless its options say otherwise. @type {typeof runProgram} */
+const run = (executable, crossed, options = {}, during = undefined)=>runProgram(executable, crossed,
+    { ...options, win32: { userWords: true, ...options.win32 } }, during);
 const [WS_POPUP, WS_VISIBLE_POPUP] = [0x80000000, 0x90000000];
 const OPS = ['foreground', 'foreground', 'show', 'hide', 'active', 'focus', 'make', 'destroy',
     'desktop'];
@@ -223,7 +227,7 @@ test('the word of a process whose worker died without a word is written no more'
         let memory;
         const app = await createApp({ executable: watching({ gone: w=>
             w.call('WaitForSingleObject', [held('started'), INFINITE]) }),
-        concurrency: 2, imagePath: 'C:\\App\\watching.exe',
+        concurrency: 2, win32: { userWords: true }, imagePath: 'C:\\App\\watching.exe',
         files: [{ path: 'C:\\App\\other.exe', bytes: other }],
         onRunMemory: given=>{
             memory = given;

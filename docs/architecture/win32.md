@@ -270,7 +270,8 @@ sequenceDiagram
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
   touches it; a semaphore's count is taken and given back so too. All of these run in 32-bit and
   64-bit processes alike. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  keeps. With `win32.userWords` user32 has words of its own there, off by default as a game
+  drew fewer frames with them. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
   calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, the host called only as the count crosses zero and the cursor shows or
   hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,

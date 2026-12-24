@@ -467,6 +467,7 @@ test('a report keeps what the engine says of the calls guest code hands to the h
         assert.deepEqual(Object.keys(of('win32').looks ?? {}),
             ['found', 'filtered', 'timed', 'emptied']);
         assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
+        assert.equal(typeof of('kernel').contended, 'string', 'who waits for whom at a mutex');
     }
     finally
     {

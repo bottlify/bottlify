@@ -1000,7 +1000,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {(listener: (x: number, y: number) => void) => void} [whenCursorMoves]
  *           Tells the listener where the pointer is, now and at every move, for the
  *           guest's own GetCursorPos (`user-words.js`).
- * @property {boolean} [userWords]  false: no such words, every call the host's.
+ * @property {boolean | string[]} [userWords]  Which calls answer from words in the guest.
  * @property {(bytes: number) => number} [allocateCode]  Pages for guest code.
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  * @property {(address: number, bytes: number) => Int32Array | null} [wordsOver]

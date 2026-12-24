@@ -361,6 +361,7 @@ export function createKernelModule(){
                 // and what the scheduler moves when every thread is waiting on one.
                 now: ()=>state.clock.virtualTime(),
                 ...hostClock.virtual ? { wall: hostClock.now } : {},
+                runsAgain: thread=>state.sync?.runsAgain(thread),
                 // Moved *to* the deadline rather than *by* an interval, because
                 // the clock is the one that knows the host's, and a wait nobody has
                 // to sit through must never carry the guest past real time.
@@ -415,6 +416,7 @@ export function createKernelModule(){
                 state.scheduler.liveThread, config?.run);
             state.words = words;
             state.sync = createSyncObjects({ scheduler: state.scheduler,
+                ...hostClock.virtual ? { wall: hostClock.now } : {},
                 remote: config?.remoteObjects ?? null,
                 eventChanged: event=>mirror.changed(event), words });
             // A wait of this process on another's object, across a link,
@@ -1601,6 +1603,7 @@ export function createKernelModule(){
                     mixedParks: instance.mixedParks.slice(),
                     handles: instance.handles.diagnostics(),
                     sync: instance.sync.summary(),
+                    contended: instance.sync.contended(),
                     // The events the guest sets, resets and takes by itself:
                     // words given out, kept by the host now, and the hand-overs.
                     // A string: a report keeps the flat metrics only.
