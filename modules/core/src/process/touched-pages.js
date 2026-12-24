@@ -12,6 +12,8 @@ const STEP = 128;
 /**
  * What of the run's memory was ever touched, and who held it as it last grew. A wasm memory
  * gives no page back, so the tab pays for all of it to the run's end, whoever holds it by then.
+ * By the pages' own account, so it costs a run in play nothing; what of a place now held was
+ * written, `run-places.js` reads from its bytes, for a look that is asked for.
  *
  * @param {Pick<import('@bottlify/cellar').Pages, 'figures' | 'holderOf' | 'first' | 'count'>} pages
  */
