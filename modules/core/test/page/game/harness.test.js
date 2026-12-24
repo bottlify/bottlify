@@ -18,13 +18,19 @@ import assert from 'node:assert/strict';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
     byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
-    executorsAnswered,
+    executorsAnswered, showsLive,
 } from './harness.js';
 import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
 import { createApp } from '../../../src/app.js';
 import { buildExe } from '../../../../../tools/fixtures/make-pe.mjs';
+
+test('a watched run shows its frames, one on the stand-in GPU has none to show', ()=>{
+    assert.equal(showsLive({ live: true }), true);
+    assert.equal(showsLive({ live: true, fakeGpu: true }), false);
+    assert.equal(showsLive({ fakeGpu: false }), false);
+});
 
 /** An `app` that only remembers what was sent and what it was asked to do. */
 function fakeApp(){
@@ -466,6 +472,8 @@ test('a report keeps what the engine says of the calls guest code hands to the h
             .find(layer=>layer.name === name)?.metrics ?? {};
         assert.deepEqual(Object.keys(of('win32').looks ?? {}),
             ['found', 'filtered', 'timed', 'emptied']);
+        assert.deepEqual(Object.keys(of('audio').inGuest ?? {}), ['cursors', 'unlocks', 'off',
+            'asleep', 'offStack', 'stale', 'arguments', 'locked', 'other']);
         assert.equal(typeof (/** @type {any} */ (of('kernel').sync))?.waits, 'string');
         assert.equal(typeof of('kernel').contended, 'string', 'who waits for whom at a mutex');
     }

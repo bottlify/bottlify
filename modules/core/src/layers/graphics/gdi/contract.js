@@ -67,6 +67,10 @@
  *           What a write of `pixel` reads back as: the entry an indexed
  *           surface would store, the colour sixteen bits keep. A 32-bit
  *           surface keeps the pixel whole, its unused byte included.
+ * @property {number} [bitCount]     How deep its own pixels are, 32 where it does not say.
+ * @property {boolean} [alpha]
+ *           False for a 32-bit surface whose unused byte is no alpha: a BI_BITFIELDS DIB
+ *           names three channels, and a gradient writes no fourth.
  * @property {boolean} [mono]
  *           A monochrome device-dependent bitmap, which a blit converts to and
  *           from other kinds by the device context's colours rather than by

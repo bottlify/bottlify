@@ -11,6 +11,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
+import { figuresOf } from './figures.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
@@ -127,6 +128,8 @@ export function processesBeside(deps){
             facade.debug = { ...speaking.debug,
                 windows: ()=>runWindows() ?? speaking.debug.windows(),
                 desktop: ()=>runDesktop(()=>speaking.debug.desktop()),
+                /** @param {string | string[]} [wanted] */
+                figures: (wanted = '')=>figuresOf(wanted, facade),
                 // `diagnostics` answers for this process alone, and an
                 // installer's work is often in a child its launcher started:
                 // the run's processes, and any one's tables by its id.
@@ -1204,8 +1207,8 @@ export function processesBeside(deps){
                 code = await runProcesses(runOptionsNow(), line, true);
             }
             catch (e){
-                // A run the page ended under it is no failure of the child.
-                if (/** @type {any} */ (e)?.reason !== 'disposed')
+                // A run the page ended or stopped under it is no failure of the child.
+                if (!['disposed', 'stopped'].includes(/** @type {any} */ (e)?.reason))
                 {
                     events.emit('error', { reason: 'process', error: e });
                 }
@@ -1421,7 +1424,7 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
  * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
  */
 const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
-    'keepImages', 'fog', 'mips', 'nanProbe'];
+    'keepImages', 'digestTexels', 'fog', 'mips', 'nanProbe'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

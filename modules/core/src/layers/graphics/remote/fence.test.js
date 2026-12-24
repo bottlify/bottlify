@@ -549,6 +549,50 @@ test('a write the played side never reads for is let through after the wait, sai
         assert.equal(holds.figures().timedOut, 1);
     });
 
+test('a range written again each frame, its lend read by then, is neither copied nor faulted for:'
+    + ' a batch sent and a frame played open what was read', async t=>{
+    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x10000);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, placed, borrowing);
+    t.after(()=>{
+        lender.close();
+        borrower.close();
+    });
+    /** @type {Set<number>} */
+    const closed = new Set();
+    const pages = createPageHolds({ close: address=>!!closed.add(address),
+        open: address=>void closed.delete(address), lost: detail=>assert.fail(detail) });
+    const locker = createLocker({ lender, pages });
+    const sent = new NumberList();
+    const read = new Uint8Array(0x1000);
+    for (let frame = 0; frame < 20; frame++)
+    {
+        sent.clear();
+        for (let model = 0; model < 6; model++)
+        {
+            const at = model * 0x1000;
+            if (closed.has(at))
+            {
+                pages.faulted(at);
+            }
+            ram.fill(frame + model, at, at + 0x1000);
+            assert.equal(locker.lendWhole(at, 0x1000, 'buffers', sent), 0x1000);
+        }
+        lender.sent();
+        assert.equal(closed.size, 6, 'held until read');
+        for (let model = 0; model < 6; model++)
+        {
+            assert.ok(borrower.lends.copyInto(sent.at(model * 3 + 2), read));
+            assert.ok(read.every(value=>value === frame + model));
+        }
+        // Either is enough.
+        (frame & 1 ? lender.sent : lender.played)();
+    }
+    assert.equal(pages.figures().faulted, 0);
+    assert.equal(lender.diagnostics().stashed, 0);
+});
+
 test('an access to a page whose reader is done opens it, and the ranges looked at with it',
     ()=>{
         /** @type {Set<number>} */
@@ -1044,7 +1088,7 @@ test('glBufferData from a thread\'s stack, whose stores no hold stops, reaches t
     assert.deepEqual(runs[1], runs[0]);
 });
 
-test('a range the program writes again after each lend is copied as it is lent once it faulted,'
+test('a range the program writes again before each lend is read is copied as it is lent,'
     + ' and held where the stash has no room', async t=>{
     const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x10000);
     const at = STASH_BYTES;

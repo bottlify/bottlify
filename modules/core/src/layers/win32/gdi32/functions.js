@@ -56,6 +56,7 @@ import {
     writeSize,
     writeTextMetrics,
     writeTextMetricsW,
+    isDashed,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
@@ -3395,6 +3396,14 @@ export function createGdiFunctions(host){
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
+                }
+                // Dashes are drawn for a cosmetic pen of the four named styles alone.
+                if (user || kind === PS_ALTERNATE
+                    || geometric && isDashed(kind))
+                {
+                    host.divergence?.('ExtCreatePen', user || kind === PS_ALTERNATE
+                        ? 'a pen of its own dashes draws whole lines'
+                        : 'a dashed geometric pen draws whole lines');
                 }
                 return objects.create('pen', {
                     style: kind, width: width | 0, color: pattern ? 0 : color >>> 0,

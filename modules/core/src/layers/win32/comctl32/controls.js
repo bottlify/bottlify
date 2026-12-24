@@ -54,7 +54,8 @@ const FACE_BACKGROUND = 15 + 1;
  *     setBkMode?: (hdc: number, mode: number) => number }
  *     & import('./monthcal.js').CalendarSources} [resources]
  *     A module's bitmap resources, which a toolbar takes its images from,
- *     comctl32's subclassing, which an up-down control hooks its buddy with,
+ *     comctl32's subclassing, which an up-down control hooks its buddy with
+ *     and a tree view a label's edit,
  *     gdi32's SetBkMode, which a list view paints its items under, and the
  *     local clock and the user's locale a month calendar and a date and time
  *     picker read.
@@ -71,7 +72,7 @@ export function createCommonControls(host, toolkit, images, resources){
         {
             name: TREEVIEW_CLASS,
             atom: TREEVIEW_ATOM,
-            procedure: createTreeViewProcedure(host, toolkit),
+            procedure: createTreeViewProcedure(host, toolkit, resources?.subclassing),
             style: CS_DBLCLKS,
         },
         {

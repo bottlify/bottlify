@@ -40,12 +40,12 @@ import { STORE_FLAGS } from '../runtime/pages.js';
 
 /**
  * The most bytes one operation copies, fills or reads: past it the call is
- * made as it was. The budget is charged a unit for every 16 bytes, as a `rep`
- * is (`bulkString`), and a run of this many is a few milliseconds of a slice.
+ * made as it was. The budget is charged a unit for every 16 bytes, about what they
+ * take: a run of this many is a few milliseconds of a slice.
  */
 const CRT_LIMIT = 16 << 20;
 
-/** The budget's unit, in bytes, as `bulkString` charges it. */
+/** The budget's unit, in bytes. */
 const UNIT_SHIFT = 4;
 
 const RAX = 0;

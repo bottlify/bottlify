@@ -31,6 +31,9 @@ const copyAt = (into, offset, part)=>{
  * @property {(address: number, bytes: Uint8Array) => void} [writeData]
  *     Writes bytes the guest cannot execute, without telling the translator
  *     anything. Absent in a build whose memory is a plain buffer.
+ * @property {(to: number, from: number, length: number) => void} [moveData]
+ *     memmove within the memory, the region checks the caller's. Absent in a build
+ *     whose writes copy their bytes before they store them.
  * @property {(address: number, value: number, length: number) => void} [fillData]
  *     The same, for a run of one repeated byte, with no buffer to hold the
  *     pattern. Absent in a build whose memory has no such path.
@@ -193,6 +196,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     const readableSpan = (address, length)=>{
         address = wholeAddress(address);
         const version = regions.version;
+        if (length <= 0)
+        {
+            return { from: address, to: address, version };
+        }
         for (let i = 0; i < readable.length; i++)
         {
             const span = readable[i];
@@ -351,6 +358,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * @param {Uint8Array | null} bytes @param {number} value
      */
     const store = (address, length, bytes, value)=>{
+        if (length <= 0)
+        {
+            return;
+        }
         address = wholeAddress(address);
         const code = claim(address, length);
         charge?.(length);
@@ -577,7 +588,27 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
-     * Guest memmove reads a frame at a time and uses the normal write path
+     * A stretch of a copy, its bytes in one frame: checked, charged and told as a
+     * write is, and moved by the memory itself, which knows what overlaps.
+     *
+     * @param {number} to @param {number} from @param {number} length
+     */
+    const move = (to, from, length)=>{
+        if (!raw.moveData)
+        {
+            write(to, view(from, length));
+            return;
+        }
+        from = wholeAddress(from);
+        to = wholeAddress(to);
+        readableSpan(from, length);
+        claim(to, length);
+        charge?.(length);
+        raw.moveData(to, from, length);
+    };
+
+    /**
+     * Guest memmove goes a frame at a time and by the normal write path
      * for accounting, watches and translation. Overlaps copy in the safe
      * direction. Even a self-copy must check read and write access.
      *
@@ -599,6 +630,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         if (to > from && to < from + length)
         {
             // A destination past the source within it would be overwritten before it is read.
+            // The far end is there first: past 2^53 a made-up length's last piece counts none.
+            readableSpan(from + length - 1, 1);
             for (let end = length; end > 0;)
             {
                 const last = end - 1;
@@ -614,12 +647,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
                         readableSpan(from + start, end - start);
                         regions.assert(wholeAddress(to + start), end - start, 'write');
                     }
-                    write(to + split, view(from + split, end - split));
-                    write(to + start, view(from + start, split - start));
+                    move(to + split, from + split, end - split);
+                    move(to + start, from + start, split - start);
                 }
                 else
                 {
-                    write(to + start, view(from + start, end - start));
+                    move(to + start, from + start, end - start);
                 }
                 end = start;
             }
@@ -628,7 +661,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         for (let done = 0; done < length;)
         {
             const piece = Math.min(length - done, 0x10000 - (from + done) % 0x10000);
-            write(to + done, view(from + done, piece));
+            move(to + done, from + done, piece);
             done += piece;
         }
     };

@@ -23,13 +23,14 @@ import { translateShader } from '../../modules/core/src/layers/graphics/d3d9/wgs
 import {
     D3DFMT, FORMAT_INFO, sampledOnes,
 } from '../../modules/core/src/layers/graphics/d3d9/constants.js';
-import { fromHalf, toHalf } from '../../modules/core/src/layers/graphics/d3d9/half.js';
+import { fromHalf, toHalf } from '../../modules/core/src/system/floats.js';
 import {
     D3DTADDRESS, D3DTEXF, D3DTSS,
 } from '../../modules/core/src/layers/graphics/d3d8/constants.js';
-import {
-    addressVariantOf, lodBiasOf, samplerDescriptorOf,
-} from '../../modules/core/src/layers/graphics/d3d8/render.js';
+import { samplerDescriptorOf }
+    from '../../modules/core/src/layers/graphics/d3d8/render.js';
+import { addressVariantOf, lodBiasOf }
+    from '../../modules/core/src/layers/graphics/d3d8/sampling.js';
 
 /** @param {number} seed */
 export function generator(seed){
@@ -144,6 +145,7 @@ export function samplingTexels(seed, kind){
                 (__, at)=>(37 * at + 61 * sampler + 11) & 0xff);
             const modes = [pick(next, ADDRESS_MODES), pick(next, ADDRESS_MODES)];
             const border = Math.floor(next() * 0x100000000) >>> 0;
+            /** @type {Map<number, number>} */
             const states = new Map([[D3DTSS.MAGFILTER, D3DTEXF.POINT],
                 [D3DTSS.MINFILTER, D3DTEXF.POINT], [D3DTSS.MIPFILTER, D3DTEXF.NONE],
                 [D3DTSS.ADDRESSU, modes[0]], [D3DTSS.ADDRESSV, modes[1]],
@@ -381,9 +383,13 @@ export const PROFILES = {
     },
 };
 
-/** The ps_1_x source modifiers, written between the register and its selector. */
+/**
+ * The ps_1_x source modifiers, written between the register and its selector.
+ *
+ * @type {((next: () => number, r: string, s: string) => string)[]}
+ */
 const PS1_FORMS = [
-    /** @type {(next: () => number, r: string, s: string) => string} */ ((next, r, s)=>`${r}${s}`),
+    (next, r, s)=>`${r}${s}`,
     (next, r, s)=>`-${r}${s}`, (next, r, s)=>`1-${r}${s}`, (next, r, s)=>`${r}_bias${s}`,
     (next, r, s)=>`${r}_bx2${s}`, (next, r, s)=>`-${r}_bx2${s}`,
 ];
@@ -436,6 +442,7 @@ PROFILES.ps_2_0_clip = { ...PROFILES.ps_2_0, clip: 5 };
  * One instruction, at random from what the profile names.
  *
  * @param {Profile} p @param {() => number} next
+ * @returns {string[]}
  */
 function instruction(p, next){
     const source = (/** @type {boolean} */ scalar)=>{

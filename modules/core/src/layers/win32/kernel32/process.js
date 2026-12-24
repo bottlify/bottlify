@@ -923,8 +923,14 @@ export function createProcessFunctions(host){
             const FROM_ADDRESS = 4;
             const asked = flags >>> 0;
             const both = PIN | UNCHANGED_REFCOUNT;
-            if ((out >>> 0) === 0 || (asked & both) === both)
+            if ((out >>> 0) === 0 || (asked & both) === both
+                || (asked & ~(both | FROM_ADDRESS)) !== 0)
             {
+                // Refused with somewhere to say it, it says no module.
+                if (wholeAddress(out) !== 0)
+                {
+                    guest.setPtr(wholeAddress(out), 0);
+                }
                 setError(ERROR_INVALID_PARAMETER);
                 return 0;
             }

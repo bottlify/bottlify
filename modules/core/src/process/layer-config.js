@@ -333,6 +333,10 @@ export async function layerConfig(deps){
             // The run's memory as this thread holds it: the output is placed
             // there, and its arena's spans opened through it.
             run: options.run,
+            // The rate the time-stamp counter runs at against `now`, for the cursors the guest
+            // answers itself; `soundRows: false` keeps every such call the host's.
+            timeStampMhz: CORK_TSC_MHZ,
+            soundRows: options.audio?.soundRows,
             // A 64-bit process's DirectSound structures and out pointers.
             ...long ? { pointerSize: 8 } : {},
             // Whose call a sound provider is answering, read before it awaits
@@ -1195,7 +1199,7 @@ export async function layerConfig(deps){
                 }
                 giveBackBlocks();
                 holdBlock(thread, threadBlocks().createThreadBlock({
-                    id: thread.id, stackBase: thread.stackBase ?? thread.stackTop,
+                    id: thread.id, stackBase: thread.stackBase,
                     stackLimit: thread.stackLimit,
                     locals: threadLocals(),
                 }));

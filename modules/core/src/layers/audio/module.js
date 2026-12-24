@@ -229,6 +229,13 @@ export function createAudioModule(){
                 // make them, so its own registered effect is found too.
                 createInstance: config?.createInstance ?? win32.createInstance,
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
+                clockRow: config?.soundRows === false ? {} : {
+                    ticksPerMs: (config?.timeStampMhz ?? 0) * 1000,
+                    allocateCode: bytes=>win32.heap().allocateCode?.(bytes) ?? 0,
+                    ...memory.compareExchangeU32
+                        ? { compareExchangeU32: memory.compareExchangeU32 } : {},
+                    currentThread: config?.currentThread,
+                },
                 soundDevice: ()=>openOutput() !== null,
             });
             // The standard effects SetFX names, for COM to find.
@@ -320,20 +327,9 @@ export function createAudioModule(){
 
             /** @param {any} buffer @param {any} voice */
             const attachDevice = (buffer, voice)=>{
-                /**
-                 * @param {number} base @param {number} offset @param {Uint8Array} part
-                 */
-                const writePart = (base, offset, part)=>{
-                    voice.write(base + offset, part);
-                    return base;
-                };
                 /** @param {number} from @param {number} count */
-                const copy = (from, count)=>{
-                    if (count > 0)
-                    {
-                        guest.foldBytes(buffer.playbackAddress + from, count, writePart, from);
-                    }
-                };
+                const copy = (from, count)=>voice.writeMade(from, count, guest.snapshot,
+                    buffer.playbackAddress + from);
                 buffer.attachDevice(voice, copy);
                 voices++;
             };
@@ -472,6 +468,7 @@ export function createAudioModule(){
                 if (drained)
                 {
                     awake.forEach(feedBuffer);
+                    awake.forEach(dsound.pumped);
                 }
                 else
                 {

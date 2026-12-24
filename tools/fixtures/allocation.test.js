@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { allocationPerAwait, allocationPerCall, bytesPerAwait, bytesPerCall }
+import { allocationPerAwait, allocationPerCall, bytesPerAwait, bytesPerCall, heapPerCall }
     from './allocation.mjs';
 
 const SIZE = 3 << 20;
@@ -42,6 +42,50 @@ test('an object made each call counts its own bytes, each time', async()=>{
     // The array 32 bytes, its store 16 and four doubles.
     assert.ok(first.heap >= 72 && first.heap < 100, `${first.heap} a call`);
     assert.ok(Math.abs(first.heap - second.heap) < 20, `${first.heap} and ${second.heap}`);
+});
+
+test('a few calls are read to their own bytes, however full the heap was before them', async()=>{
+    /** @type {{ at: number }[]} */
+    const kept = [];
+    // Steps of a prime, so the readings begin all over the nursery: one collection at a
+    // reading's edge, counted as the body's, is a megabyte over its hundred calls.
+    for (let round = 0; round < 16; round++)
+    {
+        for (let i = 0; i < 4099 * (round % 8); i++)
+        {
+            kept[0] = { at: i };
+        }
+        const nothing = await heapPerCall(()=>{}, { calls: 100 });
+        const one = await heapPerCall(()=>{ kept[0] = { at: 1 }; }, { calls: 100 });
+        assert.ok(nothing < 8, `round ${round}: ${nothing} a call that makes nothing`);
+        assert.ok(one >= 24 && one < 64, `round ${round}: ${one} a call that makes an object`);
+    }
+});
+
+test('a path compiled late reads as it runs once compiled, one that goes on making is told',
+    async()=>{
+        /** @type {{ at: number }[]} */
+        const kept = [];
+        let left = 6000;
+        const late = await heapPerCall(()=>{
+            if (left > 0)
+            {
+                left--;
+                kept[0] = { at: left };
+            }
+        }, { calls: 1000 });
+        assert.equal(left, 0);
+        assert.ok(late < 8, `${late} a call`);
+        const always = await heapPerCall(()=>{ kept[0] = { at: 1 }; }, { calls: 1000 });
+        assert.ok(always >= 24, `${always} a call`);
+    });
+
+test('a body that collects within its calls counts what it made all the same', async()=>{
+    let last = null;
+    // Some 8 MB of arrays a reading: the nursery is collected many times within it.
+    const made = await heapPerCall(()=>{ last = new Array(1000).fill(1); }, { calls: 1000 });
+    assert.ok(made >= 8000 && made < 8400, `${made} a call`);
+    assert.ok(last);
 });
 
 test('a promise counts its own bytes, not what a test runner\'s hooks keep of it', async()=>{

@@ -47,6 +47,14 @@ const FORMAT = Object.freeze({
     extensibleSize: 40,
 });
 
+/**
+ * @typedef {Object} WaveFormat
+ * @property {number} sampleRate
+ * @property {number} channels
+ * @property {number} bitsPerSample
+ * @property {boolean} [float]  IEEE float samples, of 32 bits
+ */
+
 /** @param {Uint8Array} bytes */
 const fields = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -156,6 +164,29 @@ function decode(decoder, read, put){
         decodeMsBlock(read(i * block, block), channels, samples, pairs, emit, state);
         base += total;
     }
+}
+
+/**
+ * One G.711 byte as the 16-bit sample it stands for: A-law's or mu-law's
+ * eight-bit logarithmic code expanded (ITU-T G.711), which the mapper does
+ * for a stream of either before the device sees it.
+ *
+ * @param {number} byte @param {boolean} alaw
+ */
+export function expandG711(byte, alaw){
+    if (alaw)
+    {
+        const code = byte ^ 0x55;
+        const exponent = (code >> 4) & 7;
+        const mantissa = code & 0x0f;
+        const magnitude = exponent === 0 ? (mantissa << 4) + 8
+            : ((mantissa << 4) + 0x108) << (exponent - 1);
+        return (code & 0x80) !== 0 ? magnitude : -magnitude;
+    }
+    const code = ~byte & 0xff;
+    const exponent = (code >> 4) & 7;
+    const magnitude = ((((code & 0x0f) << 3) + 0x84) << exponent) - 0x84;
+    return (code & 0x80) !== 0 ? -magnitude : magnitude;
 }
 
 /**

@@ -317,7 +317,8 @@ const MAX_RESOURCE_NAME = 256;
  *     UTF-16 name in guest memory.
  * @property {(message: { hwnd: number, message: number, wParam: number, lParam: number })
  *     => number} [translate]  What TranslateMessage does with a key message.
- * @property {() => void} [releaseCapture]  ReleaseCapture, as a modal loop starting does.
+ * @property {(thread?: unknown) => unknown} [releaseCapture]  ReleaseCapture, as a modal loop
+ *           starting does.
  * @property {(msg: number, code: number, thread?: unknown) => number | Promise<number>}
  *     [msgFilter]  CallMsgFilter: the thread's WH_MSGFILTER hooks shown the MSG at `msg`;
  *     nonzero when one of them took it.
@@ -1143,7 +1144,7 @@ export function createDialogFunctions(options){
         // window held it: what WM_INITDIALOG still saw held is free by the
         // first message the loop takes (Wine's dialog.c test_capture_release;
         // a modeless dialog leaves it).
-        host.releaseCapture?.();
+        await host.releaseCapture?.(thread);
         // Unattended, a dialog waiting for input is put to whoever answers for
         // the run, and the button chosen is pressed as a click presses it; one
         // that stays up after a few presses is left.

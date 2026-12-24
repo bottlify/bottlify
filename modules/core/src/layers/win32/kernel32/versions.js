@@ -18,9 +18,8 @@ import { wholeAddress } from '../common/pointers.js';
  * Windows and one that insists on a newer one cannot both be satisfied by a
  * single answer.
  *
- * All four are 32-bit systems. Nothing here has a WOW64 layer beneath it, so
- * IsWow64Process is FALSE and there is no `Program Files (x86)` whichever is
- * chosen.
+ * Whether the machine is a 32-bit or a 64-bit Windows is a setting of its own
+ * (`machine`), and any of the four may be either.
  */
 
 const VER_PLATFORM_WIN32_NT = 2;
