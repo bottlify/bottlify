@@ -40,6 +40,7 @@ const FILE_MAP_READ = 0x0004;
 /** A volume whose files are the program's own and all here. @type {any} */
 const hereAlready = {
     placeOf: ()=>null,
+    placeNow: ()=>null,
     /** @param {(files: any) => any} action */
     whenHere(action){
         return action({ readInto: this.readInto.bind(this),
