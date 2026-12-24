@@ -9,12 +9,9 @@ import { linkSide } from '../system/run-link.js';
 import { GRAPHICS_LINK, serveGraphics } from '../layers/graphics/remote/worker.js';
 
 /**
- * The GPU worker and its test devices join the same run protocol. The
- * device is requested by the first graphics.open call on this link.
- *
- * A worker that was given the page's canvas lives as long as that, one run after another
- * (Cellar's `leave`): as it leaves a run, all of it is let go of and the next is served anew,
- * with nothing of the one before but the canvas.
+ * The GPU worker and its test devices join the same run protocol; the first graphics.open asks for
+ * the device. A worker that was given the page's canvas lives as long as that, one run after
+ * another: as it leaves one (Cellar's `leave`), the next is served anew with the canvas alone.
  *
  * @param {Parameters<typeof serveGraphics>[0]} scope
  * @param {Pick<Parameters<typeof serveGraphics>[1], 'gpu' | 'canvas' | 'clockAt'
