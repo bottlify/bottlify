@@ -5862,6 +5862,12 @@ export function createRenderer(options){
      */
     const surfaceFor = surface=>{
         const record = textures.get(surface);
+        if (record && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            const level = surfaceLevels.get(surface) ?? 0;
+            return (record.none ??= [])[level] ??= noTarget(levelExtent(record.width, level),
+                levelExtent(record.height, level));
+        }
         if (record)
         {
             uploadIfDirty(record.texture);
@@ -6699,6 +6705,13 @@ export function createRenderer(options){
         {
             throw new Error('graphics/d3d8: a texture from another device was bound');
         }
+        if (!record.gpu && FORMAT_INFO[record.format]?.driver === 'NULL')
+        {
+            // Sampled all the same, it is one empty texel: there is nothing in it to read.
+            record.gpu = backend.createSurface({ width: 1, height: 1, format: COLOR_FORMAT,
+                label: 'none', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
+            return record;
+        }
         if (!record.gpu)
         {
             const format = gpuFormatOf(record.format, record.width, record.height,
@@ -7021,8 +7034,8 @@ export function createRenderer(options){
 
     /**
      * The depth attachment for the model's targets: the bound depth surface
-     * when it is at least the target's size, a stand-in of the target's
-     * size when it is smaller either way, and none when there is none.
+     * when it is at least the target's size, or the target is none; a stand-in
+     * of the target's size when it is smaller either way, and none when there is none.
      *
      * @param {RenderModel} model
      * @param {import('../webgpu/contract.js').Surface} target
@@ -7033,7 +7046,8 @@ export function createRenderer(options){
             return null;
         }
         const depth = surfaceFor(model.depthStencil);
-        if (depth.width >= target.width && depth.height >= target.height)
+        if ((depth.width >= target.width && depth.height >= target.height)
+            || (target.view === null && !model.extraTargets?.length))
         {
             return depth;
         }
@@ -7289,10 +7303,10 @@ export function createRenderer(options){
 
     /**
      * The scissor a draw runs under: under D3DRS_SCISSORTESTENABLE the
-     * scissor rectangle cut to the viewport, which is what the draw may
-     * touch; otherwise the viewport's own, which setting the viewport set.
-     * The recording remembers which is in force (null for the viewport's),
-     * so a run of draws under one scissor sets it once.
+     * scissor rectangle cut to the viewport, otherwise the viewport's own, which
+     * setting it set. Beside a depth buffer larger than the target a draw ends at the
+     * target's edges, its depth too (Wine's d3d9 test_null_format). The recording
+     * remembers which is in force (null for the viewport's), to set each once.
      *
      * @param {RenderModel} model
      * @param {any} frame  the recording, with the model's viewport applied
@@ -7303,7 +7317,11 @@ export function createRenderer(options){
             && (model.renderStates.get(D3DRS9.SCISSORTESTENABLE) ?? 0) !== 0;
         const view = model.viewport.rect;
         const last = frame.scissor;
-        if (!on)
+        const { target, depth } = frame.pass;
+        const past = depth !== null && target.view !== null
+            && ((depth.width > target.width && view.x + view.width > target.width)
+                || (depth.height > target.height && view.y + view.height > target.height));
+        if (!on && !past)
         {
             if (last !== null)
             {
@@ -7314,10 +7332,14 @@ export function createRenderer(options){
             }
             return;
         }
-        const x = Math.max(view.x, scissor.left);
-        const y = Math.max(view.y, scissor.top);
-        const width = Math.max(0, Math.min(view.x + view.width, scissor.right) - x);
-        const height = Math.max(0, Math.min(view.y + view.height, scissor.bottom) - y);
+        const x = on ? Math.max(view.x, scissor.left) : view.x;
+        const y = on ? Math.max(view.y, scissor.top) : view.y;
+        const right = Math.min(view.x + view.width, on ? scissor.right : Infinity,
+            past ? target.width : Infinity);
+        const bottom = Math.min(view.y + view.height, on ? scissor.bottom : Infinity,
+            past ? target.height : Infinity);
+        const width = Math.max(0, right - x);
+        const height = Math.max(0, bottom - y);
         // Asked at every draw, and mostly the one set: compared before anything is made.
         if (last !== null && last.x === x && last.y === y && last.width === width
             && last.height === height)
