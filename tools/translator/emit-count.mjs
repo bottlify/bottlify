@@ -104,7 +104,7 @@ const inner = async({ roots: [root], regions, warm, reps })=>{
     }
     // An x64 host's engine, whatever this machine is: the count compares trees, not hosts.
     const features = { simd: true, tailCalls: true, defaultNaNNegative: true, armHost: false };
-    const emitOptions = { hash: true, profileCalls: true, callReturn: true, linkedCalls: true,
+    const emitOptions = { hash: true, profileCalls: true, callReturn: true,
         crossTailCalls: true, looseStacks: true, trapPort: 0xb077 };
     const layouts = { 32: ownLayout({ ramSize: 1 << 30, ramBase: 0 }),
         64: ownLayout({ ramSize: 1 << 30, ramBase: 0, bits: 64 }) };

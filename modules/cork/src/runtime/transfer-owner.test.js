@@ -382,7 +382,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const seed = bits * 100 + count * 10 + Number(evict);
             test(`rewritten callees after ${evict ? 'eviction' : 'relink'}, ${bits}-bit, `
                 + `${count} executor(s), seed ${seed}`, requiresTable, async()=>{
-                const reference = await rewritten(bits, count, evict, { linkedCalls: false,
+                const reference = await rewritten(bits, count, evict, { callReturn: false,
                     crossTailCalls: false, callTargets: false, emptyCalls: false }, seed);
                 for (const dispatch of [false, true])
                 {
@@ -466,7 +466,7 @@ test('a forged empty mark and unannounced patch are visible before the return', 
         assert.equal(one.pages.written, true);
     });
 
-test('a top-specific call checks the slow helper and keeps the unchecked path clean',
+test('a call linked for the machine\'s top is checked, and the unchecked path clean',
     requiresTable, async()=>{
         for (const checkTransfers of [false, true])
         {
@@ -479,7 +479,7 @@ test('a top-specific call checks the slow helper and keeps the unchecked path cl
             assert.equal(runtime.run(runtime.entryOf(CALLER), 100).kind, 'halt');
             if (checkTransfers)
             {
-                clean(runtime, 'slow');
+                clean(runtime, 'linked');
             }
             else
             {

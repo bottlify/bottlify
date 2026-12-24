@@ -29,24 +29,23 @@ export { translatesLong } from './long-ops.js';
 import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
-import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+import { EMPTY, ValType } from '../wasm/encoder.js';
 import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
-import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlags }
-    from './region.js';
+import { CallStack, sampleCall } from './calls.js';
+import { Exit, Local, STATE_PARAMS, controlName, keepsFlags } from './region.js';
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, leadOf, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
-import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
+import { Mechanism } from '../runtime/layout.js';
 import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
-import { atState, atTables, intoState, intoTables, pageFlagsAt, helperMemory }
-    from './bases.js';
-import { ANY_TOP, TransferPath, slotOf } from '../runtime/entries.js';
+import { atState, intoState, pageFlagsAt } from './bases.js';
+import { TransferPath } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';
 import { isX87 } from './x87-stack.js';
@@ -179,53 +178,25 @@ function classOf(instruction){
     return '';
 }
 
+/** Whether a call of the block is sampled (`sampleCall`): a `quiet` one, sampled enough to know
+ * there is nothing to form in, is not. @param {E} e */
+const samples = e=>e.context.profileCalls === true
+    && e.region.blocks[e.blockIndex].exit.quiet !== true;
+
 /**
- * An indirect call's address and target into the layout's call profile while
- * the runtime has it on (`callProfile`: a flag, a count, and sixteen calls as
- * pairs), which is how the runtime learns the callees to form into the caller
- * (`callTargets`). About one call in `CALL_STRIDE` is kept, so the sixteen are
- * spread over the last thousand calls rather than the last sixteen: those are
- * the calls just before the slice left for the host, the same few sites every
- * time, and a site deep in the frame was sampled a hundred thousand times
- * less often than one beside a `Present`. Which calls is the count's golden
- * ratio hash, not every n-th: a loop over sixteen objects sampled every
- * sixty-fourth call would see one object only. Off, one load and a branch,
- * at every call: a `quiet` call, sampled enough to know there is nothing to
- * form in, has none. The call's target is in `count`, or given: a callee's far branch
- * left as cold notes the same pair where it leaves (`jumpTo`, `coldBranch`).
+ * Samples a call that leaves its region by itself (`sampleCall`), its target in `count` or given:
+ * a callee's far branch left as cold notes the same pair where it leaves (`jumpTo`,
+ * `coldBranch`).
  *
  * @param {E} e @param {number} site @param {number} [target]
  */
 export function profileCall(e, site, target = undefined){
-    if (e.context.profileCalls !== true || e.region.blocks[e.blockIndex].exit.quiet === true)
-    {
-        return;
-    }
-    const at = /** @type {number} */ (e.layout.callProfile);
     const { b, context } = e;
-    atState(context, b).loadAt('i32', at);
-    e.openIf('profile');
-    atState(context, atState(context, b)).loadAt('i32', at + 4).localTee(Local.t1)
-        .i32const(1).op(I32.add).storeAt('i32', at + 4);
-    b.localGet(Local.t1).i32const(CALL_HASH | 0).op(I32.mul)
-        .i32const(32 - Math.log2(CALL_STRIDE)).op(I32.shrU).op(I32.eqz);
-    e.openIf('sampled');
-    b.localGet(Local.t1).i32const(Math.log2(CALL_STRIDE)).op(I32.shrU).i32const(15).op(I32.and)
-        .i32const(3).op(I32.shl);
-    intoState(context, b).localTee(Local.t1)
-        .i32const(site | 0).storeAt('i32', at + 8);
-    b.localGet(Local.t1);
-    if (target === undefined)
+    if (samples(e))
     {
-        b.localGet(Local.count);
+        sampleCall(context, b, Local.t1, ()=>b.i32const(site | 0),
+            ()=>(target === undefined ? b.localGet(Local.count) : b.i32const(target | 0)));
     }
-    else
-    {
-        b.i32const(target | 0);
-    }
-    b.storeAt('i32', at + 12);
-    e.close();
-    e.close();
 }
 
 /** The options of an access only written, `noteStore` after it (`checkAccess`): one object for all. */
@@ -254,36 +225,21 @@ function countApart(e){
 }
 
 /**
- * A call out of the region as a wasm call (`callReturn`): the return address
- * on the call stack, what the parameters do not carry written back, the
- * module's transfer called -- not tail-called -- with the target, and the
- * region going on after the call, on the budget the `ret` that pops that
- * address left (`CallStack.BUDGET`) when it answers `RETURNED`. The transfer then
- * ran every region in between inside the call, and the host's return stack
- * predicts the way back where the entry hash and its indirect jump did not.
- * Any other answer is an exit the state block already holds: it goes up as it
- * came, this call's entry taken off the stack. Past the thread's depth
- * (`CallStack.LIMIT` less its `SHORT`), or with the budget spent, the call
- * leaves as any call does: every call waiting below it comes back through the
- * entry hash, and the host's stack holds no more than that many calls' frames.
- *
- * Every call reads the first slot of the entry hash its target's address takes
- * -- a direct call's known here (`slotOf`), an indirect one's hashed as the
- * transfer hashes it: where that slot holds the target for the machine's top
- * and not a function that does nothing -- what the transfer would take at its
- * first look and call the same way -- its function is called from here, with
- * the slot's label, and the transfer's own call, probe and checks are not run
- * (`linkedCall`, unless `linkedCalls` is off). Anything else goes through the
- * transfer as before.
+ * A call out of the region as a wasm call (`callReturn`): what the parameters do not carry
+ * written back, the module's guest call called with the target and the return address
+ * (`addGuestCall`), and the region going on after the call on the budget the `ret` left
+ * (`CallStack.BUDGET`) when it answers `RETURNED`: every region in between ran inside the call,
+ * and the host's return stack predicted the way back. Any other answer is an exit the state
+ * block already holds, and goes up as it came.
  *
  * @param {import('./region.js').RegionEmitter} e
  * @param {number} next  the return address, a block of the region
  * @param {number | null} target  a direct call's callee, null for one held in `count`
  * @param {number} mechanism  what a profiling run counts it as (`Mechanism`)
+ * @param {number} [site]  the address of an indirect call, to be sampled
  */
-function callAndReturn(e, next, target, mechanism){
+function callAndReturn(e, next, target, mechanism, site = undefined){
     const { b, layout, context } = e;
-    const depth = layout.regs + CallStack.DEPTH;
     e.countMechanism(mechanism);
     countApart(e);
     e.charge();
@@ -306,23 +262,6 @@ function callAndReturn(e, next, target, mechanism){
         e.exitDynamic(Exit.STALE);
         e.close();
     }
-    // Two branches to one way out, not one condition: V8 makes a flag of each
-    // comparison it ors.
-    e.open('callable', EMPTY);
-    e.open('plain', EMPTY);
-    atState(context, b).loadAt('i32', depth).localTee(Local.t1);
-    atState(context, b).loadAt('i32', layout.regs + CallStack.SHORT).op(I32.add)
-        .i32const(CallStack.LIMIT).op(I32.geU)
-        .brIf(e.depthOf('plain'));
-    b.localGet(Local.budget).i32const(0).op(I32.gtS).brIf(e.depthOf('callable'));
-    e.close();
-    e.exitDynamic(Exit.UNTRANSLATED);
-    e.close();
-    b.localGet(Local.t1).i32const(2).op(I32.shl);
-    intoState(context, b).i32const(next)
-        .storeAt('i32', layout.regs + CallStack.STACK);
-    atState(context, b).localGet(Local.t1).i32const(1).op(I32.add)
-        .storeAt('i32', depth);
     // What the callee does not take in its parameters goes through the state
     // block; the count is left alone, the callee answering what is left of
     // the budget when it returns.
@@ -362,27 +301,24 @@ function callAndReturn(e, next, target, mechanism){
     {
         b.i32const(e.region.entry).globalSet(context.check.caller);
     }
-    // An empty slot's key is 0 and a removed one's all ones: a call to either
-    // address would take such a slot for its own.
-    if (target !== 0 && (target ?? 0) >>> 0 !== 0xffffffff
-        && context.placed === undefined && context.linkedCalls !== false)
+    b.localGet(Local.eip);
+    for (let local = Local.budget; local < STATE_PARAMS; local++)
     {
-        linkedCall(e, target);
+        b.localGet(local);
+    }
+    b.i32const(next);
+    if (site !== undefined && samples(e))
+    {
+        b.i32const(site | 0).call(/** @type {number} */ (context.sampledCall));
     }
     else
     {
-        b.localGet(Local.eip);
-        for (let local = Local.budget; local < STATE_PARAMS; local++)
-        {
-            b.localGet(local);
-        }
-        b.call(/** @type {number} */ (e.context.transfer));
+        b.call(/** @type {number} */ (context.guestCall));
     }
     b.localTee(Local.t0).i32const(Exit.RETURNED).op(I32.ne);
     e.openGuard('elsewhere');
     e.countMechanism(Mechanism.CALL_ELSEWHERE);
     // Left for the host somewhere inside: the state block holds it all.
-    atState(context, b).localGet(Local.t1).storeAt('i32', depth);
     b.localGet(Local.t0).return();
     e.close();
     atState(context, b).loadAt('i32', layout.regs + CallStack.BUDGET)
@@ -404,204 +340,15 @@ function callAndReturn(e, next, target, mechanism){
 }
 
 /**
- * A call's wasm call, the parameters and the state block as the transfer takes
- * them: where the first slot of the target's address (a direct call's known
- * here, an indirect one's hashed from `eip`) holds the target compiled for any
- * top, as a function that does something, that function called through the
- * table with the slot's label, as the transfer would at its first look; else
- * the module's `slowCall` (`addSlowCall`). Leaves the call's answer.
- *
- * @param {E} e @param {number | null} target  a direct call's, null for the one in `eip`
- */
-function linkedCall(e, target){
-    const { b, layout, context } = e;
-    const hash = layout.tables + Tables.HASH;
-    if (target === null)
-    {
-        // The slot the transfer looks at first, as it hashes the address.
-        b.localGet(Local.eip).i32const(0x9e3779b1 | 0).op(I32.mul)
-            .i32const(layout.hashShift ?? 16).op(I32.shrU).i32const(Tables.HASH_SLOT).op(I32.mul)
-            .i32const(hash).op(I32.add);
-    }
-    else
-    {
-        b.i32const(hash + slotOf(target, layout.hashShift ?? 16) * Tables.HASH_SLOT);
-    }
-    intoTables(context, b).localSet(Local.t2);
-    // Its top and empty code read as one halfword are `ANY_TOP` only for an
-    // entry compiled for any top that does something. An empty slot's halfword
-    // is 0 and a removed one's has the top 0xff (`entries.js`), so neither
-    // passes for a call to address 0 or all ones. On an arm64 host the index,
-    // the label and that halfword come in one load: a direct call's slot is a
-    // constant address past what an arm64 load's offset holds, which V8 moves
-    // into a register, two instructions, for each load from it. And there the
-    // two tests are one condition, which V8 makes a compare and a conditional
-    // compare before one branch. An x64 load takes the address as its offset
-    // for nothing, and the fields taken out of one quadword cost more than
-    // their own loads (cork-bench calls512-scatter +1.3 % at 64 bits,
-    // calls512-order +0.3 % at 32); an x64 host has no conditional compare
-    // either, and V8 makes a flag of each comparison it ors, so there the two
-    // are two branches.
-    const oneTest = context.features?.armHost === true;
-    e.open('linked', ValType.i32);
-    e.open('slow', EMPTY);
-    if (oneTest)
-    {
-        b.localGet(Local.t2).load('i64', { offset: 4, align: 2 }).localTee(Local.t64);
-    }
-    // `eip` holds the target either way.
-    b.localGet(Local.t2).load('i32').localGet(Local.eip).op(I32.ne);
-    if (!oneTest)
-    {
-        b.brIf(e.depthOf('slow'));
-        b.localGet(Local.t2).loadAt('i32_16u', 10);
-    }
-    else
-    {
-        b.localGet(Local.t64).i64const(48n).op(I64.shrU).op(I64.wrap);
-    }
-    b.i32const(ANY_TOP).op(I32.ne);
-    if (oneTest)
-    {
-        b.op(I32.or);
-    }
-    b.brIf(e.depthOf('slow'));
-    if (context.check)
-    {
-        if (!oneTest)
-        {
-            b.localGet(Local.t2).load('i64', { offset: 4, align: 2 }).localSet(Local.t64);
-        }
-        checkSlot(context.check, b, TransferPath.linked, Local.eip, Local.t2, Local.t64);
-    }
-    countLinked(context, b, e.countMechanism.bind(e));
-    if (oneTest || context.check)
-    {
-        // Masked as a quadword: V8 takes the shift and the mask as one `ubfx`.
-        b.localGet(Local.t64).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and)
-            .op(I64.wrap);
-    }
-    else
-    {
-        b.localGet(Local.t2).loadAt('i32_16u', 8);
-    }
-    for (let local = Local.budget; local < STATE_PARAMS; local++)
-    {
-        b.localGet(local);
-    }
-    if (oneTest || context.check)
-    {
-        b.localGet(Local.t64).op(I64.wrap);
-    }
-    else
-    {
-        b.localGet(Local.t2).loadAt('i32', 4);
-    }
-    b.callIndirect(context.regionType, 0);
-    b.br(e.depthOf('linked'));
-    e.close();
-    b.localGet(Local.eip);
-    for (let local = Local.budget; local < STATE_PARAMS; local++)
-    {
-        b.localGet(local);
-    }
-    b.call(/** @type {number} */ (context.slowCall));
-    e.close();
-}
-
-/**
- * Writes the module's way a linked call goes when the first slot does not hold
- * its target for any top (`linkedCall`): the slot's entry compiled for the
- * machine's top tail-called as the linked call would call it, anything else
- * (another address or none, a function that does nothing, address 0 or all
- * ones) the transfer tail-called. One function a module, not this at each call.
- *
- * @param {import('./region.js').ModuleContext} context
- * @returns {number} its function index
- */
-export function addSlowCall(context){
-    const { m, layout } = context;
-    const slot = STATE_PARAMS;
-    const word = STATE_PARAMS + 1;
-    /** @type {number[]} */
-    const locals = [ValType.i32, ValType.i64];
-    const b = new Body();
-    b.range = context.width.range ?? -1;
-    b.memory64 = helperMemory(layout, locals, STATE_PARAMS);
-    const pass = ()=>{
-        for (let local = Local.budget; local < STATE_PARAMS; local++)
-        {
-            b.localGet(local);
-        }
-    };
-    b.localGet(Local.label).i32const(0x9e3779b1 | 0).op(I32.mul)
-        .i32const(layout.hashShift ?? 16).op(I32.shrU).i32const(Tables.HASH_SLOT).op(I32.mul)
-        .i32const(layout.tables + Tables.HASH).op(I32.add);
-    intoTables(context, b).localSet(slot);
-    b.block(EMPTY); // through
-    b.localGet(slot).load('i32').localGet(Local.label).op(I32.ne).brIf(0);
-    // With an empty code of 0 the halfword is the top.
-    b.localGet(slot).load('i64', { offset: 4, align: 2 }).localTee(word)
-        .i64const(48n).op(I64.shrU).op(I64.wrap);
-    atState(context, b).loadAt('i32_8u', layout.x87Top);
-    b.op(I32.eq);
-    // An empty slot's key is 0 and a removed one's all ones: a call to either
-    // address goes through the transfer, which faults it.
-    b.localGet(Local.label).i32const(1).op(I32.add).i32const(1).op(I32.gtU).op(I32.and);
-    b.op(I32.eqz).brIf(0);
-    if (context.check)
-    {
-        checkSlot(context.check, b, TransferPath.slow, Local.label, slot, word);
-    }
-    countLinked(context, b, mechanism=>{
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
-        {
-            const at = layout.tables + mechanismAt(layout, mechanism);
-            atTables(context, atTables(context, b)).loadAt('i64', at).i64const(1n)
-                .op(I64.add).storeAt('i64', at);
-        }
-    });
-    b.localGet(word).i64const(32n).op(I64.shrU).i64const(0xffffn).op(I64.and).op(I64.wrap);
-    pass();
-    b.localGet(word).op(I64.wrap);
-    b.returnCallIndirect(context.regionType, 0);
-    b.end(); // through
-    b.localGet(Local.label);
-    pass();
-    b.returnCall(/** @type {number} */ (context.transfer));
-    return m.function(context.regionType, locals, b, { hints: b.hints });
-}
-
-/**
- * A call `linkedCall` or the slow call makes itself, counted in a profiling
- * run, and as the transfer it stands in for where transfers are counted.
- *
- * @param {import('./region.js').ModuleContext} context @param {Body} b
- * @param {(mechanism: number) => void} count  a profiling run's count of a mechanism
- */
-function countLinked(context, b, count){
-    count(Mechanism.CALL_LINKED);
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.countTransfers)
-    {
-        const at = context.layout.tables + Tables.TRANSFERS;
-        atTables(context, atTables(context, b)).loadAt('i32', at).i32const(1)
-            .op(I32.add).storeAt('i32', at);
-    }
-}
-
-/**
- * A `ret` whose address is the one the innermost call made as a wasm call
- * waits at: that entry off the stack, and the region answers `RETURNED` and
- * what is left of the budget, the registers back in the state block, for the
- * caller to go on.
+ * A `ret` to the address the innermost call made as a wasm call waits at, in a region that
+ * formed a callee in: out, for the transfer to answer that call (`backToCall`).
  *
  * Looked at before the calls the region formed in: a callee entered by a wasm
  * call can return to an address its region also formed a call to it at (the
  * caller formed into that region too). Taken as a jump there, the `ret` left
  * the call waiting -- its entry on the stack and its frame on the host's --
  * so every `ret` below it in the guest missed the stack's top and went
- * through the transfer, and a few hundred such made the stack full, every
- * later call a plain transfer: a third of the returns in ngen's compile of
+ * through the transfer: a third of the returns in ngen's compile of
  * mscorlib went that way.
  *
  * @param {import('./region.js').RegionEmitter} e
@@ -610,8 +357,7 @@ function countLinked(context, b, count){
  */
 function returnToCall(e, popped = 0){
     const { b, layout, context } = e;
-    const depth = layout.regs + CallStack.DEPTH;
-    atState(context, b).loadAt('i32', depth).localTee(Local.t1);
+    atState(context, b).loadAt('i32', layout.regs + CallStack.DEPTH).localTee(Local.t1);
     e.openIf('called');
     b.localGet(Local.t1).i32const(2).op(I32.shl);
     intoState(context, b).loadAt('i32', layout.regs + CallStack.STACK - 4);
@@ -635,10 +381,8 @@ function returnToCall(e, popped = 0){
     {
         addStack(e, popped);
     }
-    e.countMechanism(Mechanism.RET_TO_CALL);
-    atState(context, b).localGet(Local.t1).i32const(1).op(I32.sub)
-        .storeAt('i32', depth);
-    e.returnToCaller();
+    e.countMechanism(Mechanism.RET_LEFT);
+    e.returnOut();
     e.close();
     e.close();
 }
@@ -1162,11 +906,11 @@ export function emitInstruction(e, instruction, flagsLive){
             e.charge();
             // To the wasm call waiting for it first (`returnToCall`), then back
             // to a call of this region whose callee it formed in: a jump.
-            if (e.context.callReturn)
+            const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
+            if (e.context.callReturn && returns.length > 0)
             {
                 returnToCall(e);
             }
-            const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
             for (let i = 0; i < returns.length; i++)
             {
                 const at = returns[i];
@@ -1177,7 +921,7 @@ export function emitInstruction(e, instruction, flagsLive){
                 e.close();
             }
             e.countMechanism(Mechanism.RET_LEFT);
-            e.exitDynamic(Exit.UNTRANSLATED);
+            e.returnOut();
             e.dead = true;
             return true;
         }
@@ -1749,13 +1493,14 @@ function emitValueCase(e, instruction, flagsLive){
                 && !(dst.kind !== 'rel' && e.region.blocks[e.blockIndex].exit.predicted)
                 && (!e.x87.active || e.x87.current !== null))
             {
-                if (dst.kind !== 'rel')
+                if (dst.kind === 'rel')
                 {
-                    profileCall(e, instruction.eip);
+                    callAndReturn(e, next, /** @type {number} */ (dst.target), Mechanism.CALL_REL);
                 }
-                callAndReturn(e, next,
-                    dst.kind === 'rel' ? /** @type {number} */ (dst.target) : null,
-                    dst.kind === 'rel' ? Mechanism.CALL_REL : Mechanism.CALL_INDIRECT);
+                else
+                {
+                    callAndReturn(e, next, null, Mechanism.CALL_INDIRECT, instruction.eip);
+                }
                 return true;
             }
             if (dst.kind === 'rel')
@@ -2076,11 +1821,11 @@ function returnLong(e, instruction){
     b.localGet(Local.addr).load('i64', ram(e)).localTee(Local.t64b)
         .op(I64.wrap).localSet(Local.eip);
     // The wasm call waiting for it first, as `ret`'s 32-bit form does.
-    if (e.context.callReturn)
+    const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
+    if (e.context.callReturn && returns.length > 0)
     {
         returnToCall(e, popped);
     }
-    const returns = e.returnsAt(e.region.blocks[e.blockIndex].start);
     for (let i = 0; i < returns.length; i++)
     {
         const at = returns[i];
@@ -2113,7 +1858,7 @@ function returnLong(e, instruction){
     addStack(e, popped);
     e.charge();
     e.countMechanism(Mechanism.RET_LEFT);
-    e.exitDynamic(Exit.UNTRANSLATED);
+    e.returnOut();
     e.dead = true;
 }
 
