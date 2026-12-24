@@ -220,7 +220,7 @@ export function placedPeak(keeper, weigh){
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, blocksHot?: number, now?: () => number,
+ *     sweepMs?: number, hotMost?: Record<string, number>, now?: () => number,
  *     watchLeft?: import('@bottlify/cellar').KeeperOptions['watchLeft'],
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
@@ -239,7 +239,8 @@ export function placedPeak(keeper, weigh){
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give;
- *     `blocksHot`: the bundles' blocks' bytes in memory at most, `BLOCKS_HOT` by default;
+ *     `hotMost`: a space's bytes in memory at most, by its name, the bundles' blocks'
+ *     `BLOCKS_HOT` where it names none; where there is a disk to go to;
  *     `now`: the keeper's clock, for a test;
  *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
  *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
@@ -250,7 +251,7 @@ export function placedPeak(keeper, weigh){
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, blocksHot = BLOCKS_HOT, now, memory, pages } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, hotMost, now, memory, pages } = opened;
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -267,7 +268,8 @@ export async function openRunCache(opened = {}){
         ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
         segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         // With no disk one gone for it would be fetched again.
-        ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
+        ...disk ? { hotMost: Object.fromEntries(Object.entries({ [BLOCK_DIRECTORY]: BLOCKS_HOT,
+            ...hotMost }).map(([space, bytes])=>[`${space}/`, bytes])) } : {},
         ...now ? { now } : {},
         ...opened.watchLeft ? { watchLeft: opened.watchLeft } : {},
         ...memory ? { memory } : {},
