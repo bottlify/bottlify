@@ -11,10 +11,28 @@ import { describeBatchRooms, describeBuffers, describeFrames, describeRun, descr
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeStart, describeCodeMarks,
     describeNoRoom, describeStoresOnCode, describeSpoiled, describeFootprint, describeTabMemory,
+    describeTogether,
     describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
+
+test('the share of time two threads could compute at once, by thread, or not measured', ()=>{
+    const lines = describeTogether({ ms: [9000, 800, 200, 0], most: 0.301, mostOver: 5,
+        mostAt: 12, threads: {
+            main: [32e9, 9000, 700, 0, 0, 0, 8, 0], sound: [5e9, 1000, 300, 0, 0, 0, 8, 0],
+            idle: [0, 0, 0, 0, 0, 0, 8, 0] } });
+    assert.deepEqual(lines, [
+        'two threads ready to compute at once: 1.0 s of 10.0 s of slices (10.0 %), at most 30.1 %'
+            + ' of 5 seconds together, 12 s into the run',
+        '  main: stood ready 0.7 s, ran 9.0 s, retired 32000 M',
+        '  sound: stood ready 0.3 s, ran 1.0 s, retired 5000 M']);
+    for (const nothing of [null, undefined,
+        { ms: [0, 0, 0, 0], most: 0, mostOver: 5, mostAt: 0, threads: {} }])
+    {
+        assert.match(describeTogether(nothing)[0], /not measured/);
+    }
+});
 
 test('the run cache line carries the budget, what the keeper holds now and at most', ()=>{
     const line = describeRunCache({ budget: 160 * MIB, segments: 2, segmentBytes: 32 * MIB,
