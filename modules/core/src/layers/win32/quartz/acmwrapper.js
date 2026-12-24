@@ -20,25 +20,14 @@
 
 import { FORMAT_WAVE_FORMAT_EX, MEDIATYPE_AUDIO } from './filter.js';
 import { ownedAudioType } from './splitters.js';
-import { describe } from '../common/com-interface.js';
 import { STREAM_HEADER } from '../msacm32/functions.js';
 
 const S_OK = 0x00000000;
-const E_POINTER = 0x80004003 | 0;
-const E_NOTIMPL = 0x80004001 | 0;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
 const VFW_E_NOT_CONNECTED = 0x80040209 | 0;
 const VFW_S_NO_STOP_TIME = 0x00040270;
 
 export const CLSID_ACM_WRAPPER = '{6A08CF80-0E18-11CF-A24D-0020AFD79767}';
-const IID_IPERSIST_PROPERTY_BAG = '{37D84F60-42CB-11CE-8135-00AA004BB851}';
-const IPERSIST_PROPERTY_BAG_SLOTS = [
-    'HRESULT GetClassID(CLSID *pClassID)',
-    'HRESULT InitNew(void)',
-    'HRESULT Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)',
-    'HRESULT Save(IPropertyBag *pPropBag, BOOL fClearDirty, BOOL fSaveAllProperties)',
-];
-
 const WAVE_FORMAT_PCM = 1;
 const MMSYSERR_NOERROR = 0;
 /** acmFormatSuggest: the destination's format tag is fixed. */
@@ -222,25 +211,8 @@ export function createAcmWrapper(base, host, acm, passThru){
             discontinuity }, true).finally(()=>host.free(into));
     };
 
-    /**
-     * IPersistPropertyBag, which the audio compressors' category makes the
-     * wrapper through: a compressor's bag names the codec to compress with,
-     * and compressing is not something these drivers do, so Load and Save say
-     * so; the wrapper as a decompressor needs no bag.
-     */
-    const persistBag = describe(IID_IPERSIST_PROPERTY_BAG, IPERSIST_PROPERTY_BAG_SLOTS, {
-        GetClassID: (_f, [out])=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            guest.setGuid(out, CLSID_ACM_WRAPPER);
-            return S_OK;
-        },
-        InitNew: ()=>S_OK,
-        Load: ()=>E_NOTIMPL,
-        Save: ()=>E_NOTIMPL,
-    });
+    // A compressor's bag selects an encoder. The decompressor needs no such setting.
+    const persistBag = base.persistBag();
 
     const define = base.defineFilter({
         clsid: CLSID_ACM_WRAPPER,

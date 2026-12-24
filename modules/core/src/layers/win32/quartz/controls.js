@@ -8,6 +8,8 @@ import { floatBits } from '../../../system/floats.js';
 import { struct } from '../../../system/layout.js';
 import { dispatch } from './automation.js';
 import { FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, waitForFilter } from './filter.js';
+import { SOUND_DEVICE_GUID } from '../devices.js';
+import { VARIANT } from '../common/variant.js';
 import { describe } from '../common/com-interface.js';
 import { lowDword } from '../common/pointers.js';
 import { IBASIC_AUDIO_SLOTS, IID_IBASIC_AUDIO } from './interfaces.js';
@@ -264,4 +266,81 @@ export async function playSample(host, pin, sample, state){
         stalls = 0;
     }
     return S_OK;
+}
+
+const VT_BSTR = 8;
+const PROPERTY_READ = 3;
+const DEVICE_NAME = 'DSGuid';
+const DEFAULT_PLAYBACK = '{DEF00000-9C6D-47ED-AAF1-4DDA8F2B5C03}';
+const DEFAULT_VOICE = '{DEF00002-9C6D-47ED-AAF1-4DDA8F2B5C03}';
+
+/**
+ * The default and voice aliases both route to the one playback endpoint.
+ * Compare the BSTR where the property bag wrote it, including its terminator.
+ * @param {import('../common/guest.js').Guest} guest @param {number} at @param {string} id
+ */
+function sameDevice(guest, at, id){
+    for (let i = 0; i < id.length; i++)
+    {
+        const c = guest.u16(at + i * 2);
+        if ((c >= 97 && c <= 102 ? c - 32 : c) !== id.charCodeAt(i))
+        {
+            return false;
+        }
+    }
+    return guest.u16(at + id.length * 2) === 0;
+}
+
+/**
+ * @param {import('./filter.js').FilterHost} host
+ * @param {ReturnType<typeof import('./filter.js').createFilterBase>} base
+ * @param {number} bag @param {number} log
+ */
+export async function loadAudioDevice(host, base, bag, log){
+    if (!bag)
+    {
+        return E_POINTER;
+    }
+    if (!host.clearVariant)
+    {
+        return 0x80004001;
+    }
+    const { guest } = host;
+    const V = VARIANT.at(guest.pointerSize);
+    const value = host.allocate(V.SIZE + (DEVICE_NAME.length + 1) * 2);
+    if (!value)
+    {
+        return E_OUTOFMEMORY;
+    }
+    try
+    {
+        guest.fill(value, 0, V.SIZE);
+        guest.set16(value + V.vt, VT_BSTR);
+        try
+        {
+            const name = value + V.SIZE;
+            guest.writeWide(name, DEVICE_NAME);
+            const read = await base.call(bag, PROPERTY_READ, [name, value, log]);
+            if (read !== S_OK)
+            {
+                return read;
+            }
+            const id = guest.ptr(value + V.value);
+            if (guest.u16(value + V.vt) !== VT_BSTR || !id)
+            {
+                return E_INVALIDARG;
+            }
+            return sameDevice(guest, id, GUID_NULL) || sameDevice(guest, id, SOUND_DEVICE_GUID)
+                || sameDevice(guest, id, DEFAULT_PLAYBACK) || sameDevice(guest, id, DEFAULT_VOICE)
+                ? S_OK : VFW_E_NO_AUDIO_HARDWARE;
+        }
+        finally
+        {
+            await host.clearVariant(value);
+        }
+    }
+    finally
+    {
+        host.free(value);
+    }
 }

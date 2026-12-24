@@ -157,6 +157,7 @@ and each then puts the thread behind its equals.
 | `audio.sampleRate` | none | The output's rate. |
 
 DirectShow audio renderers open the same output on the first nonempty PCM or float sample.
+The DirectSound default playback and voice settings both select this device.
 Inspecting the renderer's volume and balance through Automation needs no open audio device.
 
 `openSpeaker().audioOptions()` gives both ([api.md](api.md#the-speaker)). The output's table is

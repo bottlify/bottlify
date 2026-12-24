@@ -242,6 +242,9 @@ sequenceDiagram
   AVI and WAVE pins share seek limits in media time. Each pin converts at its own
   rate. A video pin can use frame numbers. A seek past the end keeps the requested
   positions and delivers no packets. Neither parser provides a preroll interval.
+  IPersistPropertyBag on the DirectSound renderer reads DSGuid. The default
+  playback and voice aliases and the installed device use the same output.
+  A capture endpoint cannot be selected for playback.
   The graph and audio renderers expose IBasicAudio. Volume spans -10000 to 0 and
   balance spans -10000 to 10000 in hundredths of a decibel. Positive balance
   attenuates the left channel. The graph adjusts decoded PCM in place. The

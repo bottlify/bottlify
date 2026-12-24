@@ -59,6 +59,14 @@ export function wakeFilter(waiting){
     waiting.length = 0;
 }
 
+const IID_IPERSIST_PROPERTY_BAG = '{37D84F60-42CB-11CE-8135-00AA004BB851}';
+const IPERSIST_PROPERTY_BAG_SLOTS = [
+    'HRESULT GetClassID(CLSID *pClassID)',
+    'HRESULT InitNew(void)',
+    'HRESULT Load(IPropertyBag *pPropBag, IErrorLog *pErrorLog)',
+    'HRESULT Save(IPropertyBag *pPropBag, BOOL fClearDirty, BOOL fSaveAllProperties)',
+];
+
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -194,6 +202,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  *           of the call that started the streaming.
  * @property {() => import('../oleaut32/objects.js').Dispatch
  *     | Promise<import('../oleaut32/objects.js').Dispatch>} [automation]
+ * @property {(at: number) => number | Promise<number>} [clearVariant]
  * @property {() => Output | null} [openOutput]
  * @property {IcmHost} [icm]  The installable compressors, for the AVI Decompressor.
  * @property {AcmHost} [acm]  The audio compression manager, for the ACM Wrapper.
@@ -1658,8 +1667,17 @@ export function createFilterBase(host){
         return [name, keeping];
     }));
 
+    /** @param {import('../common/com-interface.js').Method<Filter>} [load] */
+    const persistBag = load=>describe(IID_IPERSIST_PROPERTY_BAG, IPERSIST_PROPERTY_BAG_SLOTS, {
+        GetClassID: filterMethods.GetClassID,
+        InitNew: ()=>S_OK,
+        Load: load ?? (()=>E_NOTIMPL),
+        Save: ()=>E_NOTIMPL,
+    });
+
     return {
-        defineFilter, makePin, mediaType, readMediaType, writeMediaType, createMediaType,
+        defineFilter, makePin, persistBag, mediaType, readMediaType, writeMediaType,
+        createMediaType,
         deleteMediaType, call, queryInterface, addRef, release, qualityControl,
         changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, checkType, acquire,
         deliver,
