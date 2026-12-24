@@ -161,7 +161,8 @@ const PREDICATE_QUERIES = new Set([
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number) => import('../../cache/scratch.js').Held} Holds
+ * @typedef {(name: string, length: number, whole?: boolean)
+ *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
  *     `backend`: the GPU's; without one the device keeps state and never draws. `holds`: where

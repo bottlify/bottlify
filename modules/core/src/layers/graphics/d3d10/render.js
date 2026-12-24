@@ -28,8 +28,8 @@
  * predication, and multisampling.
  */
 
-import { putRows } from '../internal/guest-span.js';
 import { createHeldBy, heldKind } from './held-bytes.js';
+import { noteRead, putBytes, putRows } from '../internal/guest-span.js';
 import {
     D3D10_BIND, D3D10_MAP,
     D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
@@ -104,7 +104,8 @@ const DEPTH_DIMENSIONS = new Set([RESOURCE_DIMENSION.TEXTURE2D, RESOURCE_DIMENSI
  * @property {boolean} [rg11b10Renderable]  Likewise, rg11b10ufloat-renderable.
  * @property {GuestStorage} [guest]  Where a resource the program maps keeps the bytes a
  *     map hands out: guest memory, so a map is an address and no copy.
- * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
+ * @property {(name: string, length: number, whole?: boolean)
+ *     => import('../../cache/scratch.js').Held} [holds]
  *     Where each resource's bytes are held for its life (`backingOf`): the run's cache
  *     (`cache/scratch.js` `hold`). Required.
  * @property {'recorded' | 'played'} [side]  Of a device drawn elsewhere (`remote/d3d10.js`), which
@@ -150,6 +151,18 @@ const COMPARE = Object.freeze({
     [D3D10_COMPARISON.GREATER_EQUAL]: 'greater-equal',
     [D3D10_COMPARISON.ALWAYS]: 'always',
 });
+
+/**
+ * The formats of the typeless families a depth buffer is of: a copy between one of these and a
+ * depth buffer moves bytes, which WebGPU makes in neither direction.
+ */
+const DEPTH_FAMILIES = new Set([DXGI_FORMAT.R32_TYPELESS, DXGI_FORMAT.R32_FLOAT,
+    DXGI_FORMAT.R32_UINT, DXGI_FORMAT.R32_SINT, DXGI_FORMAT.R16_TYPELESS, DXGI_FORMAT.R16_FLOAT,
+    DXGI_FORMAT.R16_UNORM, DXGI_FORMAT.R16_UINT, DXGI_FORMAT.R16_SNORM, DXGI_FORMAT.R16_SINT,
+    DXGI_FORMAT.R24G8_TYPELESS, DXGI_FORMAT.R32G8X24_TYPELESS]);
+
+/** The most a texel upload takes of the bottle at a time, on its way to the GPU. */
+const PASSING_BYTES = 4 << 20;
 
 /** The formats whose fourth byte is unused, kept on the GPU as an alpha of one. */
 const X8_FORMATS = new Set([DXGI_FORMAT.B8G8R8X8_UNORM, DXGI_FORMAT.B8G8R8X8_UNORM_SRGB,
@@ -884,7 +897,8 @@ export function createRenderer(services){
     };
     /**
      * How much of a resource's host copy is not zero, sampled at 4096 points:
-     * a texture sampled black because it never got its texels shows `nz=0`.
+     * a texture sampled black because it never got its texels shows `nz=0`; one whose
+     * texels only the GPU has says so.
      * A target drawn on the GPU alone shows its host copy, not its drawing.
      *
      * @param {any} backing
@@ -893,6 +907,10 @@ export function createRenderer(services){
         if (!backing?.size || backing.layout.format?.startsWith('depth'))
         {
             return '';
+        }
+        if (backing.unkept)
+        {
+            return ':on the GPU';
         }
         if (!backing.looked)
         {
@@ -1310,9 +1328,15 @@ export function createRenderer(services){
         };
         // What a program maps has its bytes from the start, or is not made. The rest may never be
         // looked at: a render target's stay with the GPU.
-        if (desc.CPUAccessFlags !== 0 || desc.Usage !== D3D10_USAGE.DEFAULT)
+        if (desc.CPUAccessFlags !== 0 || desc.Usage === D3D10_USAGE.DYNAMIC
+            || desc.Usage === D3D10_USAGE.STAGING)
         {
             void backing.bytes;
+        }
+        else if (services.side === 'recorded'
+            && resource.dimension !== D3D10_RESOURCE_DIMENSION.BUFFER)
+        {
+            backing.unkept = true;
         }
         if (!backend)
         {
@@ -1400,6 +1424,16 @@ export function createRenderer(services){
                 backing.storable = false;
                 backings.set(resource, backing);
                 return backing;
+            }
+            // What the GPU keeps as the program gave it is not kept here too: the GPU's copy is
+            // the only one, as a drawn target's is (`gpuDirty`).
+            const storage = /** @type {import('./gpuformats.js').TextureStorage} */ (layout.storage);
+            const mapped = desc.CPUAccessFlags !== 0 || desc.Usage === D3D10_USAGE.DYNAMIC;
+            if (!mapped && !storage.depth && !storage.conversion && !layout.opaque
+                && backing.sampleCount === 1 && !DEPTH_FAMILIES.has(desc.Format))
+            {
+                backing.unkept = true;
+                backing.gpuDirty = true;
             }
             // The surface a swap chain shows: the whole of level zero.
             backing.surface = {
@@ -1696,15 +1730,16 @@ export function createRenderer(services){
     };
 
     /**
-     * Whether a resource has its bytes, held now if nothing looked at them before: for a call that
-     * writes or reads them. None where the bottle has no room left, which is this call's loss.
+     * Work that needs room in the bottle, where none left is this call's loss.
      *
-     * @param {any} resource @param {string} what  the call, for who reads the loss
+     * @param {string} what  the call, for who reads the loss @param {() => void} run
+     * @returns {boolean}  whether it was done
      */
-    const hasBytes = (resource, what)=>{
+    const asLoss = (what, run)=>{
         try
         {
-            return backingOf(resource).bytes !== null;
+            run();
+            return true;
         }
         catch (e){
             if (/** @type {any} */ (e)?.name !== 'NoRoom')
@@ -1715,6 +1750,14 @@ export function createRenderer(services){
             return false;
         }
     };
+
+    /**
+     * Whether a resource has its bytes, held now if nothing looked at them before: for a call that
+     * writes or reads them.
+     *
+     * @param {any} resource @param {string} what  the call
+     */
+    const hasBytes = (resource, what)=>asLoss(what, ()=>void backingOf(resource).bytes);
 
     /**
      * @param {any} resource
@@ -1943,11 +1986,24 @@ export function createRenderer(services){
         {
             return;
         }
+        sendArea(backing, level, { x: area.x, y: area.y, z: is3D ? area.z : slice }, area, texels);
+    };
+
+    /**
+     * Texels as the GPU holds them, into one area of a level: at once, or in their turn where
+     * commands recorded before read or write the texture.
+     *
+     * @param {any} backing @param {number} mipLevel @param {{ x: number, y: number, z: number }}
+     *     origin @param {{ width: number, height: number, depth: number }} area
+     * @param {{ data: Uint8Array, bytesPerRow: number }} texels
+     */
+    const sendArea = (backing, mipLevel, origin, area, texels)=>{
+        const { layout } = backing;
         const compressedBlocks = layout.blockEdge > 1 && !layout.storage.conversion;
-        const origin = { x: area.x, y: area.y, z: is3D ? area.z : slice };
-        if ((backing.touched ?? 0) > queued)
+        // What lands behind a frame (`behindFrame`) is written before the next is begun.
+        if (!landing && (backing.touched ?? 0) > queued)
         {
-            orderedTexels(backing, level, origin, area, texels);
+            orderedTexels(backing, mipLevel, origin, area, texels);
             return;
         }
         try
@@ -1958,7 +2014,7 @@ export function createRenderer(services){
                 width: area.width,
                 height: area.height,
                 depthOrArrayLayers: area.depth,
-                mipLevel: level,
+                mipLevel,
                 origin,
                 bytesPerRow: texels.bytesPerRow,
                 data: texels.data,
@@ -1970,6 +2026,99 @@ export function createRenderer(services){
             lose(`a ${backing.layout.format} texture is not uploaded:`
                 + ` ${e && /** @type {any} */ (e).message || e}`);
         }
+    };
+
+    /**
+     * The program's bytes into a box of a texture whose bytes are the GPU's alone: through room
+     * held for the passing, some rows at a time.
+     *
+     * @param {any} resource @param {number} subresource @param {Box | null} box
+     * @param {import('../internal/guest-span.js').ByteSource} data
+     * @param {number} rowPitch @param {number} slicePitch
+     */
+    const sendPassing = (resource, subresource, box, data, rowPitch, slicePitch)=>{
+        const backing = backingOf(resource);
+        const { layout } = backing;
+        if (!backing.texture)
+        {
+            // A recorded device's: the one that plays the call reads the bytes.
+            noteRead(data);
+            return;
+        }
+        const { level, slice } = subresourceOf(resource, subresource);
+        const geometry = layout.levels[level];
+        const region = blocksOf(layout, geometry, box ?? { left: 0, top: 0, front: 0,
+            right: geometry.width, bottom: geometry.height, back: geometry.depth });
+        const { rowBytes } = region;
+        if (rowBytes === 0 || region.rows === 0 || region.depth === 0)
+        {
+            return;
+        }
+        const edge = layout.blockEdge;
+        const is3D = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D;
+        const x = region.left / layout.texelBytes * edge;
+        const width = Math.min(x + rowBytes / layout.texelBytes * edge, geometry.width) - x;
+        const most = Math.min(region.rows, Math.max(1, Math.floor(PASSING_BYTES / rowBytes)));
+        const room = holds('d3d10/passing', most * rowBytes, true);
+        try
+        {
+            for (let z = 0; z < region.depth; z++)
+            {
+                for (let row = 0; row < region.rows; row += most)
+                {
+                    const rows = Math.min(most, region.rows - row);
+                    putRows(room.bytes, 0, rowBytes, data, z * slicePitch + row * rowPitch,
+                        rowPitch, rowBytes, rows);
+                    const y = (region.top + row) * edge;
+                    sendArea(backing, level, { x, y, z: is3D ? region.front + z : slice },
+                        { width, height: Math.min(y + rows * edge, geometry.height) - y, depth: 1 },
+                        { data: room.bytes, bytesPerRow: rowBytes });
+                }
+            }
+        }
+        finally
+        {
+            room.release();
+        }
+    };
+
+    /** Whether what runs now is a frame's end (`behindFrame`). */
+    let landing = false;
+    /**
+     * Work of the processor's on bytes that are not there before the frame is done: made at its
+     * end, after its read-backs, and before the next frame is begun.
+     *
+     * @param {any} destination  what it writes @param {any} source  what it reads
+     * @param {() => void} run @param {() => void} [ended]  after it, or where the frame was lost
+     */
+    const behindFrame = (destination, source, run, ended = ()=>{})=>{
+        const to = backingOf(destination);
+        const from = backingOf(source);
+        // A map of the source after this may write what the copy has yet to read.
+        const waits = [waitingOn(to), ...from.readback ? [waitingOn(from)] : []];
+        let delivered = false;
+        touch(to);
+        record({ kind: 'behind',
+            /** @param {any} done  null where the frame was lost */
+            deliver(done){
+                if (delivered)
+                {
+                    return;
+                }
+                delivered = true;
+                landing = true;
+                try
+                {
+                    done && asLoss('a copy', run);
+                }
+                finally
+                {
+                    landing = false;
+                    ended();
+                    waits.forEach(waiting=>waiting.arrive());
+                }
+            } });
+        submit(null);
     };
 
     /**
@@ -1989,11 +2138,8 @@ export function createRenderer(services){
         const staged = backend.createDynamicBuffer({ label: 'd3d10:ordered-texels', size,
             usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST, keep: false });
         const lock = staged.lock(0, size, LockFlags.DISCARD);
-        for (let row = 0; row < rows * area.depth; row++)
-        {
-            const from = row * texels.bytesPerRow;
-            lock.data.set(texels.data.subarray(from, from + texels.bytesPerRow), row * bytesPerRow);
-        }
+        putRows(lock.data, 0, bytesPerRow, texels.data, 0, texels.bytesPerRow, texels.bytesPerRow,
+            rows * area.depth);
         staged.unlock(lock);
         staged.markRead();
         rewritten(backing);
@@ -2048,6 +2194,9 @@ export function createRenderer(services){
             destination: backing.gpu.gpu, destinationOffset: from, size, release: staged });
     };
 
+    /** Whether the GPU keeps a compressed format as its blocks. @param {ResourceLayout} layout */
+    const blocksKept = layout=>layout.blockEdge > 1 && !layout.storage?.conversion;
+
     /**
      * Whether a level of this texture can be read back as it is: texels the
      * GPU keeps in the program's own layout, one sample each. A depth format
@@ -2058,7 +2207,8 @@ export function createRenderer(services){
     const readable = backing=>{
         const storage = backing.layout.storage;
         return !!storage && (!storage.conversion || programTexelBytes(storage.conversion) > 0)
-            && !storage.depth && TEXEL_BYTES[storage.format] > 0 && backing.sampleCount === 1;
+            && !storage.depth && (TEXEL_BYTES[storage.format] > 0 || blocksKept(backing.layout))
+            && backing.sampleCount === 1;
     };
 
     /**
@@ -2068,9 +2218,10 @@ export function createRenderer(services){
      *
      * @param {any} backing
      */
-    const programTexel = backing=>(backing.layout.storage.conversion
-        ? programTexelBytes(backing.layout.storage.conversion)
-        : TEXEL_BYTES[backing.layout.storage.format]);
+    const programTexel = backing=>(blocksKept(backing.layout) ? backing.layout.texelBytes
+        : backing.layout.storage.conversion
+            ? programTexelBytes(backing.layout.storage.conversion)
+            : TEXEL_BYTES[backing.layout.storage.format]);
 
     /**
      * A read back's delivery given the image as the program's texels.
@@ -2080,6 +2231,13 @@ export function createRenderer(services){
      * @returns {(image: { width: number, height: number, data: Uint8Array } | null) => void}
      */
     const asProgramTexels = (backing, deliver)=>{
+        if (blocksKept(backing.layout))
+        {
+            // As many columns and rows as there are blocks.
+            const edge = backing.layout.blockEdge;
+            return image=>deliver(image ? { ...image, width: Math.ceil(image.width / edge),
+                height: Math.ceil(image.height / edge) } : null);
+        }
         const conversion = backing.layout.storage.conversion;
         if (isSixteenBit(conversion))
         {
@@ -3585,6 +3743,11 @@ export function createRenderer(services){
      * @param {any} destination @param {any} source
      */
     const playedCopy = (destination, source)=>{
+        // A texture whose bytes the recorded one does not keep is written by the played one.
+        if (services.side === 'recorded' && backingOf(destination).unkept)
+        {
+            return true;
+        }
         if (!services.side || destination.desc.Usage !== D3D10_USAGE.STAGING
             || (mappable(source) && !source.playedHolds && !destination.playedHolds))
         {
@@ -3597,6 +3760,109 @@ export function createRenderer(services){
             return true;
         }
         return false;
+    };
+
+    /**
+     * One level and layer (or depth slice) of a texture as a read back takes it.
+     *
+     * @param {any} backing @param {number} mipLevel @param {number} layer
+     */
+    const levelSurface = (backing, mipLevel, layer)=>{
+        const { width, height } = backing.layout.levels[mipLevel];
+        const { format } = backing.layout.storage;
+        return { texture: backing.texture, mipLevel, layer, width, height,
+            ...(blocksKept(backing.layout) ? { format }
+                : { bytesPerTexel: TEXEL_BYTES[format] }) };
+    };
+
+    /**
+     * A copy the processor makes: a subresource's bytes into another, by the box.
+     *
+     * @param {any} destination @param {number} destinationSubresource
+     * @param {{ x: number, y: number, z: number }} at
+     * @param {{ layout: ResourceLayout, level: LevelGeometry, bytes: Uint8Array, rowPitch: number,
+     *     depthPitch: number }} from
+     * @param {Box | null} box
+     */
+    const copyRows = (destination, destinationSubresource, at, from, box)=>{
+        const to = backingOf(destination);
+        const { level } = subresourceOf(destination, destinationSubresource);
+        const toLevel = to.layout.levels[level];
+        const region = blocksOf(from.layout, from.level, box ?? {
+            left: 0, top: 0, front: 0,
+            right: from.level.width, bottom: from.level.height, back: from.level.depth,
+        });
+        // Blocks of a compressed format and texels of an uncompressed one
+        // as big move one for one: each side is counted in its own.
+        const place = blocksOf(to.layout, toLevel, {
+            left: at.x, top: at.y, front: at.z,
+            right: toLevel.width, bottom: toLevel.height, back: toLevel.depth,
+        });
+        const rowBytes = Math.min(region.rowBytes, place.rowBytes);
+        const rows = Math.min(region.rows, place.rows);
+        const depth = Math.min(region.depth, place.depth);
+        const edge = to.layout.blockEdge;
+        const into = {
+            left: at.x, top: at.y, front: at.z,
+            right: (place.left / to.layout.texelBytes + rowBytes / from.layout.texelBytes) * edge,
+            bottom: (place.top + rows) * edge,
+            back: at.z + depth,
+        };
+        const first = region.front * from.depthPitch + region.top * from.rowPitch + region.left;
+        if (to.unkept)
+        {
+            sendPassing(destination, destinationSubresource, into, from.bytes.subarray(first),
+                from.rowPitch, from.depthPitch);
+            return;
+        }
+        const held = subresourceBytes(destination, destinationSubresource);
+        for (let z = 0; z < depth; z++)
+        {
+            putRows(held.bytes, (place.front + z) * held.depthPitch + place.top * held.rowPitch
+                + place.left, held.rowPitch, from.bytes, first + z * from.depthPitch,
+            from.rowPitch, rowBytes, rows);
+        }
+        upload(destination, destinationSubresource, LockFlags.NONE, into);
+    };
+
+    /**
+     * A copy the GPU cannot make out of a texture whose bytes are its alone: read back, and
+     * made by the processor at the frame's end.
+     *
+     * @param {any} destination @param {number} destinationSubresource
+     * @param {{ x: number, y: number, z: number }} at
+     * @param {any} source @param {number} sourceSubresource @param {Box | null} box
+     */
+    const carriedCopy = (destination, destinationSubresource, at, source, sourceSubresource,
+        box)=>
+    {
+        const from = backingOf(source);
+        const { level, slice } = subresourceOf(source, sourceSubresource);
+        const geometry = from.layout.levels[level];
+        const is3D = source.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D;
+        const front = box ? box.front : 0;
+        const back = box ? Math.min(box.back, geometry.depth) : geometry.depth;
+        /** @type {({ data: Uint8Array } | null)[]} */
+        const images = [];
+        touch(from);
+        for (let z = front; z < back; z++)
+        {
+            record({ kind: 'readback', sourceId: from.id,
+                surface: levelSurface(from, level, is3D ? z : slice),
+                /** @param {{ data: Uint8Array } | null} image */
+                deliver(image){
+                    images[z - front] ??= image;
+                } });
+        }
+        behindFrame(destination, source, ()=>images.forEach((image, z)=>{
+            if (image)
+            {
+                copyRows(destination, destinationSubresource, { ...at, z: at.z + z },
+                    { layout: from.layout, level: { ...geometry, depth: 1 }, bytes: image.data,
+                        rowPitch: geometry.rowPitch, depthPitch: geometry.depthPitch },
+                    box && { ...box, front: 0, back: 1 });
+            }
+        }));
     };
 
     /**
@@ -3664,14 +3930,26 @@ export function createRenderer(services){
             left: 0, top: 0, front: 0,
             right: fromLevel.width, bottom: fromLevel.height, back: fromLevel.depth,
         };
+        // Blocks and texels as wide move one for one, each side counted in its own; blocks are
+        // copied whole, the last of a level past its edge.
+        const edge = from.layout.blockEdge;
+        const toEdge = to.layout.blockEdge;
+        /** @param {number} start @param {number} end @param {number} room @param {number} into */
+        const units = (start, end, room, into)=>Math.min(Math.ceil(end / edge)
+            - Math.floor(start / edge), Math.ceil(room / toEdge) - Math.floor(into / toEdge));
+        const columns = units(region.left, Math.min(region.right, fromLevel.width),
+            toLevel.width, at.x);
+        const rows = units(region.top, Math.min(region.bottom, fromLevel.height),
+            toLevel.height, at.y);
+        const whole = blocksKept(from.layout);
         const size = {
-            width: Math.min(region.right, fromLevel.width) - region.left,
-            height: Math.min(region.bottom, fromLevel.height) - region.top,
-            depthOrArrayLayers: Math.min(region.back, fromLevel.depth) - region.front,
+            width: whole ? columns * edge
+                : Math.min(columns * edge, fromLevel.width - region.left),
+            height: whole ? rows * edge
+                : Math.min(rows * edge, fromLevel.height - region.top),
+            depthOrArrayLayers: Math.min(Math.min(region.back, fromLevel.depth) - region.front,
+                toLevel.depth - at.z),
         };
-        size.width = Math.min(size.width, toLevel.width - at.x);
-        size.height = Math.min(size.height, toLevel.height - at.y);
-        size.depthOrArrayLayers = Math.min(size.depthOrArrayLayers, toLevel.depth - at.z);
         if (size.width <= 0 || size.height <= 0 || size.depthOrArrayLayers <= 0)
         {
             return true;
@@ -3709,7 +3987,11 @@ export function createRenderer(services){
             return false;
         }
         const texel = programTexel(from);
-        const gpuTexel = TEXEL_BYTES[from.layout.storage.format];
+        const surfaceOf = (/** @type {number} */ layer)=>levelSurface(from, src.level, layer);
+        // A block's rows and columns are what its bytes lie in.
+        const inBlocks = { at: { x: at.x / toEdge, y: at.y / toEdge },
+            region: { left: region.left / edge, top: region.top / edge },
+            size: { width: columns, height: rows } };
         // A volume comes back a depth slice at a time.
         if (is3D)
         {
@@ -3718,12 +4000,10 @@ export function createRenderer(services){
                 record({
                     kind: 'readback',
                     sourceId: from.id,
-                    surface: {
-                        texture: from.texture, mipLevel: src.level, layer: region.front + z,
-                        width: fromLevel.width, height: fromLevel.height, bytesPerTexel: gpuTexel,
-                    },
+                    surface: surfaceOf(region.front + z),
                     deliver: asProgramTexels(from, stagingDelivery(destination,
-                        destinationSubresource, at, region, size, texel, at.z + z)),
+                        destinationSubresource, inBlocks.at, inBlocks.region, inBlocks.size,
+                        texel, at.z + z)),
                 });
             }
             return true;
@@ -3731,14 +4011,42 @@ export function createRenderer(services){
         record({
             kind: 'readback',
             sourceId: from.id,
-            surface: {
-                texture: from.texture, mipLevel: src.level, layer: src.slice,
-                width: fromLevel.width, height: fromLevel.height, bytesPerTexel: gpuTexel,
-            },
+            surface: surfaceOf(src.slice),
             deliver: asProgramTexels(from, stagingDelivery(destination, destinationSubresource,
-                at, region, size, texel)),
+                inBlocks.at, inBlocks.region, inBlocks.size, texel)),
         });
         return true;
+    };
+
+    /**
+     * What a map of a staging resource waits for till the bytes a command brings it are there.
+     *
+     * @param {any} to @returns {{ promise: Promise<void>, sequence: number, delivered: boolean,
+     *     arrive: () => void }}
+     */
+    const waitingOn = to=>{
+        /** @type {(value?: any) => void} */
+        let resolve = ()=>{};
+        /** @type {Promise<void>} */
+        const promise = new Promise(done=>{
+            resolve = done;
+        });
+        const waiting = {
+            promise, sequence: recordedCount + 1, delivered: false,
+            arrive(){
+                if (to.guest)
+                {
+                    to.hostNewer = true;
+                }
+                if (to.readback === waiting)
+                {
+                    to.readback = null;
+                }
+                resolve();
+            },
+        };
+        to.readback = waiting;
+        return waiting;
     };
 
     /**
@@ -3755,20 +4063,13 @@ export function createRenderer(services){
         slice = 0)=>
     {
         const to = backingOf(destination);
-        /** @type {(value?: any) => void} */
-        let resolve = ()=>{};
-        const promise = new Promise(done=>{
-            resolve = done;
-        });
-        const waiting = { promise, sequence: recordedCount + 1 };
-        let delivered = false;
-        to.readback = waiting;
+        const waiting = waitingOn(to);
         return image=>{
-            if (delivered)
+            if (waiting.delivered)
             {
                 return;
             }
-            delivered = true;
+            waiting.delivered = true;
             if (image)
             {
                 const into = subresourceBytes(destination, destinationSubresource);
@@ -3784,15 +4085,7 @@ export function createRenderer(services){
                 diverge('a read back that did not arrive leaves the staging resource as it'
                     + ' was');
             }
-            if (to.guest)
-            {
-                to.hostNewer = true;
-            }
-            if (to.readback === waiting)
-            {
-                to.readback = null;
-            }
-            resolve();
+            waiting.arrive();
         };
     };
 
@@ -4023,24 +4316,18 @@ export function createRenderer(services){
         {
             return false;
         }
-        /** @type {(value?: any) => void} */
-        let resolve = ()=>{};
-        const promise = new Promise(done=>{
-            resolve = done;
-        });
-        const waiting = { promise, sequence: recordedCount + 1 };
-        let delivered = false;
+        const waiting = waitingOn(to);
         from.gpu.markRead();
         record({
             kind: 'readbackBuffer',
             ranges: [{ buffer: from.gpu.gpu, offset: left, size }],
             /** @param {Uint8Array[] | null} results */
             deliver(results){
-                if (delivered)
+                if (waiting.delivered)
                 {
                     return;
                 }
-                delivered = true;
+                waiting.delivered = true;
                 if (results)
                 {
                     to.bytes.set(results[0], offset);
@@ -4049,18 +4336,9 @@ export function createRenderer(services){
                 {
                     diverge('a read back that did not arrive leaves the staging buffer as it was');
                 }
-                if (to.guest)
-                {
-                    to.hostNewer = true;
-                }
-                if (to.readback === waiting)
-                {
-                    to.readback = null;
-                }
-                resolve();
+                waiting.arrive();
             },
         });
-        to.readback = waiting;
         return true;
     };
 
@@ -4877,6 +5155,14 @@ export function createRenderer(services){
                 {
                     continue;
                 }
+                if (backing.unkept)
+                {
+                    const { rowPitch, rows } = backing.layout.levels[index % levels];
+                    const pitch = source.SysMemPitch || rowPitch;
+                    sendPassing(resource, index, null, source.pSysMem, pitch,
+                        source.SysMemSlicePitch || pitch * rows);
+                    continue;
+                }
                 const held = subresourceBytes(resource, index);
                 const geometry = held.level;
                 const pitch = source.SysMemPitch || held.rowPitch;
@@ -4985,6 +5271,12 @@ export function createRenderer(services){
          * @param {number} depthPitch
          */
         updateSubresource(resource, subresource, box, data, rowPitch, depthPitch){
+            if (backingOf(resource).unkept)
+            {
+                asLoss('UpdateSubresource', ()=>sendPassing(resource, subresource, box, data,
+                    rowPitch, depthPitch));
+                return;
+            }
             if (!hasBytes(resource, 'UpdateSubresource'))
             {
                 return;
@@ -5038,47 +5330,38 @@ export function createRenderer(services){
                 {
                     return;
                 }
+                if (backingOf(source).unkept)
+                {
+                    carriedCopy(destination, destinationSubresource, at, source,
+                        sourceSubresource, box);
+                    return;
+                }
                 diverge('a copy out of a resource the GPU wrote that the GPU cannot copy or'
                     + ' read back moves the bytes the program last wrote, not what the GPU made');
             }
-            if (!hasBytes(source, 'a copy') || !hasBytes(destination, 'a copy'))
+            const layout = backingOf(source).layout;
+            /** @param {ReturnType<typeof subresourceBytes>} from */
+            const copy = from=>copyRows(destination, destinationSubresource, at,
+                { ...from, layout }, box);
+            if (backingOf(source).readback)
             {
+                // The bytes a frame under way brings the source come first.
+                behindFrame(destination, source,
+                    ()=>copy(subresourceBytes(source, sourceSubresource)));
                 return;
             }
-            const from = subresourceBytes(source, sourceSubresource);
-            const to = subresourceBytes(destination, destinationSubresource);
-            const layout = backingOf(source).layout;
-            const region = blocksOf(layout, from.level, box ?? {
-                left: 0, top: 0, front: 0,
-                right: from.level.width, bottom: from.level.height, back: from.level.depth,
-            });
-            // Blocks of a compressed format and texels of an uncompressed one
-            // as big move one for one: each side is counted in its own.
-            const toLayout = backingOf(destination).layout;
-            const place = blocksOf(toLayout, to.level, {
-                left: at.x, top: at.y, front: at.z,
-                right: to.level.width, bottom: to.level.height, back: to.level.depth,
-            });
-            const rowBytes = Math.min(region.rowBytes, place.rowBytes);
-            const rows = Math.min(region.rows, place.rows);
-            const depth = Math.min(region.depth, place.depth);
-            for (let z = 0; z < depth; z++)
-            {
-                for (let row = 0; row < rows; row++)
+            asLoss('a copy', ()=>{
+                const from = subresourceBytes(source, sourceSubresource);
+                if (!backingOf(destination).readback)
                 {
-                    const start = (region.front + z) * from.depthPitch
-                        + (region.top + row) * from.rowPitch + region.left;
-                    to.bytes.set(from.bytes.subarray(start, start + rowBytes),
-                        (place.front + z) * to.depthPitch + (place.top + row) * to.rowPitch
-                            + place.left);
+                    copy(from);
+                    return;
                 }
-            }
-            const edge = toLayout.blockEdge;
-            upload(destination, destinationSubresource, LockFlags.NONE, {
-                left: at.x, top: at.y, front: at.z,
-                right: (place.left / toLayout.texelBytes + rowBytes / layout.texelBytes) * edge,
-                bottom: (place.top + rows) * edge,
-                back: at.z + depth,
+                // Those of the destination do too, and the program may write the source meanwhile.
+                const room = holds('d3d10/passing', from.bytes.length, true);
+                putBytes(room.bytes, 0, from.bytes);
+                behindFrame(destination, source, ()=>copy({ ...from, bytes: room.bytes }),
+                    room.release);
             });
         },
 
@@ -5091,8 +5374,10 @@ export function createRenderer(services){
             {
                 return;
             }
-            const count = (source.desc.MipLevels ?? 1) * backingOf(source).layout.slices;
-            if (backend && gpuWritten(source))
+            const from = backingOf(source);
+            const to = backingOf(destination);
+            const count = (source.desc.MipLevels ?? 1) * from.layout.slices;
+            if (to.unkept || from.readback || to.readback || (backend && gpuWritten(source)))
             {
                 for (let index = 0; index < count; index++)
                 {
@@ -5105,8 +5390,6 @@ export function createRenderer(services){
             {
                 return;
             }
-            const from = backingOf(source);
-            const to = backingOf(destination);
             to.bytes.set(from.bytes.subarray(0, Math.min(from.size, to.size)));
             for (let index = 0; index < count; index++)
             {
@@ -6317,7 +6600,7 @@ export function createRenderer(services){
                 // were, rather than a map waiting for ever.
                 for (const command of recorded)
                 {
-                    if (command.kind === 'readback' || command.kind === 'readbackBuffer')
+                    if (command.deliver)
                     {
                         command.deliver(null);
                     }
@@ -6346,7 +6629,7 @@ export function createRenderer(services){
             recorded.map(command=>command.pipeline ?? null));
         counters.pipelineWaitMs += performance.now() - began;
         const frame = backend.beginFrame({ cut });
-        /** @type {{ read: () => Promise<any>, command: any }[]} */
+        /** @type {{ read: (() => Promise<any>) | null, command: any }[]} */
         const readers = [];
         const counting = recorded.some(command=>command.occlusion);
         /** @type {{ slot: number, counters: OcclusionCounter[], area: number }[]} */
@@ -6499,6 +6782,11 @@ export function createRenderer(services){
                 {
                     settleClears(command.sourceId);
                     readers.push({ read: frame.snapshot(command.surface), command });
+                    continue;
+                }
+                if (command.kind === 'behind')
+                {
+                    readers.push({ read: null, command });
                     continue;
                 }
                 if (command.kind === 'readbackBuffer')
@@ -6786,7 +7074,7 @@ export function createRenderer(services){
         }
         for (const reader of readers)
         {
-            reader.command.deliver(await reader.read());
+            reader.command.deliver(reader.read ? await reader.read() : true);
         }
         if (readCounts)
         {
