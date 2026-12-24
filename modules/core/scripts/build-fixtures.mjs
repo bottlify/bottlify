@@ -79,7 +79,7 @@ const IMPORTS = {
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
             'SetUnhandledExceptionFilter@4', 'ConvertThreadToFiber@4', 'CreateFiber@12',
-            'SwitchToFiber@4', 'DeleteFiber@4',
+            'SwitchToFiber@4', 'DeleteFiber@4', 'TerminateProcess@8',
         ],
     },
     'SHELL32.dll': {
@@ -221,6 +221,7 @@ const PROGRAMS = [
     { name: 'com', source: 'com.c', cxx: false },
     { name: 'comservice', source: 'comservice.c', cxx: false },
     { name: 'comlife', source: 'comlife.c', cxx: false },
+    { name: 'comleave', source: 'comleave.c', cxx: false },
     { name: 'marshal', source: 'marshal.c', cxx: false },
     { name: 'contexts', source: 'contexts.c', cxx: false },
     { name: 'rot', source: 'rot.c', cxx: false },
@@ -256,6 +257,7 @@ const PROGRAMS = [
     { name: 'addr64', source: 'addr64.c', cxx: false, x64: true },
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },
+    { name: 'comleave64', source: 'comleave.c', cxx: false, x64: true },
     { name: 'comservice64', source: 'comservice.c', cxx: false, x64: true },
     // An interface its type library describes, at both widths (`LIBRARIES`).
     { name: 'typed', source: 'typed.c', cxx: false },

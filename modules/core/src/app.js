@@ -108,6 +108,7 @@ import {
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
+import { takeId } from './layers/kernel/internal/processes.js';
 import { loadGuestCode } from './system/guest-code.js';
 import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
 
@@ -4058,9 +4059,8 @@ async function startApp(options, onFailure){
      * parent was told of: a class's server, which COM starts.
      */
     const newProcessIds = ()=>{
-        const processId = system.ids.process;
         // Eight, as the kernel's process table steps: a process and its thread.
-        system.ids.process += 8;
+        const processId = takeId(system.ids, 'process', 8);
         return { processId, mainThreadId: processId + 1 };
     };
     /** @type {Map<string, string | number>} */
