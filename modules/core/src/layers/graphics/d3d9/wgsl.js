@@ -317,7 +317,7 @@ export function varyingLocation(usage, index){
  *     reads: what the vertex stage paired with it has to write.
  * @property {number[]} [targets]  A pixel stage's colour outputs past oC0, oC1 to oC3,
  *     where it writes any: the render targets it draws into beside the first.
- * @property {{ index: number, type: string, compared?: boolean }[]} samplers
+ * @property {{ index: number, type: string, compared?: boolean, depthValue?: boolean }[]} samplers
  *     `compared` for a shadow map's (`SamplerVariant.compared`).
  * @property {number} constants   How many float registers the shader reaches.
  * @property {number} [viewportRegister]
@@ -377,6 +377,8 @@ export function varyingLocation(usage, index){
  *     Direct3D 9 hardware samples a depth texture (Wine's d3d9 visual.c
  *     shadow_test). Its other properties do not apply: the comparison
  *     sampler filters and addresses as the stage's state asks.
+ * @property {boolean} [depthValue]  A depth texture is bound whose depth itself is read
+ *     (D3DFMT INTZ), in every channel: WebGPU gives it in the first, unfiltered.
  */
 
 /**
@@ -1013,6 +1015,15 @@ export function translateShader(parsed, options = {}){
         : `(${expression}).${components}`);
 
     /**
+     * A read's four channels as Direct3D gives them: those the format lacks as one, and a
+     * depth in them all.
+     *
+     * @param {string} read @param {number} index  The sampler's.
+     */
+    const sampledAs = (read, index)=>(options.sampling?.[index]?.depthValue === true
+        ? `vec4f(${read}.x)` : sampledWithOnes(read, options.ones?.[index]));
+
+    /**
      * A read of a shadow map (`SamplerVariant.compared`): the coordinate's z,
      * held to [0, 1], against the depth at its x and y through the sampler's
      * comparison, the answer in every channel. A depth texture has its one
@@ -1040,6 +1051,7 @@ export function translateShader(parsed, options = {}){
                 type: TEXTURE_TYPE[/** @type {keyof typeof TEXTURE_TYPE} */ (dimension)]
                     ?? TEXTURE_TYPE['2d'],
                 ...(compared ? { compared } : {}),
+                ...(options.sampling?.[stage]?.depthValue ? { depthValue: true } : {}),
             });
         }
         if (compared)
@@ -1050,8 +1062,8 @@ export function translateShader(parsed, options = {}){
         const coordinates = swizzled(at, components === 2 ? 'xy' : 'xyz');
         const variant = biasedVariant(options.sampling?.[stage], stage);
         const addressed = dimension !== 'cube';
-        return borderedRead(sampledWithOnes(variantRead(`tex${stage}, samp${stage}`, coordinates,
-            components, { how: 'sample' }, variant, addressed), options.ones?.[stage]),
+        return borderedRead(sampledAs(variantRead(`tex${stage}, samp${stage}`, coordinates,
+            components, { how: 'sample' }, variant, addressed), stage),
         coordinates, components, variant, addressed);
     };
 
@@ -1211,8 +1223,8 @@ export function translateShader(parsed, options = {}){
             : how === 'grad' ? { how: 'grad', dx: `${src(instruction, 2)}.${coordinates}`,
                 dy: `${src(instruction, 3)}.${coordinates}` }
                 : bias ? { how: 'bias', by: `${src(instruction, 0)}.w` } : { how: 'sample' };
-        return borderedRead(sampledWithOnes(variantRead(`tex${entry.index}, samp${entry.index}`,
-            at, components, read, variant, addressed), options.ones?.[entry.index]),
+        return borderedRead(sampledAs(variantRead(`tex${entry.index}, samp${entry.index}`,
+            at, components, read, variant, addressed), entry.index),
         at, components, variant, addressed);
     };
 
@@ -1241,7 +1253,9 @@ export function translateShader(parsed, options = {}){
                     const compared = options.sampling?.[dest.index]?.compared === true
                         && (type ?? 'texture_2d<f32>') === 'texture_2d<f32>';
                     samplers.push({ index: dest.index, type: type ?? 'texture_2d<f32>',
-                        ...(compared ? { compared } : {}) });
+                        ...(compared ? { compared } : {}),
+                        ...(options.sampling?.[dest.index]?.depthValue
+                            ? { depthValue: true } : {}) });
                 }
                 else if (dest.type === REGISTER.INPUT && vertex)
                 {

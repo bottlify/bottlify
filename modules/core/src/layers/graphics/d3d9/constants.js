@@ -305,6 +305,8 @@ export const D3DFMT = Object.freeze({
     // The vendor formats of two channels, ATI's 3Dc: one or two BC4 blocks.
     ATI1: 0x31495441,
     ATI2: 0x32495441,
+    // A depth buffer a shader reads the depth of, where D24S8 is compared with.
+    INTZ: 0x5a544e49,
     // Packed 4:2:2 video, two pixels to four bytes.
     YUY2: 0x32595559,
     UYVY: 0x59565955,
@@ -339,6 +341,9 @@ function wideFormat(bytesPerPixel, alpha, float, channels, stored){
  * undefined and never read -- so a target of one must never be written with an
  * alpha, whatever the surface it is really rendered into happens to carry.
  *
+ * `driver` names a format of a driver's own, which only some cards have
+ * (`DeviceCaps.driverFormats`), and Direct3D 8 none.
+ *
  * `signed` marks a format whose channels are -1..1: sampled, never drawn into.
  *
  * `float` marks a floating-point format: drawn into and sampled as numbers, not
@@ -355,7 +360,7 @@ function wideFormat(bytesPerPixel, alpha, float, channels, stored){
  * @type {Readonly<Record<number,
  *     { bytesPerPixel: number, depth: boolean, alpha: boolean,
  *       blockBytes?: number, blockSize?: number, video?: boolean, signed?: boolean,
- *       float?: boolean, wide?: WideFormat }>>}
+ *       float?: boolean, driver?: string, wide?: WideFormat }>>}
  */
 export const FORMAT_INFO = Object.freeze({
     [D3DFMT.A8R8G8B8]: Object.freeze({ bytesPerPixel: 4, depth: false, alpha: true }),
@@ -404,6 +409,8 @@ export const FORMAT_INFO = Object.freeze({
     [D3DFMT.D24S8]: Object.freeze({ bytesPerPixel: 4, depth: true, alpha: false }),
     [D3DFMT.D24X8]: Object.freeze({ bytesPerPixel: 4, depth: true, alpha: false }),
     [D3DFMT.D16]: Object.freeze({ bytesPerPixel: 2, depth: true, alpha: false }),
+    [D3DFMT.INTZ]: Object.freeze({ bytesPerPixel: 4, depth: true, alpha: false,
+        driver: 'INTZ' }),
     // Video the runtime holds and no device samples or draws into: made in the
     // scratch pool, and as a plain surface in system memory, and nowhere else
     // (Wine's test_surface_blocks and test_volume_blocks, in any size).
@@ -673,3 +680,6 @@ export const SIMULTANEOUS_TARGETS = 4;
  * leave in it then decides how opaque the frame is.
  */
 export const COLORWRITEENABLE_ALPHA = 8;
+
+/** Whether a depth format has a stencil beside it. @param {number} format */
+export const holdsStencil = format=>format === D3DFMT.D24S8 || format === D3DFMT.INTZ;

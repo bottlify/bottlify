@@ -78,7 +78,7 @@ export const variantsKey = variants=>Array.from(variants, variant=>(variant
     ? `${variant.lodBias ? 'b' : 0}/${variant.mirrorOnce ?? 0}`
         + `/${variant.border ? `${variant.border.mask}:${variant.border.colour}` : ''}`
         + (variant.dimension ? `/${variant.dimension}` : '')
-        + (variant.compared ? '/z' : '')
+        + (variant.compared ? '/z' : '') + (variant.depthValue ? '/d' : '')
     : '')).join(',');
 
 /** What `addressVariantOf` answers for a stage that addresses as a WebGPU sampler can. */
@@ -150,6 +150,7 @@ const BIASED = 8;
 /** Where a sampler's channels read as one begin in its fact, and its axes' address modes. */
 const ONES_SHIFT = 4;
 const AXES_SHIFT = 8;
+const DEPTH_READ = 1 << 14;
 /** Samplings kept a pixel shader: a program goes back and forth between a few. */
 const KEPT = 16;
 
@@ -160,8 +161,9 @@ const biases = dword=>(dword & 0x7fffffff) !== 0 && (dword & 0x7f800000) !== 0x7
  * @param {Object} textures
  * @param {(texture: any) => number} textures.onesOf  the channels it samples as one
  * @param {(texture: any) => boolean} textures.compared  a shadow map
+ * @param {(texture: any) => boolean} textures.depthRead  a depth buffer read as it is
  */
-export function createSamplings({ onesOf, compared }){
+export function createSamplings({ onesOf, compared, depthRead }){
     /**
      * What `samplingOf` answers for a shader of model 2 or later whose
      * textures all sample as they are kept.
@@ -237,11 +239,13 @@ export function createSamplings({ onesOf, compared }){
             }
             const addressing = addressVariantOf(variantState,
                 crossed ?? dimension ?? bound ?? '2d');
-            if (lodBias !== 0 || addressing !== NO_ADDRESS_VARIANT || crossed)
+            const value = depthRead(texture);
+            if (lodBias !== 0 || addressing !== NO_ADDRESS_VARIANT || crossed || value)
             {
                 variants ??= [];
                 variants[index] = { ...(lodBias === 0 ? {} : { lodBias }), ...addressing,
-                    ...(crossed ? { dimension: crossed } : {}) };
+                    ...(crossed ? { dimension: crossed } : {}),
+                    ...(value ? { depthValue: true } : {}) };
             }
         }
         variantStates = null;
@@ -338,7 +342,8 @@ export function createSamplings({ onesOf, compared }){
             const texture = model.textures.get(stage);
             const states = model.stageStates(stage);
             let fact = texture ? DIMENSION_CODE[textureDimensionOf(texture)]
-                | (compared(texture) ? COMPARED : 0) | onesOf(texture) << ONES_SHIFT : 0;
+                | (compared(texture) ? COMPARED : 0) | (depthRead(texture) ? DEPTH_READ : 0)
+                | onesOf(texture) << ONES_SHIFT : 0;
             fact |= biases(states.get(D3DTSS.MIPMAPLODBIAS) ?? 0) ? BIASED : 0;
             let bordered = false;
             for (let axis = 0; axis < ADDRESS_STATES.length; axis++)

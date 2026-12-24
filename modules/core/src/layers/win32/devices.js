@@ -18,14 +18,14 @@ export const SOUND_ADAPTER_NAME = 'Bottlify Sound Adapter';
 /** @typedef {{ major: number, minor: number }} ShaderVersion */
 
 /**
- * The card the video adapter is shown as, whoever asks: one record, so that a program that asks
- * two of them is on one card. Its name is `VIDEO_ADAPTER_NAME` whatever it is. The ids are PCI's,
- * 0 for one not known; `driverVersion` is a file's, `driverDate` a year, a month and a day,
- * `memory` in bytes, the shader versions its newest or, absent, the engine's own.
+ * The card the video adapter is shown as, whoever asks, by the one name. The ids are PCI's, 0 for
+ * one not known, `driverDate` a year, a month and a day, `memory` in bytes; `driverFormats` (Aras
+ * Pranckevicius' D3D9 GPU Hacks) and the shader versions are the engine's where absent.
  *
  * @typedef {{ vendorId: number, deviceId: number, subsystemId: number, revision: number,
  *     driverVersion: string, driverDate: readonly [number, number, number], memory: number,
- *     vertexShader?: ShaderVersion, pixelShader?: ShaderVersion } & CardBehaviour} VideoCard
+ *     driverFormats?: readonly string[], vertexShader?: ShaderVersion,
+ *     pixelShader?: ShaderVersion } & CardBehaviour} VideoCard
  */
 
 /**
@@ -54,24 +54,29 @@ const known = card=>Object.freeze(card);
  */
 export const VIDEO_CARDS = Object.freeze({
     // GeForce4 Ti 4600.
-    sm1: known({ vendorId: 0x10de, deviceId: 0x0250, subsystemId: 0x2890107d,
+    sm1: known({ driverFormats: [],
+        vendorId: 0x10de, deviceId: 0x0250, subsystemId: 0x2890107d,
         revision: 0xa3, driverVersion: '6.14.10.6693', driverDate: [2004, 10, 29],
         memory: 128 * MB, vertexShader: version(1, 1), pixelShader: version(1, 3),
         rectangleBump: true }),
     // Radeon 9800 Pro.
-    sm2: known({ vendorId: 0x1002, deviceId: 0x4e48, subsystemId: 0x00021002,
+    sm2: known({ driverFormats: [],
+        vendorId: 0x1002, deviceId: 0x4e48, subsystemId: 0x00021002,
         revision: 0x00, driverVersion: '6.14.10.6546', driverDate: [2005, 5, 3],
         memory: 128 * MB, vertexShader: version(2, 0), pixelShader: version(2, 0) }),
     // GeForce 7800 GTX.
-    sm3: known({ vendorId: 0x10de, deviceId: 0x0091, subsystemId: 0x02c210de,
+    sm3: known({ driverFormats: [],
+        vendorId: 0x10de, deviceId: 0x0091, subsystemId: 0x02c210de,
         revision: 0xa1, driverVersion: '6.14.10.8443', driverDate: [2006, 4, 5],
         memory: 256 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
     // GeForce 8800 GTX: model 4 under Direct3D 10, 3.0 under Direct3D 9.
-    sm4: known({ vendorId: 0x10de, deviceId: 0x0191, subsystemId: 0x039c10de,
+    sm4: known({ driverFormats: ['INTZ'],
+        vendorId: 0x10de, deviceId: 0x0191, subsystemId: 0x039c10de,
         revision: 0xa2, driverVersion: '7.15.11.65', driverDate: [2007, 2, 10],
         memory: 768 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
     // GeForce GTX 480: model 5 under Direct3D 11.
-    sm5: known({ vendorId: 0x10de, deviceId: 0x06c0, subsystemId: 0x83491043,
+    sm5: known({ driverFormats: ['INTZ'],
+        vendorId: 0x10de, deviceId: 0x06c0, subsystemId: 0x83491043,
         revision: 0xa3, driverVersion: '8.17.12.7061', driverDate: [2011, 4, 8],
         memory: 1536 * MB, vertexShader: version(3, 0), pixelShader: version(3, 0) }),
 });

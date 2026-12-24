@@ -52,7 +52,7 @@ const older = (one, other)=>(one.major - other.major || one.minor - other.minor)
  * @param {VideoCard} card
  * @param {{ vertex: ShaderVersion, pixel: ShaderVersion }} newest  The interface's.
  * @returns {{ vertexShaderVersion?: ShaderVersion, pixelShaderVersion?: ShaderVersion,
- *     rectangleBump: boolean }}
+ *     driverFormats?: readonly string[], rectangleBump: boolean }}
  */
 export function cardCaps(card, newest){
     return {
@@ -60,6 +60,7 @@ export function cardCaps(card, newest){
             vertexShaderVersion: older(card.vertexShader, newest.vertex),
             pixelShaderVersion: older(card.pixelShader, newest.pixel),
         } : {},
+        ...card.driverFormats ? { driverFormats: card.driverFormats } : {},
         rectangleBump: card.rectangleBump === true,
     };
 }

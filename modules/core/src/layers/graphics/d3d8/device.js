@@ -4015,7 +4015,7 @@ function isColourFormat(format){
 
 /** @param {number} format */
 function isDepthFormat(format){
-    return FORMAT_INFO[format] !== undefined && FORMAT_INFO[format].depth === true;
+    return FORMAT_INFO[format]?.depth === true && !FORMAT_INFO[format].driver;
 }
 
 /**

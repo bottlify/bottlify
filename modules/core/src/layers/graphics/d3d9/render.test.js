@@ -27,7 +27,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import {
-    D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK,
+    D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DFMT, D3DPOOL, D3DRS, D3DRTYPE, D3DSWAPEFFECT,
+    D3DUSAGE, D3D_OK,
 } from './constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DTA, D3DTEXF, D3DTOP, D3DTSS,
@@ -2183,6 +2184,84 @@ test('a depth texture is drawn into as the depth buffer and sampled as a shadow 
         assert.ok(layout, `a ${prefix} layout with a comparison sampler`);
         assert.ok(layout.entries.some((/** @type {any} */ entry)=>
             entry.texture?.sampleType === 'depth'), 'and a depth texture');
+    }
+});
+
+test('an INTZ texture is read as the depth it holds, unfiltered, in the frame it was drawn and'
+    + ' while the draw is tested against it', async()=>{
+    const h = harness({ width: 8, height: 8 });
+    const { device } = h;
+    /** @type {{ texture?: any, surface?: any, shader?: any }} */
+    const made = {};
+    assert.equal(device.CreateTexture(8, 8, 1, D3DUSAGE.DEPTHSTENCIL, D3DFMT.INTZ,
+        D3DPOOL.DEFAULT, made), D3D_OK);
+    assert.equal(made.texture.GetSurfaceLevel(0, made), D3D_OK);
+    const triangle = new Uint8Array([vertex(0, 0, 0), vertex(8, 0, 0), vertex(0, 8, 0)]
+        .flatMap(bytes=>[...bytes]));
+    // ps_2_0: dcl_2d s0; dcl t0; texld r0, t0, s0; mov oC0, r0.
+    assert.equal(device.CreatePixelShader([0xffff0200, 0x0200001f, 0x90000000, 0xa00f0800,
+        0x0200001f, 0x80000000, 0xb00f0000, 0x03000042, 0x800f0000, 0xb0e40000, 0xa0e40800,
+        0x02000001, 0x800f0800, 0x80e40000, 0x0000ffff], made), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.SetDepthStencilSurface(made.surface), D3D_OK);
+    assert.equal(device.Clear(0, null, D3DCLEAR.ZBUFFER | D3DCLEAR.STENCIL, 0, 1, 0), D3D_OK,
+        'its stencil too');
+    assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+    const plain = ()=>assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle,
+        TRIANGLE_STRIDE), D3D_OK);
+    const reading = ()=>{
+        assert.equal(device.SetTexture(0, made.texture), D3D_OK);
+        assert.equal(device.SetPixelShader(made.shader), D3D_OK);
+        assert.equal(device.SetFVF(FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT)), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(84), 28),
+            D3D_OK);
+        assert.equal(device.SetPixelShader(null), D3D_OK);
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+    };
+    plain();
+    assert.equal(device.SetRenderState(D3DRS.ZWRITEENABLE, 0), D3D_OK);
+    reading();
+    assert.equal(device.SetRenderState(D3DRS.ZWRITEENABLE, 1), D3D_OK);
+    plain();
+    // Read and written by one draw: what it held before the draw, a copy.
+    reading();
+    plain();
+    assert.equal(device.EndScene(), D3D_OK);
+    await h.present();
+
+    assert.deepEqual(h.gpu.errors, [], 'the device took the frame');
+    /** @param {any} call */
+    const said = call=>(call.op === 'copyTextureToTexture' ? 'copy' : call.op === 'draw' ? 'draw'
+        : call.op !== 'beginRenderPass' ? ''
+            : call.descriptor.depthStencilAttachment?.depthReadOnly ? 'read-only' : 'pass');
+    const calls = h.gpu.calls.map(said).filter(Boolean);
+    assert.deepEqual(calls.join(' ').replace(/^(?:pass )+/, 'pass '),
+        'pass draw read-only draw pass draw copy pass draw draw');
+    const modules = h.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
+        call.descriptor.code).join('\n');
+    assert.match(modules, /var tex0: texture_2d<f32>;/);
+    assert.match(modules, /vec4f\(textureSample\(tex0, samp0, [^;]*\)\.x\)/, 'in every channel');
+    const layout = h.gpu.of('createBindGroupLayout').map((/** @type {any} */ call)=>
+        call.descriptor).find((/** @type {any} */ one)=>one.entries.some(
+        (/** @type {any} */ entry)=>entry.sampler?.type === 'non-filtering'));
+    assert.ok(layout?.entries.some((/** @type {any} */ entry)=>
+        entry.texture?.sampleType === 'unfilterable-float'));
+});
+
+test('INTZ is a depth texture alone, and only a card whose driver has it offers it', ()=>{
+    for (const driverFormats of [['INTZ'], []])
+    {
+        const root = createDirect3D9({ ...deviceRooms(), driverFormats });
+        const has = driverFormats.length > 0;
+        /** @param {number} usage @param {number} type */
+        const asked = (usage, type)=>root.CheckDeviceFormat(usage, type, D3DFMT.INTZ);
+        assert.equal(asked(D3DUSAGE.DEPTHSTENCIL, D3DRTYPE.TEXTURE),
+            has ? D3D_OK : D3DERR_NOTAVAILABLE);
+        assert.equal(asked(0, D3DRTYPE.TEXTURE), D3DERR_NOTAVAILABLE);
+        assert.equal(asked(D3DUSAGE.DEPTHSTENCIL, D3DRTYPE.SURFACE), D3DERR_NOTAVAILABLE);
+        assert.equal(asked(D3DUSAGE.DEPTHSTENCIL | 0x20000, D3DRTYPE.TEXTURE),
+            D3DERR_NOTAVAILABLE, 'filtered');
     }
 });
 
