@@ -3223,11 +3223,13 @@ where a region is one column before them. A picture from Windows of any of these
 
 **A320. A fault that a routine of ours answers itself is heard when Windows' own would be.**
 `lstrlen` and `lstrcpy` answer 0 for memory that cannot be read or written, as under the exception
-handler Windows runs them in: a vectored handler hears of the access violation first, the
-program's frames do not. A pop from an interlocked list whose entry went from memory starts again
-unheard, as the kernel has it, at most 1024 times in a row with the list as it was, its head and
-sequence unchanged, a bound chosen here; then it is the program's access violation
-(`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the
-program's exception, not a 0: the handler in Wine's kernel32 takes access violations alone, and
-Microsoft's documentation does not say. A program found to rely on the other answer reopens it.
+handler Windows runs them in: a vectored handler hears of the access violation first, the program's
+frames do not. A pop from an interlocked list whose entry went from memory starts again unheard, as
+the kernel has it, at most 1024 times in a row with the list as it was, its head and sequence
+unchanged, a bound chosen here; then it is the program's access violation
+(`kernel32/routine-faults.js`). A `PAGE_GUARD` page inside the string is the program's exception,
+not a 0: the handler in Wine's kernel32 takes access violations alone, and Microsoft's documentation
+does not say. A page made read-only refuses the host's `lstrcat` and `lstrcpyn`, as on Windows,
+where `lstrcpy`'s guest code writes it (A248). A program found to rely on the other answer reopens
+it.
 *2026-12-24.*
