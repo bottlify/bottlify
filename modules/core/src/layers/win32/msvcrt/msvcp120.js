@@ -7,13 +7,14 @@
 /**
  * MSVCP120.DLL, the Visual C++ 2013 C++ library, as far as a program without
  * iostreams asks it: its headers hold the containers and strings themselves, and
- * call the library to throw for them, to name an error code and to make a
- * locale's id. Streams, locales and threads are not here: an import of one is
- * missing, and said.
+ * call the library to throw for them, to name an error code, to make a locale's
+ * id and for threads (`cxx-threads.js`). Streams and locales are not here: an
+ * import of one is missing, and said.
  */
 
 import { wholeAddress } from '../common/pointers.js';
 import { cdecl } from './cdecl.js';
+import { createCxxThreadFunctions } from './cxx-threads.js';
 import { longName } from './classes.js';
 import { throwData, throwInfoOf, typeData } from './throw-data.js';
 
@@ -27,7 +28,15 @@ const ERRORS = {
     out_of_range: ['logic_error'],
     runtime_error: [],
     overflow_error: ['runtime_error'],
+    system_error: ['runtime_error'],
 };
+
+/** What `_Throw_Cpp_error` is told, as an errno: `std::thread`'s and `std::mutex`' failures. */
+const CPP_ERRORS = [16, 22, 3, 12, 1, 36, 11];
+/** And `_Throw_C_error`, by `_Thrd_result`: timed out or busy; any other is no room for more. */
+const C_ERRORS = new Map([[2, 16], [3, 16]]);
+/** The generic category's object among the library's data. */
+const CATEGORY = '_Generic_error_category@std';
 
 /**
  * What `std::errc` calls each errno, the underscores of its names spaces.
@@ -82,8 +91,8 @@ const WINDOWS_ERRORS = [
 /**
  * @param {Record<string, any>} crt  MSVCR120's table: malloc, operator new and
  *        delete, `std::exception` and `_CxxThrowException`.
- * @param {{ guest: import('../common/guest.js').Guest,
- *     addressOf: (name: string) => number }} host  `addressOf`: where an export of
+ * @param {import('./cxx-threads.js').CxxThreadHost
+ *     & { addressOf: (name: string) => number }} host  `addressOf`: where an export of
  *        this library was placed.
  * @returns {Record<string, any>}  Under the names of the process's width.
  */
@@ -92,9 +101,11 @@ export function createMsvcp120Functions(crt, host){
     const pointer = guest.pointerSize;
     /** A name of this library, as the process's compiler decorates it. @param {string} name */
     const named = name=>(pointer === 8 ? longName(name)
-        .replace(/@std@@YA(X?)PBD/, '@std@@YA$1PEBD').replace(/^(\?\?0id@.*)@I@Z$/, '$1@_K@Z') : name);
+        .replace(/@(std|stdext)@@YA(X?)P([AB])/, '@$1@@YA$2PE$3')
+        .replace('YAXAAPAX@Z', 'YAXAEAPEAX@Z').replace('QEAAXPAU', 'QEAAXPEAU')
+        .replace(/^(\?\?0id@.*)@I@Z$/, '$1@_K@Z') : name);
     /** @param {(args: number[]) => unknown} handler */
-    const thiscall = handler=>({ convention: 'thiscall', handler });
+    const thiscall = handler=>({ convention: 'thiscall', handler, noRoom: 0 });
     /** std::exception's own: a message and whether it is the object's, after the vtable. */
     const size = pointer === 8 ? 24 : 12;
     const base = {
@@ -135,9 +146,10 @@ export function createMsvcp120Functions(crt, host){
      * in the throwing frame, and the catch that ends it destroys it.
      *
      * @param {string} name @param {number} message
+     * @param {(object: number) => void} [rest]  Writes what the class has past an exception's.
      */
-    const raise = (name, message)=>{
-        const object = wholeAddress(crt.malloc.handler([size + pointer]));
+    const raise = (name, message, rest = ()=>{})=>{
+        const object = wholeAddress(crt.malloc.handler([size + 2 * pointer]));
         if (object === 0)
         {
             return crt.abort.handler([]);
@@ -145,9 +157,16 @@ export function createMsvcp120Functions(crt, host){
         guest.setPtr(object + size, wholeAddress(message));
         base.make.handler([object, object + size]);
         guest.setPtr(object, host.addressOf(vtableOf(name)));
+        rest(object);
         return crt._CxxThrowException.handler([object,
             host.addressOf(throwInfoOf(`${name}@std`))]);
     };
+
+    /** A system_error: the exception, then its error code - an errno and its category. */
+    const raiseSystem = (/** @type {number} */ errno)=>raise('system_error', nameOf(errno), object=>{
+        guest.set32(object + size, errno);
+        guest.setPtr(object + size + pointer, host.addressOf(CATEGORY));
+    });
 
     /** @type {Record<string, any>} */
     const table = {
@@ -165,7 +184,7 @@ export function createMsvcp120Functions(crt, host){
     };
     for (const [name, bases] of Object.entries(ERRORS))
     {
-        if (!name.startsWith('bad_') && name !== 'logic_error')
+        if (!name.startsWith('bad_') && name !== 'logic_error' && name !== 'system_error')
         {
             table[named(`?_X${name}@std@@YAXPBD@Z`)] = cdecl(
                 `void _X${name}(const char *message)`, ([message])=>raise(name, message));
@@ -174,6 +193,10 @@ export function createMsvcp120Functions(crt, host){
             [copierOf(name)]: thiscall(([self, other])=>{
                 base.copy.handler([self, other]);
                 guest.setPtr(self, host.addressOf(vtableOf(name)));
+                if (name === 'system_error')
+                {
+                    guest.copy(self + size, wholeAddress(other) + size, 2 * pointer);
+                }
                 return self;
             }),
             [destructorOf(name)]: thiscall(([self])=>base.destroy.handler([self])),
@@ -191,7 +214,9 @@ export function createMsvcp120Functions(crt, host){
             [vtableOf(name)]: { data: ()=>new Uint8Array(3 * pointer), entry: pointer, pointers: [
                 { at: pointer, to: named(`??_G${name}@std@@UAEPAXI@Z`) },
                 { at: 2 * pointer, to: WHAT }] },
-            ...typeData(pointer, `${name}@std`, { size, copier: copierOf(name) }),
+            ...typeData(pointer, `${name}@std`, {
+                size: name === 'system_error' ? size + 2 * pointer : size,
+                copier: copierOf(name) }),
             ...throwData(pointer, [name, ...bases, 'exception'].map(one=>`${one}@std`),
                 destructorOf(name)),
         });
@@ -209,5 +234,70 @@ export function createMsvcp120Functions(crt, host){
         'const char *_Syserror_map(int errorCode)', ([code])=>nameOf(code | 0));
     table[named('?_Winerror_map@std@@YAPBDH@Z')] = cdecl(
         'const char *_Winerror_map(int errorCode)', ([code])=>nameOf(windows.get(code | 0)));
-    return table;
+    /** A std::string made at `out`: sixteen characters of its own, or a block; length, capacity. */
+    const makeString = (/** @type {number} */ out, /** @type {string} */ text)=>{
+        const capacity = text.length | 15;
+        const at = capacity === 15 ? out
+            : wholeAddress(crt['??2@YAPAXI@Z'].handler([capacity + 1]));
+        if (at !== out)
+        {
+            guest.setPtr(out, at);
+        }
+        guest.writeAnsi(at, text);
+        guest.setPtr(out + 16, text.length);
+        guest.setPtr(out + 16 + pointer, capacity);
+        return out;
+    };
+    /** An error code or condition: a number, then the category it is of. @param {number} at */
+    const errorAt = at=>({ value: guest.i32(at), category: guest.ptr(at + pointer) });
+    /** Whether an error is a category's own `value`. */
+    const equivalent = (/** @type {number} */ self, /** @type {number} */ value,
+        /** @type {number} */ error)=>
+    {
+        const its = errorAt(wholeAddress(error));
+        return Number(its.category === wholeAddress(self) && its.value === (value | 0));
+    };
+    /**
+     * The generic category, which an error code thrown here names: a program asks
+     * it its name, what an errno means, and whether two errors are one, through the
+     * vtable, where a compiler puts the later of two overloads first.
+     *
+     * @type {[string, string, (args: number[]) => number][]}  Each name, its declaration
+     *     without `this`, and what it does, `this` first.
+     */
+    const category = [
+        ['destroy', 'void *Destroy(UINT flags)', ([self])=>self],
+        ['name', 'const char *Name(void)', ()=>textAt('generic')],
+        ['message', 'void *Message(void *out, int value)', ([, out, code])=>
+            makeString(wholeAddress(out), generic.get(code | 0) ?? 'unknown error')],
+        ['condition', 'void *Condition(void *made, int value)', ([self, out, code])=>{
+            guest.set32(wholeAddress(out), code);
+            guest.setPtr(wholeAddress(out) + pointer, self);
+            return wholeAddress(out);
+        }],
+        ['equivalentCode', 'BOOL EquivalentCode(void *code, int value)',
+            ([self, error, value])=>equivalent(self, value, error)],
+        ['equivalentCondition',
+            'BOOL EquivalentCondition(int value, void *condition)',
+            ([self, value, condition])=>equivalent(self, value, condition)],
+    ];
+    for (const [name, sig, handler] of category)
+    {
+        table[`${CATEGORY}::${name}`] = { ...thiscall(handler), sig };
+    }
+    table[`${CATEGORY}::vtable`] = { data: ()=>new Uint8Array(category.length * pointer),
+        pointers: category.map(([name], index)=>({ at: index * pointer,
+            to: `${CATEGORY}::${name}` })) };
+    table[CATEGORY] = { data: ()=>new Uint8Array(pointer),
+        pointers: [{ at: 0, to: `${CATEGORY}::vtable` }] };
+
+    const throwCppError = (/** @type {number[]} */ [code])=>
+        raiseSystem(CPP_ERRORS[code] ?? CPP_ERRORS[1]);
+    table['?_Throw_Cpp_error@std@@YAXH@Z'] = cdecl('void _Throw_Cpp_error(int code)',
+        throwCppError);
+    table['?_Throw_C_error@std@@YAXH@Z'] = cdecl('void _Throw_C_error(int code)',
+        ([code])=>raiseSystem(C_ERRORS.get(code) ?? 11));
+    return Object.assign(table, createCxxThreadFunctions(crt, host, { vtable: '??_7_Pad@std@@6B@',
+        addressOf: host.addressOf, named,
+        cannotStart: ()=>raiseSystem(11) }));
 }

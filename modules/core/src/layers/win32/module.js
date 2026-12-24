@@ -7166,7 +7166,11 @@ export function createWin32Module(){
                     currentThread: ()=>kernel.currentThread() }));
             lazyLibraries.define('MSVCP120.dll', ()=>createMsvcp120Functions(
                 libraries['MSVCR120.dll'], { guest,
-                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0 }));
+                    addressOf: name=>modules.find('MSVCP120.dll')?.addressOf?.(name) ?? 0,
+                    kernel32: ()=>libraries['KERNEL32.dll'],
+                    kernel32Address: name=>modules.find('KERNEL32.dll')?.addressOf?.(name) ?? 0,
+                    allocateCode: bytes=>heap.allocateCode(bytes),
+                    setRegisters }));
             lazyLibraries.define('MSVCR71.dll', ()=>({ ...libraries['msvcrt.dll'],
                 __CppXcptFilter: libraries['msvcrt.dll']._XcptFilter }));
             lazyLibraries.define('MSVCP71.dll', ()=>createMsvcp80Functions(libraries['MSVCR71.dll'],

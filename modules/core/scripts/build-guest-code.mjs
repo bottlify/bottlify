@@ -59,6 +59,7 @@ export const LONG = new Map([
     ['layers/win32/msvcrt/inguest-rtti.js', {}],
     ['layers/win32/msvcrt/inguest-int64.js', {}],
     ['layers/win32/msvcrt/inguest-scan.js', {}],
+    ['layers/win32/msvcrt/inguest-threads.js', {}],
     ['layers/win32/kernel32/inguest.js', {}],
     ['layers/win32/kernel32/sync-guest.js', {}],
     ['layers/win32/user32/inguest.js', {}],

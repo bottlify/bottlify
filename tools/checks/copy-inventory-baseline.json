@@ -1436,6 +1436,9 @@
    "guest -> host, string": 10,
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/win32/msvcrt/cxx-threads.js": {
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/win32/msvcrt/eh.js": {
    "guest -> host, string": 3
   },

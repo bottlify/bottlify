@@ -352,9 +352,11 @@ flowchart TD
   64-bit process finds it with no exports, its imports of it missing; MSVCP71, 80 and 90 give
   a 64-bit process their members under its compiler's names, in its layout. The old iostream
   library, `MSVCIRT.dll`, is the same: 32-bit names and layouts, nothing for a 64-bit process.
-- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes
-  and makes a locale's id, at both widths; its streams, locales and threads, and the Concurrency
-  classes of `MSVCR120.dll`, are missing exports.
+- **2013's two are not whole:** `MSVCP120.dll` throws the headers' exceptions, names error codes,
+  makes a locale's id and has the threads of the headers - `std::thread`, mutexes, condition
+  variables, `call_once` and their clock - over kernel32's own (`msvcrt/cxx-threads.js`), at both
+  widths; its streams, locales and `std::tr2` files, and the Concurrency classes of
+  `MSVCR120.dll`, are missing exports.
 - **The C runtimes share msvcrt's functions** and differ where Windows' do: an argument a function
   of `MSVCR80.dll` or `ucrtbase.dll` refuses calls that runtime's invalid-parameter handler, or
   with none set ends the process with 0xC0000417 and an error naming the call; msvcrt.dll answers

@@ -95,9 +95,9 @@ const FLOAT_BIT_HELPERS = {
  *
  * @typedef {Object} CodeBuilder
  * @property {(trap: { convention: string, argBytes?: number, sig?: string, handler: Function,
- *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] })
- *     => number} register
- *     Answers the trap's address.
+ *     lastError?: boolean, floats?: Record<number, 'f32' | 'f64'>, quadwords?: number[] },
+ *     label?: string) => number} register
+ *     Answers the trap's address; `label` is what the journal calls it, the export unless given.
  * @property {(at: number, target: number) => void} jump
  *     The four bytes at `at` in the code are a jump's displacement to `target`.
  */
