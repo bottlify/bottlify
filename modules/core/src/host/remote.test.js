@@ -1785,6 +1785,17 @@ test('a GPU device still being made as its run ends is ended as it comes', async
     assert.equal(destroyed, 1);
 });
 
+test('a GPU device refused once is asked for anew by the next who wants it', async t=>{
+    let adapters = 0;
+    const { built } = await drawingThreads(t, { leaves: true }, { gpu: {
+        requestAdapter: async()=>(adapters++ === 0 ? null : { features: new Set(),
+            requestDevice: async()=>({ addEventListener(){}, destroy(){} }) }) } });
+    const { device } = built();
+    await assert.rejects(device.openDevice());
+    assert.ok(await device.openDevice());
+    assert.equal(adapters, 2);
+});
+
 test('where no graphics worker opens, the engine makes its device then, and draws', async t=>{
     t.mock.method(console, 'warn', ()=>{});
     const { remote, drawings, asked, requested } = await drawingThreads(t,

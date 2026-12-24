@@ -565,6 +565,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 }
                 device = opened.device;
                 return opened;
+            }).catch(e=>{
+                // The next who asks may be answered.
+                opening = null;
+                throw e;
             });
             if (viewport && !waits)
             {
