@@ -287,7 +287,10 @@ sequenceDiagram
   keeps the stream running and waits for a key frame as after any other gap.
   Allocation errors and downstream failures still reach the source.
   During ReceiveConnection the output pin reports its proposed peer and type.
-  A refusal releases the peer and clears the proposal before the next attempt.
+  Any successful HRESULT from the receiving pin accepts the proposal. A refusal
+  releases the peer and clears the proposal before the next attempt, even if
+  the receiver ran out of memory. A failure to allocate the proposal locally
+  stops negotiation.
   A type is partial if the major type or format type is GUID_NULL. A null subtype
   alone leaves the type complete. File Source accepts a parser's concrete subtype
   even if it differs from the one inferred from the file. An aligned read starting
