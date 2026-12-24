@@ -15,6 +15,7 @@ import { createMemory, createTableMemory, openTable } from '@bottlify/cellar';
 import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { random as drawn } from '../../../../../cork/src/testing/sequences.js';
 import { oneExecutorCpu, scheduled, schedulerTables } from './cpu.fixture.js';
 
 /**
@@ -85,6 +86,246 @@ test('the host time told is of the thread that runs, and of none between turns',
     assert.deepEqual([first.hostTotal, second.hostTotal], [3, 5]);
     assert.match(sched.diagnostics().byThread, /first .* h3.*second .* h5/);
 });
+
+test('a thread woken by a call starts on an executor that idles as the call ends, not at the'
+    + ' turn\'s end', ()=>{
+    const { cpu, remote, wakes } = wakingTurn();
+    const { sched, main, worker } = wakes();
+    /** @type {number | null} */
+    let there = null;
+    cpu.runSlice = (/** @type {number} */ max)=>{
+        cpu.call(()=>{
+            sched.wake(worker);
+            assert.equal(sched.processorOf(worker), 0, 'not amid the call');
+        });
+        there = sched.processorOf(worker);
+        assert.equal(worker.state, ThreadState.RUNNING);
+        assert.equal(main.state, ThreadState.RUNNING, 'and its waker runs on');
+        assert.equal(sched.current(), main);
+        return max;
+    };
+    assert.equal(sched.runOnce().ran, main);
+    assert.equal(there, 1);
+    assert.equal(remote.started, 1);
+    assert.equal(cpu.stops, 0, 'in the same turn');
+});
+
+test('a woken thread the turn would not send away is not sent as the call ends', ()=>{
+    for (const [why, held] of /** @type {[string, (at: any) => void][]} */ ([
+        ['kept here for its calls', ({ worker })=>Object.assign(worker,
+            { crossSeen: true, instructions: 1e9, crossRate: 1 / 100 })],
+        ['suspended', ({ sched, worker })=>sched.suspend(worker)],
+        ['every other executor busy', ({ remote })=>{
+            remote.started = 1;
+        }]]))
+    {
+        const { cpu, remote, wakes } = wakingTurn();
+        const { sched, worker } = wakes();
+        held({ sched, worker, remote });
+        const before = remote.started;
+        cpu.runSlice = (/** @type {number} */ max)=>{
+            cpu.call(()=>sched.wake(worker));
+            assert.equal(sched.processorOf(worker), 0, why);
+            assert.equal(remote.started, before, why);
+            return max;
+        };
+        sched.runOnce();
+    }
+});
+
+/**
+ * A main thread that hands jobs to workers by its calls, on a virtual clock where a ms is 100 000
+ * instructions: each worker sleeps until handed one, and takes them in turn. `atOnce` false: a
+ * wake ends the turn instead, once the loop the main thread runs next is left, at its next call.
+ * @param {() => number} draw @param {{ executors: number, workers: number, atOnce: boolean }} how
+ */
+function handingJobs(draw, { executors, workers, atOnce }){
+    const PER_MS = 100_000;
+    const JOBS = 236;
+    let wall = 0;
+    /** @type {(crossing: boolean) => void} */
+    let before = ()=>{};
+    let after = ()=>{};
+    /** @type {any[]} */
+    const slices = Array.from({ length: executors - 1 }, ()=>({ thread: null, end: Infinity }));
+    /** Each worker's jobs: when each was given, and begun; the work left of the one it does. */
+    const jobs = new Map();
+    const begin = (/** @type {any} */ thread)=>{
+        const own = jobs.get(thread);
+        if (own.left === 0)
+        {
+            own.begun.push(wall);
+            own.left = own.work[own.begun.length - 1];
+        }
+        return own;
+    };
+    /** `thread` worked `ms`, up to now; it sleeps when no job is left. */
+    const worked = (/** @type {any} */ thread, /** @type {number} */ ms)=>{
+        const own = jobs.get(thread);
+        own.left = Math.max(0, own.left - ms);
+        if (own.left < 1e-9)
+        {
+            own.left = 0;
+            if (own.begun.length === own.given.length)
+            {
+                sched.block(thread, 'a job');
+            }
+        }
+    };
+    const remotes = slices.map((slice, at)=>({ index: at + 1, busy: ()=>slice.thread !== null,
+        ending: ()=>false, retiredSoFar: ()=>0,
+        start: ()=>{
+            slice.thread = [...jobs.keys()].find(thread=>thread.state === ThreadState.RUNNING
+                && thread !== sched.current() && !slices.some(other=>other.thread === thread));
+            slice.ms = Math.min(0.25, begin(slice.thread).left);
+            slice.end = wall + slice.ms;
+        },
+        step: ()=>{
+            if (wall < slice.end)
+            {
+                return null;
+            }
+            ended++;
+            worked(slice.thread, slice.ms);
+            slice.thread = null;
+            slice.end = Infinity;
+            return { instructions: Math.round(slice.ms * PER_MS), fault: null };
+        } }));
+    /** Slices ended elsewhere: each rings, and is taken at this executor's next call. */
+    let ended = 0;
+    const rung = ()=>ended + slices.filter(({ end })=>end <= wall).length;
+    const bell = { rung, goOn(){}, hold(){},
+        wait: (/** @type {number} */ seen, /** @type {number} */ ms)=>{
+            wall = Math.min(wall + ms, ...slices.map(slice=>slice.end));
+        } };
+    let mainMs = 0;
+    let handed = 0;
+    let mainLeft = 0;
+    /** @type {any} */
+    const cpu = { ...fakeCpu(Infinity), executors: ()=>remotes, executorBell: ()=>bell,
+        processors: ()=>executors,
+        onExecutor: (/** @type {number} */ index, /** @type {() => void} */ run)=>run(),
+        beforeTrap: (/** @type {any} */ asked, /** @type {() => void} */ told)=>{
+            before = asked;
+            after = atOnce ? told : ()=>{
+                slice.ends = true;
+            };
+        } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+        soloQuantum: 1_000_000, turnMs: 0.25, quantumMs: 5, boostMs: 62.5, wall: ()=>wall,
+        now: ()=>wall });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+    for (let at = 0; at < workers; at++)
+    {
+        const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000 + at * 0x1000,
+            name: `worker-${at}` });
+        thread.priority = Math.floor(draw() * 3) - 1;
+        jobs.set(thread, { given: [], begun: [], work: [], left: 0 });
+        sched.block(thread, 'a job');
+    }
+    // The program, drawn whole before it runs: both ways have the same one.
+    const plan = Array.from({ length: JOBS }, ()=>({ after: 0.02 + draw() * 0.6,
+        to: Math.floor(draw() * workers), work: 0.01 + draw() * 0.3 }));
+    const slice = { stopped: false, ends: false };
+    cpu.stop = ()=>{
+        slice.stopped = true;
+    };
+    cpu.runSlice = (/** @type {number} */ asked)=>{
+        const thread = sched.current();
+        const most = asked / PER_MS;
+        const began = wall;
+        slice.stopped = false;
+        if (thread !== main)
+        {
+            const ms = Math.min(most, begin(thread).left);
+            wall += ms;
+            worked(thread, ms);
+            return Math.round(ms * PER_MS);
+        }
+        while (!slice.stopped && wall - began < most - 1e-9 && handed < JOBS)
+        {
+            mainLeft ||= plan[handed].after;
+            // An executor whose slice ends asks at once, at a back edge (`interruptProcess`).
+            const next = Math.min(...slices.map(({ end })=>end)) - wall;
+            const ms = Math.min(mainLeft, most - (wall - began), next > 0 ? next : Infinity);
+            wall += ms;
+            mainMs += ms;
+            mainLeft = mainLeft - ms < 1e-9 ? 0 : mainLeft - ms;
+            if (slices.some(({ end })=>end <= wall))
+            {
+                before(false);
+                after();
+            }
+            if (mainLeft === 0 && slice.ends)
+            {
+                slice.ends = false;
+                mainLeft = 1e-6;
+                break;
+            }
+            if (mainLeft === 0)
+            {
+                const worker = [...jobs.keys()][plan[handed].to];
+                const own = jobs.get(worker);
+                own.work.push(plan[handed].work);
+                own.given.push(wall);
+                handed++;
+                // Calls enough to stay on this executor (`HOST_BOUND`), as a renderer does.
+                for (let calls = 0; calls < 10; calls++)
+                {
+                    before(true);
+                }
+                sched.wake(worker);
+                after();
+            }
+        }
+        if (handed === JOBS)
+        {
+            sched.block(main, 'the end');
+        }
+        return Math.max(1, Math.round((wall - began) * PER_MS));
+    };
+    const done = ()=>handed === JOBS && [...jobs.keys()].every(thread=>
+        thread.state === ThreadState.BLOCKED);
+    for (let turn = 0; !done(); turn++)
+    {
+        assert.ok(turn < 100_000, 'the jobs come to an end');
+        sched.runOnce();
+    }
+    const stood = [...jobs.values()].flatMap(({ given, begun })=>
+        given.map((/** @type {number} */ at, /** @type {number} */ job)=>begun[job] - at));
+    return { stood, mainMs, wall, orders: [...jobs.values()].map(({ begun })=>begun.length) };
+}
+
+for (const executors of [2, 3])
+{
+    test(`threads started as the call that woke them ends do what they did at the turn's end, no`
+        + ` later: ${executors} executors`, t=>{
+        const all = { at: 0, turn: 0, jobs: 0, wall: 0 };
+        for (let seed = 1; seed <= 40; seed++)
+        {
+            const workers = 1 + seed % 4;
+            const atOnce = handingJobs(drawn(seed), { executors, workers, atOnce: true });
+            const atTurn = handingJobs(drawn(seed), { executors, workers, atOnce: false });
+            const sum = (/** @type {number[]} */ of)=>of.reduce((a, b)=>a + b, 0);
+            assert.deepEqual(atOnce.orders, atTurn.orders, `seed ${seed}: every job done`);
+            assert.ok(Math.abs(atOnce.mainMs - atTurn.mainMs) < 0.01, `seed ${seed}: main's work`);
+            assert.ok(sum(atOnce.stood) <= sum(atTurn.stood) + 1e-6, `seed ${seed}: jobs stood ${
+                sum(atOnce.stood)} ms for ${sum(atTurn.stood)}`);
+            const longest = Math.max(...atOnce.stood);
+            assert.ok(longest <= 2 && longest <= Math.max(...atTurn.stood) + 0.5, `seed ${
+                seed}: one`
+                + ` stood ${longest} ms for ${Math.max(...atTurn.stood)}`);
+            all.wall += atOnce.wall - atTurn.wall;
+            all.at += sum(atOnce.stood);
+            all.turn += sum(atTurn.stood);
+            all.jobs += atOnce.stood.length;
+        }
+        t.diagnostic(`a job stood ${(all.at * 1000 / all.jobs).toFixed(0)} us for ${
+            (all.turn * 1000 / all.jobs).toFixed(0)}`);
+        assert.ok(all.at < all.turn / 2, 'by far less');
+        assert.ok(all.wall <= 0, `the programs took ${all.wall} ms more`);
+    });
+}
 
 test('a woken thread\'s wait to run is counted where it ran, once a wake', ()=>{
     const { cpu } = twoExecutors();
@@ -1828,6 +2069,31 @@ function twoExecutors(){
         waits,
         told,
     };
+}
+
+/** A main thread and a worker that waits for it, on two executors; `cpu.call` is a host call. */
+function wakingTurn(){
+    const { cpu: two } = twoExecutors();
+    const [remote] = two.executors();
+    /** @type {{ before: (crossing: boolean) => any, after: () => void }} */
+    const told = { before: ()=>true, after: ()=>{} };
+    /** @type {any} */
+    const cpu = { ...two, stops: 0, stop: ()=>cpu.stops++,
+        beforeTrap: (/** @type {any} */ before, /** @type {any} */ after)=>Object.assign(told,
+            { before, after }),
+        call: (/** @type {() => void} */ handler)=>{
+            told.before(true);
+            handler();
+            told.after();
+        } };
+    return { cpu, remote, wakes: ()=>{
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+            wall: ()=>0 });
+        const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+        sched.block(worker, 'a job');
+        return { sched, main, worker };
+    } };
 }
 
 test('a shared turn is counted in the same interval it contributes to the total', ()=>{

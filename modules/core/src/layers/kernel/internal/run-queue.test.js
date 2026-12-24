@@ -22,7 +22,7 @@ import { runProgram } from './run-programs.fixture.js';
 import { createSwitcher } from './switch.js';
 import { ThreadState } from './thread-state.js';
 
-const SEEDS = 25;
+const SEEDS = 40;
 
 for (const executors of [1, 2, 3])
 {
