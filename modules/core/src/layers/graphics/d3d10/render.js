@@ -65,7 +65,7 @@ import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
     layoutKey, linkCompute,
-    linkDomain, linkGeometryDraw, linkProgram, translateShader,
+    linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
 import { GEOMETRY_DRAW_ENTRIES, createGeometry } from './geometry.js';
@@ -477,7 +477,8 @@ const DEPTH_READBACK = Object.freeze({
 const depthWriteShader = format=>{
     const depth = {
         depth32float: 'bitcast<f32>(words[1u + i])',
-        depth16unorm: 'f32(extractBits(words[1u + i / 2u], (i & 1u) * 16u, 16u)) / 65535.0',
+        depth16unorm: normalized(
+            'f32(extractBits(words[1u + i / 2u], (i & 1u) * 16u, 16u))', 16),
         'depth24plus-stencil8': 'f32(words[1u + i] & 0xffffffu) / 16777215.0',
         'depth32float-stencil8': 'bitcast<f32>(words[1u + 2u * i])',
     }[format];
@@ -748,6 +749,8 @@ export function createRenderer(services){
     const translations = new WeakMap();
     /** @type {WeakMap<object, Map<string, any>>} shader -> its variants, by `variantOf` */
     const variantTranslations = new WeakMap();
+    /** @type {WeakMap<object, any[]>} translation -> what it binds, by `entriesOf` */
+    const stageEntries = new WeakMap();
     /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string, Promise<any>>} */
     const pipelines = backend?.createCache('pipeline');
     /** @type {import('../webgpu/internal/object-cache.js').ObjectCache<string, any>} */
@@ -2343,6 +2346,24 @@ export function createRenderer(services){
             translations.set(shader, translation);
         }
         return translation;
+    };
+
+    /**
+     * What a stage of a draw binds for its shader. Read once a translation: linking the
+     * stages for it at every draw wrote both shaders' whole text to throw it away.
+     *
+     * @param {any} shader @param {string} variant @param {number} visibility
+     * @returns {any[]}
+     */
+    const entriesOf = (shader, variant, visibility)=>{
+        const translation = translationOf(shader, variant);
+        let entries = stageEntries.get(translation);
+        if (!entries)
+        {
+            entries = ownEntries(translation, visibility);
+            stageEntries.set(translation, entries);
+        }
+        return entries;
     };
 
     /**
@@ -5583,17 +5604,6 @@ export function createRenderer(services){
                 const pulling = tessellated || drawnGeometry ? null
                     : vertexPullOf(state.inputLayout, state.strides, state.indirect,
                         state.vertexShader);
-                const program = tessellated
-                    ? linkDomain(translationOf(state.vertexShader, state.vsVariant),
-                        state.vertexShader.container,
-                        translationOf(state.pixelShader, state.psVariant),
-                        pipeline.stages.hs.shader.container, tessellated.hull.stage)
-                    : drawnGeometry
-                        ? linkGeometryDraw(geometry.gs, geometry.stage, drawnGeometry.stream,
-                            translationOf(state.pixelShader, state.psVariant))
-                        : linkProgram(translationOf(state.vertexShader, state.vsVariant),
-                            translationOf(state.pixelShader, state.psVariant),
-                            pulling ? { vertexPull: pulling.pull } : {});
                 const vertexBuffers = pipeline.vertexBuffers.map((buffer, slot)=>{
                     const backing = buffer ? backingOf(buffer) : null;
                     if (!backing || !backing.gpu)
@@ -5640,13 +5650,14 @@ export function createRenderer(services){
                 }
                 const drawStage = tessellated ? pipeline.stages.ds : pipeline.stages.vs;
                 reads = new Set();
+                // A geometry shader's vertices come from storage: no stage reads them here.
+                const vertexBound = drawnGeometry ? [] : bindingsFor(drawStage,
+                    entriesOf(state.vertexShader, state.vsVariant, STAGE.VERTEX));
                 const groups = [
-                    pulling
-                        ? [...bindingsFor(drawStage, program.groups[0].filter(entry=>
-                            entry.binding < BINDING.VERTEX_PULL)),
-                        ...pulledBindings(pulling, pipeline, draw)]
-                        : bindingsFor(drawStage, program.groups[0]),
-                    [...bindingsFor(pipeline.stages.ps, program.groups[1],
+                    pulling ? [...vertexBound, ...pulledBindings(pulling, pipeline, draw)]
+                        : vertexBound,
+                    [...bindingsFor(pipeline.stages.ps,
+                        entriesOf(state.pixelShader, state.psVariant, STAGE.FRAGMENT),
                         pipeline.pixelViews ?? NO_VIEWS),
                     ...(early ? [{ binding: BINDING.EARLY_DEPTH, resource: early.view }] : [])],
                     ...(tessellated ? [tessellated.group] : []),

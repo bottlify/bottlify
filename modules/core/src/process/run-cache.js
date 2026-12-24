@@ -41,7 +41,7 @@
  */
 
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
-    createReader, frameName, keeperWords,
+    createReader, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
@@ -53,6 +53,8 @@ import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
 
 const MIB = 1024 * 1024;
+/** A page of the run's memory, what a space's commit is counted in. */
+const PAGE_BYTES = 65536;
 
 /**
  * The shared memory the keeper adds and lets go of at a time, bodies shared
@@ -262,6 +264,8 @@ export async function openRunCache(opened = {}){
         ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
         ...now ? { now } : {},
         ...memory ? { memory } : {},
+        // The frames' commit comes first of the disk, the cache's bodies keep to the rest.
+        ...pages ? { diskCharged: ()=>pages.committedNow() * PAGE_BYTES } : {},
     });
     let letGo = ()=>{};
     /** Why a folder was given and the cache has no disk in it; null where it has one, or none was given. */
@@ -412,17 +416,16 @@ export async function openRunCache(opened = {}){
     const makeRoom = bytes=>keeper.makeRoom(bytes);
     // What another thread asks: `release` drops a prefix's bodies, whoever put them.
     const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom,
-        evict: keeper.evict, restore: keeper.restore, coolNow: keeper.coolNow,
+        coolNow: keeper.coolNow,
         release: (/** @type {string} */ prefix)=>keeper.release(prefix) };
     /**
-     * Where a space's cold frames go and come back from: the keeper's own bodies,
-     * put out from the guest memory and read back into it. None where the keeper's
-     * memory is not the guest's.
+     * Where a space's cold frames go and come back from: the run's page file, on the keeper's
+     * disk and within one bound with its bodies. None where the keeper's memory is not the
+     * guest's, or it has no disk.
      *
      * @type {import('@bottlify/cellar').PageFile | null}
      */
-    const pageFile = memory ? { evict: (name, view)=>keeper.evict(name, view),
-        restore: (name, view)=>keeper.restore(name, view), drop: name=>keeper.drop(name) } : null;
+    const pageFile = memory ? await keeper.openPageFile({ diskRoom: await originRoom() }) : null;
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
         tails.owners++;
@@ -627,7 +630,7 @@ export async function openRunCache(opened = {}){
             return {
                 words: keeperWords(answerKeeper({ keeper: remote, writer,
                     // Its frames go out and come back by where they lie in the guest memory.
-                    ...memory ? { pages: keeper.shared.memory } : {}, owners: {
+                    ...memory ? { pages: keeper.shared.memory, pageFile } : {}, owners: {
                         own: kind=>{
                             const { prefix } = own(kind);
                             mine.add(prefix);
@@ -715,7 +718,7 @@ export async function openRunCache(opened = {}){
 
         /** A thread joining: the memory and root it makes its reader over, all it needs. */
         join(){
-            return { shared: keeper.shared };
+            return { shared: keeper.shared, pageFile: pageFile !== null };
         },
 
         /**
@@ -803,7 +806,7 @@ const BURST_MS = 2;
 
 /** What a worker asks the keeper, by the first word of its request (Cellar's `remote.js`). */
 const ASKS = ['', 'reserve', 'raise', 'drop', 'own', 'release', 'room', 'evict', 'restore', 'cool',
-    'dropUnder', 'claim'];
+    'dropUnder', 'claim', 'pageOut', 'pageIn', 'pageDrop'];
 
 /** @typedef {{ count: number, ms: number, msPeak: number }} Timed */
 /** @returns {Timed} */
@@ -944,6 +947,13 @@ function serveChannel(server, answer, asked){
     };
 }
 
+/** What the origin's disk has room for now; Infinity where the browser does not say. */
+async function originRoom(){
+    const { quota = Infinity, usage = 0 } = await Promise.resolve(
+        globalThis.navigator?.storage?.estimate?.()).catch(()=>null) ?? {};
+    return Math.max(0, quota - usage);
+}
+
 /**
  * Opens the keeper on the origin's store, `STORE_FOLDER` under `root`, the
  * folders of the store's other versions taken away first: what this run
@@ -1034,7 +1044,7 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  * before its process is; `serve` one in a worker of the process's (a
  * graphics root, `channelSpace`). Only the channel's place crosses the link.
  *
- * @param {{ shared: import('@bottlify/cellar').SharedIndex }} joined
+ * @param {{ shared: import('@bottlify/cellar').SharedIndex, pageFile?: boolean }} joined
  * @param {import('@bottlify/cellar').Link} link
  */
 export function remoteCache(joined, link){
@@ -1052,21 +1062,11 @@ export function remoteCache(joined, link){
         reader: createReader({ shared: joined.shared, keeper: client.keeper }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
-        /** @type {import('@bottlify/cellar').PageFile} The run's page file, across the link. */
-        pageFile: {
-            evict: (name, view)=>client.evict(name, view.byteOffset, view.length),
-            restore: (name, view)=>client.restore(name, view.byteOffset, view.length),
-            drop: name=>client.keeper.drop(name),
-            // The keeper knows its bodies by name: made here, and no view of the page.
-            byFrame: {
-                evict: (prefix, frame, generation, at, length)=>client.evict(
-                    frameName(prefix, frame, generation), at, length),
-                restore: (prefix, frame, generation, at, length)=>client.restore(
-                    frameName(prefix, frame, generation), at, length),
-                drop: (prefix, frame, generation)=>client.keeper.drop(
-                    frameName(prefix, frame, generation)),
-            },
-        },
+        /**
+         * The run's page file across the link, the one its own thread puts frames out to. None
+         * where the run has none: frames think a file that takes nothing is a full one.
+         */
+        pageFile: joined.pageFile ? client.pageFile : null,
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{
             const prefix = prefixOf(name);
