@@ -487,10 +487,15 @@ export function createRelink(state){
             const hot = waiting.filter(record=>(record.heat ?? 0) > 1)
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
             const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
+            const each = Math.min(settings.relinkCold, settings.relinkRegions);
+            // What ran lately apart from what did not: a module goes whole or stays, and one
+            // region entered now and then kept a load's code with it.
+            const lately = (/** @type {RegionRecord} */ { entry })=>rt.entered.lately(entry);
             /** @param {(record: RegionRecord) => boolean} left */
             const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
-                ...chunksOf(byModule(cold.filter(left)),
-                    Math.min(settings.relinkCold, settings.relinkRegions))];
+                ...chunksOf(byModule(cold.filter(record=>left(record) && lately(record))), each),
+                ...chunksOf(byModule(cold.filter(record=>left(record) && !lately(record))),
+                    each)];
             waveBegins(hot, cold);
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;

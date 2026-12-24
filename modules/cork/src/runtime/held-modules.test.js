@@ -194,6 +194,44 @@ test('a relink puts the regions entered lately in one module and the rest in sma
         }
     });
 
+test('a relink keeps what ran lately apart from what did not, which then goes for being cold',
+    async()=>{
+        let now = 0;
+        const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 3, relinkCold: 2,
+            relinkQuiet: 1_000_000, enteredMs: 1000, coldMs: 2 }, ()=>now);
+        const LOOP = 0x2000, OLD = [0x4000, 0x5000], LATE = [0x6000, 0x7000];
+        // mov ecx, 50000; add eax, 1; sub ecx, 1; jnz; hlt
+        m.write(LOOP, [0xb9, ...le32(50_000), 0x83, 0xc0, 1, 0x83, 0xe9, 1, 0x75, 0xf8, 0xf4]);
+        [...OLD, ...LATE].forEach(at=>m.write(at, [0xf4]));
+        const run = (/** @type {number} */ at)=>
+            assert.equal(m.runtime.run(m.runtime.entryOf(at), 1_000_000).kind, 'halt');
+        // One of each in a module: a load's code, and what is met now and then.
+        for (const pair of [[LOOP], [OLD[0], LATE[0]], [OLD[1], LATE[1]]])
+        {
+            pair.forEach(at=>m.runtime.noteHot(at, 0, 64));
+            await until(m, ()=>pair.every(at=>m.runtime.entryOf(at) >= 0));
+        }
+        OLD.forEach(run);
+        for (let window = 0; window < 4; window++)
+        {
+            now += 1001;
+            await m.runtime.translatePending();
+        }
+        LATE.forEach(run);
+        for (let frame = 0; frame < 80; frame++)
+        {
+            run(LOOP);
+            if (diagnostics(m).relinks > 0)
+            {
+                LATE.forEach(run);
+            }
+            await m.runtime.translatePending();
+        }
+        assert.equal(diagnostics(m).relinks, 1);
+        assert.deepEqual([...LATE, ...OLD].map(at=>m.runtime.entryOf(at) >= 0),
+            [true, true, false, false]);
+    });
+
 test('a gathered module with many functions no region has is built again without them, and only it',
     async t=>{
         if (!probeFeatures().tailCalls)
