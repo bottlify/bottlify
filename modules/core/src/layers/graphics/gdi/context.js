@@ -36,7 +36,7 @@ import {
     BLACKONWHITE, STRETCH_MODES, WHITEONBLACK, alphaBlend, bitBlt, patBlt, sourceConversion,
     stretchBlt, transparentBlt,
 } from './blit.js';
-import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN } from './rop.js';
+import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, applyRop2, rop2Table } from './rop.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
@@ -318,7 +318,8 @@ export function createGdiDrawing(options = {}){
     };
 
     /**
-     * A COLORREF as the plain colour it names on this context. PALETTEINDEX
+     * A COLORREF as the plain colour it names on this context. PALETTEINDEX,
+     * the top byte's low bit whatever else is in it (Wine's dib.c "Colors"),
      * is an entry of the logical palette selected into the DC, an index
      * past its end the first; DIBINDEX is an entry of the colour table of
      * the bitmap being drawn on, one it does not have black (Wine's bitmap.c
@@ -336,7 +337,7 @@ export function createGdiDrawing(options = {}){
             const pixel = table ? table[value & 0xffff] : undefined;
             return pixel === undefined ? 0 : pixelToColor(pixel);
         }
-        if (value >>> 24 === 0x01)
+        if ((value & 0x01000000) !== 0)
         {
             const record = objects.get(context.state.palette ?? 0);
             const entries = record && record.type === 'palette' ? record.attributes.entries : [];
@@ -594,13 +595,14 @@ export function createGdiDrawing(options = {}){
             {
                 return CLR_INVALID;
             }
-            // SetPixel is not subject to the binary raster operation: it names
-            // the colour it wants and gets it.
+            const pixel = colorToPixel(resolveColor(context, color));
+            const { surface, state } = context;
+            // The answer is the colour asked for as the surface has it, on a palette or a
+            // monochrome bitmap the nearest; the pixel is that colour through the pen's
+            // raster operation (Wine's dib.c "SetPixel").
             clipped(context, ()=>context.surface.write(x | 0, y | 0,
-                colorToPixel(resolveColor(context, color))));
-            // The colour the pixel became, which on a palette or a
-            // monochrome bitmap is the nearest one it has.
-            return pixelToColor(context.surface.read(x | 0, y | 0));
+                applyRop2(rop2Table(state.rop2), pixel, surface.read(x | 0, y | 0))));
+            return pixelToColor(surface.nearest?.(pixel) ?? pixel);
         },
 
         /**
