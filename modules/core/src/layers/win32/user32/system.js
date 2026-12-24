@@ -18,7 +18,7 @@
  * input layer is a stub in this build, and saying "no key is down" is true.
  */
 
-import { varargsSlots } from '../msvcrt/format.js';
+import { varargsSlots, variadicSlots } from '../msvcrt/format.js';
 import { formatWsprintf } from './wsprintf.js';
 import {
     ANSI_PAGE, LANGID_EN_US, OEM_PAGE, ansiCaseByte, decodeAnsi, decodeOem, encodeAnsi,
@@ -4908,7 +4908,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'int wsprintf(LPTSTR lpOut, LPCTSTR lpFmt, ...)',
             convention: 'cdecl',
             argBytes: 8 + 4 * 32,
-            handler: ([out, format, ...slots], text)=>storeFormatted(out, format, slots, text),
+            handler: (args, text)=>storeFormatted(args[0], args[1], variadicSlots(args, 2), text),
         },
 
         /**

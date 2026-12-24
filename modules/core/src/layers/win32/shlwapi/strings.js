@@ -14,7 +14,7 @@
  * The answers to a comparison are CompareString's less one, -1, 0 or 1.
  */
 
-import { formatToString } from '../msvcrt/format.js';
+import { formatToString, varargsSlots, variadicSlots } from '../msvcrt/format.js';
 import { wholeAddress } from '../common/pointers.js';
 import {
     STRRET, STRRET_CAPACITY, STRRET_CSTR, STRRET_OFFSET, STRRET_WSTR,
@@ -31,10 +31,13 @@ const E_FAIL = 0x80004005;
 const NORM_IGNORECASE = 0x1;
 const LOCALE_USER_DEFAULT = 0x400;
 const CSTR_EQUAL = 2;
+/** The variadic arguments a printer reads at most, since nothing counts them. */
+const VARIADIC_MOST = 32;
 
 /**
  * @typedef {Object} StringHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {(address: number) => { base: number, size: number } | null} [regionAt]
  * @property {(bytes: number) => number} [allocate]
  *           The process heap, which LocalFree releases a StrDup copy to.
  * @property {(address: number) => void} [free]
@@ -1010,21 +1013,13 @@ export function createStringFunctions(host, { A, W }){
         return 0;
     }
 
-    /**
-     * The `va_list` variant: up to 32 argument words from the list.
-     *
-     * @param {import('./text.js').Width} width
-     */
+    /** The arguments are in the list the caller passes. @param {import('./text.js').Width} width */
     function listPrinter(width){
-        const { handler } = printer(width);
         return {
             argBytes: 16,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [destination, room, format, list])=>{
-                const words = (list >>> 0) === 0 ? []
-                    : Array.from({ length: 32 }, (_, at)=>guest.u32(list + at * 4));
-                return handler([destination, room, format, ...words]);
-            },
+            handler: (/** @type {number[]} */ [destination, room, format, list])=>print(width,
+                destination, room, format, wholeAddress(list) === 0 ? [] : varargsSlots(guest,
+                    address=>host.regionAt?.(address) ?? null, list, VARIADIC_MOST)),
         };
     }
 
@@ -1032,25 +1027,31 @@ export function createStringFunctions(host, { A, W }){
     function printer(width){
         return {
             convention: /** @type {'cdecl'} */ ('cdecl'),
-            argBytes: 12 + 4 * 32,
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [destination, room, format, ...slots])=>{
-                const ansiArgument = (/** @type {number} */ at)=>A.read(at) ?? '(null)';
-                const wideArgument = (/** @type {number} */ at)=>W.read(at) ?? '(null)';
-                const text = formatToString(width.read(format) ?? '', slots, ansiArgument,
-                    { readWideString: wideArgument, wide: width.wide });
-                if ((destination >>> 0) === 0 || (room | 0) === 0)
-                {
-                    return -1;
-                }
-                if ((room | 0) < 0)
-                {
-                    guest.setBytes(destination, width.sz(''));
-                    return -1;
-                }
-                writeCut(width, destination, text, room | 0);
-                return text.length < (room | 0) ? text.length : -1;
-            },
+            argBytes: 12 + 4 * VARIADIC_MOST,
+            handler: (/** @type {number[]} */ args)=>print(width, args[0], args[1], args[2],
+                variadicSlots(args, 3)),
         };
+    }
+
+    /**
+     * @param {import('./text.js').Width} width @param {number} destination @param {number} room
+     * @param {number} format @param {number[]} slots
+     */
+    function print(width, destination, room, format, slots){
+        const ansiArgument = (/** @type {number} */ at)=>A.read(at) ?? '(null)';
+        const wideArgument = (/** @type {number} */ at)=>W.read(at) ?? '(null)';
+        const text = formatToString(width.read(format) ?? '', slots, ansiArgument,
+            { readWideString: wideArgument, wide: width.wide });
+        if (wholeAddress(destination) === 0 || (room | 0) === 0)
+        {
+            return -1;
+        }
+        if ((room | 0) < 0)
+        {
+            guest.setBytes(destination, width.sz(''));
+            return -1;
+        }
+        writeCut(width, destination, text, room | 0);
+        return text.length < (room | 0) ? text.length : -1;
     }
 }

@@ -154,6 +154,8 @@ const SHLWAPI_VERSION = /** @type {[number, number, number, number]} */ ([6, 0, 
  *           advapi32's exports, for the registry helpers -- read when called, so
  *           an HKEY the program holds names the key it does there. Absent, those
  *           helpers answer ERROR_CALL_NOT_IMPLEMENTED.
+ * @property {(address: number) => { base: number, size: number } | null} [regionAt]
+ *           The region an address sits in: a `va_list` is read no further than its end.
  * @property {(bytes: number) => number} [allocate]
  * @property {(address: number) => void} [free]
  *           Guest memory for the handle and counts a helper asks advapi32 for.

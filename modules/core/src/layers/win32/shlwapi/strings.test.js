@@ -10,6 +10,7 @@ import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { shlwapiMachine } from './memory.fixture.js';
 import { createLocaleFunctions } from '../kernel32/locale.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { testAtWidths } from '../common/guest.fixture.js';
 import { STRRET } from '../common/strret.js';
 import { byteSize, kbSize, timeInterval } from './strings.js';
@@ -485,6 +486,24 @@ test('wvnsprintf formats as wnsprintf does, its arguments read from the list it 
     assert.equal(m.fns.wvnsprintfW.handler([wide, 0x20, m.put('%d %s', true), list]), 4);
     assert.equal(m.read(wide, true), '42 y');
 });
+
+test('a 64-bit caller\'s variadic arguments are a slot of eight bytes each, passed or listed',
+    async()=>{
+        // %llu took the argument after it for its upper half, and the %s then read no pointer.
+        const m = shlwapiMachine({ pointerSize: 8 });
+        const buffer = m.put('', false, 0x80);
+        const given = [-2, (1n << 40n) + 10n, m.put('end', false), 7];
+        const format = m.put('%d|%llu|%s|%d', false);
+        const list = m.put('', false, 0x200);
+        given.forEach((value, at)=>m.view.setBigInt64(list + at * 8, BigInt(value), true));
+        for (const [name, args] of /** @type {[string, (number | bigint)[]][]} */ ([
+            ['wnsprintfA', given], ['wvnsprintfA', [list]]]))
+        {
+            m.memory.fill(0, buffer, buffer + 0x80);
+            assert.equal(await longCall(m.fns[name], [buffer, 0x80, format, ...args]), 22n, name);
+            assert.equal(m.read(buffer, false), '-2|1099511627786|end|7', name);
+        }
+    });
 
 test('the C-locale comparisons order by character code, the I ones with case folded', ()=>{
     // Wine's string test (test_StrCmpC...): 'a' after 'B' by code, equal folded.
