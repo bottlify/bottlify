@@ -25,11 +25,11 @@ const AGAIN_MS = 5000, TRIES = 4;
 
 /**
  * An image a process mapped from its file, as the host tells of it: its addresses; its word of
- * `words`, which all executors share (`keepCodeMap`); whether it is still mapped; and on the
- * executor that can have it scanned, where its file lies in the run's cache (`shared`), the
- * maps' names there, and what brings back a block of the file, answering whether it came.
- * @typedef {{ from: number, end: number, words: Int32Array, at: number, live: () => boolean,
- *     shared?: import('@bottlify/cellar').SharedIndex,
+ * `words`, which all executors share (`keepCodeMap`); the bits of `changed` (`isFiles`); whether
+ * it is mapped; and on the executor that can have it scanned, its file's place in the run's
+ * cache, the maps' names there, and what brings back a block, answering whether it came.
+ * @typedef {{ from: number, end: number, words: Int32Array, at: number, changed: Int32Array,
+ *     live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
  *     place?: import('./code-maps.js').BodiesPlace, maps?: import('./code-maps.js').CodeMaps,
  *     bring?: (key: string) => Promise<boolean> }} MappedImage
  */

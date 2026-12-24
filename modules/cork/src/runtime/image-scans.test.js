@@ -56,7 +56,8 @@ async function process({ lent = false } = {}){
     /** @type {string[]} */
     const brought = [];
     const words = new Int32Array(new SharedArrayBuffer(4));
-    const image = { from: 0, end: 0x100000, words, at: 0, live: ()=>true, place, maps,
+    const image = { from: 0, end: 0x100000, words, at: 0, changed: new Int32Array(8),
+        live: ()=>true, place, maps,
         shared: cache.join().shared,
         bring: async(/** @type {string} */ key)=>{
             brought.push(key);

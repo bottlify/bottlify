@@ -19,7 +19,7 @@ import { fakeOpfs } from '../../../core/src/layers/filesystem/internal/opfs.fixt
 import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { finish, imageFile, little, readerOf } from '../testing/images.js';
 import { codeMapSteps, functionAt, isBlockIn } from './code-map.js';
-import { codeMapKey, fileIn, keepCodeMap, withCodeMap } from './code-maps.js';
+import { codeMapKey, fileIn, isFiles, keepCodeMap, withCodeMap } from './code-maps.js';
 
 const RET = 0xc3, BLOCK = 0x300;
 
@@ -116,6 +116,18 @@ test('a scan that failed is asked for again, and an image with no code is not', 
     finally
     {
         await run.close();
+    }
+});
+
+test('what is changed is told by 64 KiB, at any address of a space', ()=>{
+    const changed = new Int32Array(1 << 12);
+    changed[0x7ff3 >>> 5] = 1 << (0x7ff3 & 31);
+    changed[0x14000 >>> 5] = 1;
+    for (const [address, files] of /** @type {[number, boolean][]} */ ([[0x7ff30000, false],
+        [0x7ff3ffff, false], [0x7ff2ffff, true], [0x7ff40000, true], [0x140000000, false],
+        [0x140010000, true]]))
+    {
+        assert.equal(isFiles(changed, address), files, address.toString(16));
     }
 });
 
