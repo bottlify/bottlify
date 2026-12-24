@@ -5,11 +5,11 @@
  */
 
 /**
- * A managed vertex buffer's bytes lie in guest memory once, and its copy on the GPU is
+ * A buffer's bytes lie in guest memory once, unless it is dynamic, and its copy on the GPU is
  * written from there: a seeded program that locks, writes, draws and presents must have
  * the GPU draw the vertices its memory held at each draw, on a device of its own and on
- * one played a while after the program went on. The same program over buffers of the
- * default pool, which keep a copy to upload from, shows the count of copies sees one.
+ * one played a while after the program went on. The same program over dynamic buffers,
+ * which keep a copy to upload from, shows the count of copies sees one.
  */
 
 import { test } from 'node:test';
@@ -35,6 +35,8 @@ const STRIDE = 16;
 const SIZES = [300, 6000, 1111];
 const INDICES = 600;
 const DYNAMIC = D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY;
+/** The pools whose buffers keep no copy, unless they are dynamic. */
+const ALONE = [D3DPOOL.MANAGED, D3DPOOL.DEFAULT, D3DPOOL.SYSTEMMEM];
 /** A write lock's flags; what a discard leaves undefined on a dynamic buffer a managed one keeps. */
 const WRITE_FLAGS = [0, 0, D3DLOCK.NOOVERWRITE, D3DLOCK.DISCARD, D3DLOCK.NOSYSLOCK,
     D3DLOCK_NO_DIRTY_UPDATE];
@@ -46,7 +48,7 @@ function countedRooms(){
     const copies = new Map();
     return { copies, services: { ...rooms, scratches: (/** @type {string} */ name)=>{
         const room = rooms.scratches(name);
-        return { release: ()=>{
+        return { shown: room.shown, release: ()=>{
             copies.delete(room);
             room.release();
         }, bytes: (/** @type {number} */ length)=>{
@@ -566,6 +568,7 @@ const WENT_ON = {
 const KINDS = Object.entries({
     managed: { pool: D3DPOOL.MANAGED },
     default: { pool: D3DPOOL.DEFAULT },
+    system: { pool: D3DPOOL.SYSTEMMEM },
     dynamic: { pool: D3DPOOL.DEFAULT, usage: DYNAMIC },
 }).flatMap(([kind, made])=>[false, true].flatMap(ofIndices=>[0, 1].map(which=>
     ({ kind: `${kind} ${ofIndices ? 'index' : 'vertex'}`, usage: 0, ...made, ofIndices, which }))));
@@ -737,6 +740,41 @@ test('a buffer moved between its storages draws what each holds, with none of it
         }
     });
 
+for (const lagging of [true, false])
+{
+    test(`a buffer going round its storages at random draws what each holds, the device ${
+        lagging ? 'played behind' : 'drawing itself'}`, async()=>{
+        for (let seed = 1; seed <= 12; seed++)
+        {
+            const next = random(seed);
+            const { buffers: [buffer], ok, store, draw, take, finish } =
+                await program(next, D3DPOOL.DEFAULT, lagging, 9, { usage: DYNAMIC });
+            const vertices = SIZES[0];
+            const storages = [buffer.base, buffer.AddStorage(), buffer.AddStorage()];
+            storages.slice(1).forEach(storage=>store(storage, vertices * STRIDE));
+            for (let step = 0; step < 40; step++)
+            {
+                const storage = storages[next.below(3)];
+                const from = next.below(vertices);
+                if (next.below(3) > 0)
+                {
+                    // As the guest's DISCARD: written first, and the buffer put on it after.
+                    store(storage + from * STRIDE, (1 + next.below(vertices - from)) * STRIDE);
+                }
+                ok(buffer.Rename(storage));
+                for (let draws = next.below(3); draws >= 0; draws--)
+                {
+                    const first = next.below(vertices - 3);
+                    draw(buffer, 0, first, 1 + next.below(Math.floor((vertices - first) / 3)));
+                }
+                next.below(4) === 0 && take();
+            }
+            const { drawn, wanted } = await finish();
+            assert.deepEqual(drawn, wanted, `seed ${seed}`);
+        }
+    });
+}
+
 test('bytes brought to a draw that is not drawn are there for the next that reads them', async()=>{
     const { device, buffers: [buffer], ok, store, draw, take, finish } =
         await program(random(9), D3DPOOL.DEFAULT, true, 9, { usage: DYNAMIC });
@@ -778,12 +816,13 @@ test('a range of a page sent in part is lent alone, and nothing sent before with
     }
 });
 
-test('an indexed point list draws the vertices of its draw, though its managed buffer was'
+test('an indexed point list draws the vertices of its draw, though its buffer was'
     + ' written again before a device played later gathered them', async()=>{
-    for (const lagging of [true, false])
+    for (const [lagging, pool] of [true, false].flatMap(later=>ALONE.map(one=>
+        /** @type {const} */ ([later, one]))))
     {
         const { buffers: [buffer], ok, lock, store, draw, take, finish } =
-            await program(random(4), D3DPOOL.MANAGED, lagging);
+            await program(random(4), pool, lagging);
         take();
         draw(buffer, 0, 0, 9, 0, D3DPT.POINTLIST);
         store(lock(buffer, 0, 0), SIZES[0] * STRIDE);
@@ -800,11 +839,12 @@ test('an indexed point list draws the vertices of its draw, though its managed b
  * `pool`, which the program writes before each and goes on to write after.
  *
  * @param {number} seed @param {number} pool @param {boolean} lagging @param {8 | 9} version
+ * @param {number} [usage]
  */
-async function throughIndices(seed, pool, lagging, version){
+async function throughIndices(seed, pool, lagging, version, usage = 0){
     const next = random(seed);
     const { device, buffers, ok, ram, lock, store, take, finish } =
-        await program(next, pool, lagging, version, { ofIndices: true });
+        await program(next, pool, lagging, version, { usage, ofIndices: true });
     /** @type {any} */
     const made = {};
     ok(device.CreateVertexBuffer(300 * STRIDE, 0, 0, pool, made));
@@ -856,26 +896,28 @@ async function throughIndices(seed, pool, lagging, version){
 
 for (const version of /** @type {const} */ ([8, 9]))
 {
-    test(`Direct3D ${version}: draws of every kind through managed index buffers give the GPU`
+    test(`Direct3D ${version}: draws of every kind through index buffers not dynamic give the GPU`
         + ' what those through buffers with a copy do, and keep none', async()=>{
         for (const seed of [1, 2, 3, 4])
         {
             for (const lagging of [false, true])
             {
-                const copied = await throughIndices(seed, D3DPOOL.DEFAULT, false, version);
+                const copied = await throughIndices(seed, D3DPOOL.DEFAULT, false, version,
+                    DYNAMIC);
                 assert.ok(copied.drawn.some(one=>one.startsWith('points')), 'points');
                 assert.ok(copied.drawn.some(one=>!one.startsWith('points')
                     && /^(.{4})*ffff/.test(one)), 'restart values');
-                const managed = await throughIndices(seed, D3DPOOL.MANAGED, lagging, version);
+                const alone = await throughIndices(seed, ALONE[seed % ALONE.length], lagging,
+                    version);
                 // The first that differs, not a diff of thousands of vertices.
-                const other = copied.drawn.findIndex((one, k)=>one !== managed.drawn[k]);
+                const other = copied.drawn.findIndex((one, k)=>one !== alone.drawn[k]);
                 assert.equal(other, -1, `seed ${seed}, played later ${lagging}: `
-                    + `${managed.drawn[other]} for ${copied.drawn[other]}`.slice(0, 400));
-                assert.equal(managed.drawn.length, copied.drawn.length);
+                    + `${alone.drawn[other]} for ${copied.drawn[other]}`.slice(0, 400));
+                assert.equal(alone.drawn.length, copied.drawn.length);
                 for (const count of SIZES)
                 {
                     assert.ok(copied.kept.includes(count * STRIDE));
-                    assert.ok(!managed.kept.includes(count * STRIDE),
+                    assert.ok(!alone.kept.includes(count * STRIDE),
                         `an index buffer of ${count * STRIDE} bytes keeps a copy`);
                 }
             }
@@ -883,12 +925,13 @@ for (const version of /** @type {const} */ ([8, 9]))
     });
 }
 
-test('a strip through a managed index buffer that names WebGPU\'s restart value, written again'
+test('a strip through an index buffer not dynamic that names WebGPU\'s restart value, written again'
     + ' before a device played later draws it, draws the indices of its draw', async()=>{
-    for (const lagging of [true, false])
+    for (const [lagging, pool] of [true, false].flatMap(later=>ALONE.map(one=>
+        /** @type {const} */ ([later, one]))))
     {
         const { device, buffers: [buffer], ok, ram, lock, store, take, fences, finish } =
-            await program(random(4), D3DPOOL.MANAGED, lagging, 9, { ofIndices: true });
+            await program(random(4), pool, lagging, 9, { ofIndices: true });
         take();
         /** @type {any} */
         const made = {};
@@ -946,26 +989,54 @@ test('managed vertex buffers draw what they held after a Reset and an eviction, 
     assert.deepEqual(drawn, wanted);
 });
 
+test('default buffers let go of for a Reset and made anew after it draw what they hold, played'
+    + ' later or at once', async()=>{
+    for (const lagging of [true, false])
+    {
+        const { device, parameters, buffers, ok, lock, store, draw, begin, take, finish } =
+            await program(random(2), D3DPOOL.DEFAULT, lagging);
+        draw(buffers[0], 0, 3, 5);
+        ok(device.EndScene());
+        const shown = device.Present();
+        take();
+        await shown;
+        ok(device.SetStreamSource(0, null, 0, 0));
+        buffers.forEach(buffer=>assert.equal(buffer.release(), 0));
+        ok(device.Reset({ ...parameters, backBufferWidth: 32 }));
+        begin();
+        /** @type {any} */
+        const made = {};
+        ok(device.CreateVertexBuffer(SIZES[0] * STRIDE, 0, 0, D3DPOOL.DEFAULT, made));
+        store(lock(made.buffer, 0, 0), SIZES[0] * STRIDE);
+        ok(made.buffer.Unlock());
+        draw(made.buffer, 0, 3, 5);
+        const { drawn, wanted } = await finish();
+        assert.equal(drawn.length, 2);
+        assert.deepEqual(drawn, wanted);
+    }
+});
+
 for (const version of /** @type {const} */ ([8, 9]))
 {
     for (const lagging of [false, true])
     {
-        test(`Direct3D ${version}: managed vertex buffers draw what memory held with no copy of`
+        test(`Direct3D ${version}: vertex buffers not dynamic draw what memory held with no copy of`
             + ` their bytes, ${lagging ? 'played after the program went on' : 'drawn at once'}`,
         async()=>{
             for (const seed of [1, 2, 3, 4, 5, 6])
             {
                 const how = { lagging, points: true, version };
-                const kept = await run(seed, D3DPOOL.DEFAULT, how);
-                const managed = await run(seed, D3DPOOL.MANAGED, how);
-                assert.deepEqual(kept.drawn, kept.wanted, `seed ${seed}: the default pool`);
-                assert.ok(managed.drawn.length > 40, `seed ${seed}: ${managed.drawn.length} draws`);
-                assert.deepEqual(managed.drawn, managed.wanted, `seed ${seed}`);
-                for (const count of SIZES)
+                const kept = await run(seed, D3DPOOL.DEFAULT, { ...how, usage: DYNAMIC });
+                assert.deepEqual(kept.drawn, kept.wanted, `seed ${seed}: dynamic`);
+                assert.ok(SIZES.every(count=>kept.kept.includes(count * STRIDE)),
+                    'a dynamic buffer keeps a copy');
+                for (const pool of ALONE)
                 {
-                    assert.ok(kept.kept.includes(count * STRIDE), 'a default buffer keeps a copy');
-                    assert.ok(!managed.kept.includes(count * STRIDE),
-                        `seed ${seed}: a managed buffer of ${count} vertices keeps a copy`);
+                    const { drawn, wanted, kept: copies } = await run(seed, pool, how);
+                    assert.ok(drawn.length > 40, `seed ${seed}: ${drawn.length} draws`);
+                    assert.deepEqual(drawn, wanted, `seed ${seed}, pool ${pool}`);
+                    assert.ok(!SIZES.some(count=>copies.includes(count * STRIDE)),
+                        `seed ${seed}: a buffer of pool ${pool} keeps a copy`);
                 }
             }
         });

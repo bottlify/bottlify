@@ -96,9 +96,14 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
         /**
          * The held regions and their wasm bytes by the windows since they were last entered,
          * each module's bytes shared out by the guest code its regions hold, what no region
-         * has any more apart (`dead`); and the largest modules so.
+         * has any more apart (`dead`); and the largest modules so. With `causeOf`, those held
+         * and those never entered by what it says of each.
+         * @param {((entry: number) => string) | null} [causeOf]
          */
-        report(){
+        report(causeOf = null){
+            /** @type {Record<string, { regions: number, bytes: number, never: number,
+             *     neverBytes: number }>} */
+            const byCause = {};
             const regions = perAge();
             const held = perAge();
             let dead = 0;
@@ -125,6 +130,15 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
                     const age = ageOf(marksOf(record.entry));
                     regions[age]++;
                     own[age] += live * weight / total;
+                    if (causeOf !== null)
+                    {
+                        const one = byCause[causeOf(record.entry)] ??= { regions: 0, bytes: 0,
+                            never: 0, neverBytes: 0 };
+                        one.regions++;
+                        one.bytes += live * weight / total;
+                        one.never += age === 'never' ? 1 : 0;
+                        one.neverBytes += age === 'never' ? live * weight / total : 0;
+                    }
                 }
                 for (const age of Object.keys(own))
                 {
@@ -139,6 +153,7 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
                 held[age] = Math.round(held[age]);
             }
             return { windowMs: everyMs, windows, regions, bytes: held, dead: Math.round(dead),
+                ...causeOf === null ? {} : { byCause },
                 returned: { ...returned }, modules: modules.slice(0, 16) };
         },
     };

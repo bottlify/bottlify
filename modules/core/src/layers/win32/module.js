@@ -1028,8 +1028,8 @@ export function createWin32Module(){
                         signalled: false, name: `process ${processId}` }) };
                 processDirectory.set(processId, self);
                 endTasks.push(()=>{
-                    self.completed = true;
                     self.exitCode = (exitCode ?? 0) >>> 0;
+                    self.completed = true;
                     kernel.setEvent(self.exited);
                 });
             }
@@ -4066,7 +4066,7 @@ export function createWin32Module(){
                     ...createHeapFunctions({
                         guest,
                         pointerSize,
-                        arena, physicalMemory, pageFile, allocator,
+                        arena, physicalMemory, pageFile, commitRoom: memory.commitRoom, allocator,
                         viewAt, back: arenaBack, unback: arenaUnback,
                         hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
                             /** @type {number} */ from, /** @type {number} */ to)=>
@@ -7764,6 +7764,8 @@ export function createWin32Module(){
                  * one particular thing, and a count of messages does not say which.
                  */
                 messages: ()=>queue.diagnostics(),
+                /** What was drawn with GDI on render targets (`gdi32/target-draws.js`). */
+                targetDraws: ()=>gdi.targetDraws(),
 
                 /**
                  * Which messages a window procedure is still inside.
@@ -7817,6 +7819,9 @@ export function createWin32Module(){
                  * calls it still learns of a deactivation that came and went.
                  */
                 applicationDeactivations: ()=>windowService.deactivations(),
+                /** Whether each page there may be written, by its protection: what a system
+                 * probes an out-pointer for. */
+                writable,
 
                 /**
                  * One event of the mouse or the keyboard as the device reported
@@ -8048,6 +8053,7 @@ export function createWin32Module(){
                     // Apart from the queues' other figures, which a report leaves out
                     // as too many and too deep.
                     looks: current ? current.messages().looks : null,
+                    targetDraws: current ? current.targetDraws() : null,
                     // What is left of the one arena everything the guest is handed
                     // comes out of. A program sizes its own caches from this, so a
                     // layer that takes from it and never gives back does not merely

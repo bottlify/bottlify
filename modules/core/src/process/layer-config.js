@@ -335,8 +335,11 @@ export async function layerConfig(deps){
             // The run's memory as this thread holds it: the output is placed
             // there, and its arena's spans opened through it.
             run: options.run,
-            // The rate the time-stamp counter runs at against `now`, for the cursors the guest
-            // answers itself; `soundRows: false` keeps every such call the host's.
+            // The time-stamp counter, and the rate it runs at, for the cursors the guest answers
+            // itself: by the clock last credited, behind it, a cursor went back. `soundRows:
+            // false` keeps every such call the host's.
+            readTimeStamp: (/** @type {Float64Array} */ into, /** @type {number} */ at)=>
+                core().api('cpu').readTimeStamp(into, at),
             timeStampMhz: CORK_TSC_MHZ,
             soundRows: options.audio?.soundRows,
             // A 64-bit process's DirectSound structures and out pointers.

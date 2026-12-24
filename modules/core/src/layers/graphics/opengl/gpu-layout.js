@@ -835,9 +835,10 @@ export function geometryOrder(mode, count){
  * @param {import('../internal/guest-span.js').ByteSource} bytes
  * @param {number} type @param {number} count @param {number} from  where they begin
  * @param {{ min: number, max: number, format: 'uint16' | 'uint32' }} into  the draw or range
+ * @param {boolean} [look]  false: the indices are not read, and the bounds are zero
  * @returns {{ min: number, max: number, format: 'uint16' | 'uint32' }}
  */
-export function indexBounds(bytes, type, count, from, into){
+export function indexBounds(bytes, type, count, from, into, look = true){
     const size = componentBytes(type);
     const length = count * size;
     if (!size || from + length > bytes.length)
@@ -848,6 +849,11 @@ export function indexBounds(bytes, type, count, from, into){
     bounds.min = -1;
     bounds.max = 0;
     bounds.format = size === 4 ? 'uint32' : 'uint16';
+    if (!look)
+    {
+        bounds.min = 0;
+        return bounds;
+    }
     if (bytes instanceof GuestSpan)
     {
         widenGuestBounds(bytes.guest, bytes.address + from, size, count, bounds);
@@ -928,7 +934,9 @@ const listOf = (bytes, from, size, count)=>{
  * @param {number} [from]
  * @returns {ScannedIndices}
  */
-export function scanIndices(bytes, type, count, into = new ScannedIndices(), from = 0){
+export function scanIndices(bytes, type, count, into = new ScannedIndices(), from = 0,
+    look = true)
+{
     const size = type === GL.UNSIGNED_INT ? 4 : type === GL.UNSIGNED_SHORT ? 2 : 1;
     if (from + count * size > bytes.length)
     {
@@ -936,7 +944,10 @@ export function scanIndices(bytes, type, count, into = new ScannedIndices(), fro
     }
     into.min = -1;
     into.max = 0;
-    widenBounds(bytes, from, size, count, into);
+    if (look)
+    {
+        widenBounds(bytes, from, size, count, into);
+    }
     into.min = into.min < 0 ? 0 : into.min;
     into.bytes = size > 1 ? bytes : null;
     into.from = from;

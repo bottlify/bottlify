@@ -41,6 +41,7 @@
  * each of its entries (`drawSources`).
  */
 
+import { loseToRoom } from '../internal/lost-rooms.js';
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
@@ -346,14 +347,17 @@ const TABLE = {
         GL_MIRRORS.enableClientState),
     glDisableClientState: direct(1, (gl, w, at)=>gl.glDisableClientState(w[at] >>> 0),
         GL_MIRRORS.disableClientState),
-    glBindTexture: direct(2, (gl, w, at)=>gl.glBindTexture(w[at] >>> 0, w[at + 1] >>> 0)),
-    glActiveTextureARB: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0)),
+    glBindTexture: direct(2, (gl, w, at)=>gl.glBindTexture(w[at] >>> 0, w[at + 1] >>> 0),
+        GL_MIRRORS.texture),
+    glActiveTextureARB: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0),
+        GL_MIRRORS.activeUnit),
     glClientActiveTextureARB: direct(1, (gl, w, at)=>gl.glClientActiveTextureARB(w[at] >>> 0),
         GL_MIRRORS.clientUnit),
     glBindBufferARB: direct(2, (gl, w, at)=>gl.glBindBufferARB(w[at] >>> 0, w[at + 1] >>> 0),
         GL_MIRRORS.bind),
-    glBindProgramARB: direct(2, (gl, w, at)=>gl.glBindProgramARB(w[at] >>> 0, w[at + 1] >>> 0)),
-    glMatrixMode: direct(1, (gl, w, at)=>gl.glMatrixMode(w[at] >>> 0)),
+    glBindProgramARB: direct(2, (gl, w, at)=>gl.glBindProgramARB(w[at] >>> 0, w[at + 1] >>> 0),
+        GL_MIRRORS.assemblyProgram),
+    glMatrixMode: direct(1, (gl, w, at)=>gl.glMatrixMode(w[at] >>> 0), GL_MIRRORS.matrixMode),
     glEnableVertexAttribArrayARB: direct(1, (gl, w, at)=>gl.glEnableVertexAttribArrayARB(
         w[at] >>> 0), GL_MIRRORS.enableAttrib),
     glDisableVertexAttribArrayARB: direct(1, (gl, w, at)=>gl.glDisableVertexAttribArrayARB(
@@ -515,7 +519,7 @@ TABLE.glTexGenfv = {
 
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
 Object.assign(TABLE, {
-    glActiveTexture: direct(1, (gl, w, at)=>gl.glActiveTextureARB(w[at] >>> 0)),
+    glActiveTexture: TABLE.glActiveTextureARB,
     glClientActiveTexture: TABLE.glClientActiveTextureARB,
     glBindBuffer: TABLE.glBindBufferARB,
     glBufferData: TABLE.glBufferDataARB,
@@ -947,7 +951,13 @@ export function playPieces(context, pieces, copies, refused){
         AT_ADDRESS.bytes = how === RING_HANDED ? to - from - (HEADER + entry.args) * 4 : 0;
         AT_ADDRESS.arguments = entry.args;
         AT_ADDRESS.handed = how === RING_HANDED;
-        /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+        try
+        {
+            /** @type {Function} */ (entry.make)(context, AT_ADDRESS);
+        }
+        catch (e){
+            loseToRoom(e);
+        }
         AT_ADDRESS.records = NO_RECORDS;
         AT_ADDRESS.all = NO_WORDS;
         AT_INDICES.copy = undefined;

@@ -270,6 +270,7 @@ export function createCorkRuntime(env){
             return;
         }
         const key = keyOf(eip, top & 7);
+        rt.noteComing(eip);
         const since = inFlight.get(key);
         if (since !== undefined)
         {
@@ -667,8 +668,13 @@ export function createCorkRuntime(env){
         detachTranslator,
         /** Executor `index`'s worker ended: it runs none of its modules. @param {number} index */
         executorGone: index=>codeShared?.forgetModules(index),
-        /** The runtime's end: nothing of it runs after, and what it shared is given back. */
+        /**
+         * The runtime's end: nothing of it runs after, and what it shared is given back. What its
+         * translators or a compile still owe is dropped: its tables may be another's by then.
+         */
         releaseModules(){
+            closeTranslators();
+            codeShared?.releaseRelink();
             endStore();
             rt.releaseModules();
             entries.release();

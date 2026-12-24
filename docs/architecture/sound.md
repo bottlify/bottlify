@@ -122,9 +122,14 @@ flowchart TB
   for at once and the rest as it drains, read where the program's block lies (`winmm/player.js`,
   which PlaySound's and MCI's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
 - **A call that lasts a sound** - PlaySound without `SND_ASYNC`, MCI's `play ... wait` - ends when
-  the adapter has taken all of it. Where the adapter takes nothing for half a second, as a page's
-  sound before the first click, the sound goes on by the clock and ends by it, and what was not
-  heard by then is dropped (`createCursor`, `winmm/player.js`).
+  the adapter has taken all of it.
+- **Sound nobody hears plays by the clock** (`createTrack`, `output/mixer.js`), whichever API made
+  it: a track there is no slot for, and every track while the AudioWorklet takes no block for half
+  a second, as on a page before its first click. It takes room and gives it back at its own rate,
+  so a program that writes as room comes neither stands nor races; it is told as a loss, once for
+  each reason. A track takes a slot as soon as one is free, and once the AudioWorklet runs is heard
+  from where it has come to. A closed slot is the AudioWorklet's to free, once it has begun its
+  first block; the report's `slotsHeld` counts those not free, closed ones among them.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the

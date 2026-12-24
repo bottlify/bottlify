@@ -359,6 +359,11 @@ export function engineContractProblem(engineModule, url){
  *     gathered into one on the translation worker (0: never). Default 2^16.
  * @property {number} [relinkCold]  Regions in each module a relink builds of those no entry
  *     or crossing reached lately: a module is held or let go whole. Default 128.
+ * @property {number} [deadShare]  The share of a gathered module's functions no region has any
+ *     more from which on the others are gathered anew without them, 0 for never.
+ *     Default 0.25.
+ * @property {boolean} [relinkUnrun]  A relink takes along regions no entry ever reached, else
+ *     they are let go to the store. Default false.
  * @property {boolean} [summaries]  A stored region is taken by its record's summary, without
  *     forming it; false: formed as its record says, then compared.
  * @property {boolean} [dispatch]  Each module placed in a range of the table, a transfer inside
@@ -390,7 +395,7 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [callTargets]  Indirect calls sampled and their few small callees formed
  *     in. Default true.
  * @property {number} [reformWait]  Translated instructions from a region's first forming again
- *     for its calls to the next, each time four times as many. Default 2^28.
+ *     for its calls to the next, each time four times as many. Default 2^16.
  * @property {number} [predictAfter]  Samples of one call before its callees are looked at.
  *     Default 48.
  * @property {number} [callWindow]  The window a call's samples are counted in. Default 1024.

@@ -63,7 +63,9 @@ function programOf(next, bits, disps){
         const wide = bits === 64 && next(3) === 0;
         const rex = bits === 64 ? [0x40 | +wide << 3 | +upper] : [];
         const base = pick(POINTERS);
-        const reg = pick([0, 2]);
+        // A few write the pointer itself.
+        const reg = next(24) === 0 ? base : pick([0, 2]);
+        const bit = reg === 2 ? 2 : 0;
         const indexed = next(4) === 0;
         // [base + disp32], or with ecx or ecx*4 beside it.
         const at = [...indexed ? [0x84 | reg << 3, pick([0x08, 0x88]) | base]
@@ -74,6 +76,15 @@ function programOf(next, bits, disps){
             [...rex, 0x0f, 0xb6, ...at], [...rex, 0x88, ...at], //     movzx r, byte; mov byte, r
             [...rex, 0x87, ...at], [...rex, 0x3b, ...at], //                     xchg; cmp
             [0x66, ...rex, 0x8b, ...at],
+            [...rex, 0x0f, 0xc1, ...at], [...rex, 0x0f, 0xb1, ...at], //         xadd, cmpxchg m, r
+            [...rex, 0x0f, 0xaf, ...at], [...rex, 0x13, ...at], //              imul, adc r, m
+            // bt or bts m, r, the bit's number under 128, its carry into the register: the
+            // number moves the address, which the instruction computes itself.
+            ...[0xa3, 0xab].map(op=>[0x83, 0xe0 | bit, 0x7f, ...rex, 0x0f, op, ...at,
+                0x83, 0xd0 | bit, 0]),
+            // push m; pop m
+            [...rex, 0xff, at[0] & 0xc7 | 0x30, ...at.slice(1),
+                ...rex, 0x8f, at[0] & 0xc7, ...at.slice(1)],
             // add base, 8; mov it to another; load it.
             [...bits === 64 ? [0x48 | +upper] : [], 0x83, 0xc0 | base, 8],
             [...bits === 64 ? [0x48] : [], 0x89, 0xc0 | pick(POINTERS) << 3 | pick(POINTERS)],

@@ -19,7 +19,8 @@ import {
 } from './assemble.js';
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
-    GL_ARRAY_BIT, GL_BLOCK, GL_DOUBT, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
+    GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_NAMES, GL_TEXTURE_SLOTS, GL_UNITS,
+    GL_UNIT_WORDS, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
@@ -1509,6 +1510,18 @@ const enableMirror = (bit, on)=>[
 ];
 
 /**
+ * The name in EDX marked as bound (`GL_NAMES`).
+ *
+ * @param {{ at: number, most: number }} names @returns {Part[]}
+ */
+const markName = ({ at, most })=>[
+    [0x81, 0xfa, ...imm32(most)],                                // cmp edx, most
+    { jcc: 0x73, to: 'marked' },                                 // jae marked: past the names
+    [0xc6, 0x84, 0x11, ...imm32(at), 0x01],                      // mov byte [ecx+edx+at], 1
+    { label: 'marked' },
+];
+
+/**
  * What the OpenGL routines that change what a draw's routine checks
  * (`GL_BLOCK`) keep of it, by entry point: as the context takes a call it does
  * not refuse. The host writes the context's own after each of its entries
@@ -1528,6 +1541,50 @@ export const GL_MIRRORS = Object.freeze({
         { jcc: 0x75, to: 'bound' },                              // jne bound
         [0x89, 0x91, ...imm32(GL_BLOCK.ELEMENT_BUFFER)],         // mov [ecx+ELEMENT_BUFFER], edx
         { label: 'bound' },
+        ...markName(GL_NAMES.BUFFERS),
+    ]),
+    /** The active unit; one past the units is an error, and leaves it. */
+    activeUnit: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x2d, ...imm32(GL.TEXTURE0)],                           // sub eax, TEXTURE0
+        [0x83, 0xf8, GL_UNITS],                                  // cmp eax, units
+        { jcc: 0x73, to: 'past' },                               // jae past
+        [0x89, 0x81, ...imm32(GL_BOUND.ACTIVE_UNIT)],            // mov [ecx+ACTIVE_UNIT], eax
+        { label: 'past' },
+    ]),
+    /** The active unit's texture of a target; a target there is not is the host's to refuse. */
+    texture: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x8b, 0x91, ...imm32(GL_BOUND.ACTIVE_UNIT)],            // mov edx, [ecx+ACTIVE_UNIT]
+        [0xc1, 0xe2, Math.log2(GL_UNIT_WORDS)],                  // shl edx, log2 of a unit's words
+        ...GL_TEXTURE_SLOTS.flatMap(target=>/** @type {Part[]} */ ([
+            [0x3d, ...imm32(target)],                            // cmp eax, target
+            { jcc: 0x74, to: 'slot', near: true },               // je slot
+            [0x42],                                              // inc edx
+        ])),
+        { jcc: 0xeb, to: 'out', near: true },                    // jmp out
+        { label: 'slot' },
+        argAt([0x8b], EAX, 1),                                   // mov eax, [esp+8]
+        [0x89, 0x84, 0x91, ...imm32(GL_BOUND.TEXTURES)],         // mov [ecx+edx*4+disp], eax
+        [0x89, 0xc2],                                            // mov edx, eax
+        ...markName(GL_NAMES.TEXTURES),
+    ]),
+    assemblyProgram: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        argAt([0x8b], EDX, 1),                                   // mov edx, [esp+8]
+        [0x3d, ...imm32(GL.VERTEX_PROGRAM_ARB)],                 // cmp eax, VERTEX_PROGRAM_ARB
+        { jcc: 0x75, to: 'fragment' },                           // jne fragment
+        [0x89, 0x91, ...imm32(GL_BOUND.VERTEX_PROGRAM)],         // mov [ecx+disp], edx
+        { label: 'fragment' },
+        [0x3d, ...imm32(GL.FRAGMENT_PROGRAM_ARB)],               // cmp eax, FRAGMENT_PROGRAM_ARB
+        { jcc: 0x75, to: 'other' },                              // jne other
+        [0x89, 0x91, ...imm32(GL_BOUND.FRAGMENT_PROGRAM)],       // mov [ecx+disp], edx
+        { label: 'other' },
+        ...markName(GL_NAMES.PROGRAMS),
+    ]),
+    matrixMode: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x89, 0x81, ...imm32(GL_BOUND.MATRIX_MODE)],            // mov [ecx+MATRIX_MODE], eax
     ]),
     /** The client-active unit; one past the units is the host's. */
     clientUnit: Object.freeze([

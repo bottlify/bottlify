@@ -35,10 +35,14 @@ export function createHeldBy(){
             now.count--;
             now.bytes -= bytes;
         },
-        /** As one line, which a report keeps where it drops a deeper structure. */
-        line: ()=>[...kinds].sort(([, one], [, two])=>two.most - one.most)
-            .map(([kind, { count, bytes, most }])=>`${kind} ${count}: ${mib(bytes)} MiB`
-                + ` (most ${mib(most)})`).join('; ') || 'nothing',
+        /**
+         * As one line, which a report keeps where it drops a deeper structure.
+         *
+         * @param {boolean} [most]  with the most each came to
+         */
+        line: (most = true)=>[...kinds].sort(([, one], [, two])=>two.most - one.most)
+            .map(([kind, now])=>`${kind} ${now.count}: ${mib(now.bytes)} MiB${
+                most ? ` (most ${mib(now.most)})` : ''}`).join('; ') || 'nothing',
     };
 }
 
@@ -48,5 +52,31 @@ export function createHeldBy(){
  */
 export const TEXTURES_BY_POOL = Object.freeze(['texture-default', 'texture-managed',
     'texture-systemmem', 'texture-scratch']);
-export const BUFFERS_BY_POOL = Object.freeze(['buffer-default', 'buffer-managed',
+const BUFFERS_BY_POOL = Object.freeze(['buffer-default-static', 'buffer-managed',
     'buffer-systemmem', 'buffer-scratch']);
+
+/** D3DUSAGE_DYNAMIC. */
+const DYNAMIC = 0x200;
+
+/**
+ * What such a device's buffer is counted as: a default one written over and over apart from one
+ * that is filled at a load.
+ *
+ * @param {number} pool @param {number} usage
+ */
+export const bufferKind = (pool, usage)=>(pool === 0 && (usage & DYNAMIC) !== 0
+    ? 'buffer-default-dynamic' : BUFFERS_BY_POOL[pool]);
+
+/** D3DPOOL_MANAGED. */
+const MANAGED = 1;
+
+/**
+ * Whether a buffer's bytes are guest memory's alone, its copy on the GPU written from there
+ * (A302): every one but a dynamic buffer, whose many small writes gather in a copy of the
+ * renderer's for one upload a frame, as Direct3D 7's all do (`gathered`). A managed one is,
+ * whatever its usage says.
+ *
+ * @param {{ pool?: number, usage?: number, gathered?: boolean }} buffer
+ */
+export const inGuestAlone = buffer=>!buffer.gathered && (buffer.pool === MANAGED
+    || ((buffer.usage ?? 0) & DYNAMIC) === 0);

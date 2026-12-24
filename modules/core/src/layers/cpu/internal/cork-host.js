@@ -157,6 +157,9 @@ const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
 const FRAME_AWAY = FRAME_OUT | FRAME_TRIMMED;
 const GENERAL_PROTECTION = 13;
+/** A host's counts, by place (`totals`): fields of an object changed its shape as each grew past a
+ * small integer, and the slice's loop left its optimised code for it a hundred times in a run. */
+const RETIRED = 0, LAST_WORD = 1, HOT = 2, DECAYED_AT = 3, WRITES = 4, WRITTEN_BYTES = 5;
 /** How many of those the diagnostics name. */
 const UNTIERED_KEPT = 16;
 /**
@@ -181,6 +184,10 @@ const ESP_ASTRAY = 2 ** 16;
  * instruction run between: past it the access is the program's fault, and a loss said.
  */
 const AGAIN_MS = 10_000;
+/** How long a program's access waits for a page of the run for its frame, and how often it
+ * looks: one comes back as another thread ends its use of it. */
+const ROOM_MS = 10_000;
+const ROOM_LOOK_MS = 10;
 /** Asked again later than this is another access's wait, not the same one going round. */
 const AGAIN_GAP_MS = 1000;
 /**
@@ -501,6 +508,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     thread's event loop brings one back: a host call that touches the image holds it
  * @property {(at: number, page: number, pages: number) => void} [onSpace]  Told the space the
  *     process made: where its head lies, and its own range, `pages` pages from `page`
+ * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
+ *     waited a second for a page of the run (`roomLater`)
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -1543,6 +1552,61 @@ export function createCorkHost(config){
         again.last = at;
         return at - again.since < AGAIN_MS;
     };
+    /** The frames programs' accesses wait for with no page to be had: since when, and when the
+     * run was last asked for one; `said` after a second, that a run which stands is no riddle.
+     * @type {Map<number, { since: number, asked: number, said?: boolean }>} */
+    const short = new Map();
+    /**
+     * An access of the program's whose frame gets no page (`why`) looks again in a while: on
+     * the process's own executor its thread parks and others run, which may give one back; past
+     * that it stands, as nothing else runs there. False past `ROOM_MS`: a loss, the access's fault.
+     *
+     * @param {number} frame @param {string} why
+     * @returns {boolean} whether to ask again now
+     */
+    const roomLater = (frame, why)=>{
+        const at = performance.now();
+        const wait = short.get(frame) ?? { since: at, asked: at };
+        if (at - wait.since >= ROOM_MS)
+        {
+            short.delete(frame);
+            unbrought = frame;
+            lose(why);
+            return false;
+        }
+        if (at - wait.since >= AGAIN_GAP_MS && !wait.said)
+        {
+            wait.said = true;
+            config.onStands?.(`an access of the program's waits for memory: ${why}`);
+        }
+        short.set(frame, wait);
+        if (executor !== 0)
+        {
+            /** @type {NonNullable<typeof section>} */ (section).outside(()=>
+                frames?.waitRoom(ROOM_LOOK_MS));
+            return true;
+        }
+        frameLater = true;
+        coming = new Promise(resolve=>{
+            setTimeout(resolve, ROOM_LOOK_MS, true);
+        });
+        return false;
+    };
+    /** Whether the run is asked for frame `frame`'s page again, which may hold this thread a
+     * second: at its first look, then once a second. @param {number} frame */
+    const asksRoom = frame=>{
+        const wait = short.get(frame);
+        const at = performance.now();
+        if (wait === undefined || at - wait.asked >= AGAIN_GAP_MS)
+        {
+            if (wait !== undefined)
+            {
+                wait.asked = at;
+            }
+            return true;
+        }
+        return false;
+    };
     /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
      * for the access's fault; `failed`, or bytes its source cannot bring here, a loss.
@@ -1576,11 +1640,21 @@ export function createCorkHost(config){
             let answer = faultOf(opened, frame);
             if (answer === 'later')
             {
-                const room = roomFor(1, ()=>faultOf(opened, frame));
+                const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
+                    : { refused: 'none yet' };
                 if (typeof room === 'object')
                 {
-                    lose(`frame 0x${frame.toString(16)} of the space was given no page:`
-                        + ` ${room.refused}`);
+                    const why = `frame 0x${frame.toString(16)} of the space was given no page:`
+                        + ` ${room.refused}`;
+                    if (!slice)
+                    {
+                        lose(why);
+                        return false;
+                    }
+                    if (roomLater(frame, why))
+                    {
+                        continue;
+                    }
                     return false;
                 }
                 if (room !== 'ok' && room !== 'failed')
@@ -1593,6 +1667,10 @@ export function createCorkHost(config){
             }
             if (answer === 'ok')
             {
+                if (short.size > 0)
+                {
+                    short.delete(frame);
+                }
                 fitRam();
                 return true;
             }
@@ -1600,8 +1678,18 @@ export function createCorkHost(config){
             {
                 if (answer === 'failed')
                 {
-                    unbrought = frame;
-                    lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
+                    const why = `frame 0x${frame.toString(16)} of the space could not be brought`
+                        + ' back';
+                    if (!slice)
+                    {
+                        unbrought = frame;
+                        lose(why);
+                        return false;
+                    }
+                    if (roomLater(frame, why))
+                    {
+                        continue;
+                    }
                     return false;
                 }
                 // `real` is also the answer where another thread brought the frame back
@@ -2826,17 +2914,17 @@ export function createCorkHost(config){
     let unbackedHandler = null;
     // V8 updates large counts in numeric fields without boxing each sum.
     // The block's instruction word is exact if folds are less than 2^32 instructions apart.
-    const totals = { retired: 0, lastWord: 0, hot: 0, decayedAt: 0, writes: 0, writtenBytes: 0 };
+    const totals = new Float64Array(6);
     /** @param {number} bytes */
     const countWrite = bytes=>{
-        totals.writes++;
-        totals.writtenBytes += bytes;
+        totals[WRITES]++;
+        totals[WRITTEN_BYTES] += bytes;
     };
     /** Fold the block's 32-bit counter word into the exact count. */
     const fold = ()=>{
         const word = blockView.getUint32(inBlock.counter, true) >>> 0;
-        totals.retired += (word - totals.lastWord) >>> 0;
-        totals.lastWord = word;
+        totals[RETIRED] += (word - totals[LAST_WORD]) >>> 0;
+        totals[LAST_WORD] = word;
     };
     /**
      * The clock the host and its translator decide by, in milliseconds: the
@@ -2845,7 +2933,7 @@ export function createCorkHost(config){
      */
     const now = virtualClock ? ()=>{
         fold();
-        return totals.retired / VIRTUAL_INSTRUCTIONS_PER_MS;
+        return totals[RETIRED] / VIRTUAL_INSTRUCTIONS_PER_MS;
     } : ()=>performance.now();
 
     // RIP in long mode, whole: a space's code may lie past 4 GiB. There it is read as
@@ -3257,7 +3345,7 @@ export function createCorkHost(config){
                 return;
             }
             fold();
-            runLeft = { why: leftFor, after: totals.retired, ...homesNow() };
+            runLeft = { why: leftFor, after: totals[RETIRED], ...homesNow() };
             // Said by the process's own executor, which follows the others; not of a space's
             // end, when nothing of it runs.
             if (executor === 0 && leftFor !== SPACE_LEFT)
@@ -3464,13 +3552,13 @@ export function createCorkHost(config){
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
     let halvingsSinceForgot = 0;
     const decayHot = ()=>{
-        const since = totals.hot - totals.decayedAt;
+        const since = totals[HOT] - totals[DECAYED_AT];
         const halvings = Math.min(8, Math.floor(since / hotDecay));
         if (halvings <= 0)
         {
             return;
         }
-        totals.decayedAt += halvings * hotDecay;
+        totals[DECAYED_AT] += halvings * hotDecay;
         halveCounts(hotWords, halvings);
         halvingsSinceForgot += halvings;
         if (halvingsSinceForgot >= RUNS_KEPT_HALVINGS && interpreter)
@@ -4468,7 +4556,7 @@ export function createCorkHost(config){
                 + ` f${Math.round(formMs)}ms t${ran - interpreted} h${trapCrossings - trapsBefore}`,
             sliceAt, STALL_MS);
         }
-        totals.hot += ran;
+        totals[HOT] += ran;
         return ran;
     };
 
@@ -5645,6 +5733,21 @@ export function createCorkHost(config){
          */
         outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
         /**
+         * The bytes the run may still commit to programs: its limit less what they hold and what
+         * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
+         * where the memory is no space of frames.
+         */
+        commitRoom(){
+            if (frames === null || spacePages === null)
+            {
+                return null;
+            }
+            const { free, frames: framed } = spacePages.holders();
+            const taken = spacePages.count - free - framed - spacePages.spare();
+            return Math.max(0, spacePages.limit - Math.max(0, taken) - spacePages.committedNow())
+                * 0x10000;
+        },
+        /**
          * Leaves free `count` runs of pages, or as many as can be, each for a hold of
          * `length` bytes in the run's cache, made of the space's frames: for another
          * thread, which cannot have them put out while this one waits for it. Whether
@@ -5858,7 +5961,7 @@ export function createCorkHost(config){
         /** @returns {number} instructions retired since boot */
         instructionCount(){
             fold();
-            return totals.retired;
+            return totals[RETIRED];
         },
         eip,
         trapCrossings: ()=>trapCrossings,
@@ -5897,8 +6000,8 @@ export function createCorkHost(config){
             }
             return out;
         },
-        hostWrites: ()=>totals.writes,
-        hostWrittenBytes: ()=>totals.writtenBytes,
+        hostWrites: ()=>totals[WRITES],
+        hostWrittenBytes: ()=>totals[WRITTEN_BYTES],
         compiledModules: ()=>runtime.counters().modules,
         // Both interpreters' instructions, the wasm tier's among them: a frame's
         // share of them is what tells a drop on new code from one in translated code.
@@ -5937,6 +6040,17 @@ export function createCorkHost(config){
      */
     host.answerTsc = answer=>{
         tscAnswered = answer;
+    };
+    /**
+     * The time-stamp counter in milliseconds of the guest's clock, read by the engine as an
+     * `rdtsc` reads it: past every count any thread of the program was told before. Into
+     * `into[at]`: answered, it would be an object made at every read.
+     *
+     * @param {Float64Array} into @param {number} at
+     */
+    host.readTimeStamp = (into, at)=>{
+        countTsc();
+        into[at] = moved[LAST_TSC] / TICKS_PER_MS;
     };
     /**
      * Where the guest's memory counts the milliseconds of that clock, for every executor.

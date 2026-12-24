@@ -24,6 +24,7 @@ import {
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
+import { defaultMemorySize } from './layers/cpu/machine.js';
 import {
     createGuestView, createKernelGl, resolveOpenglEntry,
 } from './process/sidecar.js';
@@ -1476,10 +1477,10 @@ test('the space above the program moves up past an image too large for the fixed
     // pool and the heap used to be placed, and registering any of them there
     // was refused as an overlap before the first instruction ran.
     assert.deepEqual(spaceAbove(0x400000 + 0x100000),
-        { moduleBase: 0x02000000, stackPoolBase: 0x08000000, heapBase: 0x0c000000 },
+        { moduleBase: 0x02000000, stackPoolBase: 0x04000000, heapBase: 0x08000000 },
         'a small image leaves the layout where it was');
     assert.deepEqual(spaceAbove(0x400000 + 0x159e6000),
-        { moduleBase: 0x15e00000, stackPoolBase: 0x1be00000, heapBase: 0x1fe00000 },
+        { moduleBase: 0x15e00000, stackPoolBase: 0x17e00000, heapBase: 0x1be00000 },
         'a large image pushes the whole layout above its end, on a megabyte');
 });
 
@@ -1513,10 +1514,10 @@ test('the heap reaches the end of RAM, short of the shared page, unless a size w
     // ran into: it reported the machine's memory as exhausted while most of
     // it sat unused above the heap. A RAM short of 0x7FFE0000 keeps the shared
     // page in its last 128 KiB (`sharedPageAt`).
-    assert.equal(heapSizeFor(1024 * 1024 * 1024), 1024 * 1024 * 1024 - 0x20000 - 0x0c000000);
+    assert.equal(heapSizeFor(1024 * 1024 * 1024), 1024 * 1024 * 1024 - 0x20000 - 0x08000000);
     assert.equal(heapSizeFor(1024 * 1024 * 1024, 0x14000000), 0x14000000, 'an asked-for size wins');
     assert.throws(()=>heapSizeFor(64 * 1024 * 1024), /less than the heap's base/);
-    assert.equal(heapSizeFor(0x80000000), 0x7ffe0000 - 0x0c000000,
+    assert.equal(heapSizeFor(0x80000000), 0x7ffe0000 - 0x08000000,
         'two gigabytes end below the shared page, as the memory of a process does');
 });
 
@@ -2645,8 +2646,8 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
 
 /** @param {number} value */
 const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
-for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512, null],
-    [639, null], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
+for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[256, null],
+    [511, null], [512, 384], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
 {
     test(`a bottle of ${mebibytes} MiB has places for ${homes ?? 'too little of'} a flat program's`
         + ' memory', async()=>{
@@ -2665,7 +2666,7 @@ for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512
         const app = await createApp(options);
         try
         {
-            assert.equal(await app.run() >>> 20, 0x0c0, 'the MiB where allocations begin');
+            assert.equal(await app.run() >>> 20, 0x080, 'the MiB where allocations begin');
             const { cork } = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'cpu').metrics;
             assert.equal(cork.oneRun, homes !== null);
             assert.equal(cork.noRunFor, homes === null
@@ -2681,6 +2682,16 @@ for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512
 test('the bottles whose places reach all a program addresses are flat up to 4 GiB', ()=>{
     assert.deepEqual([2, 3, 4, 5].map(gibibytes=>flatBytesOf(gibibytes * 2 ** 30)),
         [2 ** 31, 2 ** 31, 2 ** 31, 0]);
+});
+
+test('an engine that pays for a memory\'s length has a small bottle unasked,'
+    + ' and none made whole for speed', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([true, false].map(defaultMemorySize), [512 * MIB, 1024 * MIB]);
+    assert.equal(defaultMemorySize(), 1024 * MIB, 'node is V8');
+    assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
+        [0, 0, 2 ** 31]);
+    assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
 });
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{

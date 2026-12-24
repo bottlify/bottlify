@@ -1566,3 +1566,48 @@ test('in a 64-bit process waveOutOpen hands its HWAVEOUT out whole and a wavehdr
     assert.equal(winmm.waveOutUnprepareHeader.handler([device, wavehdr, 48]), 0);
     assert.equal(guest.u32(wavehdr + 24) & WHDR_PREPARED, 0);
 });
+
+for (const [why, held] of /** @type {const} */ ([['every slot of the output held', true],
+    ['the sound device standing', false]]))
+{
+    test(`waveOut gives back a second of buffers in a second, ${why}`, async()=>{
+        const { createMixer } = await import('../../audio/output/mixer.js');
+        const { SLOTS, mixBlock, playedTable } = await import('../../audio/output/mix.js');
+        const memory = new Uint8Array(0x10000);
+        let clock = 0;
+        const guest = guestOver(memory);
+        const mixer = createMixer({ made: soundMemory(), sampleRate: 48000, now: ()=>clock });
+        const played = playedTable(mixer.table);
+        Array.from({ length: held ? SLOTS : 0 }, ()=>mixer.open({ sampleRate: 48000,
+            channels: 2, bitsPerSample: 16 }));
+        const wave = /** @type {any} */ (createWinmmFunctions({ guest, now: ()=>clock,
+            output: ()=>mixer }));
+        const winmm = wave.table;
+        // WAVEFORMATEX: PCM, stereo, 48000 Hz, 16 bits; four buffers of 10 ms.
+        guest.set32s(0x100, [1 | 2 << 16, 48000, 48000 * 4, 4 | 16 << 16]);
+        assert.equal(winmm.waveOutOpen.handler([0x200, 0, 0x100, 0, 0, 0]), 0);
+        const device = guest.ptr(0x200);
+        const headers = [0x300, 0x340, 0x380, 0x3c0];
+        for (const at of headers)
+        {
+            guest.set32s(at, [0x1000, 1920]);
+            winmm.waveOutPrepareHeader.handler([device, at, 32]);
+            assert.equal(winmm.waveOutWrite.handler([device, at, 32]), 0);
+        }
+        const block = new Float32Array(240 * 2);
+        let back = 0;
+        for (let ms = 5; ms <= 3000; ms += 5)
+        {
+            clock += 5;
+            held && mixBlock(played, block, 240);
+            mixer.pump();
+            wave.tick();
+            for (const at of headers.filter(one=>(guest.u32(one + 16) & WHDR_DONE) !== 0))
+            {
+                back += ms > 1000 ? 1 : 0;
+                assert.equal(winmm.waveOutWrite.handler([device, at, 32]), 0);
+            }
+        }
+        assert.ok(back >= 196 && back <= 204, `${back} buffers of 10 ms in two seconds`);
+    });
+}

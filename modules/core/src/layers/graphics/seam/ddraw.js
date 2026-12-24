@@ -2111,7 +2111,7 @@ export function createDirectDrawSeam(
             // The pointer is probed before anything is made: one the program
             // cannot write through is refused rather than written through
             // (Wine's ddraw test_surface_qi, every version).
-            if (memory.writable && !memory.writable(out, 4))
+            if (memory.writable && !memory.writable(wholeAddress(out), guest.pointerSize))
             {
                 return E_INVALIDARG;
             }
@@ -2662,6 +2662,7 @@ export function createDirectDrawSeam(
             const options = {
                 version,
                 emulated,
+                wide: guest.pointerSize === 8,
                 hardwareOnly,
                 textureFormat: textureFormatOffered,
                 surfaceCountOf,

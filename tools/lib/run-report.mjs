@@ -239,6 +239,21 @@ export function describeMade({ minutes, again }){
 }
 
 /**
+ * The held regions by why they were made (`madeLog`), and of each kind those never entered, the
+ * most bytes of these first: what a rule that made fewer could spare.
+ *
+ * @param {{ byCause?: Record<string, { regions: number, bytes: number, never: number,
+ *     neverBytes: number }> }} entered  cork's `entered`
+ * @returns {string[]}
+ */
+export function describeCauses({ byCause }){
+    return byCause === undefined ? ['not measured'] : Object.entries(byCause)
+        .sort(([, a], [, b])=>b.neverBytes - a.neverBytes)
+        .map(([cause, { regions, bytes, never, neverBytes }])=>`${cause}: ${regions} held, ${
+            mib(bytes)} MiB; never entered ${never}, ${mib(neverBytes)} MiB`);
+}
+
+/**
  * The regions let go and asked for again (cork's `returns`): how many, after how long, and
  * how many of them had been let go before.
  *
@@ -376,6 +391,25 @@ export function describeMappings(told){
         + ` ${mappings.left} of them left to their first access; the thread waited for pages`
         + ` ${roomWaits.count} times, ${roomWaits.ms.toFixed(0)} ms in all,`
         + ` the longest ${roomWaits.most.toFixed(0)} ms, ${roomWaits.refused} refused`;
+}
+
+/**
+ * Whether translated code reads the program's memory at a constant or by the frame table
+ * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
+ * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
+ *
+ * @param {any} cork  the translator's figures, or null
+ * @returns {string}
+ */
+export function describeMemoryRoad(cork){
+    if (typeof cork?.oneRun !== 'boolean')
+    {
+        return 'memory: oneRun not measured';
+    }
+    return cork.oneRun ? 'memory: oneRun true, read at a constant'
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
+            + ' 512 MB (640 in Safari) has none, and its figures are not to be set beside a larger'
+            + ' one\'s !!!';
 }
 
 /**

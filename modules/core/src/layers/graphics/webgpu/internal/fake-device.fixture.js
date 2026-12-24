@@ -353,6 +353,23 @@ export function createFakeDevice(options = {}){
     const errors = [];
     /** @type {((event: any) => void)[]} */
     const errorListeners = [];
+    /**
+     * The buffers whose indices a draw encoded and not submitted reads, by its encoder. A write
+     * into one is what WebGPU allows and Safari 26 loses the frame's draws over: it holds the new
+     * indices to what an earlier frame's draw of the same range was proven against. No device
+     * refuses it, so it throws: whoever does it is red, whether or not the test looks at `errors`.
+     *
+     * @type {Map<any, any>}
+     */
+    const indexed = new Map();
+    /** @param {any} buffer @param {string} op */
+    const beforeDraws = (buffer, op)=>{
+        if (indexed.has(buffer))
+        {
+            throw new Error(`${op}: "${buffer.descriptor?.label}" is written after a draw that`
+                + ' reads its indices is encoded, before its submit');
+        }
+    };
     /** @param {string} message */
     const refuse = message=>{
         errors.push(message);
@@ -735,7 +752,8 @@ export function createFakeDevice(options = {}){
         };
         pass.setStencilReference = (/** @type {number} */ reference)=>
             record('setStencilReference', { reference });
-        pass.setBlendConstant = (/** @type {any} */ color)=>record('setBlendConstant', { color });
+        pass.setBlendConstant = (/** @type {any} */ color)=>
+            record('setBlendConstant', { color: { ...color } });
         pass.beginOcclusionQuery = (/** @type {number} */ index)=>
             record('beginOcclusionQuery', { index });
         pass.endOcclusionQuery = ()=>record('endOcclusionQuery', {});
@@ -879,8 +897,14 @@ export function createFakeDevice(options = {}){
             vertexSlots.add(slot);
             record('setVertexBuffer', { slot, buffer, offset });
         };
-        pass.setIndexBuffer = (/** @type {any} */ buffer, /** @type {string} */ format,
-            /** @type {number} */ offset)=>record('setIndexBuffer', { buffer, format, offset });
+        /** @type {any} */
+        let indices = null;
+        /** @param {any} buffer @param {string} format @param {number} offset */
+        const setIndices = (buffer, format, offset)=>{
+            indices = buffer;
+            record('setIndexBuffer', { buffer, format, offset });
+        };
+        pass.setIndexBuffer = setIndices;
         pass.draw = (/** @type {number[]} */ ...args)=>{
             stats.draws++;
             slotsSet();
@@ -890,6 +914,7 @@ export function createFakeDevice(options = {}){
         pass.drawIndexed = (/** @type {number[]} */ ...args)=>{
             stats.draws++;
             slotsSet();
+            indexed.set(indices, encoder);
             record('drawIndexed', { args });
         };
         pass.drawIndirect = (/** @type {any} */ buffer, /** @type {number} */ offset)=>{
@@ -900,6 +925,7 @@ export function createFakeDevice(options = {}){
         pass.drawIndexedIndirect = (/** @type {any} */ buffer, /** @type {number} */ offset)=>{
             stats.draws++;
             slotsSet();
+            indexed.set(indices, encoder);
             record('drawIndexedIndirect', { buffer, offset });
         };
         pass.end = ()=>record('endPass', {});
@@ -926,8 +952,8 @@ export function createFakeDevice(options = {}){
     };
 
     /**
-     * A pass descriptor as WebGPU converts it at the call: a copy, its attachments copied,
-     * a member given as `undefined` not given.
+     * A pass descriptor as WebGPU converts it at the call: a copy, its attachments
+     * and their clear values copied, a member given as `undefined` not given.
      * @param {any} given
      */
     const passDictionary = given=>{
@@ -951,7 +977,15 @@ export function createFakeDevice(options = {}){
         const descriptor = members(given);
         if (Array.isArray(given.colorAttachments))
         {
-            descriptor.colorAttachments = given.colorAttachments.map(members);
+            descriptor.colorAttachments = given.colorAttachments.map((/** @type {any} */ from)=>{
+                const attachment = members(from);
+                if (attachment?.clearValue)
+                {
+                    attachment.clearValue = Array.isArray(from.clearValue)
+                        ? [...from.clearValue] : { ...from.clearValue };
+                }
+                return attachment;
+            });
         }
         if (given.depthStencilAttachment)
         {
@@ -1008,6 +1042,7 @@ export function createFakeDevice(options = {}){
          * @param {number} destinationOffset @param {number} size
          */
         encoder.copyBufferToBuffer = (source, sourceOffset, destination, destinationOffset, size)=>{
+            beforeDraws(destination, 'copyBufferToBuffer');
             deferred.push(()=>{
                 if (source.destroyed || destination.destroyed)
                 {
@@ -1239,6 +1274,7 @@ export function createFakeDevice(options = {}){
                 refuse('writeBuffer: a destroyed buffer');
                 return;
             }
+            beforeDraws(buffer, 'writeBuffer');
             const source = ArrayBuffer.isView(data)
                 ? new Uint8Array(data.buffer, data.byteOffset + sourceAt, length)
                 : new Uint8Array(data, sourceAt, length);
@@ -1288,6 +1324,13 @@ export function createFakeDevice(options = {}){
         /** @param {any[]} buffers */
         submit(buffers){
             stats.submits++;
+            for (const [read, encoder] of indexed)
+            {
+                if (buffers.some(({ encoder: sent })=>sent === encoder))
+                {
+                    indexed.delete(read);
+                }
+            }
             for (const buffer of buffers)
             {
                 // An invalid command buffer is refused whole, as a device

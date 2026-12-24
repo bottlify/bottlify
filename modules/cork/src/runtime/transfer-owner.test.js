@@ -22,7 +22,8 @@ const TARGET = 0x2100;
 const SLOT = 0x3000;
 const STACK = 0x80000;
 const JUMP = [0xff, 0xe1]; // jmp ecx
-const placed = { dispatch: true, relinkQuiet: 0, relinkRegions: 1 };
+// Its code is relinked as it is translated, before any of it ran.
+const placed = { dispatch: true, relinkQuiet: 0, relinkUnrun: true, relinkRegions: 1 };
 const requiresTable = { skip: !features().tailCalls && 'no wasm function table' };
 
 /** @param {number} n */
@@ -304,7 +305,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
 async function rewritten(bits, count, evict, config, seed){
     const next = random(seed);
     const group = machines(bits, { volatileAfter: 100, cacheBytes: evict ? 1 : 0,
-        relinkAfter: evict ? 0 : 1, relinkQuiet: 0, relinkRegions: 1, ...config }, count);
+        relinkAfter: evict ? 0 : 1, relinkQuiet: 0, relinkUnrun: true, relinkRegions: 1,
+        ...config }, count);
     const answers = [];
     const { bytes } = group[0];
     const caller = [0xff, 0xd1, 0x89, 7, 0xf4]; // call ecx; mov [edi], eax; hlt
