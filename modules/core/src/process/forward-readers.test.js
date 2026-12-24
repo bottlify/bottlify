@@ -102,10 +102,33 @@ test('what lies ahead of all the readers together stays within the most, unpacke
 
 test('one seen by its misses alone goes on where what they brought ends', ()=>{
     const { readers, asked } = following({ here: run(0, 23) });
-    readers.read(0, 7);
-    readers.read(8, 15);
-    readers.read(16, 23);
+    readers.read(0, { missed: true, end: 7 });
+    readers.read(8, { missed: true, end: 15 });
+    readers.read(16, { missed: true, end: 23 });
     assert.deepEqual(asked, [], 'what the last miss brought is still ahead');
-    readers.read(24, 24);
+    readers.read(24, { missed: true });
     assert.deepEqual(asked, [run(25, 32).filter(index=>index !== 24)]);
+});
+
+test('blocks ahead gone before their reader comes have less asked for, down to nothing, and more'
+    + ' again as it finds them', ()=>{
+    const { readers, asked } = following({ depth: 8, most: 8 });
+    [0, 1, 2].forEach(index=>readers.read(index));
+    assert.deepEqual(asked, [run(3, 10)]);
+    /** Every block it comes to was asked for ahead and is gone. */
+    let from = 3;
+    for (let losses = 0; losses < 6; losses++)
+    {
+        const before = asked.length;
+        while (asked.length === before && from < 49)
+        {
+            readers.read(from++, { missed: true });
+        }
+    }
+    const last = asked.at(-1)?.length ?? 0;
+    assert.ok(last <= 1, `${asked.map(blocks=>blocks.length)} asked for, loss after loss`);
+    const { length } = asked;
+    run(50, 149).forEach(index=>readers.read(index));
+    assert.ok((asked.at(-1)?.length ?? 0) >= 3 && asked.length > length,
+        `${asked.map(blocks=>blocks.length)}`);
 });

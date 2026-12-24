@@ -1504,9 +1504,11 @@ async function mountOneBundle(deps){
                 // What nobody waits for is asked for again by the read that wants it.
                 one.catch(()=>{});
             }
-            for (const { index } of absent)
+            for (const block of absent)
             {
-                readers?.read(index, first.at(-1)?.index);
+                // One on its way already is late, not missed.
+                readers?.read(block.index, { missed: first.includes(block),
+                    end: first.at(-1)?.index });
             }
             // Another read's request that fails is that read's failure to
             // report; this one comes back for the block if it is still absent.

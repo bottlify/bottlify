@@ -28,18 +28,24 @@ const JUMPS_AWAY = 3;
  * end where its file does. For a reader that jumps nothing is asked, and what was on its way
  * for one left behind is cancelled.
  *
+ * What is ahead must still be there as its reader comes: where memory is short, blocks ahead
+ * had one another put out, and a file of 50 MB came over the line twenty times. One gone halves
+ * what may be ahead, down to nothing; each step that finds its block gives a little back.
+ *
  * @param {ReadersDeps} deps
  */
 export function createForwardReaders({ block, absent, lastOf, depth, most, ask }){
     /**
-     * Each reader's last block, how far what was asked for it goes, the bytes between
-     * unpacked, its steps, and the reads elsewhere since the last.
+     * Each reader's last block, how far what was brought for it goes and what of it was asked
+     * ahead, the bytes between unpacked, its steps, and the reads elsewhere since the last.
      *
-     * @typedef {{ at: number, end: number, ahead: number, steps: number, jumps: number,
-     *     left: AbortController }} Reader
+     * @typedef {{ at: number, end: number, asked: number, ahead: number, steps: number,
+     *     jumps: number, left: AbortController }} Reader
      * @type {Reader[]}
      */
     const readers = [];
+    /** How much may lie ahead of all of them now, by what became of it: `most` at the most. */
+    let allowed = most;
 
     /** @param {Reader} reader */
     const goOn = reader=>{
@@ -55,7 +61,7 @@ export function createForwardReaders({ block, absent, lastOf, depth, most, ask }
         for (; end < last; end++)
         {
             const { offset, packed, length } = block(end + 1);
-            if (carried + packed > wanted || others + ahead + length > most)
+            if (carried + packed > wanted || others + ahead + length > allowed)
             {
                 break;
             }
@@ -72,6 +78,7 @@ export function createForwardReaders({ block, absent, lastOf, depth, most, ask }
         if (lacking > 0 && (lacking >= carried / 2 || end === last))
         {
             reader.end = end;
+            reader.asked = end;
             ask(blocks, reader.left.signal);
         }
     };
@@ -89,20 +96,30 @@ export function createForwardReaders({ block, absent, lastOf, depth, most, ask }
 
     return {
         /**
-         * The program read of block `index`; what its miss brings goes to `end`.
+         * The program read of block `index`; `missed`, it was not there, and what is brought
+         * for it goes to `end`.
          *
-         * @param {number} index @param {number} [end]
+         * @param {number} index @param {{ missed?: boolean, end?: number }} [how]
          */
-        read(index, end = index){
+        read(index, { missed = false, end = index } = {}){
             const reader = readers.find(one=>index >= one.at && index <= one.end + 1);
             if (reader === undefined)
             {
                 jumped();
-                readers.push({ at: index, end, ahead: 0, steps: 0, jumps: 0,
+                readers.push({ at: index, end, asked: -1, ahead: 0, steps: 0, jumps: 0,
                     left: new AbortController() });
                 return;
             }
             const moved = index > reader.at;
+            if (missed && index <= reader.asked)
+            {
+                allowed = allowed >>> 1;
+                reader.asked = -1;
+            }
+            else if (moved && !missed)
+            {
+                allowed = Math.min(most, allowed + (block(index).length >>> 3));
+            }
             reader.at = index;
             reader.end = Math.max(reader.end, end);
             reader.jumps = 0;
