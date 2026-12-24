@@ -41,6 +41,7 @@ import { writeRecords } from '../../../system/records.js';
 
 import { createStreams } from './msvcp60-streams.js';
 import { utf8 } from '../../../system/text.js';
+import { throwData, throwInfoOf, typeData } from './throw-data.js';
 
 /** No string can be longer: max_size(), the allocator's count less the two extra elements. */
 const npos = 0xffffffff;
@@ -81,13 +82,8 @@ const ERRORS = {
     range_error: ['runtime_error'],
 };
 
-/** The compiler's names for the type of a class, its catchable type and its throw. */
-/** @param {string} name */
-const typeOf = name=>(name === 'exception' ? '??_R0?AVexception@@@8' : `??_R0?AV${name}@std@@@8`);
-/** @param {string} name */
-const catchableOf = name=>`_CT${typeOf(name)}`;
-/** @param {string} name */
-const throwInfoOf = name=>`_TI${typeOf(name)}`;
+/** A class as the compiler decorates it: the runtime's `exception` is in no namespace here. */
+const classOf = (/** @type {string} */ name)=>(name === 'exception' ? name : `${name}@std`);
 /** @param {string} name */
 const copierOf = name=>(name === 'exception' ? '??0exception@@QAE@ABV0@@Z'
     : `??0${name}@std@@QAE@ABV01@@Z`);
@@ -204,7 +200,7 @@ export function createMsvcp60Functions(crt, host){
         members.tidy(scratch, true);
         free(scratch);
         throw new Thrown(crt._CxxThrowException.handler([object,
-            host.addressOf(throwInfoOf(name))]));
+            host.addressOf(throwInfoOf(classOf(name)))]));
     };
 
     /**
@@ -1238,38 +1234,17 @@ export function createMsvcp60Functions(crt, host){
             members.assignString(self + EXCEPTION_SIZE, other + EXCEPTION_SIZE);
             return self;
         };
-        /** @param {number} count @param {Record<number, number>} [values] */
-        const words = (count, values = {})=>{
-            const bytes = new Uint8Array(count * 4);
-            const view = new DataView(bytes.buffer);
-            for (const [at, value] of Object.entries(values))
-            {
-                view.setUint32(Number(at) * 4, value >>> 0, true);
-            }
-            return bytes;
-        };
-        /** The type descriptor: type_info's vtable (left null), a spare, the name. */
-        const descriptor = (/** @type {string} */ decorated)=>({ data: ()=>{
-            const bytes = new Uint8Array(8 + decorated.length + 1);
-            bytes.set([...decorated].map(character=>character.charCodeAt(0)), 8);
-            return bytes;
-        } });
         /** @type {Record<string, any>} */
         const exports = {
-            [typeOf('exception')]: descriptor('.?AVexception@@'),
             [copierOf('exception')]: crt['??0exception@@QAE@ABV0@@Z'],
-            // A catchable type: by value (not a simple type), at offset 0
-            // (pdisp -1: no virtual base), of its size, copied by its copy constructor.
-            [catchableOf('exception')]: { data: ()=>words(7, { 3: -1, 5: EXCEPTION_SIZE }),
-                pointers: [{ at: 4, to: typeOf('exception') },
-                    { at: 24, to: copierOf('exception') }] },
+            ...typeData(4, 'exception',
+                { size: EXCEPTION_SIZE, copier: copierOf('exception') }),
         };
         for (const [name, bases] of Object.entries(ERRORS))
         {
             const family = bases[0] ?? name;
             const chain = [name, ...bases, 'exception'];
             Object.assign(exports, {
-                [typeOf(name)]: descriptor(`.?AV${name}@std@@`),
                 [`??0${name}@std@@QAE@ABV${NARROW}@1@@Z`]:
                     thiscall(([self, message])=>constructError(self, name, message)),
                 [copierOf(name)]: thiscall(([self, other])=>copy(self, other, name)),
@@ -1296,22 +1271,16 @@ export function createMsvcp60Functions(crt, host){
                     const object = allocate(ERROR_SIZE);
                     copy(object, self, name);
                     throw new Thrown(crt._CxxThrowException.handler([object,
-                        host.addressOf(throwInfoOf(name))]));
+                        host.addressOf(throwInfoOf(classOf(name)))]));
                 }),
                 // The vtable, exported at its first slot: no complete object
                 // locator before it, so typeid of one finds no type.
-                [`??_7${name}@std@@6B@`]: { data: ()=>words(4), entry: 4, pointers: [
+                [`??_7${name}@std@@6B@`]: { data: ()=>new Uint8Array(16), entry: 4, pointers: [
                     { at: 4, to: `??_G${name}@std@@UAEPAXI@Z` },
                     { at: 8, to: `?what@${family}@std@@UBEPBDXZ` },
                     { at: 12, to: `?_Doraise@${name}@std@@MBEXXZ` }] },
-                [catchableOf(name)]: { data: ()=>words(7, { 3: -1, 5: ERROR_SIZE }),
-                    pointers: [{ at: 4, to: typeOf(name) }, { at: 24, to: copierOf(name) }] },
-                [`_CTA${chain.length}${typeOf(name)}`]: { data: ()=>words(1 + chain.length,
-                    { 0: chain.length }), pointers: chain.map((type, index)=>
-                    ({ at: 4 + index * 4, to: catchableOf(type) })) },
-                [throwInfoOf(name)]: { data: ()=>words(4), pointers: [
-                    { at: 4, to: `??1${name}@std@@UAE@XZ` },
-                    { at: 12, to: `_CTA${chain.length}${typeOf(name)}` }] },
+                ...typeData(4, classOf(name), { size: ERROR_SIZE, copier: copierOf(name) }),
+                ...throwData(4, chain.map(classOf), `??1${name}@std@@UAE@XZ`),
             });
             if (bases.length === 0)
             {

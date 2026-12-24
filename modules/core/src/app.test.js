@@ -36,7 +36,7 @@ import {
 import { journalEvents } from './process/system-host.js';
 import { liveDumpOf } from './process/live-dump.js';
 import {
-    groupBlocks, inParallel, withReadAhead, withWindow, refetchedIn, windowFor,
+    groupBlocks, inParallel, withWindow, refetchedIn, windowFor,
     NEAR_ROUND_TRIP_MS, READ_AHEAD_BYTES, retryingFetch,
 } from './process/bundle-mount.js';
 import {
@@ -263,23 +263,6 @@ test('a small gap is downloaded again rather than paid for in a round trip', ()=
     assert.equal(groupBlocks(far).length, 2, 'half a mebibyte is not');
 });
 
-test('a miss reaches ahead through the blocks that follow it', ()=>{
-    // A program reading an archive forward misses one block at a time, and each
-    // miss was one round trip. Reaching past the last wanted block turns the
-    // run into a few requests; what is already here is stepped over, not asked
-    // for again.
-    const layout = run(0, 40, 256 << 10);
-    const bundle = { block: (/** @type {number} */ index)=>layout[index], blockCount: 40 };
-    const resident = (/** @type {number} */ index)=>index === 6;
-
-    const reached = withReadAhead(layout.slice(3, 5), bundle, resident, [9, 3], 1 << 20);
-
-    assert.deepEqual(reached.map(block=>block.index), [3, 4, 5, 7, 8],
-        'four blocks of reach past the last wanted one, minus the resident one');
-    assert.ok(reached.slice(2).every(block=>block.ahead === true));
-    assert.equal(reached[2].offset, 5 * (256 << 10), 'with the container offsets');
-});
-
 test('a lone miss becomes its aligned window, minus what is already here', ()=>{
     // A miss costs a round trip whatever its size, so the request is the
     // two-mebibyte window of the container the miss falls in: blocks 8..15 at
@@ -347,19 +330,6 @@ test('a request is charged for every resident block inside its span', ()=>{
     assert.deepEqual(refetchedIn(group, bundle, resident), { blocks: 2, bytes: 2000 },
         'the bridged block and the named one, not the one outside the span');
     assert.deepEqual(refetchedIn({ blocks: [] }, bundle, resident), { blocks: 0, bytes: 0 });
-});
-
-test('read-ahead stops at the end of the bundle and adds nothing to nothing', ()=>{
-    const layout = run(0, 4, 256 << 10);
-    const bundle = { block: (/** @type {number} */ index)=>layout[index], blockCount: 4 };
-
-    assert.deepEqual(withReadAhead([layout[2]], bundle, ()=>false, [2]).map(block=>block.index),
-        [2, 3]);
-    assert.deepEqual(withReadAhead([], bundle, ()=>false, [0]), []);
-    assert.deepEqual(withReadAhead([layout[3]], bundle, ()=>false, [3]), [layout[3]],
-        'the last block has nothing after it');
-    assert.deepEqual(withReadAhead([layout[2]], bundle, ()=>false, [0, 7]), [layout[2]],
-        'a miss that does not continue the last fetch is left alone');
 });
 
 test('requests overlap, but only so many at a time', async()=>{

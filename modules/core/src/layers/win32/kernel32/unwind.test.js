@@ -323,10 +323,12 @@ test('a range a JIT installs a callback for is looked up through the callback', 
     m.putD(entry, 0x100);
     m.putD(entry + 4, 0x200);
     m.putD(entry + 8, 0x300);
+    const walker = { name: 'walker' };
     /** @type {number[][]} */
     const asked = [];
-    const unwinder = createUnwinder({ ...m.host(), callGuest: async(callback, args)=>{
+    const unwinder = createUnwinder({ ...m.host(), callGuest: async(callback, args, thread)=>{
         asked.push([callback, ...args]);
+        assert.equal(thread, walker, 'on the thread whose walk asks');
         return args[0] >= base + 0x100 && args[0] < base + 0x200 ? entry : 0;
     } });
     assert.equal(unwinder.install(0x150002, base, 0x1000, 0x7000, 0x8000), false,
@@ -335,12 +337,14 @@ test('a range a JIT installs a callback for is looked up through the callback', 
     assert.equal(unwinder.known(base + 0x180), true, 'the range is code the walk knows');
     assert.equal(unwinder.lookup(base + 0x180), null, 'not without asking the callback');
 
-    const found = await unwinder.resolve(base + 0x180);
+    const found = await unwinder.resolve(base + 0x180, walker);
     assert.deepEqual([found?.begin, found?.end, found?.unwindInfo],
         [base + 0x100, base + 0x200, base + 0x300]);
     assert.deepEqual(asked, [[0x7000, base + 0x180, 0x8000]]);
-    assert.equal(await unwinder.resolve(base + 0x800), null, 'the callback answering NULL');
-    assert.equal(await unwinder.resolve(0x41000), null, 'outside the range it is not asked');
+    assert.equal(await unwinder.resolve(base + 0x800, walker), null,
+        'the callback answering NULL');
+    assert.equal(await unwinder.resolve(0x41000, walker), null,
+        'outside the range it is not asked');
     assert.equal(asked.length, 2);
 
     assert.equal(unwinder.remove(0x150003), true, 'RtlDeleteFunctionTable by the identifier');
@@ -358,7 +362,7 @@ test('a growable table is searched by its entries in use, as the program grows i
     });
     const unwinder = createUnwinder(m.host());
     const handle = unwinder.addGrowable(table, 1, 2, base, base + 0x1000);
-    assert.equal((await unwinder.resolve(base + 0x18))?.begin, base + 0x10);
+    assert.equal((await unwinder.resolve(base + 0x18, null))?.begin, base + 0x10);
     assert.equal(unwinder.lookup(base + 0x38), null, 'the second entry is not in use yet');
     unwinder.grow(handle, 2);
     assert.equal(unwinder.lookup(base + 0x38)?.unwindInfo, base + 0xa0);
