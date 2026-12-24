@@ -26,7 +26,7 @@ import {
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
 import { createObjectFunctions, resourceKey } from './objects.js';
-import { POPUP_CLASS, letterOf, createMenuTracking } from './menu-track.js';
+import { POPUP_CLASS, createMenuTracking } from './menu-track.js';
 import { createDialogFunctions } from './dialogs.js';
 import { createDesktopFunctions } from './desktops.js';
 import { createRawInput } from './rawinput.js';
@@ -6721,7 +6721,7 @@ export function createWindowFunctions(host){
                         }
                         // The bar is the top-level window's, whichever control has the keys.
                         return menuTracking.keys(topLevelOf(record), typed === 0 ? ''
-                            : letterOf(typed, procReads(record)), thread);
+                            : guest[procReads(record) ? 'W' : 'A'].char(typed), thread);
                     }
                     // The window menu's size commands, as ShowWindow carries
                     // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
