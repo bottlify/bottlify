@@ -19,6 +19,9 @@
  *   not by what was inlined; they fail past a quarter over the listed and 100 bytes, in each
  *   of four runs. JavaScriptCore boxes none.
  *
+ * How often the engine's loop waits in a step is the machine's, so what a wait makes, and the
+ * numbers of its turns, are allowed more by as many waits as a step has more than the listed.
+ *
  * The engine's thread also makes garbage on purpose: a run that does not find it under its
  * maker's name says it could not measure.
  *
@@ -65,6 +68,10 @@ const NUMBERS_FLOOR = 100;
  * 1.8 times its median in one run of five, one of sound 1.4, and what grew is in every run.
  */
 const NUMBERS_AGREED = 4;
+/** What makes its garbage a wait and not a step: the bell, the link and the answer slept for. */
+const WAITED = new RegExp('^(.* cellar/src/(bell|wake|link)\\.js'
+    + '|.* modules/core/src/system/run-link\\.js'
+    + '|answered modules/core/src/layers/bridge/internal/callback\\.js)$');
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -88,11 +95,14 @@ export const seesWhatItMade = (seen, made)=>made > 0
     && Math.abs(seen / (made * KNOWN_BYTES) - 1) < 0.5;
 
 /**
- * @typedef {{ sites: Record<string, number>, numbers: number }} Listed  bytes a step
+ * @typedef {{ sites: Record<string, number>, numbers: number, waits?: number }} Listed
+ *     bytes a step, and the engine's waits a step they were read at
  * @typedef {{ bytes: number, line: number, steady: boolean }} Made
- * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number }} Measured  `grain`:
- *     the bytes a step one sample stands for over the whole run
- * @typedef {{ steps: number, sites: { site: string, bytes: number, samples: number }[] }} Window
+ * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number, waits?: number,
+ *     numbersWaits?: number }} Measured  `grain`: the bytes a step one sample stands for over
+ *     the whole run; `waits` a step, of the pass that names objects and of that of numbers
+ * @typedef {{ steps: number, waits?: number,
+ *     sites: { site: string, bytes: number, samples: number }[] }} Window
  */
 
 /**
@@ -143,6 +153,10 @@ const gone = (site, bytes, sites, grain)=>!sites.has(site) && bytes > GONE * gra
 
 const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3)));
 
+/** By how much a step waited more often than the list's, one where it did not or none is known.
+ * @param {number | undefined} waits @param {number | undefined} listed */
+const more = (waits, listed)=>(waits && listed ? Math.max(1, waits / listed) : 1);
+
 /**
  * What a scenario's threads made that its list does not allow, a line each.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
@@ -150,7 +164,8 @@ const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3))
  */
 export function judge(measured, listed){
     const found = [];
-    for (const [thread, { sites, numbers, grain }] of Object.entries(measured))
+    for (const [thread, { sites, numbers, grain, waits, numbersWaits }] of
+        Object.entries(measured))
     {
         const list = listed[thread];
         if (!list)
@@ -159,10 +174,11 @@ export function judge(measured, listed){
             continue;
         }
         const whole = Object.values(list.sites).reduce((sum, bytes)=>sum + bytes, 0);
+        const idler = more(waits, list.waits);
         for (const [site, { bytes, line, steady }] of sites)
         {
-            const allowed = list.sites[site];
-            if (steady && allowed === undefined)
+            const allowed = list.sites[site] * (WAITED.test(site) ? idler : 1);
+            if (steady && list.sites[site] === undefined)
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step`
                     + ' and is not listed');
@@ -170,7 +186,7 @@ export function judge(measured, listed){
             else if (steady && bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole)
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step, `
-                    + `${allowed} listed`);
+                    + `${list.sites[site]} listed`);
             }
         }
         for (const [site, bytes] of Object.entries(list.sites))
@@ -181,7 +197,8 @@ export function judge(measured, listed){
                     + ' none: take it off (--write)');
             }
         }
-        if (numbers > NUMBERS_GROWN * list.numbers + NUMBERS_FLOOR)
+        if (numbers > NUMBERS_GROWN * list.numbers * more(numbersWaits, list.waits)
+            + NUMBERS_FLOOR)
         {
             found.push(`${thread}: ${shown(numbers)} ${NUMBERS} a step, `
                 + `${list.numbers} listed`);
@@ -197,6 +214,10 @@ export function judge(measured, listed){
     return found;
 }
 
+/** @param {string} name @param {number | undefined} one @param {number | undefined} other */
+const least = (name, one, other)=>(one === undefined || other === undefined ? {}
+    : { [name]: Math.min(one, other) });
+
 /**
  * Two runs of a scenario as one that has only what both have, the less of each, and lacks
  * only what both lack. How often a thread slept in a step is the machine's, and makes a wait's
@@ -206,14 +227,16 @@ export function judge(measured, listed){
  */
 export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
     .filter(([thread])=>other[thread])
-    .map(([thread, { sites, numbers, grain }])=>{
+    .map(([thread, { sites, numbers, grain, waits, numbersWaits }])=>{
         const there = other[thread];
-        return [thread, { numbers: Math.min(numbers, there.numbers), grain: Math.min(grain,
-            there.grain) / 2, sites: new Map([...there.sites, ...sites].map(([site, made])=>{
-            const [a, b] = [sites.get(site), there.sites.get(site)];
-            return [site, { line: made.line, bytes: Math.min(a?.bytes ?? 0, b?.bytes ?? 0),
-                steady: Boolean(a?.steady && b?.steady) }];
-        })) }];
+        return [thread, { ...least('waits', waits, there.waits),
+            ...least('numbersWaits', numbersWaits, there.numbersWaits),
+            numbers: Math.min(numbers, there.numbers), grain: Math.min(grain,
+                there.grain) / 2, sites: new Map([...there.sites, ...sites].map(([site, made])=>{
+                const [a, b] = [sites.get(site), there.sites.get(site)];
+                return [site, { line: made.line, bytes: Math.min(a?.bytes ?? 0, b?.bytes ?? 0),
+                    steady: Boolean(a?.steady && b?.steady) }];
+            })) }];
     }));
 
 /**
@@ -229,7 +252,9 @@ export function medianOf(runs){
         .map(thread=>{
             const of = runs.map(run=>run[thread]);
             const names = new Set(of.flatMap(({ sites })=>[...sites.keys()]));
-            return [thread, { numbers: middle(of.map(({ numbers })=>numbers)),
+            const waits = of.flatMap(one=>one.waits ?? []);
+            return [thread, { ...waits.length > 0 ? { waits: middle(waits) } : {},
+                numbers: middle(of.map(({ numbers })=>numbers)),
                 grain: of.reduce((sum, { grain })=>sum + grain, 0) / of.length ** 2,
                 sites: new Map([...names].map(site=>{
                     const made = of.map(({ sites })=>sites.get(site));
@@ -261,7 +286,8 @@ export function shrink(measured, listed){
                         ? Number(shown(made.bytes)) : bytes];
                 })),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
-                : list.numbers }];
+                : list.numbers,
+            ...list.waits ? { waits: list.waits } : {} }];
     }));
 }
 
@@ -272,7 +298,8 @@ export function shrink(measured, listed){
  * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
  */
 export function anew(runs){
-    return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, { sites, numbers }])=>{
+    return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, { sites, numbers,
+        waits }])=>{
         const kept = [...sites.keys()].map(site=>{
             const seen = runs.filter(run=>run[thread].sites.has(site));
             const read = seen.map(run=>/** @type {Made} */ (run[thread].sites.get(site)).bytes)
@@ -282,7 +309,8 @@ export function anew(runs){
         }).filter(({ often, bytes })=>often && bytes > 0)
             .sort((a, b)=>(a.site < b.site ? -1 : 1));
         return [thread, { sites: Object.fromEntries(kept.map(({ site, bytes })=>
-            [site, Number(shown(bytes))])), numbers: Number(shown(numbers)) }];
+            [site, Number(shown(bytes))])), numbers: Number(shown(numbers)),
+        ...waits ? { waits: Number(shown(waits)) } : {} }];
     }));
 }
 
@@ -336,7 +364,10 @@ export async function measure(scenario){
         });
     const objects = await pass(NAMED, 'objects');
     const numbers = await pass([], 'numbers');
+    const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined
+        ? undefined : windows.map(one=>one.waits ?? 0).sort((a, b)=>a - b)[windows.length >> 1];
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
+        waits: waits(objects[thread]), numbersWaits: waits(numbers[thread]),
         sites: settled(objects[thread]),
         grain: INTERVAL / objects[thread]
             .reduce((/** @type {number} */ sum, /** @type {Window} */ one)=>sum + one.steps, 0),
