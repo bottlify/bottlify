@@ -25,7 +25,8 @@
  * pixels takes the one with the smaller coordinate, whichever way the line goes.
  */
 
-import { applyRop2, rop2Table, R2_COPYPEN } from './rop.js';
+import { R2_COPYPEN, rop2Table } from './rop.js';
+import { pixelOperation } from './words.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import { colorToPixel, intersectRect, isEmptyRect, surfaceBounds } from './surface.js';
 
@@ -74,7 +75,7 @@ export const WINDING = 2;
 export function createPainter(surface, clip, rop2){
     const bounds = intersectRect(clip ?? surfaceBounds(surface), surfaceBounds(surface));
     const mode = rop2 ?? R2_COPYPEN;
-    const table = rop2Table(mode);
+    const write = mode === R2_COPYPEN ? surface.write : pixelOperation(surface, rop2Table(mode));
     return {
         surface,
         clip: bounds,
@@ -89,7 +90,7 @@ export function createPainter(surface, clip, rop2){
             {
                 return;
             }
-            surface.write(x, y, applyRop2(table, pixel, surface.read(x, y)));
+            write(x, y, pixel, 0);
         },
         narrow(rect){
             return createPainter(surface, intersectRect(bounds, rect), mode);

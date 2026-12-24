@@ -27,13 +27,16 @@ import {
     SRCINVERT,
     SRCPAINT,
     WHITENESS,
-    applyRop,
-    applyRop2,
+    combineRow,
+    operationOf,
     rop2Table,
     ropTable,
     ropUsesPattern,
     ropUsesSource,
 } from './rop.js';
+
+/** @param {number} table @param {number} p @param {number} s @param {number} d */
+const applyRop = (table, p, s, d)=>operationOf(table)(p, s, d);
 
 /** @param {number} rop @param {number} p @param {number} s @param {number} d */
 const rop3 = (rop, p, s, d)=>applyRop(ropTable(rop), p, s, d);
@@ -108,14 +111,20 @@ test('an operation reports which operands it actually reads', ()=>{
     assert.equal(ropUsesPattern(ropTable(MERGECOPY)), true);
 });
 
-test('a binary raster operation is its code minus one', ()=>{
+test('a pen\'s operation is its code minus one, over the pen and what is there', ()=>{
     const pen = 0xff00ff00;
     const dest = 0xffff0000;
     /** @param {number} code */
-    const rop2 = code=>applyRop2(rop2Table(code), pen, dest);
+    const rop2 = code=>applyRop(rop2Table(code), pen, 0x12345678, dest);
     assert.equal(rop2(R2_COPYPEN), pen >>> 0);
     assert.equal(rop2(R2_NOT), (~dest) >>> 0);
     assert.equal(rop2(R2_XORPEN), (pen ^ dest) >>> 0);
     assert.equal(rop2(R2_NOP), dest >>> 0);
     assert.equal(rop2(R2_WHITE), 0xffffffff);
+});
+
+test('a run of words is each word through the operation, and nothing beside it', ()=>{
+    const own = Uint32Array.of(1, 2, 3, 4, 5);
+    combineRow(ropTable(SRCINVERT), own, own, [9, 9, 0xffffffff, 7, 9], 2, 4);
+    assert.deepEqual([...own], [1, 2, 0xfffffffc, 3, 5]);
 });
