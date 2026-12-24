@@ -509,6 +509,59 @@ test('the time two threads could compute at once is counted, over the run and at
     assert.equal(a.state === ThreadState.TERMINATED, false);
 });
 
+test('one executor more is asked for by need, once it has lasted, or at once by a mask that names'
+    + ' none open; and the report names it and a thread that spins', ()=>{
+    /** @type {number[]} */
+    const asked = [];
+    /** @returns {number[]} */
+    const all = ()=>asked;
+    const withNeed = (/** @type {any} */ cpu)=>({ ...cpu, processors: ()=>3,
+        executorsByNeed: ()=>true, wantExecutor: (/** @type {number} */ index)=>{
+            asked.push(index);
+            return true;
+        } });
+    let wall = 0;
+    const cpu = withNeed(fakeCpu(Infinity));
+    cpu.runSlice = (/** @type {number} */ max)=>{
+        wall += 0.25;
+        return max;
+    };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
+        wall: ()=>wall, now: ()=>wall });
+    const made = (/** @type {string} */ name)=>sched.create({ entry: 1, stackTop: 2,
+        tebAddress: 0xa000, name });
+    const run = (/** @type {number} */ ms)=>{
+        for (let turn = 0; turn < ms * 4; turn++)
+        {
+            sched.runOnce();
+        }
+    };
+    made('a');
+    const b = made('b');
+    run(2900);
+    assert.equal(asked.length, 0, 'two compute, for less than it takes');
+    sched.block(b, 'an event');
+    run(3000);
+    sched.wake(b);
+    run(2900);
+    assert.equal(asked.length, 0, 'counted afresh after a rest');
+    run(1200);
+    assert.equal(asked.at(0), 1);
+    run(10_000);
+    assert.ok(asked.every(index=>index === 1), 'no other while that one is on its way');
+    const { changes, spun } = sched.diagnostics().executorNeed;
+    assert.deepEqual(changes.map((/** @type {any} */ one)=>[one.index, one.opened, one.share]),
+        [[1, true, 1]]);
+    assert.ok(changes[0].atMs > 8000 && changes[0].atMs < 10_100, `${changes[0].atMs}`);
+    assert.deepEqual(Object.keys(spun), ['a'], 'alone for whole windows, and never a call');
+    // Bound to a processor whose executor is not open.
+    const before = asked.length;
+    const pinned = made('pinned');
+    pinned.affinityMask = 4;
+    run(1);
+    assert.ok(all().slice(before).includes(2), `at once: ${asked.slice(before)}`);
+});
+
 test('a thread keeps its place among its equals until its quantum is used, however many turns'
     + ' that is', ()=>{
     const { sched, c, d, turns } = quarters();

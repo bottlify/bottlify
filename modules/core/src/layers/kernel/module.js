@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { NEED_RULE } from './internal/executor-need.js';
 import { roomDenied } from '../../system/byte-range.js';
 import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG, createHandleWords }
     from './internal/handle-words.js';
@@ -21,6 +22,8 @@ import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
 
+/** How often the need of executors is looked at where no turn does (`lookAtNeed`). */
+const NEED_LOOK_MS = 5000;
 /** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
 
@@ -263,7 +266,7 @@ export function createKernelModule(){
              *          lookAside: (() => void) | undefined, readyWord: number,
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
-             *          unwake: (() => void) | null }}
+             *          unwake: (() => void) | null, needLook: any }}
              */
             const state = {
                 stacks,
@@ -276,6 +279,7 @@ export function createKernelModule(){
                 disposed: false,
                 // Stops this machine hearing the link's wakes (`onWake`).
                 unwake: null,
+                needLook: null,
                 refreshClock: undefined,
                 othersRunning: undefined,
                 hostAnswering: undefined,
@@ -416,6 +420,7 @@ export function createKernelModule(){
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
+                needRule: { ...NEED_RULE, ...config?.needRule },
                 // The guest's Sleep reads it (`mirrorReady`).
                 readyChanged: (/** @type {number} */ count)=>{
                     if (state.readyWord !== 0)
@@ -432,6 +437,9 @@ export function createKernelModule(){
                 ...published(cpu, log),
             });
             log.metrics.onFrame(()=>state.scheduler.publish());
+            // The turns look too; a process whose every thread waits has none.
+            state.needLook = setInterval(()=>state.scheduler.lookAtNeed(), NEED_LOOK_MS);
+            state.needLook.unref?.();
             // Where the guest finds each handle's object, once kernel32 places
             // the table (`placeWords`); until then nothing is written.
             const handleWords = createHandleWords(
@@ -1668,6 +1676,7 @@ export function createKernelModule(){
                 // Its waiters from other machines stay on it.
                 current.sync?.settleAll(ourThread(current), current.scheduler?.all() ?? []);
                 current.unwake?.();
+                clearInterval(current.needLook);
                 current.handles?.dispose();
                 current.processes?.dispose();
                 current.scheduler?.dispose();

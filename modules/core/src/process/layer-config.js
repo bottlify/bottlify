@@ -130,6 +130,8 @@ export async function layerConfig(deps){
             // Spread over the executors, or for a debugging run kept on the
             // process's own (the kernel's `placement`).
             placement: options.cpu?.placement,
+            // When one executor more is opened and one let go, in place of the kernel's rule.
+            needRule: options.cpu?.executorNeed,
             // Every thread gets the stack the image was linked to expect, the
             // way Windows does -- not a fixed small one. A program that recurses
             // in a worker thread, or builds a large structure on its stack,
@@ -188,8 +190,6 @@ export async function layerConfig(deps){
             ...(options.cpu?.executorWorker ? { executorWorker: options.cpu.executorWorker } : {}),
             // An executor whose worker went is a loss of the run's (`executorsLost`).
             divergence: reportDivergence,
-            learnExecutors: options.startedBeside !== true,
-            executorIdleMs: options.cpu?.executorIdleMs,
             executorsAfterMs: options.cpu?.executorsAfterMs,
             ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
