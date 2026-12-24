@@ -59,6 +59,20 @@ export const threadIdOf = thread=>{
 };
 
 /**
+ * A key as GetKeyState answers it, for all that handles a message: as of the last input message
+ * its thread took, and as it is now until the thread took one. A person's key may be up again
+ * long before a slow program comes to the click it was held for. What wants the keys as they
+ * are at this moment asks GetAsyncKeyState's source (`host.asyncKeyState`).
+ *
+ * @param {{ queue?: any, keyState?: (vk: number) => number, callerThread?: () => unknown }} host
+ * @param {number} vk @param {unknown} [thread]  the one handling it, named past an await
+ * @returns {number} 0x8000 while down, 1 for its toggle
+ */
+export const keyStateOf = (host, vk, thread = host.callerThread?.())=>
+    host.queue?.syncedKeyState?.(vk, thread === undefined ? undefined : threadIdOf(thread))
+        ?? host.keyState?.(vk) ?? 0;
+
+/**
  * @typedef {Object} PostedMessage
  * @property {number} hwnd        Zero for a message that belongs to the thread.
  * @property {number} message
@@ -118,8 +132,6 @@ const WM_HOTKEY = 0x0312;
 /** The two presses a hot key can be registered on; a release never fires one. */
 const WM_KEYDOWN = 0x0100;
 const WM_SYSKEYDOWN = 0x0104;
-const WM_KEYUP = 0x0101;
-const WM_SYSKEYUP = 0x0105;
 
 /** RegisterHotKey's modifier bits. */
 const MOD_ALT = 0x0001;
@@ -201,6 +213,10 @@ const MODIFIER_SIDES = new Map([[0x10, [0xa0, 0xa1]], [0x11, [0xa2, 0xa3]], [0x1
 const RIGHT_SHIFT_SCAN = 0x36;
 /** A key message's lParam bit for a key with the E0 prefix. */
 const EXTENDED_KEY = 1 << 24;
+/** VK_CAPITAL, VK_NUMLOCK and VK_SCROLL: the keys whose toggle the keyboard keeps. */
+const LOCK_KEYS = new Set([0x14, 0x90, 0x91]);
+/** VK_XBUTTON2, the last of the virtual keys that are buttons. */
+const LAST_BUTTON = 0x06;
 
 /**
  * What an input message changes in the synchronous key state: the keys it
@@ -238,6 +254,24 @@ function inputChange(message, wParam){
 }
 
 /**
+ * The left or right key a shift's, control's or alt's message is of, by the input layer's word
+ * or the message's scan code and extended bit; null for any other key.
+ *
+ * @param {number} vk @param {{ lParam?: number, side?: number }} message
+ */
+function sideOf(vk, { lParam = 0, side }){
+    const sides = MODIFIER_SIDES.get(vk);
+    if (!sides)
+    {
+        return null;
+    }
+    const right = side !== undefined ? side === sides[1]
+        : vk === VK_SHIFT ? (lParam >>> 16 & 0xff) === RIGHT_SHIFT_SCAN
+            : (lParam & EXTENDED_KEY) !== 0;
+    return right ? sides[1] : sides[0];
+}
+
+/**
  * @param {Object} [options]
  * @param {() => number} [options.timeNow]  `now` brought up to the host's clock: what a
  *        timer's due time is counted from.
@@ -256,7 +290,8 @@ function inputChange(message, wParam){
  *        thread is gone the timer is too.
  */
 export function createMessageQueue(options = {}){
-    const { now = ()=>0, timeNow = now, keyState = ()=>0, currentThread = ()=>null } = options;
+    const { now = ()=>0, timeNow = now, currentThread = ()=>null } = options;
+    const keyState = options.keyState ?? (()=>0);
     /** @type {(import('./structs.js').MessageFields & { unicode?: boolean })[]} */
     const pending = [];
     /**
@@ -284,12 +319,6 @@ export function createMessageQueue(options = {}){
     const looksHere = { found: 0, filtered: 0, timed: 0, emptied: 0 };
     /** @type {((thread: number | null, classes: number) => void)[]} */
     const newsListeners = [];
-    // The keys held as of the last key message taken, which is what
-    // TranslateMessage reads the modifiers from: the input layer may have let
-    // go of Control (a paste's chord is pressed and released at once) before
-    // the program gets to the V it was held for.
-    const keysAsTaken = new Uint8Array(256);
-    let heldKnown = false;
     /**
      * Each thread's synchronous key state, GetKeyState's and
      * GetKeyboardState's: the down bit (0x80) and the toggle bit (0x01) of
@@ -299,23 +328,82 @@ export function createMessageQueue(options = {}){
      * are. A slow loop that reads the left button while handling the
      * WM_LBUTTONDOWN it took sees it down, however long ago it was let go.
      *
-     * @type {Map<any, Uint8Array>}
+     * `known` is the keyboard as far as the thread has it: down as of its messages, the
+     * toggle as last read. A key that is otherwise by now moved elsewhere (`catchUp`).
+     *
+     * @type {Map<any, { table: Uint8Array, known: Uint8Array }>}
      */
     const synced = new Map();
-    /** @param {any} thread */
-    const syncedOf = thread=>{
-        let table = synced.get(thread);
-        if (!table)
+    /** A key as it is now, in the table's bits. @param {number} vk */
+    const liveKey = vk=>{
+        const state = keyState(vk);
+        return ((state & 0x8000) !== 0 ? 0x80 : 0) | (state & 0x01);
+    };
+    /**
+     * The keyboard as it stood before the input that waits for a thread, which has moved it
+     * already: each message undone, the last first.
+     *
+     * @param {any} thread
+     */
+    const keysBefore = thread=>{
+        const table = Uint8Array.from({ length: 256 }, (_, vk)=>(vk === 0 ? 0 : liveKey(vk)));
+        for (let at = pending.length - 1; at >= 0 && options.keyState; at--)
         {
-            table = new Uint8Array(256);
-            for (let vk = 1; vk < 256; vk++)
+            const entry = pending[at];
+            const change = input.has(entry) && belongs(entry, thread)
+                ? inputChange(entry.message, entry.wParam) : null;
+            for (const vk of change?.keys ?? [])
             {
-                const state = keyState(vk);
-                table[vk] = ((state & 0x8000) !== 0 ? 0x80 : 0) | (state & 0x01);
+                const wasDown = !change?.down || (vk > LAST_BUTTON
+                    && (entry.lParam & PREVIOUS_KEY_STATE) !== 0);
+                const side = sideOf(vk, entry);
+                for (const key of side === null ? [vk] : [vk, side])
+                {
+                    table[key] = (wasDown ? 0x80 : 0)
+                        | (table[key] ^ (LOCK_KEYS.has(key) && !wasDown ? 1 : 0)) & 0x01;
+                }
             }
-            synced.set(thread, table);
         }
         return table;
+    };
+    /** @param {any} thread */
+    const syncedOf = thread=>{
+        let state = synced.get(thread);
+        if (!state)
+        {
+            state = { table: keysBefore(thread), known: keysBefore(thread) };
+            synced.set(thread, state);
+        }
+        return state;
+    };
+    /** Whether input that moves a key waits for a thread. @param {any} thread @param {number} vk */
+    const movesYet = (thread, vk)=>pending.some(entry=>input.has(entry) && belongs(entry, thread)
+        && inputChange(entry.message, entry.wParam)?.keys.some(key=>key === vk
+            || MODIFIER_SIDES.get(key)?.includes(vk)));
+    /**
+     * A key that moved with no message of it for this thread - it went to another's window, or
+     * was dropped with its own - is as it is now; one whose message still waits is not, and
+     * what SetKeyboardState made of a key stands until the key moves (Wine's input.c,
+     * test_GetKeyState).
+     *
+     * @param {any} thread @param {number} vk
+     */
+    const catchUp = (thread, vk)=>{
+        const state = synced.get(thread);
+        if (!state || !options.keyState)
+        {
+            return;
+        }
+        const [live, knew] = [liveKey(vk), state.known[vk]];
+        if (live === knew || movesYet(thread, vk))
+        {
+            return;
+        }
+        const pressed = (live & ~knew & 0x80) !== 0;
+        const toggle = ((live ^ knew) & 0x01) !== 0 ? live & 0x01
+            : state.table[vk] & 0x01 ^ (pressed ? 1 : 0);
+        state.table[vk] = live & 0x80 | toggle;
+        state.known[vk] = live;
     };
     /**
      * An input message taken: its key's or button's transition, in the
@@ -324,13 +412,13 @@ export function createMessageQueue(options = {}){
      * @param {any} thread
      * @param {{ message: number, wParam: number, lParam?: number, side?: number }} entry
      */
-    const takeInput = (thread, { message, wParam, lParam = 0, side = undefined })=>{
-        const change = inputChange(message, wParam);
+    const takeInput = (thread, entry)=>{
+        const change = inputChange(entry.message, entry.wParam);
         if (change === null)
         {
             return;
         }
-        const table = syncedOf(thread);
+        const { table, known } = syncedOf(thread);
         /** @param {number} vk @param {boolean} down */
         const set = (vk, down)=>{
             if (down && (table[vk] & 0x80) === 0)
@@ -338,6 +426,7 @@ export function createMessageQueue(options = {}){
                 table[vk] ^= 0x01;
             }
             table[vk] = (table[vk] & 0x01) | (down ? 0x80 : 0);
+            known[vk] = (liveKey(vk) & 0x01) | (down ? 0x80 : 0);
         };
         for (const vk of change.keys)
         {
@@ -350,11 +439,12 @@ export function createMessageQueue(options = {}){
                 set(vk, change.down);
                 continue;
             }
-            const right = side !== undefined ? side === sides[1]
-                : vk === VK_SHIFT ? (lParam >>> 16 & 0xff) === RIGHT_SHIFT_SCAN
-                    : (lParam & EXTENDED_KEY) !== 0;
-            set(right ? sides[1] : sides[0], change.down);
+            set(/** @type {number} */ (sideOf(vk, entry)), change.down);
             set(vk, ((table[sides[0]] | table[sides[1]]) & 0x80) !== 0);
+        }
+        for (let vk = 1; vk < 256; vk++)
+        {
+            catchUp(thread, vk);
         }
     };
 
@@ -1559,16 +1649,17 @@ export function createMessageQueue(options = {}){
                 const entry = pending[index];
                 if (filter.remove)
                 {
+                    if (input.has(entry))
+                    {
+                        syncedOf(running());
+                    }
                     pending.splice(index, 1);
                     retrieved++;
                     last = entry;
-                    takeInput(running(), entry);
-                    if (entry.message === WM_KEYDOWN || entry.message === WM_SYSKEYDOWN
-                        || entry.message === WM_KEYUP || entry.message === WM_SYSKEYUP)
+                    // What a program posts itself presses no key and lets go of none.
+                    if (input.has(entry))
                     {
-                        keysAsTaken[entry.wParam & 0xff] = entry.message === WM_KEYDOWN
-                            || entry.message === WM_SYSKEYDOWN ? 1 : 0;
-                        heldKnown = true;
+                        takeInput(running(), entry);
                     }
                     pumped.set(entry.message, (pumped.get(entry.message) ?? 0) + 1);
                 }
@@ -1603,13 +1694,19 @@ export function createMessageQueue(options = {}){
         last: ()=>last,
 
         /**
-         * GetKeyState's answer for the asking thread, or null before it took
+         * GetKeyState's answer for a thread, or null before it took
          * any input message (then the keys as they are answer).
          *
-         * @param {number} vk
+         * @param {number} vk @param {number | null} [thread]
          */
-        syncedKeyState: vk=>{
-            const table = synced.get(running());
+        syncedKeyState: (vk, thread)=>{
+            const asked = whose(thread);
+            if (!synced.has(asked) && movesYet(asked, vk & 0xff))
+            {
+                syncedOf(asked);
+            }
+            catchUp(asked, vk & 0xff);
+            const table = synced.get(asked)?.table;
             return table ? ((table[vk & 0xff] & 0x80) !== 0 ? 0x8000 : 0)
                 | (table[vk & 0xff] & 0x01) : null;
         },
@@ -1619,7 +1716,7 @@ export function createMessageQueue(options = {}){
          * @param {(address: number, bytes: Uint8Array) => void} write
          */
         writeSyncedKeyboard: (address, write)=>{
-            const table = synced.get(running());
+            const table = synced.get(running())?.table;
             if (!table)
             {
                 return false;
@@ -1628,28 +1725,19 @@ export function createMessageQueue(options = {}){
             return true;
         },
         /** GetKeyboardState's table for the asking thread, or null as above. */
-        syncedKeyboard: ()=>synced.get(running())?.slice() ?? null,
+        syncedKeyboard: ()=>synced.get(running())?.table.slice() ?? null,
         /**
          * SetKeyboardState: the asking thread's state from then on.
          *
          * @param {Uint8Array} bytes
          */
         setSyncedKeyboard: bytes=>{
-            const table = syncedOf(running());
+            const { table } = syncedOf(running());
             for (let vk = 0; vk < 256; vk++)
             {
                 table[vk] = bytes[vk] & 0x81;
             }
         },
-
-        /**
-         * Whether a key was down as of the last key message taken, or null
-         * before the first: the synchronous state, which moves as the thread
-         * takes its key messages rather than as the keys move.
-         *
-         * @param {number} vk
-         */
-        heldAsOfMessage: vk=>(heldKnown ? keysAsTaken[vk & 0xff] === 1 : null),
 
         /**
          * Drops everything queued for a window. A destroyed window's pending
