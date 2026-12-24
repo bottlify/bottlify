@@ -74,10 +74,11 @@ import { levelExtent } from './validity.js';
 import { BindingRun, DrawRecords, IdList } from './draw-records.js';
 import { blendPart } from '../webgpu/internal/blend-part.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
+import { createShaderTexts } from '../webgpu/internal/shader-text.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
     layoutKey, linkCompute,
-    linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
+    RETURN, linkDomain, linkGeometryDraw, linkProgram, normalized, ownEntries, translateShader,
 } from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
 import { GEOMETRY_DRAW_ENTRIES, createGeometry } from './geometry.js';
@@ -87,6 +88,8 @@ import { textureBreach } from '../webgpu/features.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { RESOURCE_DIMENSION, RETURN_TYPE } from './sm4.js';
 import { SYSTEM_VALUE } from './dxbc.js';
+
+/** @typedef {import('../webgpu/internal/shader-text.js').ShaderText} ShaderText */
 
 /**
  * The shapes WGSL has a depth texture of, which a float texture over a depth
@@ -997,7 +1000,7 @@ export function createRenderer(services){
         dumpLines.push(`shader ${dumpName(shader, kind)}: in ${made.inputs.map(
             input=>`${input.name}${input.index}@v${input.register}`).join(' ')} out ${
             made.outputs.map(output=>`${output.name}${output.index}@o${output.register}`)
-                .join(' ')}\n${made.body.filter(line=>typeof line === 'string').join('\n')}`);
+                .join(' ')}\n${made.body.replaceAll(RETURN, '    return;')}`);
     };
     /**
      * The first sixteen floats a draw's vertices start at in each bound
@@ -3055,6 +3058,24 @@ export function createRenderer(services){
 
     // --- shaders and pipelines ---
 
+    const shaderTexts = createShaderTexts(detail=>lose(detail));
+    /**
+     * A shader's translation whose body is a text let go of (`shader-text.js`): read by a link,
+     * it is kept while links read it.
+     *
+     * @param {any} shader @param {Parameters<typeof translateShader>[1]} [options]
+     * @returns {import('./wgsl.js').TranslatedShader & { text: ShaderText }}
+     */
+    const textOnDemand = (shader, options)=>{
+        const { body, ...rest } = translateShader(shader.container, options);
+        const text = shaderTexts.of(body, shader, one=>
+            translateShader(one.container, options).body);
+        text.hold();
+        return { ...rest, text, get body(){
+            return text.hold();
+        } };
+    };
+
     /**
      * @param {any} shader a shader object holding a parsed container, or null
      *     for the pixel stage of a draw that binds none
@@ -3079,7 +3100,7 @@ export function createRenderer(services){
                 const [multisampled, depth, biases, stored, stencil, sizes] = variant.split('|');
                 /** @param {string} slots */
                 const list = slots=>(slots ? slots.split(',').map(Number) : []);
-                made = translateShader(shader.container, {
+                made = textOnDemand(shader, {
                     multisampled: list(multisampled), depth: list(depth), stencil: list(stencil),
                     samplerBias: Object.fromEntries((biases ?? '').split(',').filter(Boolean)
                         .map(pair=>pair.split(':').map(Number))),
@@ -3095,7 +3116,7 @@ export function createRenderer(services){
         let translation = translations.get(shader);
         if (!translation)
         {
-            translation = translateShader(shader.container);
+            translation = textOnDemand(shader);
             translations.set(shader, translation);
         }
         return translation;
@@ -5548,7 +5569,7 @@ export function createRenderer(services){
 
     /**
      * @param {any} shader @param {Record<number, string>} formats @param {string} key
-     * @returns {{ translation: any, linked: { code: string, entries: any[],
+     * @returns {{ translation: any, linked: { text: ShaderText, entries: any[],
      *     unsupported: string[] } }}
      */
     const computeOf = (shader, formats, key)=>{
@@ -5561,14 +5582,17 @@ export function createRenderer(services){
         let translation = variants.get(key);
         if (!translation)
         {
-            translation = translateShader(shader.container, { uavFormats: formats });
+            translation = textOnDemand(shader, { uavFormats: formats });
             variants.set(key, translation);
         }
         let linked = linkedComputes.get(translation);
         if (!linked)
         {
-            linked = linkCompute(translation);
+            const { code, ...rest } = linkCompute(translation);
+            linked = { ...rest, text: shaderTexts.of(code, shader, one=>
+                linkCompute(translateShader(one.container, { uavFormats: formats })).code) };
             linkedComputes.set(translation, linked);
+            translation.text.letGo();
         }
         return { translation, linked };
     };
@@ -5577,7 +5601,7 @@ export function createRenderer(services){
      * A compute pipeline over the groups laid out as `groups` declare, built once for
      * its key; it refuses to build what the translator could not translate.
      *
-     * @param {string} key @param {string} code @param {string} entryPoint
+     * @param {string} key @param {string | ShaderText} code @param {string} entryPoint
      * @param {any[][]} groups @param {string} label @param {string[]} [unsupported]
      * @returns {Promise<{ gpu: any, layouts: any[], layout: any }>}  `layout`: the first
      */
@@ -5593,7 +5617,8 @@ export function createRenderer(services){
                 throw Object.assign(new Error(`the ${label} program cannot be translated:`
                     + ` ${unsupported.join('; ')}`), { untranslatable: true });
             }
-            const module = await backend.createShaderModule({ code, label });
+            const module = await backend.createShaderModule(
+                typeof code === 'string' ? { code, label } : { text: code, label });
             const made = groups.map((entries, index)=>layoutFor(entries, `${label}:${index}`));
             const gpu = await backend.createComputePipelineAsync({
                 label,
@@ -5607,7 +5632,8 @@ export function createRenderer(services){
     /**
      * The same over one group, a compute shader's or the renderer's own.
      *
-     * @param {string} key @param {string} code @param {any[]} entries @param {string} label
+     * @param {string} key @param {string | ShaderText} code @param {any[]} entries
+     * @param {string} label
      * @param {string[]} [unsupported]
      */
     const computePipelineFor = (key, code, entries, label, unsupported)=>
@@ -6549,7 +6575,7 @@ export function createRenderer(services){
                 kind: 'dispatch',
                 what: 'a dispatch was skipped',
                 ids: [...writes, ...reads.all()],
-                pipeline: computePipelineFor(`cs:${idOf(shader)}|${key}`, linked.code,
+                pipeline: computePipelineFor(`cs:${idOf(shader)}|${key}`, linked.text,
                     linked.entries, `d3d10:cs#${idOf(shader)}`, linked.unsupported),
                 entries,
                 grid: indirect
@@ -6869,6 +6895,7 @@ export function createRenderer(services){
                 return chain;
             }
             counters.frames++;
+            shaderTexts.frameShown();
             if (dumpLines && liveDump)
             {
                 dumpLines.push(`frame ${counters.frames - 1}: presents back buffer`
@@ -7169,6 +7196,7 @@ export function createRenderer(services){
                 replayMs: Math.round(counters.replayMs),
                 pipelineWaitMs: Math.round(counters.pipelineWaitMs),
                 shaders: backend?.shaderStats?.() ?? null,
+                shaderTexts: shaderTexts.stats(),
                 tessellation: tessellation ? tessellation.diagnostics() : null,
                 geometry: geometryPasses ? geometryPasses.diagnostics() : null,
                 held: heldBy.line(),
