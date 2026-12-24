@@ -49,6 +49,7 @@ import {
 } from './sockaddr.js';
 import { formatIpv4Text, formatIpv6Text, parseIpv4Text, parseIpv6Text } from './inet.js';
 import { guestInput } from '../kernel32/byte-input.js';
+import { HOSTNAME, isThisMachine } from './names.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { createRefusals } from '../common/refusal.js';
 import { bufferPort, guestBytesEqual, verifyGuestRange, writeRange } from '../../../system/port.js';
@@ -58,8 +59,7 @@ import { utf16z } from '../common/utf16.js';
 import { readToEnd } from '../common/stream-read.js';
 import { signed } from '../../../system/signature.js';
 
-/** The name this host answers to, and the only one it can resolve to itself. */
-export const HOSTNAME = 'bottlify';
+export { HOSTNAME };
 
 /**
  * The services of the services file Windows ships that a program may ask for
@@ -1427,7 +1427,7 @@ export function createWinsockFunctions(host){
         {
             return literal;
         }
-        return name === HOSTNAME || name === 'localhost' || name === '' ? INADDR_LOOPBACK : null;
+        return name === '' || isThisMachine(name) ? INADDR_LOOPBACK : null;
     };
 
     /**
@@ -2352,7 +2352,7 @@ export function createWinsockFunctions(host){
                 const name = pointer === 0 ? HOSTNAME : guest.cstr(pointer,
                     256);
                 const literal = parseAddress(name);
-                const known = name === HOSTNAME || name === 'localhost';
+                const known = isThisMachine(name);
                 if (literal !== INADDR_NONE || known)
                 {
                     return writeHostent(
@@ -2483,7 +2483,7 @@ export function createWinsockFunctions(host){
 
                 Promise.resolve().then(()=>{
                     const literal = parseAddress(name);
-                    const known = name === HOSTNAME || name === 'localhost';
+                    const known = isThisMachine(name);
                     if (literal !== INADDR_NONE || known)
                     {
                         answer(0, literal === INADDR_NONE ? INADDR_LOOPBACK : literal);
