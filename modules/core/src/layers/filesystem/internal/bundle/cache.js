@@ -218,6 +218,15 @@ export function createBlockCache(options){
         commit: index=>blocks.commit(nameOf(index)),
 
         /**
+         * Block `index` kept in memory, in place, till `unpin`: false where it is not here.
+         *
+         * @param {number} index
+         */
+        pin: index=>blocks.keep(nameOf(index)),
+        /** @param {number} index */
+        unpin: index=>void blocks.unkeep(nameOf(index)),
+
+        /**
          * `length` zeroed bytes of the run's memory for what a thread of the bundle's shares
          * with this one, till `deskOver`: where they lie.
          *
@@ -328,6 +337,8 @@ export function createBlockCache(options){
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room
  * @property {(index: number) => boolean} commit
+ * @property {(index: number) => boolean} pin
+ * @property {(index: number) => void} unpin
  * @property {(length: number) => number} desk
  * @property {() => void} deskOver
  * @property {(index: number) => void} abandon
