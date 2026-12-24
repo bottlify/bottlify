@@ -1125,7 +1125,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 
 ### `run/`
 
-- [`run/test-stages.mjs`](run/test-stages.mjs) - How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)`)
+- [`run/test-stages.mjs`](run/test-stages.mjs) - Do the tests pass - each package's, by stage, as `npm test` and CI run them - how far is the run, which file is running now, and which tests are longer than 30 s? One silent past the limit is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [core] [cork] [networking] [installer] [tools] [--limit 180]  (state: tools/run/reports/test-progress.txt)`)
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
 ### `translator/`

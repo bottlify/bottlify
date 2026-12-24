@@ -197,8 +197,8 @@
     "check:boundaries": "node ../../tools/checks/run-checks.mjs --only ^modules/core/",
     "check:package": "node scripts/check-package.mjs",
     "typecheck": "tsc --project jsconfig.json",
-    "test": "node --import ../cork/src/testing/workspace.preload.js --test --test-timeout=1200000 \"src/**/*.test.js\" \"scripts/**/*.test.js\" \"test/**/*.test.js\"",
-    "test:integration": "node --import ../cork/src/testing/workspace.preload.js --test --test-timeout=1200000 \"src/**/*.itest.js\"",
+    "test": "node ../../tools/run/test-stages.mjs unit core",
+    "test:integration": "node ../../tools/run/test-stages.mjs integration core",
     "test:realtime": "node scripts/test-realtime.mjs",
     "prepublishOnly": "npm run build && npm run check:package"
   }

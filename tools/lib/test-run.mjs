@@ -15,26 +15,41 @@
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { relative } from 'node:path';
+import { relative, resolve } from 'node:path';
 
 /**
  * @typedef {{ began: number, done: [string, number, boolean][], pass: number, fail: number,
- *     failures: string[], running?: string[] }} RunState
+ *     skipped: number, long: [string, number][], failures: string[], running?: string[] }} RunState
+ *     long: every test longer than 30 s, by its place and name
  */
 
+const REPORTER = new URL('./test-progress.mjs', import.meta.url).href;
+/** How long one file's tests may take together. */
+const FILE_MS = 1_800_000;
+/** What Windows takes on a command line is 32767 characters: the files of one runner there. */
+const LINE = process.platform === 'win32' ? 28_000 : Infinity;
+
+/** The first of the files a command line holds. @param {string[]} files @param {number} line */
+export function fitting(files, line = LINE){
+    let length = 0;
+    const end = files.findIndex(file=>(length += file.length + 3) > line);
+    return end < 0 ? files : files.slice(0, Math.max(1, end));
+}
+
 /**
- * @param {{ files: string[], cwd: string, statusFile: string, stage: string,
+ * @param {{ files: string[], cwd: string, root?: string, statusFile: string, stage: string,
  *     nodeArgs?: string[], limitMs?: number, concurrency?: number,
  *     env?: Record<string, string> }} set
+ *     `root`: what files are named from, the `cwd` by default
  * @returns {RunState} what the run did, failures by place
  */
 export function runTests(set){
-    const { files, cwd, statusFile, stage, nodeArgs = [], limitMs = 30_000, concurrency,
+    const { files, cwd, root = cwd, statusFile, stage, nodeArgs = [], limitMs = 30_000, concurrency,
         env = {} } = set;
     const stateFile = `${statusFile}.json`;
     rmSync(stateFile, { force: true });
     /** @param {string} file */
-    const key = file=>relative(cwd, file).replaceAll('\\', '/');
+    const key = file=>relative(cwd, resolve(cwd, file)).replaceAll('\\', '/');
     // A runner started from inside a test would report to that test, not run its own
     // reporters: it is started as a runner of its own.
     const outer = { ...process.env };
@@ -42,25 +57,33 @@ export function runTests(set){
     let left = files;
     for (;;)
     {
+        const now = fitting(left);
         const run = spawnSync(process.execPath, [...nodeArgs, '--test',
-            `--test-timeout=${limitMs}`,
+            // A whole file's, in the runner: a test's own limit is the reporter's to hold.
+            `--test-timeout=${Math.max(limitMs, FILE_MS)}`,
             ...concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`],
             '--test-reporter=dot', '--test-reporter-destination=stdout',
-            '--test-reporter=./tools/lib/test-progress.mjs', '--test-reporter-destination=stderr',
-            ...left],
+            `--test-reporter=${REPORTER}`, '--test-reporter-destination=stderr',
+            ...now],
         { cwd, stdio: ['ignore', 'ignore', 'inherit'], env: { ...outer, ...env,
-            TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_TOTAL: String(files.length),
+            TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_ROOT: root, TEST_PROGRESS_TOTAL: String(files.length),
             TEST_PROGRESS_STAGE: stage, TEST_PROGRESS_LIMIT_MS: String(limitMs) } });
         /** @type {RunState} */
         const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8'))
-            : { began: Date.now(), done: [], pass: 0, fail: 0, failures: [] };
+            : { began: Date.now(), done: [], pass: 0, fail: 0, skipped: 0, long: [],
+                failures: [] };
         const finished = new Set(state.done.map(([file])=>key(file)));
-        const remaining = left.filter(file=>!finished.has(key(file)));
+        const remaining = now.filter(file=>!finished.has(key(file)));
         // node --test exits 0 or 1 when it has run every file; anything else, or
         // files it never finished, is the runner itself gone.
         if ((run.status === 0 || run.status === 1) && remaining.length === 0)
         {
-            return state;
+            left = left.slice(now.length);
+            if (left.length === 0)
+            {
+                return state;
+            }
+            continue;
         }
         const crashed = new Set((state.running ?? []).map(key));
         // The runner ended as it ends (0, 1): a file's own process ended without its

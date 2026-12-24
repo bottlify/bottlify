@@ -12,25 +12,34 @@
  * no timer inside it - `--test-timeout` either - can end it. It writes one line
  * to `$TEST_PROGRESS_FILE` every few seconds (rewritten whole, so the file is
  * the run's state now) and to its own output at each file's end; at the run's
- * end, every file's time, slowest first.
+ * end, the slowest files, and every test longer than 30 s. A failure is said in one
+ * line where it happens and then whole, with what its file printed.
  *
  *     node --test --test-reporter=spec --test-reporter-destination=stdout \
  *         --test-reporter=./tools/lib/test-progress.mjs --test-reporter-destination=stderr ...
  *
  * `TEST_PROGRESS_TOTAL` is the number of files (the runner knows it);
  * `TEST_PROGRESS_STAGE` names the stage; `TEST_PROGRESS_LIMIT_MS` is how long a
- * test may run (default 30 000). Its counts at the end are left in
+ * test may run (default 30 000); `TEST_PROGRESS_ROOT` is what files are named from
+ * (default the working directory). Its counts at the end are left in
  * `$TEST_PROGRESS_FILE.json` for the runner (tools/lib/test-run.mjs).
  */
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { relative } from 'node:path';
+import { relative, resolve } from 'node:path';
+import { inspect } from 'node:util';
 
 const FILE = process.env.TEST_PROGRESS_FILE;
 const TOTAL = Number(process.env.TEST_PROGRESS_TOTAL ?? 0);
 const STAGE = process.env.TEST_PROGRESS_STAGE ?? 'tests';
 const LIMIT = Number(process.env.TEST_PROGRESS_LIMIT_MS ?? 30_000);
+const ROOT = process.env.TEST_PROGRESS_ROOT ?? process.cwd();
+/** A test this long is named at the run's end: it is one to cut into parts. */
+const LONG_MS = 30_000;
+/** Of what a failure says, the lines shown; of what its file printed, the characters. */
+const WHY_LINES = 60;
+const PRINTED = 4000;
 
 /** @param {number} ms */
 const clock = ms=>{
@@ -39,7 +48,7 @@ const clock = ms=>{
 };
 
 /** @param {string | undefined} file */
-const named = file=>(file ? relative(process.cwd(), file).replaceAll('\\', '/') : '?');
+const named = file=>(file ? relative(ROOT, file).replaceAll('\\', '/') : '?');
 
 /**
  * The processes this runner started for its files, each with the file it runs
@@ -83,11 +92,31 @@ export default async function* progress(source){
     const state = FILE ? `${FILE}.json` : null;
     /**
      * @type {{ began: number, done: [string, number, boolean][], pass: number, fail: number,
-     *     failures: string[] }}
+     *     skipped: number, long: [string, number][], failures: string[] }}
      */
     const before = state && existsSync(state) ? JSON.parse(readFileSync(state, 'utf8'))
-        : { began: Date.now(), done: [], pass: 0, fail: 0, failures: [] };
-    const { began, failures } = before;
+        : { began: Date.now(), done: [], pass: 0, fail: 0, skipped: 0, long: [], failures: [] };
+    const { began, failures, long } = before;
+    /** What each running file printed last. @type {Map<string, string>} */
+    const printed = new Map();
+    /** The files a failure was said of. @type {Set<string>} */
+    const failing = new Set();
+    /**
+     * A failure in one line, kept, and then whole.
+     *
+     * @param {string} where @param {any} error
+     */
+    const failed = (where, error)=>{
+        fail++;
+        const cause = error?.cause ?? error;
+        const failure = `FAIL ${where} - ${String(cause?.message ?? cause ?? '?')
+            .split('\n')[0].slice(0, 300)}`;
+        failures.push(failure);
+        write();
+        const whole = inspect(cause, { depth: 8 }).split('\n');
+        return `${failure}\n${whole.slice(0, WHY_LINES).map(each=>`    ${each}\n`).join('')}${
+            whole.length > WHY_LINES ? `    ... ${whole.length - WHY_LINES} lines more\n` : ''}`;
+    };
     /** @type {Map<string, number>} */
     const running = new Map();
     // Each running file's test now and when its last test began or ended: a test
@@ -97,12 +126,14 @@ export default async function* progress(source){
     const done = before.done;
     let pass = before.pass;
     let fail = before.fail;
+    let skipped = before.skipped;
     const line = ()=>{
         const now = Date.now();
         const files = TOTAL > 0 ? `${done.length}/${TOTAL} files` : `${done.length} files`;
         const busy = [...running].sort((a, b)=>a[1] - b[1]).slice(0, 3)
             .map(([file, since])=>`${named(file)} ${clock(now - since)}`);
-        return `[${STAGE}] ${files}, tests ${pass} pass ${fail} fail, ${clock(now - began)}`
+        return `[${STAGE}] ${files}, tests ${pass} pass ${fail} fail`
+            + `${skipped > 0 ? ` ${skipped} skipped` : ''}, ${clock(now - began)}`
             + (busy.length > 0 ? ` | running: ${busy.join(', ')}` : '');
     };
     // The state for the runner as well as the line: what was done and what ran
@@ -117,8 +148,8 @@ export default async function* progress(source){
             const listed = failures.length === 0 ? ''
                 : `\nfailed (${failures.length}):\n${failures.slice(-20).join('\n')}`;
             writeFileSync(FILE, `${line()}${listed}\n`);
-            writeFileSync(`${FILE}.json`, JSON.stringify({ began, done, pass, fail, failures,
-                running: [...running.keys()] }));
+            writeFileSync(`${FILE}.json`, JSON.stringify({ began, done, pass, fail, skipped, long,
+                failures, running: [...running.keys()] }));
         }
         catch {
             // A status file that cannot be written loses the view, not the run.
@@ -165,6 +196,13 @@ export default async function* progress(source){
             const failure = `FAIL ${file}:${what} - ran past ${Math.round(LIMIT / 1000)} s;`
                 + ' its process was ended';
             failures.push(failure);
+            for (const path of running.keys())
+            {
+                if (path.endsWith(file) || named(path).endsWith(file))
+                {
+                    failing.add(path);
+                }
+            }
             process.stderr.write(`${failure}\n`);
             write();
             try
@@ -179,48 +217,76 @@ export default async function* progress(source){
     watch.unref();
     try
     {
-        for await (const event of source)
+        for await (const { type, data } of source)
         {
-            const { type, data } = event;
-            if ((type === 'test:start' || type === 'test:pass' || type === 'test:fail')
-                && data.file)
+            if ((type === 'test:stdout' || type === 'test:stderr') && data.file)
             {
-                current.set(data.file, { at: Date.now(), name: data.name, line: data.line });
+                // Its file is named as on the command line, every other event's whole.
+                const file = resolve(data.file);
+                printed.set(file, `${printed.get(file) ?? ''}${data.message}`.slice(-PRINTED));
             }
-            if (type === 'test:start' && data.nesting === 0 && data.file && !running.has(data.file))
+            // These two come as it happens. The rest wait until the files before are over, and
+            // by them a file at work beside a slow one had been silent for minutes.
+            if ((type !== 'test:dequeue' && type !== 'test:complete') || !data.file)
             {
-                running.set(data.file, Date.now());
+                continue;
             }
-            else if ((type === 'test:pass' || type === 'test:fail') && data.details?.type === 'test'
-                && !(data.nesting === 0 && data.file && data.name === data.file))
+            const { file } = data;
+            const whole = data.nesting === 0 && resolve(data.name) === file;
+            if (type === 'test:dequeue')
             {
-                if (type === 'test:pass')
+                if (whole)
+                {
+                    running.set(file, Date.now());
+                }
+                else
+                {
+                    current.set(file, { at: Date.now(), name: data.name, line: data.line });
+                }
+                continue;
+            }
+            const { passed, duration_ms: ms = 0, error, type: kind } = data.details;
+            current.set(file, { at: Date.now(), name: data.name, line: data.line });
+            if (!whole)
+            {
+                if (kind === 'suite')
+                {
+                    continue;
+                }
+                if (ms > LONG_MS)
+                {
+                    long.push([`${named(file)}:${data.line ?? '?'} ${data.name}`, ms]);
+                }
+                if (data.skip !== undefined && data.skip !== false)
+                {
+                    skipped++;
+                }
+                else if (passed)
                 {
                     pass++;
                 }
                 else
                 {
-                    fail++;
-                    // Where it failed and why, in one line, as it happens.
-                    const error = data.details?.error;
-                    const why = String(error?.cause?.message ?? error?.message ?? error ?? '?')
-                        .split('\n')[0].slice(0, 300);
-                    const failure = `FAIL ${named(data.file)}:${data.line ?? '?'} ${data.name}`
-                        + ` - ${why}`;
-                    failures.push(failure);
-                    write();
-                    yield `${failure}\n`;
+                    failing.add(file);
+                    yield failed(`${named(file)}:${data.line ?? '?'} ${data.name}`, error);
                 }
+                continue;
             }
-            else if (type === 'test:summary' && data.file)
+            // A file that failed with no test of it failing: its process ended, or never began.
+            if (!passed && !failing.has(file))
             {
-                const since = running.get(data.file) ?? Date.now();
-                running.delete(data.file);
-                current.delete(data.file);
-                done.push([data.file, Date.now() - since, data.success]);
-                write();
-                yield `${line()}\n`;
+                yield failed(`${named(file)}:? the file itself`, error);
             }
+            if (!passed && printed.has(file))
+            {
+                yield `  printed by ${named(file)}:\n${printed.get(file)}\n`;
+            }
+            printed.delete(file);
+            running.delete(file);
+            current.delete(file);
+            done.push([file, ms, passed]);
+            write();
+            yield `${line()}\n`;
         }
     }
     finally
@@ -232,5 +298,8 @@ export default async function* progress(source){
     const slowest = done.sort((a, b)=>b[1] - a[1]).slice(0, 15)
         .map(([file, ms, success])=>`  ${clock(ms).padStart(7)}  ${success ? '' : 'FAILED '}`
             + named(file));
-    yield `[${STAGE}] done: ${line()}\nslowest files:\n${slowest.join('\n')}\n`;
+    const cut = long.sort((a, b)=>b[1] - a[1])
+        .map(([test, ms])=>`  ${clock(ms).padStart(7)}  ${test}\n`).join('');
+    yield `[${STAGE}] done: ${line()}\nslowest files:\n${slowest.join('\n')}\n${
+        cut && `tests longer than ${LONG_MS / 1000} s:\n${cut}`}`;
 }

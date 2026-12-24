@@ -14,8 +14,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { runTests } from './test-run.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fitting, runTests } from './test-run.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
@@ -32,21 +33,57 @@ test('a failure is said with its place, a dead file is said, and the run reaches
             write('a.test.js', [`test('passes', ()=>{});`]),
             write('b.test.js', [`test('fails here', ()=>{ throw new Error('the reason'); });`]),
             write('c.test.js', [`test('kills its process', ()=>{ process.exit(9); });`]),
-            write('d.test.js', [`test('still runs', ()=>{});`]),
+            write('d.test.js', [`test('still runs', ()=>{});`,
+                `test('left', { skip: 'why' }, ()=>{});`]),
         ];
         const statusFile = join(dir, 'status.txt');
         const state = runTests({ files, cwd: ROOT, statusFile, stage: 'sample' });
         assert.equal(state.done.length, 4, 'every file reached');
         assert.equal(state.pass, 2);
+        assert.equal(state.skipped, 1, 'a test left out is not one that passed');
         assert.ok(state.failures.some(line=>/b\.test\.js:2 fails here - the reason/.test(line)),
             state.failures.join('\n'));
-        assert.ok(state.failures.some(line=>/c\.test\.js/.test(line)), state.failures.join('\n'));
+        assert.ok(state.failures.some(line=>/c\.test\.js.*the file itself/.test(line)),
+            state.failures.join('\n'));
+        assert.equal(state.failures.length, 2, 'each said once');
         assert.match(readFileSync(statusFile, 'utf8'), /4\/4 files/);
     }
     finally
     {
         rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('a failure is shown whole, with what its file printed; a passing file prints nothing', ()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+    try
+    {
+        writeFileSync(join(dir, 'a.test.js'), `import { test } from 'node:test';
+            import assert from 'node:assert/strict';
+            test('compares', ()=>{ console.log('seen on the way');
+                assert.deepEqual({ kept: 1, offset: 917512 }, { kept: 1, offset: 8 }); });`);
+        writeFileSync(join(dir, 'b.test.js'), `import { test } from 'node:test';
+            test('passes', ()=>{ console.log('of no use'); });`);
+        const runner = pathToFileURL(join(ROOT, 'tools/lib/test-run.mjs')).href;
+        const { stderr } = spawnSync(process.execPath, ['--input-type=module', '-e',
+            `import { runTests } from ${JSON.stringify(runner)};
+            runTests({ files: ['a.test.js', 'b.test.js'], cwd: ${JSON.stringify(dir)},
+                statusFile: 'status.txt', stage: 'sample' });`], { cwd: dir, encoding: 'utf8' });
+        assert.match(stderr, /FAIL a\.test\.js:3 compares/);
+        assert.match(stderr, /\+ +offset: 917512[^]*- +offset: 8/, stderr);
+        assert.match(stderr, /printed by a\.test\.js:\nseen on the way/);
+        assert.doesNotMatch(stderr, /of no use/);
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('a runner is given the files its command line holds, one at least', ()=>{
+    assert.deepEqual(fitting(['aaaa', 'bbbb', 'cccc'], 14), ['aaaa', 'bbbb']);
+    assert.deepEqual(fitting(['aaaa', 'bbbb'], 100), ['aaaa', 'bbbb']);
+    assert.deepEqual(fitting(['aaaaaaaa', 'b'], 3), ['aaaaaaaa']);
 });
 
 test('a test past its limit has its process ended, is said with its name, and the run goes on',
@@ -73,9 +110,32 @@ test('a test past its limit has its process ended, is said with its name, and th
             assert.equal(state.pass, 1);
             assert.ok(state.failures.some(line=>/a\.test\.js.*ran past 3 s/
                 .test(line)), state.failures.join('\n'));
+            assert.equal(state.failures.length, 1, 'said once');
         }
         finally
         {
             rmSync(dir, { recursive: true, force: true });
         }
     });
+
+test('a file at work is not silent though a slow file before it holds its report back', ()=>{
+    const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+    try
+    {
+        const wait = (/** @type {number} */ ms)=>`()=>new Promise(done=>setTimeout(done, ${ms}))`;
+        const tests = (/** @type {string} */ name, /** @type {number} */ count)=>writeFileSync(
+            join(dir, name), [`import { test } from 'node:test';`, ...Array.from({ length: count },
+                (_, k)=>`test('part ${k}', ${wait(700)});`)].join('\n'));
+        // Both longer than the limit in all, no test of either anywhere near it.
+        tests('a.test.js', 8);
+        tests('b.test.js', 7);
+        const state = runTests({ files: ['a.test.js', 'b.test.js'], cwd: dir, concurrency: 2,
+            statusFile: join(dir, 'status.txt'), stage: 'sample', limitMs: 3000 });
+        assert.deepEqual([state.pass, state.failures], [15, []]);
+        assert.ok(state.done.every(([, ms])=>ms > 4000), 'each file\'s own time is known');
+    }
+    finally
+    {
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
