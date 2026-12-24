@@ -2555,6 +2555,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/d3d9-scene-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A Direct3D 9 program shaped like a game's scene: draws by shader out of dynamic and managed buffers, textures with levels of detail, constants, a blend by a colour, a stencil, a scissor and an occlusion query, in a pass into a texture and one onto the screen, for what the graphics worker allocates a frame",
+   "command": "node tools/fixtures/d3d9-scene-program.mjs OUT.exe [FRAMES] [DRAWS] [RESERVE_MB]",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/d3d11-frames-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
