@@ -369,6 +369,41 @@ test('no more than two bitmaps are under way, and the newest is never the one le
     handlers.screen.taken();
     screen.show(filled(gpu, 6, 1));
     assert.deepEqual(sent, [1, 2, 5, 6]);
+    // Two processes, each with its last one waiting; a third that ends takes its own with it.
+    screen.show(filled(gpu, 7, 1));
+    [[8, 1], [9, 2], [10, 3], [11, 2]].forEach(([value, source])=>
+        screen.show(filled(gpu, value, source)));
+    screen.forget(3);
+    [0, 0, 0].forEach(()=>handlers.screen.taken());
+    assert.deepEqual(sent, [1, 2, 5, 6, 7, 8, 11]);
+    assert.equal(closed.count, 4, '9, which a newer one replaced, and 10');
+});
+
+test('the next device is watched as well, and three lost within a minute are the end', async()=>{
+    const there = await arm(true);
+    /** @type {((info: any) => void)[]} */
+    const lose = [];
+    const another = async()=>{
+        const { device, queue } = createFakeDevice();
+        return Object.assign(device, { queue, lost: new Promise(resolve=>{
+            lose.push(resolve);
+        }) });
+    };
+    await there.lost(another);
+    for (const asked of [2, 3])
+    {
+        lose.at(-1)?.({ reason: 'unknown' });
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(lose.length, asked);
+        assert.deepEqual(there.losses, []);
+        assert.notEqual(there.figures(), null, 'there is a screen');
+    }
+    lose.at(-1)?.({ reason: 'unknown' });
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(lose.length, 3, 'no fourth is asked for');
+    assert.match(there.losses.join(), /4 lost within 60 s/);
+    handOver(there, 5, 1, 1, 2);
+    assert.equal(there.taken(), 1, 'a picture nobody shows is still given back');
 });
 
 test('a lost device costs the picture, not the screen: the next is on another device', async()=>{

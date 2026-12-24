@@ -599,8 +599,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 {
                     return { ...answer, screen: contextOf(viewport) };
                 }
-                canvasGiven = await giveCanvas(answer.worker, /** @type {any} */ (answer.link), viewport,
-                    frameClock && { at: frameClock.memory.byteOffset,
+                canvasGiven = await giveCanvas(answer.worker,
+                    /** @type {any} */ (answer.link), viewport, frameClock && { at: frameClock.memory.byteOffset,
                         length: frameClock.memory.byteLength }, {
                         shown(width, height, count){
                             picture.width = width;
@@ -922,7 +922,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // Awaited: a program in a worker of its own answers across its link.
         'debug.read': async(/** @type {number} */ address, /** @type {number} */ length)=>
             (await app.debug.read(address, length)).slice(),
-        presented: ()=>({ count: frames(), history: presented.slice() }),
+        // Shown on the graphics thread, each frame's record is not kept: said, not left empty.
+        presented: ()=>(shownSize ? { count: frames(), history: null,
+            notRecorded: 'the frames are shown on the graphics thread' }
+            : { count: frames(), history: presented.slice() }),
         // The clock's range of the run's memory, which the link carries as the
         // range: the page reads every frame's time without asking again
         // (`host/frame-clock.js`); null before a program starts.

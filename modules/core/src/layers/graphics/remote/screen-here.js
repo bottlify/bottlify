@@ -26,6 +26,10 @@ import { SHOWN_BYTES, openShown } from './shown.js';
  *     { tick: (at: number) => void }} ClockAt
  */
 
+/** The screen's devices lost within this time before no other is asked for. Chosen. */
+const DEVICES_LOST = 3;
+const DEVICES_LOST_MS = 60000;
+
 /**
  * @param {{ scope: any, opened: () => Promise<{ run: RunMemory, device: any }>,
  *     tell: (method: string, args: any[]) => void, clockAt?: ClockAt,
@@ -182,38 +186,55 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
             display.taken.show(serial, sharedNow());
         }
     };
+    /** When the screen's devices were lost, the last ones. @type {number[]} */
+    const losses = [];
+    /**
+     * The device is gone, and with it every picture kept. What a program drew with it stays
+     * lost; what its windows show from now on is drawn by another, on the same canvas. That one
+     * may go too, as the GPU's process restarts; with too many in a short time it is given up.
+     *
+     * @param {() => Promise<any>} another
+     */
+    const lost = async another=>{
+        if (!make || making)
+        {
+            return;
+        }
+        /** @type {() => void} */
+        let made = ()=>{};
+        making = new Promise(resolve=>{
+            made = resolve;
+        });
+        newest.clear();
+        uploads.clear();
+        device = null;
+        screen = null;
+        try
+        {
+            losses.push(sharedNow());
+            if (losses.length > DEVICES_LOST && losses[losses.length - 1]
+                - /** @type {number} */ (losses.shift()) < DEVICES_LOST_MS)
+            {
+                throw new Error(`${DEVICES_LOST + 1} lost within ${DEVICES_LOST_MS / 1000} s`);
+            }
+            const next = await another();
+            make(next);
+            next.lost?.then((/** @type {{ reason?: string }} */ info)=>{
+                if (info?.reason !== 'destroyed')
+                {
+                    lost(another);
+                }
+            });
+        }
+        catch (e){
+            tell('failed', [`no other GPU device for the canvas: ${errorText(e)}`]);
+        }
+        making = null;
+        made();
+    };
     return {
         put,
-        /**
-         * The device is gone, and with it every picture kept. What a program drew with it stays
-         * lost; what its windows show from now on is drawn by another, on the same canvas.
-         *
-         * @param {() => Promise<any>} another
-         */
-        async lost(another){
-            if (!make || making)
-            {
-                return;
-            }
-            /** @type {() => void} */
-            let made = ()=>{};
-            making = new Promise(resolve=>{
-                made = resolve;
-            });
-            newest.clear();
-            uploads.clear();
-            device = null;
-            screen = null;
-            try
-            {
-                make(await another());
-            }
-            catch (e){
-                tell('failed', [`no other GPU device for the canvas: ${errorText(e)}`]);
-            }
-            making = null;
-            made();
-        },
+        lost,
         showing: ()=>make !== null,
         figures: ()=>(screen ? { unseen, ...screen.figures() } : null),
         answers: {
@@ -291,7 +312,10 @@ export function screenHere({ scope, opened, tell, clockAt, tryCanvas }){
                         rects.push({ left: edges[i], top: edges[i + 1], right: edges[i + 2],
                             bottom: edges[i + 3] });
                     }
-                    screen?.veil(source, { width, height }, rects, bytes);
+                    if (!ended.has(source))
+                    {
+                        screen?.veil(source, { width, height }, rects, bytes);
+                    }
                 }),
             /** @param {number} source */
             unveil: source=>void screen?.unveil(source),

@@ -1,0 +1,353 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The player's way, in a browser: small programs (`fixtures/still-programs.mjs`) played by the
+ * player page (`run/play/`) from the engine's build, the canvas in the graphics worker, and the
+ * browser's own screenshot of it compared pixel for pixel with the same program's whose frames
+ * come back to the engine's thread. The other picture gates take their frames from a sink and
+ * never give the canvas away.
+ *
+ *     node tools/gates/player-gate.mjs [--only NAME] [--seconds 40] [--headed]
+ *
+ * Always on the software adapter. Exits 0 when all agree, 1 when one does not (the pictures are
+ * left in `reports/`), 3 where the browser's screenshots have no WebGPU canvas in them.
+ */
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { STILL } from '../fixtures/still-programs.mjs';
+import { launchWithGpu, shutdown } from '../lib/browser.mjs';
+import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
+import { REPO_ROOT, isMain, number, option } from '../lib/common.mjs';
+import { ensureEntry, servePlayer } from '../run/play.mjs';
+
+const REPORTS = join(REPO_ROOT, 'tools', 'gates', 'reports');
+/** SwiftShader shows a WebGPU canvas, and reads back beside one, only with the last three. */
+const SOFTWARE = ['--use-webgpu-adapter=swiftshader', '--enable-features=Vulkan',
+    '--use-vulkan=swiftshader', '--use-angle=swiftshader'];
+/** Chrome shows it so; its headless shell only with the flag, with which Chrome shows none. */
+const FLAGS = [SOFTWARE, [...SOFTWARE, '--disable-vulkan-surface']];
+/** The way compared with, and the player's. */
+const WAYS = /** @type {const} */ (['pixels', 'canvas']);
+
+/** @param {number} ms */
+const pause = ms=>new Promise(done=>setTimeout(done, ms));
+
+const STATUS = 'document.getElementById(\'status\')?.textContent ?? \'\'';
+
+/**
+ * @param {CdpEndpoint} cdp @param {string} sessionId @param {string} expression
+ * @returns {Promise<any>}
+ */
+async function evaluate(cdp, sessionId, expression){
+    const { result, exceptionDetails } = await cdp.send('Runtime.evaluate',
+        { expression, returnByValue: true, awaitPromise: true, userGesture: true }, sessionId);
+    if (exceptionDetails)
+    {
+        throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    }
+    return result.value;
+}
+
+/**
+ * @param {string} folder @param {string} name @param {Uint8Array} program
+ */
+async function packBottle(folder, name, program){
+    const files = join(folder, 'files', name);
+    mkdirSync(files, { recursive: true });
+    writeFileSync(join(files, 'still.exe'), program);
+    execFileSync(process.execPath, [join(REPO_ROOT, 'tools', 'bundles', 'make-btl.mjs'), 'pack',
+        files, name, '--entry=still.exe'], { stdio: ['ignore', 'ignore', 'inherit'],
+        env: { ...process.env, BOTTLIFY_BUNDLES: join(folder, 'bundles') } });
+    await ensureEntry(join(folder, 'bundles', name));
+}
+
+/**
+ * The page's canvas once it stands still, and with `ends` again once the program is over: the
+ * browser's screenshots of it, as PNG in base64.
+ *
+ * @param {CdpEndpoint} cdp @param {string} url @param {boolean} ends @param {number} seconds
+ */
+async function picturesOf(cdp, url, ends, seconds){
+    const { targetId, sessionId } = await openPage(cdp, url);
+    let crashed = false;
+    const off = cdp.on('Inspector.targetCrashed', (_params, from)=>{
+        crashed ||= from === sessionId;
+    });
+    await cdp.send('Inspector.enable', {}, sessionId);
+    /** @param {string} expression */
+    const ask = expression=>evaluate(cdp, sessionId, expression);
+    const deadline = Date.now() + seconds * 1000;
+    /**
+     * Looks until `look` answers something.
+     *
+     * @template T @param {string} what @param {() => Promise<T | null | false>} look
+     * @returns {Promise<T>}
+     */
+    const until = async(what, look)=>{
+        while (Date.now() < deadline)
+        {
+            await pause(400);
+            if (crashed)
+            {
+                throw new Error('the page crashed');
+            }
+            const found = await look();
+            if (found)
+            {
+                return found;
+            }
+        }
+        throw new Error(`${what} not within ${seconds} s (${await ask(STATUS)})`);
+    };
+    const still = ()=>{
+        let before = '';
+        return until('a picture that stands still', async()=>{
+            const clip = await ask(`(()=>{ const { x, y, width, height } =
+                document.getElementById('screen').getBoundingClientRect();
+                return { x, y, width, height, scale: 1 }; })()`);
+            const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', clip },
+                sessionId);
+            const same = data === before;
+            before = data;
+            return same && data;
+        });
+    };
+    try
+    {
+        await until('the page', ()=>ask(`document.getElementById('start')?.hidden === false
+            && (document.getElementById('start').click(), true)`));
+        await until('the last frame', async()=>{
+            const status = await ask(STATUS);
+            if (/^(failed|exited)/.test(status))
+            {
+                throw new Error(status);
+            }
+            return /\d+×\d+/.test(status);
+        });
+        const pictures = [await still()];
+        const { count, notRecorded } = await ask('window.bottlify.presented()');
+        if (ends)
+        {
+            await until('the end', async()=>(await ask(STATUS)).startsWith('exited'));
+            pictures.push(await still());
+        }
+        return { pictures, count, inWorker: notRecorded !== undefined };
+    }
+    finally
+    {
+        off();
+        await cdp.send('Target.closeTarget', { targetId }).catch(()=>{});
+    }
+}
+
+/**
+ * Two screenshots, looked at in a page: where they differ, and what the second has at each sample.
+ *
+ * @param {CdpEndpoint} cdp @param {string} sessionId @param {string[]} pictures
+ * @param {import('../fixtures/still-programs.mjs').Sample[]} samples
+ * @returns {Promise<{ sizes: string[], differing: number, first: number[] | null,
+ *     wrong: string[][] }>}
+ */
+const compare = (cdp, sessionId, pictures, samples)=>evaluate(cdp, sessionId, `(async()=>{
+            const samples = ${JSON.stringify(samples)};
+            const [a, b] = await Promise.all(${JSON.stringify(pictures)}.map(async data=>{
+                const image = await createImageBitmap(await (await fetch(
+                    'data:image/png;base64,' + data)).blob());
+                const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+                context.drawImage(image, 0, 0);
+                return context.getImageData(0, 0, image.width, image.height);
+            }));
+            const sizes = [a, b].map(({ width, height })=>width + 'x' + height);
+            const at = ({ data, width }, x, y)=>[0, 1, 2].reduce((rgb, i)=>
+                rgb * 256 + (data[(y * width + x) * 4 + i] ?? 0), 0);
+            const hex = rgb=>rgb.toString(16).padStart(6, '0');
+            const wrong = [a, b].map(image=>samples.filter(({ x, y, rgb })=>
+                at(image, x, y) !== rgb).map(({ x, y, rgb })=>x + ',' + y + ' is '
+                + hex(at(image, x, y)) + ', not ' + hex(rgb)));
+            let differing = 0;
+            let first = null;
+            for (let i = 0; sizes[0] === sizes[1] && i < a.data.length; i += 4)
+            {
+                if ([0, 1, 2].some(k=>a.data[i + k] !== b.data[i + k]))
+                {
+                    differing++;
+                    first ??= [i / 4 % a.width, Math.floor(i / 4 / a.width)];
+                }
+            }
+            return { sizes, differing, first, wrong };
+        })()`);
+
+/**
+ * A browser on the software adapter whose screenshots have a WebGPU canvas in them, tried on one
+ * cleared red; null where none has: every picture would be the same black.
+ *
+ * @param {boolean} headed @param {string} page  any of the server's
+ */
+async function browserThatShows(headed, page){
+    for (const extraFlags of FLAGS)
+    {
+        const browser = await launchWithGpu({ headed, extraFlags });
+        const cdp = new CdpEndpoint(browser.browserWs);
+        try
+        {
+            await cdp.open();
+            const { sessionId } = await openPage(cdp, page);
+            await pause(500);
+            const drawn = await evaluate(cdp, sessionId, `(async()=>{
+                const device = await (await navigator.gpu?.requestAdapter())?.requestDevice();
+                const canvas = document.createElement('canvas');
+                canvas.style = 'position: fixed; left: 0; top: 0; z-index: 9';
+                canvas.width = canvas.height = 64;
+                document.body.append(canvas);
+                const context = canvas.getContext('webgpu');
+                if (!device || !context)
+                {
+                    return false;
+                }
+                context.configure({ device, format: 'bgra8unorm', alphaMode: 'opaque' });
+                const encoder = device.createCommandEncoder();
+                encoder.beginRenderPass({ colorAttachments: [{
+                    view: context.getCurrentTexture().createView(), loadOp: 'clear',
+                    storeOp: 'store', clearValue: [1, 0, 0, 1] }] }).end();
+                device.queue.submit([encoder.finish()]);
+                return true;
+            })()`);
+            await pause(500);
+            if (drawn)
+            {
+                const { data } = await cdp.send('Page.captureScreenshot', { format: 'png',
+                    clip: { x: 0, y: 0, width: 64, height: 64, scale: 1 } }, sessionId, 8000);
+                const { wrong } = await compare(cdp, sessionId, [data, data],
+                    [{ x: 32, y: 32, rgb: 0xff0000 }]);
+                if (wrong[0].length === 0)
+                {
+                    return { browser, cdp, sessionId };
+                }
+            }
+        }
+        catch (e){
+            console.error(`a browser that did not answer: ${e instanceof Error ? e.message : e}`);
+        }
+        cdp.close();
+        await shutdown(browser);
+    }
+    return null;
+}
+
+/**
+ * @param {{ only?: string, seconds?: number, headed?: boolean }} [options]
+ * @returns {Promise<{ available: boolean, said: string[], failed: string[] }>}
+ */
+export async function playerGate({ only, seconds = 40, headed = false } = {}){
+    const names = Object.keys(STILL).filter(name=>!only || name === only);
+    if (names.length === 0)
+    {
+        throw new Error(`no program ${only}: ${Object.keys(STILL).join(', ')}`);
+    }
+    if (!existsSync(join(REPO_ROOT, 'modules', 'core', 'dist', 'core.js')))
+    {
+        throw new Error('the engine has no build: run npm run build first');
+    }
+    const folder = mkdtempSync(join(tmpdir(), 'bottlify-player-'));
+    /** @type {string[]} */
+    const said = [];
+    /** @type {string[]} */
+    const failed = [];
+    /** @type {Awaited<ReturnType<typeof servePlayer>> | null} */
+    let server = null;
+    /** @type {Awaited<ReturnType<typeof browserThatShows>>} */
+    let shows = null;
+    try
+    {
+        for (const name of names)
+        {
+            await packBottle(folder, name, STILL[name].program());
+        }
+        server = await servePlayer({ bundles: join(folder, 'bundles') });
+        const base = `http://127.0.0.1:${server.port}/`;
+        shows = await browserThatShows(headed, base);
+        if (!shows)
+        {
+            return { available: false, said, failed };
+        }
+        const { cdp, sessionId } = shows;
+        for (const name of names)
+        {
+            const { samples, ends = false } = STILL[name];
+            try
+            {
+                /** @type {Awaited<ReturnType<typeof picturesOf>>[]} */
+                const shown = [];
+                for (const way of WAYS)
+                {
+                    shown.push(await picturesOf(cdp, `${base}?bottle=${name}&graphics=${way}`,
+                        ends, seconds).catch(e=>{
+                        throw new Error(`${way}: ${e.message}`);
+                    }));
+                }
+                const faults = shown.flatMap(({ inWorker }, i)=>(
+                    inWorker === (WAYS[i] === 'canvas') ? []
+                        : [`${WAYS[i]}: the canvas was ${inWorker ? '' : 'not '}in the worker`]));
+                for (const [at, when] of ['', ' after its end'].slice(0, ends ? 2 : 1).entries())
+                {
+                    const { sizes, differing, first, wrong } = await compare(cdp, sessionId,
+                        shown.map(({ pictures })=>pictures[at]), at === 0 ? samples : []);
+                    faults.push(
+                        ...sizes[0] === sizes[1] ? []
+                            : [`the sizes differ${when}: ${sizes.join(' and ')}`],
+                        ...differing ? [`${differing} pixels differ${when}, the first at ${first}`]
+                            : [],
+                        ...wrong.flatMap((each, i)=>each.map(one=>`${WAYS[i]}: ${one}`)));
+                }
+                said.push(`${name}: ${shown.map(({ count }, i)=>
+                    `${count} shown by ${WAYS[i]}`).join(', ')}`);
+                if (faults.length)
+                {
+                    mkdirSync(REPORTS, { recursive: true });
+                    shown.forEach(({ pictures }, i)=>pictures.forEach((data, at)=>
+                        writeFileSync(join(REPORTS, `player-${name}-${WAYS[i]}-${at}.png`),
+                            Buffer.from(data, 'base64'))));
+                    failed.push(`${name}: ${faults.join('; ')}`);
+                }
+            }
+            catch (e){
+                failed.push(`${name}: ${e instanceof Error ? e.message : e}`);
+            }
+        }
+        return { available: true, said, failed };
+    }
+    finally
+    {
+        if (shows)
+        {
+            shows.cdp.close();
+            await shutdown(shows.browser);
+        }
+        await server?.close();
+        rmSync(folder, { recursive: true, force: true });
+    }
+}
+
+if (isMain(import.meta.url))
+{
+    const argv = process.argv.slice(2);
+    const { available, said, failed } = await playerGate({ only: option(argv, '--only', undefined),
+        seconds: number(argv, '--seconds', 40), headed: argv.includes('--headed') });
+    said.forEach(line=>console.log(line));
+    if (!available)
+    {
+        console.error('not measured: no WebGPU canvas of this browser is in its screenshots');
+        process.exit(3);
+    }
+    failed.forEach(line=>console.error(`FAILED ${line}`));
+    console.log(failed.length ? `player gate: ${failed.length} of the programs failed`
+        : `player gate: ${said.length} programs, the canvas the same both ways`);
+    process.exit(failed.length ? 1 : 0);
+}
