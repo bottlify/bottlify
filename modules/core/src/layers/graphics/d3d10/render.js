@@ -3930,7 +3930,7 @@ export function createRenderer(services){
                 const face = { compare: 'always', failOp: 'keep', depthFailOp: 'keep',
                     passOp: 'replace' };
                 /** @param {string} entryPoint @param {number} bit -1 for the depth */
-                const make = (entryPoint, bit)=>backend.createRenderPipeline({
+                const make = (entryPoint, bit)=>backend.createRenderPipelineAsync({
                     label: `${label}:${bit}`,
                     layout: pipelineLayout,
                     vertex: { module, entryPoint: 'vertexMain' },
@@ -4051,7 +4051,7 @@ export function createRenderer(services){
                         texture: { sampleType: 'float', viewDimension: '2d' } },
                     { binding: 1, visibility: STAGE.FRAGMENT, sampler: { type: 'filtering' } },
                 ], 'd3d10:mips');
-                const gpu = backend.createRenderPipeline({
+                const gpu = await backend.createRenderPipelineAsync({
                     label: `d3d10:mips:${format}`,
                     layout: backend.createPipelineLayout({
                         label: 'd3d10:mips', bindGroupLayouts: [layout],
@@ -4140,7 +4140,7 @@ export function createRenderer(services){
                             multisampled: true }
                         : { sampleType: 'unfilterable-float', viewDimension: '2d' } },
                 ], `d3d10:${kind}`);
-                const gpu = backend.createRenderPipeline({
+                const gpu = await backend.createRenderPipelineAsync({
                     label: `d3d10:${kind}:${format}`,
                     layout: backend.createPipelineLayout({
                         label: `d3d10:${kind}`, bindGroupLayouts: [layout],
