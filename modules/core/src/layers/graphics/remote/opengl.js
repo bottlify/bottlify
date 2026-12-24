@@ -133,7 +133,8 @@ export function playedOpengl(factory, services){
         allocate: memory.allocate,
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower, counting: GL_COUNTS });
+        borrower: services.borrower, counting: GL_COUNTS, lostAnswer: 0,
+        lose: services.divergence && (detail=>services.divergence?.(detail, 'loss')) });
     /** Apart from `spent`, which made what this closes over at every batch.
      * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
     const spentAfter = (sent, buffer, give)=>{
