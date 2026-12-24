@@ -2241,7 +2241,7 @@ export function createCorkHost(config){
                 ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);
             }
             else if (fits && ramBuffers.has(into.buffer)
-                && into.byteOffset + at + length <= wholeMemory.length)
+                && into.byteOffset + at + length <= wholeMemory.byteLength)
             {
                 wholeMemory.copyWithin(into.byteOffset + at + offset, ramFrom + from,
                     ramFrom + from + size);

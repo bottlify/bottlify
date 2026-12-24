@@ -833,7 +833,7 @@ export function createMemoryModule(){
                         machine.own(address, address + length, true);
                         const at = placedRun(address, length);
                         const ram = at < 0 ? null : api.shared(at + length);
-                        if (!ram || at + length > ram.length)
+                        if (!ram || at + length > ram.byteLength)
                         {
                             return null;
                         }

@@ -38,7 +38,8 @@ export function createLiveBytes(ram, given, chunks = []){
             const physical = given === null || given.has(page)
                 ? readableFrameOffset(memory, ram, ram.codeBase + page * 4096, 4096) : null;
             const at = physical === null ? -1 : ram.ramBase + physical;
-            lastAt = at + 4096 <= memory.length ? at : -1;
+            // Not by `length`, which V8 13.6's Maglev has below zero from 2 GiB on.
+            lastAt = at + 4096 <= memory.byteLength ? at : -1;
         }
         return lastAt < 0 ? 0 : memory[lastAt + (address & 0xfff)];
     };
