@@ -13,26 +13,25 @@
 
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
-import * as cork from '../../../../cork/src/index.js';
-import { testCache } from '../cache/testing.fixture.js';
-import { createCorkHost } from '../cpu/internal/cork-host.js';
-import { createWriteClock } from '../cpu/internal/write-clock.js';
-import { backDisjoint } from '../cpu/disjoint-frames.fixture.js';
-import { testAccount } from '../cpu/testing.fixture.js';
-import { testLog } from '../log/testing.fixture.js';
-import { cpuForMemory } from '../memory/cpu.fixture.js';
-import { memoryModule } from '../memory/module.js';
-import { spaceLending } from './remote/lending.fixture.js';
+import { testCache } from './layers/cache/testing.fixture.js';
+import { createCorkHost } from './layers/cpu/internal/cork-host.js';
+import { createWriteClock } from './layers/cpu/internal/write-clock.js';
+import { backDisjoint } from './layers/cpu/disjoint-frames.fixture.js';
+import { testAccount } from './layers/cpu/testing.fixture.js';
+import { testLog } from './layers/log/testing.fixture.js';
+import { cpuForMemory } from './layers/memory/cpu.fixture.js';
+import { memoryModule } from './layers/memory/module.js';
+import { spaceLending } from './layers/graphics/remote/lending.fixture.js';
 
 /** A frame of a space. */
 export const FRAME = 0x10000;
 
 /**
- * @param {{ bits?: 32 | 64, base?: number, frames?: number, executors?: number }} [options]
- *     the program's memory: `frames` of them from `base`
+ * @param {{ cork: any, bits?: 32 | 64, base?: number, frames?: number, executors?: number }} options
+ *     the translator, and the program's memory: `frames` of them from `base`
  */
-export async function apartMemory({ bits = 32, base = 0x40000000, frames = 64,
-    executors = 1 } = {})
+export async function apartMemory({ cork, bits = 32, base = 0x40000000, frames = 64,
+    executors = 1 })
 {
     const long = bits === 64;
     const run = await createMemory({ memory: { hot: 192 << 20 } });

@@ -16,22 +16,23 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import * as cork from '../../cork/src/index.js';
 import { apartMemory, placesOver } from './apart-memory.fixture.js';
 import { D3D10_BIND, D3D10_PRIMITIVE_TOPOLOGY, D3D10_USAGE, DXGI_FORMAT, IID }
-    from './d3d10/constants.js';
-import { defaultSwapChainDesc } from './d3d10/dxgi.js';
-import { createDirect3D10 } from './d3d10/root.js';
-import { colouredPixelShader, colouredVertexShader } from './d3d10/shader-fixtures.js';
-import { D3DFMT, D3DPT } from './d3d8/constants.js';
-import { createDirect3D9 } from './d3d9/device.js';
-import { GuestSpan } from './internal/guest-span.js';
-import { GL } from './opengl/constants.js';
-import { createOpengl } from './opengl/exports.js';
-import { playedDirect3D10, recordedDirect3D10 } from './remote/d3d10.js';
-import { playedAtOnce, playedDirect3D, recordedDirect3D } from './remote/direct3d.js';
-import { playedOpengl, recordedOpengl } from './remote/opengl.js';
-import { createBackend } from './webgpu/backend.js';
-import { createFakeDevice } from './webgpu/internal/fake-device.fixture.js';
+    from './layers/graphics/d3d10/constants.js';
+import { defaultSwapChainDesc } from './layers/graphics/d3d10/dxgi.js';
+import { createDirect3D10 } from './layers/graphics/d3d10/root.js';
+import { colouredPixelShader, colouredVertexShader } from './layers/graphics/d3d10/shader-fixtures.js';
+import { D3DFMT, D3DPT } from './layers/graphics/d3d8/constants.js';
+import { createDirect3D9 } from './layers/graphics/d3d9/device.js';
+import { GuestSpan } from './layers/graphics/internal/guest-span.js';
+import { GL } from './layers/graphics/opengl/constants.js';
+import { createOpengl } from './layers/graphics/opengl/exports.js';
+import { playedDirect3D10, recordedDirect3D10 } from './layers/graphics/remote/d3d10.js';
+import { playedAtOnce, playedDirect3D, recordedDirect3D } from './layers/graphics/remote/direct3d.js';
+import { playedOpengl, recordedOpengl } from './layers/graphics/remote/opengl.js';
+import { createBackend } from './layers/graphics/webgpu/backend.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const HDC = 0x900d;
 const SEEDS = 12;
@@ -324,7 +325,7 @@ for (const { api, open, bits, worker, place } of WAYS)
     test(`${api} in a ${bits}-bit process at 0x${place.base.toString(16)}, executors ${
         place.executors}, ${worker ? 'through the worker\'s calls' : 'drawn here'
     }: every byte uploaded is the GPU's`, { timeout: 120_000 }, async t=>{
-        const memory = await apartMemory({ bits, ...place });
+        const memory = await apartMemory({ cork, bits, ...place });
         t.after(()=>memory.close());
         const { expects, missing, said, roads, frame } = open(memory, worker, bits === 64 ? 8 : 4);
         const random = randoms(bits + (worker ? 1 : 0));
