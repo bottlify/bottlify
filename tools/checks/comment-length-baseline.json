@@ -869,7 +869,7 @@
  "modules/core/src/layers/win32/quartz/colorspace.js": 1,
  "modules/core/src/layers/win32/quartz/filesource.js": 2,
  "modules/core/src/layers/win32/quartz/filter.js": 8,
- "modules/core/src/layers/win32/quartz/graph.js": 7,
+ "modules/core/src/layers/win32/quartz/graph.js": 5,
  "modules/core/src/layers/win32/quartz/interfaces.js": 1,
  "modules/core/src/layers/win32/quartz/mapper.js": 1,
  "modules/core/src/layers/win32/quartz/passthru.js": 1,

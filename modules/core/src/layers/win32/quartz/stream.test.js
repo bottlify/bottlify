@@ -9,9 +9,11 @@ import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
 import { formatGuid } from '../../../system/guid.js';
 import { registerQuartzClasses } from './graph.js';
+import { IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { packBottomUpRgb24 } from './stream.js';
 import {
-    CLSID_FILTER_GRAPH, IID_IGRAPH_BUILDER, IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
+    CLSID_ASYNC_READER, CLSID_FILTER_GRAPH, IID_IBASE_FILTER, IID_IGRAPH_BUILDER,
+    IID_IMEDIA_CONTROL, IID_IMEDIA_EVENT,
     IID_IMEDIA_EVENT_SINK, IID_IMEDIA_POSITION, IID_IMEM_INPUT_PIN, IID_IPIN,
 } from './interfaces.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -527,4 +529,61 @@ test('Run reports an intermediate pause even if the run command was accepted', a
     seen.pauseResult = S_FALSE;
     assert.equal(await m.invoke(control, 'Run'), S_FALSE);
     assert.deepEqual(seen.states, ['pause', 'run']);
+});
+
+test('AddSourceFilter loads the byte stream even without a video decoder', async()=>{
+    const m = machine();
+    const registry = createComRegistry();
+    const path = m.allocate(64);
+    const out = m.allocate(8);
+    m.host.putWide(path, 'film.avi');
+    let refs = 0;
+    let loadResult = 0x80070002;
+    let joined = 0;
+    let joinResult = 0x80004005;
+    const filter = m.guestObject([
+        ()=>E_NOINTERFACE, ()=>++refs, ()=>--refs,
+        ()=>0, ()=>0, ()=>0, ()=>0, ()=>0, ()=>0, ()=>0, ()=>0, ()=>0, ()=>0,
+        ([, graph])=>(joined = graph, joinResult),
+    ]);
+    const source = m.guestObject([
+        ([, iid, at])=>{
+            assert.equal(formatGuid(m.bytes.subarray(iid, iid + 16)), IID_IBASE_FILTER);
+            m.host.guest.setPtr(at, filter);
+            refs++;
+            return S_OK;
+        },
+        ()=>++refs, ()=>--refs,
+        ([, name, type])=>{
+            assert.equal(name, path);
+            assert.equal(type, 0);
+            return loadResult;
+        },
+    ]);
+    const filters = {
+        ...m.host.stream,
+        createInstance: (/** @type {string} */ clsid, /** @type {string} */ iid)=>{
+            assert.equal(clsid, CLSID_ASYNC_READER);
+            assert.equal(iid, IID_IFILE_SOURCE_FILTER);
+            refs++;
+            return source;
+        },
+    };
+    registerQuartzClasses(registry, /** @type {any} */ ({ ...m.host, video: undefined, filters }));
+    const object = registry.create(CLSID_FILTER_GRAPH);
+    assert.ok(object);
+    const graph = m.host.stream.publish(object, IID_IGRAPH_BUILDER);
+    m.host.guest.setPtr(out, 1);
+    assert.equal(await m.invoke(graph, 'AddSourceFilter', [path, 0, out]) >>> 0, loadResult);
+    assert.equal(m.host.guest.ptr(out), 0);
+    assert.equal(refs, 0);
+    loadResult = S_OK;
+    assert.equal(await m.invoke(graph, 'AddSourceFilter', [path, 0, out]) >>> 0, joinResult);
+    assert.equal(m.host.guest.ptr(out), 0);
+    assert.equal(refs, 0);
+    joinResult = S_OK;
+    assert.equal(await m.invoke(graph, 'AddSourceFilter', [path, 0, out]), S_OK);
+    assert.equal(m.host.guest.ptr(out), filter);
+    assert.equal(m.host.stream.objectAt(joined), object);
+    assert.equal(refs, 2, 'one reference for the graph and one for the caller');
 });

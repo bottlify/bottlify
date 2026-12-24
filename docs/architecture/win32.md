@@ -297,6 +297,8 @@ sequenceDiagram
   at or beyond EOF sets the actual length to zero. An asynchronous request for
   bytes there fails with ERROR_HANDLE_EOF and leaves no completion to collect.
   A request that crosses EOF completes with the remaining bytes and their count.
+  When a decoder cannot open a film, AddSourceFilter loads File Source and joins
+  it to the graph so the caller can connect a parser to its byte stream.
   A pin that exhausts the choices for a partial type
   returns `VFW_E_NO_ACCEPTABLE_TYPES`. A rejected complete type gives `VFW_E_TYPE_NOT_ACCEPTED`.
   A filter commits its output allocators before streaming. If one fails, the filter

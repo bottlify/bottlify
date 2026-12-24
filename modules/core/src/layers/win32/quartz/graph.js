@@ -5,35 +5,9 @@
  */
 
 /**
- * quartz.dll's filter graph: the object a program gets from
- * `CoCreateInstance(CLSID_FilterGraph, ...)` and drives a cinematic with.
- *
- * **Why a graph that refuses is the implementation and not a stub.** A filter
- * graph builds a chain of filters for a file and cannot do it when the machine
- * has no filter for the format -- a codec that was never installed, a decoder
- * shipped with something else. That is an ordinary state of a Windows machine,
- * and quartz has an exact vocabulary for it: `RenderFile` answers
- * VFW_E_CANNOT_RENDER, and a graph told to `Run` that cannot produce a frame
- * raises EC_ERRORABORT. Every program that plays optional media already handles
- * it, because on real hardware it happens. So this is not "a stub that returns
- * an error until the real thing exists" -- it is one of the two answers the real
- * thing gives, given honestly, and a program that takes the failing path takes
- * the path it was written to take rather than one we invented for it.
- *
- * The alternative -- succeeding and then never signalling anything -- is what
- * hangs a modal player loop forever, because a loop that exits on a completion
- * event is owed a completion event whichever way the graph ends.
- *
- * There is exactly one place that decides whether media can be opened, and
- * everything else reads its answer: `openMedia`. Handed a decoder it opens the
- * file and the graph carries a real clip -- its size, its length, its position;
- * handed none it keeps answering the way a machine with no filter for the
- * format answers, which is the paragraph above.
- *
- * Nothing here presents anything. `tick` decodes as far as the clock says and
- * hands the frame back; where it goes is the caller's business, because win32
- * may not reach the graphics layer and a filter graph has no opinion about
- * where a window's pixels live.
+ * A DirectShow graph joins filters and drives them on one clock. A program
+ * may supply its own parser, so a source can serve bytes without a decoder.
+ * For decoded clips, tick leaves presentation to the caller outside win32.
  */
 
 import {
@@ -67,7 +41,7 @@ import {
 } from '../devenum/devenum.js';
 import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR, CLSID_SYSTEM_CLOCK } from './interfaces.js';
 import { createFilterBase } from './filter.js';
-import { createFileSource } from './filesource.js';
+import { createFileSource, IID_IFILE_SOURCE_FILTER } from './filesource.js';
 import { audioControls, basicAudio, levelAudio } from './controls.js';
 import { createRenderers } from './renderers.js';
 import { createParsers } from './splitters.js';
@@ -275,34 +249,10 @@ const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
  */
 
 /**
- * The one decision about whether media can be played.
- *
- * Nothing here decodes anything yet, so a graph is built with no filters in it
- * at all: it renders a presentation of no length, which finishes the instant it
- * is run. That is a real state, not a pretence -- an empty graph is exactly
- * what Windows leaves you with when every stream in a file has been rendered to
- * nothing -- and `Run` reports it the way that state is reported, with
- * EC_COMPLETE.
- *
- * Refusing outright was tried first and is worse, for a reason worth recording.
- * A program that plays optional media checks RenderFile, releases the graph it
- * cannot use, and carries on -- and then its own hundred-millisecond caption
- * timer, armed unconditionally a moment earlier, reads the pointer it has just
- * released. A refusal that is handled correctly by the program still ends in
- * the program dereferencing nothing. Completing at once takes the same path
- * that finishing a real film takes, which is a path the program is written for.
- *
- * With a decoder the answer is a real one, and the empty-graph reasoning above
- * applies only to what it cannot open.
- *
- * @param {QuartzHost} host
- * @param {number} path  Guest address of the wide file name, or zero.
- * @returns {VideoClip | Promise<VideoClip | null> | null}
+ * Only a decoded clip can feed a video pin directly.
+ * @param {QuartzHost} host @param {string} name
  */
-function openMedia(host, path){
-    const name = host.video && path !== 0
-        ? host.guest.wstr(path, WHOLE_NAME * 2)
-        : '';
+function openMedia(host, name){
     return name === '' ? null : host.video?.open(name) ?? null;
 }
 
@@ -356,8 +306,7 @@ function newGraphState(){
  *           the window a program gave it.
  * @property {{ open: (path: string) => VideoClip | Promise<VideoClip | null> | null }
  *           | undefined} [video]
- *           Where a file becomes a clip. Absent in a build assembled without a
- *           decoder, and then every graph is the empty one.
+ *           Where a file becomes a decoded clip, if a decoder is installed.
  * @property {((api: string, detail: string) => void) | undefined} [divergence]
  *           Where "this call succeeded and did not do all of what it promises"
  *           goes, once per distinct difference.
@@ -390,8 +339,9 @@ function newGraphState(){
  * Every class quartz.dll implements, ready to be registered.
  *
  * @param {QuartzHost} host
+ * @param {ReturnType<typeof createFilterBase> | null} base
  */
-function createQuartz(host){
+function createQuartz(host, base){
     const { guest } = host;
     // The mappers' registrations and the device enumerator over them (`mapper.js`).
     const devices = host.devices
@@ -678,7 +628,8 @@ function createQuartz(host){
         // calling thread on a promise the same way it does for any other call
         // that cannot answer yet, and a real graph is no quicker -- building
         // one opens the file and reads its headers before it returns.
-        const opened = openMedia(host, path);
+        const opened = openMedia(host, host.video && path
+            ? guest.wstr(path, WHOLE_NAME * 2) : '');
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
@@ -987,8 +938,63 @@ function createQuartz(host){
     };
 
     /**
-     * AddSourceFilter: the file opened behind a source filter whose pin the
-     * program connects to its own renderer.
+     * A parser can pull bytes even if no decoder can present the film.
+     *
+     * @param {FilterGraphState} graph @param {number} path @param {number} name
+     * @param {number} out @param {import('../ole32/objects.js').ComObject} self
+     */
+    const addReader = async(graph, path, name, out, self)=>{
+        guest.setPtr(out, 0);
+        if (!host.filters || !base)
+        {
+            return recordFailure(graph, VFW_E_CANNOT_LOAD_SOURCE_FILTER);
+        }
+        const reader = await host.filters.createInstance(CLSID_ASYNC_READER,
+            IID_IFILE_SOURCE_FILTER);
+        if (!reader)
+        {
+            return VFW_E_CANNOT_LOAD_SOURCE_FILTER;
+        }
+        let filter = 0;
+        try
+        {
+            const loaded = await base.call(reader, 3, [path, 0]);
+            if ((loaded | 0) < 0)
+            {
+                return loaded;
+            }
+            filter = await base.queryInterface(reader, IID_IBASE_FILTER);
+            if (!filter)
+            {
+                return VFW_E_CANNOT_LOAD_SOURCE_FILTER;
+            }
+            const joined = await graphBuilder.AddFilter(graph, [filter, name || path], self);
+            if ((joined | 0) < 0)
+            {
+                return joined;
+            }
+            guest.setPtr(out, filter);
+            filter = 0;
+            return joined;
+        }
+        finally
+        {
+            try
+            {
+                if (filter)
+                {
+                    await base.release(filter);
+                }
+            }
+            finally
+            {
+                await base.release(reader);
+            }
+        }
+    };
+
+    /**
+     * AddSourceFilter hands back the filter the caller connects downstream.
      *
      * @param {FilterGraphState} graph @param {number} path @param {number} name
      * @param {number} out @param {import('../ole32/objects.js').ComObject} self
@@ -1004,15 +1010,23 @@ function createQuartz(host){
             return E_POINTER;
         }
         const sources = streaming;
-        const file = path === 0 ? '' : guest.wstr(path, WHOLE_NAME * 2);
-        const label = name === 0 ? file : guest.wstr(name, WHOLE_NAME * 2);
+        if (!path)
+        {
+            return refuse(out, E_POINTER);
+        }
+        if (!host.video)
+        {
+            return addReader(graph, path, name, out, self);
+        }
+        const file = guest.wstr(path, WHOLE_NAME * 2);
         /** @param {VideoClip | null} clip */
         const took = clip=>{
             if (!clip || !clip.hasVideo)
             {
                 clip?.close();
-                return refuse(out, recordFailure(graph, VFW_E_CANNOT_LOAD_SOURCE_FILTER));
+                return addReader(graph, path, name, out, self);
             }
+            const label = name === 0 ? file : guest.wstr(name, WHOLE_NAME * 2);
             if (graph.source)
             {
                 sources.close(graph.source);
@@ -1029,7 +1043,7 @@ function createQuartz(host){
             source.filter.addRef();
             return answerPointer(out, stream.publish(source.filter, IID_IBASE_FILTER));
         };
-        const opened = openMedia(host, path);
+        const opened = openMedia(host, file);
         return typeof (/** @type {any} */ (opened))?.then === 'function'
             ? /** @type {Promise<VideoClip | null>} */ (opened).then(took, ()=>took(null))
             : took(/** @type {VideoClip | null} */ (opened));
@@ -2148,7 +2162,8 @@ function createQuartz(host){
  *             film: () => Film | null }}
  */
 export function registerQuartzClasses(registry, host){
-    const quartz = createQuartz(host);
+    const base = host.filters ? createFilterBase(host.filters) : null;
+    const quartz = createQuartz(host, base);
     registry.registerClass(CLSID_FILTER_GRAPH, quartz.filterGraph);
     registry.registerClass(CLSID_FILTER_GRAPH_NO_THREAD, quartz.filterGraph);
     registry.registerClass(CLSID_FILTER_MAPPER2, quartz.filterMapper2);
@@ -2169,9 +2184,8 @@ export function registerQuartzClasses(registry, host){
     {
         registry.registerClass(CLSID_MEMORY_ALLOCATOR, createMemoryAllocator(host.stream));
     }
-    if (host.filters)
+    if (host.filters && base)
     {
-        const base = createFilterBase(host.filters);
         const passThru = createPassThru(base, host.filters);
         registry.registerClass(CLSID_ASYNC_READER, createFileSource(base, host.filters,
             host.filters.files));
