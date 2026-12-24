@@ -40,6 +40,7 @@ import { baseState, join } from './state.js';
 import { seedRecords } from './cache.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntered } from './entered.js';
+import { createMadeLog } from './made-log.js';
 import { createVariants } from './variants.js';
 import { createQueue } from './queue.js';
 import { createRegions } from './regions.js';
@@ -127,6 +128,7 @@ export function createCorkRuntime(env){
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
+    join(rt, { madeLog: settings.madeLog ? createMadeLog(rt.nowMs) : null });
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
         spansOf: record=>rt.facts.spans(record.facts),

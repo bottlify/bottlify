@@ -74,7 +74,8 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeHeldTwice, describeLinks, describeModuleLives, describePageFile, describeProcesses,
+    describeHeldTwice, describeLinks, describeMade, describeModuleLives,
+    describePageFile, describeProcesses,
     describeRelinkTook, describeRelinkWave,
     describeRelinked, describeReturns, describeRunCache, describeShare, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
@@ -1037,6 +1038,10 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.madeLog)
+    {
+        describeMade(cork.madeLog).forEach(line=>say(`    made, ${line}`));
+    }
     if (cork.entered)
     {
         // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
