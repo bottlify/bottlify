@@ -2435,12 +2435,14 @@ function newForming(){
         {
             return 'translated';
         }
+        // Left out at one call, it is at every one: the region's stops say it for all of them.
+        if (shut.includes(target))
+        {
+            return 'translated';
+        }
         if (unran(target))
         {
-            if (!shut.includes(target))
-            {
-                shut.push(target);
-            }
+            shut.push(target);
             return 'translated';
         }
         const key = target * 2 + (calls ? 1 : 0);

@@ -110,6 +110,18 @@ test('the code after a loop never left is taken with its callees, and judged onc
     assert.deepEqual(left.stops, [BASE + 10, callee], 'the call was never made');
 });
 
+test('a callee left out at one call is left out at every one', ()=>{
+    // L: call F; dec ecx; jz OUT; jmp L; OUT: call F; ret; F: inc eax; ret -- the way out is
+    // taken once F was left out in the loop, and the stops name it for both calls.
+    const code = [0xe8, 0x0b, 0, 0, 0, 0x49, 0x74, 0x02, 0xeb, 0xf6, 0xe8, 0x01, 0, 0, 0, 0xc3,
+        0x40, 0xc3];
+    const read = (/** @type {number} */ address)=>code[address - BASE] ?? 0xc3;
+    const region = formRegion(read, BASE, { ran: at=>at === BASE || at === BASE + 5 });
+    assert.deepEqual(region.stops, [BASE + 16]);
+    assert.deepEqual(shapeOf(formRegion(read, BASE, formedWith({ stops: region.stops }))),
+        shapeOf(region));
+});
+
 test('a switch\'s case that never ran stays out of a loop never left', ()=>{
     // L: cmp eax, 1; ja OUT; jmp [TABLE + eax*4]; A: dec ecx; jnz L; jmp OUT;
     // B: inc ecx; jmp L; OUT: ret -- an interpreter's loop: what a case never taken leads to
