@@ -822,6 +822,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
 
 /**
  * @typedef {Object} WindowHost
+ * @property {import('../devices.js').VideoCard} [videoCard]  The machine's; absent, one not known.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose structures
  *     have their pointers, handles and message parameters eight bytes wide.
  * @property {number} [processId]  The running process's identifier, which
@@ -4636,12 +4637,6 @@ export function createWindowFunctions(host){
         // Kept for a procedure on this side that reads it (the MDI client's
         // CLIENTCREATESTRUCT), which is handed no CREATESTRUCT.
         record.createParams = wholeAddress(Number(params ?? 0));
-        // And the name as it was given, which a static loads its picture by.
-        if (name === null)
-        {
-            record.createName = wholeAddress(Number(givenName ?? 0));
-            record.createText = textAs(guest, unicode);
-        }
         // The CBT hook sees the styles asked for, the window edge already
         // following the frame; the procedure, from WM_NCCREATE on, sees the
         // window as the window manager has settled it.
@@ -7240,8 +7235,6 @@ export function createWindowFunctions(host){
         guest,
         draw,
         picture: (/** @type {number} */ handle)=>pictureOf(handle),
-        loadImage: (instance, name, type, text)=>(/** @type {any} */ (table))[
-            text.wide ? 'LoadImageW' : 'LoadImageA'].handler([instance, name, type, 0, 0, 0]),
         setLastError: code=>host.setLastError?.(code),
         imageListSize: himl=>host.imageListSize?.(himl) ?? null,
         live,
@@ -8868,6 +8861,9 @@ export function createWindowFunctions(host){
                     return thread !== undefined && host.answering
                         ? host.answering(thread, enable) : enable();
                 },
+                loadImage: (/** @type {number} */ instance, /** @type {number} */ name,
+                    /** @type {number} */ type)=>table.LoadImageW.handler([instance, name, type,
+                    0, 0, 0]),
                 translate,
                 releaseCapture,
                 msgFilter: (/** @type {number} */ msg, /** @type {number} */ code,

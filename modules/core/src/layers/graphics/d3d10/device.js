@@ -135,6 +135,7 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('./dxgi.js').FactoryOptions} [factoryOptions]
  * @property {(descriptor: object) => any} [createSampler]
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
+ *     Where a call that succeeded without doing all it promises is reported.
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
  *     without it a block-compressed texture is decoded on the processor.
@@ -144,8 +145,7 @@ const PREDICATE_QUERIES = new Set([
  *     16-bit normalised formats, and the snorm ones as targets. Absent, taken as so.
  * @property {boolean} [rg11b10Renderable]  Whether it draws into R11G11B10_FLOAT.
  * @property {'recorded' | 'played'} [side]  Which half this is of a device drawn elsewhere
- *     (`remote/d3d10.js`). The played one refuses nothing for want of room: the program was
- *     answered already, and the bytes are held once there is.
+ *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]

@@ -763,9 +763,12 @@ const BI_BITFIELDS = 3;
 
 /**
  * @typedef {Object} TargetPixels
- * @property {(surface: Surface) => Promise<void>} [readBack]
- *           Settles once the surface's guest bytes hold what the GPU holds; none on a
- *           device that draws elsewhere, whose played one answers with them.
+ * @property {(surface: Surface) => Promise<void> | null} readBack
+ *           Settles once the surface's guest bytes hold what the GPU holds; null where they do,
+ *           or on a device that draws elsewhere, whose played one answers with them.
+ * @property {(surface: Surface) => boolean} asked
+ *           Whether the last `readBack` found them other than the GPU's.
+ * @property {(surface: Surface) => void} lost  what was asked for did not come
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the GPU's now.
  */
@@ -901,13 +904,10 @@ function lockSurface(how, locks, place, width, height, base, surface, out, rect,
     out.Pitch = pitch;
     out.pBits = base
         + (rect ? offsetOfRect(how.format, pitch, rect) : 0);
-    if (target && how.pixels?.readBack)
-    {
-        // The pointer is handed out only once the bytes behind it
-        // are the target's pixels; the caller is suspended until then.
-        return how.pixels.readBack(/** @type {Surface} */ (surface)).then(()=>D3D_OK);
-    }
-    return D3D_OK;
+    // The pointer is handed out only once the bytes behind it are the
+    // target's pixels; the caller is suspended until then.
+    const coming = target ? how.pixels?.readBack(/** @type {Surface} */ (surface)) : null;
+    return coming ? coming.then(()=>D3D_OK) : D3D_OK;
 }
 
 /**
@@ -1130,9 +1130,19 @@ class ResourceSurface {
             out.dc = handle;
             return D3D_OK;
         };
-        return how.type === SURFACE_TYPE.RENDER_TARGET && how.pixels?.readBack
-            ? how.pixels.readBack(this).then(answer)
-            : answer();
+        const coming = how.type === SURFACE_TYPE.RENDER_TARGET
+            ? how.pixels?.readBack(this) : null;
+        return coming ? coming.then(answer) : answer();
+    }
+
+    /** Whether the last lock or context waited for the GPU's pixels, where one is a target's. */
+    get pixelsAsked(){
+        return this.#how.pixels?.asked(this) ?? true;
+    }
+
+    /** They were asked for and did not come. */
+    pixelsLost(){
+        this.#how.pixels?.lost(this);
     }
 
     /**

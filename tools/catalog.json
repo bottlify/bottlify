@@ -104,7 +104,7 @@
    "category": "run",
    "browser": true,
    "question": "What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?",
-   "command": "node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--json]",
+   "command": "node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--shown-there] [--snapshots DIR] [--json]",
    "tests": [],
    "kind": "instrument",
    "sample": "dist  engine  heap MiB 5.72 [5.72-5.72] of 1\ndist  engine  source MB 2.60 [2.60-2.60] of 1\ndist  process  heap MiB 24.43 [24.43-24.43] of 1\ndist  process  source MB 8.45 [8.45-8.45] of 1\ndist  graphics  heap MiB 4.12 [4.12-4.12] of 1\ndist  renderer  RSS MiB 277.95 [277.95-277.95] of 1",
@@ -156,21 +156,6 @@
    "sample": "Bun 1.5.0, the engine of <6a8810e>\ninput: 322218 calls a second; JS heap: 54 MB live, 322 MB held (most of 14 readings); rss 540 MB; extraMemorySize 875 MB, which we do not understand yet\ninput: 347201 calls a second; JS heap: 55 MB live, 254 MB held (most of 15 readings); rss 514 MB; extraMemorySize 863 MB, which we do not understand yet\nthreads: 24256 calls a second; JS heap: 55 MB live, 115 MB held (most of 18 readings); rss 417 MB; extraMemorySize 2028 MB, which we do not understand yet\nthreads: 30710 calls a second; JS heap: 55 MB live, 115 MB held (most of 19 readings); rss 427 MB; extraMemorySize 2028 MB, which we do not understand yet\n\nBun 1.5.0, the engine of <e34a3ba>\ninput: 787314 calls a second; JS heap: 55 MB live, 111 MB held (most of 18 readings); rss 301 MB; extraMemorySize 827 MB, which we do not understand yet\ninput: 694946 calls a second; JS heap: 55 MB live, 112 MB held (most of 17 readings); rss 300 MB; extraMemorySize 827 MB, which we do not understand yet\nthreads: 21257 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 395 MB; extraMemorySize 1874 MB, which we do not understand yet\nthreads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 400 MB; extraMemorySize 1874 MB, which we do not understand yet",
    "source": "node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)",
    "read": "A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails."
-  },
-  {
-   "path": "tools/run/text-look.mjs",
-   "category": "run",
-   "browser": true,
-   "question": "How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside its glyphs where the browser has them; and does any letter lose its ink unsmoothed?",
-   "command": "node tools/run/text-look.mjs [--out DIR]",
-   "tests": [],
-   "parts": [
-    "tools/run/text-look/"
-   ],
-   "kind": "instrument",
-   "sample": "Tahoma 8               own     0.60 (H) 0.98  -\nTahoma 8               cut     0.00 (i) 1.04  il\nMS Sans Serif 8        own     0.73 (x) 0.99  -\nMS Sans Serif 8        cut     0.00 (i) 1.03  ilj\n300 glyphs, 274 laid elsewhere than the browser has them; drawn the first time they take 3.6 times what trying no other place does (2.9 to 4.4)",
-   "source": "node tools/run/text-look.mjs, headless Chromium 159 on Linux with the Liberation faces standing in, 2026-12-24",
-   "read": "A letter's ink unsmoothed over its ink smoothed: 1 is all of it, 0 a letter that is gone, and the last column the letters left with less than half. `own` is the engine's, laid on whole pixels and cut; `cut` the browser's glyph cut where it lies. It ends with 1 where `own` leaves a letter less than half. The pictures lie in DIR, `-x4` four times as large: black on white, white on blue, grey on a button's face; `32-both` has the browser's text and the engine's in alternate rows. The faces are that machine's, named at the top: run it on Windows for Tahoma itself. A glyph is drawn once and kept, so the ratio is of a first drawing."
   },
   {
    "path": "tools/run/wake-latency.mjs",
@@ -261,6 +246,20 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/heap-by-module.mjs",
+   "category": "read",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Whose is a thread's heap, by module of the source: compiled code, and the data its functions and variables hold?",
+   "command": "node tools/read/heap-by-module.mjs <DIR/thread.heapsnapshot> --dist DIST [--top 25] [--diff <earlier.heapsnapshot>] [--within MODULE]",
+   "tests": [
+    "tools/read/heap-by-module.test.js"
+   ],
+   "sample": "  code KB   data KB  module\n   9931.6    9666.0  all 1136\n   2342.8    2733.4  (none)\n    183.1     239.6  src/layers/audio/asi/mp3.js\n     62.8     343.9  src/layers/bridge/internal/dispatch.js\n    316.2      57.3  src/app.js\n     54.1     299.2  src/system/layout.js\n    294.8      32.7  src/layers/cpu/internal/cork-host.js\n    179.5     146.0  src/layers/win32/module.js\n      7.5     279.1  src/layers/graphics/opengl/glsl-library.js",
+   "source": "the engine's thread of a program that only sleeps: thread-heaps.mjs none.exe --dist DIST --runs 1 --shown-there --concurrency 1 --snapshots DIR on a build made with --readable, headless Chrome 159 on SwiftShader, a 4-core VM, 2026-12-24",
+   "read": "Code is what V8 compiled and what it needs to compile again; data is everything else in the heap. What two modules hold alike is given to the nearer, so a small module can stand for a shared table: read a surprise with `--within`. `(none)` is V8's own and hidden classes. A readable build's heap is a tenth to an eighth larger than the shipped one's: take shares from here and totals from thread-heaps on the shipped build."
+  },
+  {
    "path": "tools/read/heap-held.mjs",
    "category": "read",
    "browser": false,
@@ -298,7 +297,7 @@
    "kind": "instrument",
    "sample": "  accounted, by owner (MB in play; \"from the dump\" is the allocator's own figure, \"derived\" the region total less it):\n     2010 MB  footprint\n      618 MB  V8 heaps but code (old, new, large, trusted) (from the dump)\n      399 MB  malloc, live (from the dump)\n      365 MB  wasm memory: the guest's memory (measured)\n      222 MB  wasm code (executable pages past JS code) (derived)\n      172 MB  Blink partitions (buffers, array buffers, strings), live (from the dump)\n      127 MB  V8 pages made inaccessible, still held (measured)\n       51 MB  JS code (V8 code space) (from the dump)\n       51 MB  malloc, allocator overhead (free slots, metadata) (from the dump)\n       43 MB  Oilpan (Blink GC) (from the dump)\n       21 MB  Blink partitions, allocator overhead (from the dump)\n       12 MB  system: untagged (VM_ALLOCATE) (measured)\n        9 MB  system: the rest (libraries' data, stacks, page tables, smaller tags) (measured)\n      -39 MB  V8 tag, rest (no heap or memory counts it): the dumps count more than the pages hold\n      -41 MB  PartitionAlloc tag, rest (no allocator counts it): the dumps count more than the pages hold\n        0 MB  not accounted\n  isolates: heap used of committed in play, then after its own full collection; array buffers outside the heap\n        2 of 5 MB ->       1 of 2 MB, buffers 2 MB  page\n      141 of 221 MB ->     109 of 112 MB, buffers 105 MB  /sandbox/test/page/game/worker.js\n        5 of 5 MB ->   not measured, buffers 4 MB  /cork/src/runtime/translator.worker.js\n       97 of 186 MB ->      36 of 39 MB, buffers 9 MB  /sandbox/src/host/graphics.worker.js\n       43 of 104 MB ->       6 of 7 MB, buffers 9 MB  /cork/src/runtime/translator.worker.js\n       60 of 134 MB ->      33 of 35 MB, buffers 11 MB  /sandbox/src/layers/cpu/internal/executor.worker.js",
    "source": "game.mjs 3f84befac918afe335547b36 --route --worker --graphics-worker --coi --memory 512 --graphics-config '{\"compressedTextures\":true}' --wait 330 --run-seconds 330 --steady-frames 600 --memory-dump 290 (Doom 3 demo in its map, median frame 48.1 ms, Chrome 159 headless on an 8 GB Mac); the renderer's accounted block, read again from its trace. That trace was taken before game.mjs named the guest's memory and before the second dump once collected (so no second column here): the guest's memory (512 MiB) was added to the trace as game.mjs now passes it",
-   "read": "Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). \"measured\" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; \"made inaccessible, still held\" is pages V8 made inaccessible that the system still counts, split where the trace kept it into those the system had compressed before V8 let them go (macOS drops a let-go page from the footprint, not its compressed copy, so this row grows with the machine's memory pressure) and those still resident. \"from the dump\" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). \"derived\" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A \"rest\" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest."
+   "read": "Each row is an owner and what of the footprint it holds; the rows sum to the footprint (macOS's `footprint -v`, compressed pages included). \"measured\" is the regions' own bytes: a wasm memory is the reservation accessible from its start for the memory's length; \"made inaccessible, still held\" is pages V8 made inaccessible that the system still counts, split where the trace kept it into those the system had compressed before V8 let them go (macOS drops a let-go page from the footprint, not its compressed copy, so this row grows with the machine's memory pressure) and those still resident. \"from the dump\" is the allocator's own figure (V8's committed spaces, malloc's and Blink's partitions' live objects and the rest of their pages). \"derived\" is a region total less an allocator's figure: executable V8 pages less V8's code space are wasm code. A \"rest\" row is what no owner takes: positive is not accounted, negative is the dumps counting committed pages the system does not hold (a new space never touched). With a second column every isolate collected its garbage first: an owner's drop is its garbage. The isolates block is each of the page's isolates, heap used of committed in play and after its own full collection, and its array buffers outside the heap. Here, past the guest's memory, 618 MB of V8 heaps (259 MB of it four 64 MB new spaces) and 222 MB of wasm code are the largest. On Linux the regions are the process's map (`/proc/PID/smaps`), which names no owner: compiled code is told by protection, the heaps, malloc and Blink's partitions by the dump, and what is left of the anonymous memory is one row, a wasm memory that grows (the run's) in it, to be read off the largest span."
   },
   {
    "path": "tools/read/native-heap.mjs",
@@ -337,28 +336,14 @@
    "path": "tools/read/graphics-replay.mjs",
    "category": "read",
    "browser": false,
-   "question": "What do a title's real frames cost the graphics worker, played again in Node, and how much of the constants and samplers bound at a draw did the draw change?",
-   "command": "node tools/read/graphics-replay.mjs <capture> [--constants] (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)",
+   "question": "What do a title's real frames cost the graphics worker, played again in Node?",
+   "command": "node tools/read/graphics-replay.mjs <capture> (from game.mjs --graphics-capture FILE, or d3d9-ring-draws.mjs --capture FILE)",
    "tests": [
     "tools/read/graphics-replay.test.js"
    ],
-   "sample": "rep 0: 10 frames, 5.62 ms a frame (median 5.68, p90 7.41), 600 draws, 9.36 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame\nrep 0: 10 frames, 15.21 ms a frame (median 14.56, p90 21.65), 600 draws, 25.35 us a draw, 1523 bind groups, 2 buffer writes of 614 KB, 16 KB of texels a frame\n  (the device kept its log: the times above are not a measurement)\nconstants over 10 frames: 600 draws a frame, 479 of them through shaders\n  vertex: a draw binds 5.0 float registers, reads 5.0, 1.0 of them changed since its shader last drew\n    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %\n    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %\n    the block of the draw before again 0.0 %, one the frame had 81.0 %\n    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw\n  pixel: a draw binds 1.0 float registers, reads 1.0, 1.0 of them changed since its shader last drew\n    changed at a draw: 0: 0.0 %, 1: 100.0 %, 2: 0.0 %, 3-4: 0.0 %, 5-8: 0.0 %, 9-16: 0.0 %, 17-32: 0.0 %, 33-64: 0.0 %, more: 0.0 %\n    reads integers 0.0 %, booleans 0.0 %, floats by an address 0.0 % of the draws; another shader than the draw before 0.2 %\n    the block of the draw before again 0.0 %, one the frame had 0.0 %\n    in the ring a frame: 120 KB with floats at every draw, 120 KB with a block where it changed; integers and booleans 240 KB at every draw\n  samplers: 1.0 bound at a draw, 0.9 of them changed; all as the draw before's 7.3 %",
-   "source": "a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), played without and with --constants, node 24.24.0 on a 4-core Linux VM, 2026-12-23",
-   "read": "The first line is the run without --constants: the played side's time a frame, calls and replay, and what the device was given. With --constants the device keeps its log and the time is no measurement; the lines count, for each stage of the draws through shaders, the float registers bound and read and how many of those read hold other bits than at that shader's last draw, the draws sorted by that count, those whose shader reads integers, booleans or floats by an address, and the draws whose whole block is the draw's before again (what keeping a stage's block saves) or one the frame had (what looking further back would). The bytes in the ring are a block a draw at 256-byte steps, against a block only where it changed. A capture made without --capture-memory has no guest memory: a stage whose every register is zero is said to be not measured. Here the matrix moves by one row and the tint is new at each draw, so nothing is kept.",
-   "kind": "instrument"
-  },
-  {
-   "path": "tools/read/lock-lends.mjs",
-   "category": "read",
-   "browser": false,
-   "question": "Was the graphics worker lent a lock without its first bytes, so that a batch of indices behind another drew a wrong first one?",
-   "command": "node tools/read/lock-lends.mjs <capture> [--json] (from game.mjs --graphics-capture FILE; the program's memory is not needed)",
-   "tests": [
-    "tools/read/lock-lends.test.js"
-   ],
-   "sample": "2875 locks of a part of a buffer in 0 presents; 436 begin inside a word, 110 of them right behind the buffer's last\nlent without their first bytes: 6 (12 bytes), in 3 buffers",
-   "source": "the calls of the seam's frames gate for Direct3D 9 (frames-contract-9-worker.itest.js) on a884f189b, which had the defect, counted as they were played, node 24 on a 4-core Linux VM, 2026-12-24",
-   "read": "The second line is the finding: any number but 0 is a lock whose first bytes the worker never had, and the draws that read them read older ones. On the engine with d4317e5b2 it is 0. The first line says how much there was to go wrong: only a lock that begins inside a word right behind the buffer's last can lose any. Locks of a whole buffer, or several held at once, are not counted. A capture with no lock of a part of a buffer is said to be not measured.",
+   "sample": "a capture of 66a97adcb\nrep 0: 10 frames, 7.63 ms a frame (median 7.60, p90 8.38), 600 draws, 12.71 us a draw, 1523 bind groups, 2 buffer writes of 454 KB, 16 KB of texels a frame\nevery read had its bytes in the capture",
+   "source": "a capture of the bench's own frames (node tools/bench/d3d9-ring-draws.mjs --frames 20 --warm 10 --capture FILE), node 24 on a 4-core Linux VM, 2026-12-24",
+   "read": "The first line names the engine captured. A line a rep: the played side's time a frame, calls and replay, and what the device was given. The last says whether every read had its bytes in the capture: a checkout that reads more than the one captured reads zeros there, the tool fails, and its times are not of the program's frames.",
    "kind": "instrument"
   },
   {
@@ -1259,17 +1244,6 @@
    "command": "",
    "tests": [
     "tools/lib/commit.test.js"
-   ]
-  },
-  {
-   "path": "tools/lib/draw-changes.mjs",
-   "category": "lib",
-   "kind": "library",
-   "browser": false,
-   "question": "What each draw of a played frame changes of the constants and samplers bound to it, counted from the fake GPU's log",
-   "command": "",
-   "tests": [
-    "tools/lib/draw-changes.test.js"
    ]
   },
   {

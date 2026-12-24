@@ -61,7 +61,6 @@ import {
     lParamOf, lowDword, messageOf, pointerWidth, wholeAddress, wholeAnswer, wholeNumber, wideOf,
 } from '../common/pointers.js';
 import { paired } from '../common/text.js';
-import { textAs } from './unicode.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
 
@@ -245,8 +244,15 @@ const EM_SETSEL = 0x00b1;
 const BS_TYPEMASK = 0x0f;
 const BS_DEFPUSHBUTTON = 0x01;
 
+/** A static's kind, and the two that show a picture rather than text. */
+const SS_TYPEMASK = 0x1f;
+const SS_ICON = 0x03;
+const SS_BITMAP = 0x0e;
 /** The bytes of a control's text GetDlgItemInt reads: more than any number is long. */
 const NUMBER_ROOM = 256;
+const STM_SETIMAGE = 0x0172;
+const IMAGE_BITMAP = 0;
+const IMAGE_ICON = 1;
 
 /** What DialogBox answers when the dialog could not be made. */
 const DIALOG_FAILED = -1;
@@ -316,6 +322,9 @@ const MAX_RESOURCE_NAME = 256;
  *           And hides one.
  * @property {(hwnd: number, enable: boolean, thread?: unknown) => number | Promise<number>}
  *     [enable]  EnableWindow, as the program would call it.
+ * @property {(instance: number, name: number, type: number) => number | Promise<number>
+ *     } [loadImage]  LoadImage of a module's resource, by ordinal or by a
+ *     UTF-16 name in guest memory.
  * @property {(message: { hwnd: number, message: number, wParam: number, lParam: number })
  *     => number} [translate]  What TranslateMessage does with a key message.
  * @property {(thread?: unknown) => unknown} [releaseCapture]  ReleaseCapture, as a modal loop
@@ -563,20 +572,22 @@ export function createDialogFunctions(options){
                 className: '',
                 title: '',
                 createName: '',
-                titleAt: 0,
+                image: 0,
                 data: 0,
             };
             template.at = at + item.size;
             const cls = template.nameOrOrdinal();
             control.className = cls.name ?? `#${cls.ordinal}`;
-            // As CreateWindowExW takes one: a wide text, or an 0xFFFF and an ordinal.
-            control.titleAt = address + template.at;
+            const titleAt = (address + template.at) >>> 0;
             const title = template.nameOrOrdinal();
             control.title = title.name ?? '';
             // What the control's CREATESTRUCT names it: an ordinal title is
             // passed as "#id", the spelling FindResource and LoadImage read as
             // that ordinal.
             control.createName = title.ordinal !== null ? `#${title.ordinal}` : control.title;
+            // What a static showing a picture loads it by: the ordinal, or the
+            // name where it lies in the template.
+            control.image = title.ordinal ?? (title.name ? titleAt : 0);
 
             // The creation data begins with its size in bytes. In the old
             // layout that word counts itself, so a zero means there is only
@@ -584,7 +595,7 @@ export function createDialogFunctions(options){
             // control's WM_CREATE is handed the data, size word first, as
             // lpCreateParams, and NULL when there is none.
             const extra = template.u16(template.at);
-            control.data = extra === 0 ? 0 : address + template.at;
+            control.data = extra === 0 ? 0 : (address + template.at) >>> 0;
             template.at += extended ? 2 + extra : (extra === 0 ? 2 : extra);
             dialog.controls.push(control);
         }
@@ -758,7 +769,7 @@ export function createDialogFunctions(options){
             style: (dialogStyle & ~WS_VISIBLE) >>> 0,
             exStyle,
             parent: parent >>> 0,
-            instance: wholeAddress(instance),
+            instance: instance >>> 0,
             menu,
             wndProc: ownClass?.wndProc ?? 0,
             extra,
@@ -828,7 +839,7 @@ export function createDialogFunctions(options){
                     style,
                     exStyle: extended,
                     parent: dialog.hwnd,
-                    instance: wholeAddress(instance),
+                    instance: instance >>> 0,
                     id: control.id,
                     wndProc: cls ? cls.wndProc : 0,
                     ...placed,
@@ -844,16 +855,14 @@ export function createDialogFunctions(options){
                     dialog.defaultId = control.id & 0xffff;
                 }
                 controls.push(record);
-                record.createName = control.titleAt;
-                record.createText = textAs(guest, true);
                 // The class is in the template, not in guest memory, so the
                 // CREATESTRUCT does not name it: a procedure that reads it
                 // there finds NULL. The ceiling on this.
                 return after(record.wndProc !== 0 ? announce(record, [extended, 0,
                     control.createName, style, placed.x, placed.y, placed.width, placed.height,
-                    dialog.hwnd, control.id, wholeAddress(instance), control.data], false,
-                thread) : 0,
-                ()=>createFrom(index + 1));
+                    dialog.hwnd, control.id, instance >>> 0, control.data], false, thread) : 0,
+                ()=>after(picture(record, control, instance >>> 0, thread),
+                    ()=>createFrom(index + 1)));
             };
             // Every control is told the dialog's font once it exists and has
             // set itself up, as the dialog manager tells it: before
@@ -891,7 +900,7 @@ export function createDialogFunctions(options){
             return after(after(createFrom(0), ()=>setFonts()), initialise);
         };
         return after(announce(dialog, [exStyle, 0, 0, dialog.style, x, y, width, height,
-            parent >>> 0, 0, wholeAddress(instance), createParam], false, thread),
+            parent >>> 0, 0, instance >>> 0, createParam], false, thread),
         (/** @type {number} */ made)=>(made === 0 ? 0 : build()));
     };
 
@@ -1084,6 +1093,27 @@ export function createDialogFunctions(options){
             host.translate?.(message);
             return after(deliver({ x: 0, y: 0, ...message }, thread), ()=>1);
         });
+    };
+
+    /**
+     * A static that shows a picture loads it from the module whose template
+     * made it, by the name the template gives as its title -- as the static's
+     * own WM_CREATE does on Windows, where that name is the window's text.
+     *
+     * @param {any} record @param {{ image: number }} control @param {number} instance
+     * @param {unknown} thread
+     * @returns {number | Promise<number>}
+     */
+    const picture = (record, control, instance, thread)=>{
+        const kind = record.style & SS_TYPEMASK;
+        if (record.className !== 'Static' || (kind !== SS_BITMAP && kind !== SS_ICON)
+            || control.image === 0 || !host.loadImage)
+        {
+            return 0;
+        }
+        const type = kind === SS_BITMAP ? IMAGE_BITMAP : IMAGE_ICON;
+        return after(host.loadImage(instance, control.image, type), image=>(image === 0 ? 0
+            : host.send(record.hwnd, STM_SETIMAGE, type, image, thread)));
     };
 
     /**
@@ -1289,8 +1319,8 @@ export function createDialogFunctions(options){
         const raw = wholeAddress(name);
         const key = raw < MAX_INTEGER_RESOURCE ? raw : text.read(raw, MAX_RESOURCE_NAME);
         const found = /** @type {{ rva: number } | null} */ (
-            host.findResource?.(wholeAddress(instance), RT_DIALOG, key) ?? null);
-        const base = host.moduleBase?.(wholeAddress(instance)) ?? 0;
+            host.findResource?.(instance >>> 0, RT_DIALOG, key) ?? null);
+        const base = host.moduleBase?.(instance >>> 0) ?? 0;
         return found && base !== 0 ? base + found.rva : 0;
     };
 

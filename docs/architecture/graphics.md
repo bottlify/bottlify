@@ -227,11 +227,7 @@ flowchart TB
   again with it added. Named by what they hold (a family a program added a face to is named by
   that face's bytes), they are shared by the run's processes; one the cache lets go of is drawn
   again as it is asked for, and one it has no room for is read where it was built for that
-  read and drawn again at the next, counted (`pagesRefused`). A glyph is
-  laid where its strokes fill whole pixels, up to half a pixel from its place, if fewer are partly
-  covered there than as the browser draws it (`gdi/whole-pixels.js`). A font asked for unsmoothed,
-  any font on a surface of eight bits a pixel and fewer, and GetGlyphOutline's one-bit bitmap have
-  glyphs of their own, cut at half a coverage after that. A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
+  read and drawn again at the next, counted (`pagesRefused`). A glyph is read in place (`glyph(code, font, read, arg)`): TextOut,
   GetGlyphOutline, DirectWrite's system faces and D3DX's font read its coverage inside the
   read, and D3DX's font reads it again when it writes its page of the device. An OpenGL sized level's RGBA, which a read-back or a copy makes from its
   bytes on a device, is made again at each read and not kept; the processor's rasteriser keeps
@@ -459,8 +455,9 @@ flowchart TB
   frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
   `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
-  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect` and `GetDC` on a render
-  target, and `CopyRects` out of one something has drawn into since it was last read back. And
+  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect`, `GetDC` and `CopyRects`
+  out of a render target something has drawn into since it was last read back
+  (`graphics/internal/target-pictures.js`). And
   what waits is the program's thread, not the engine's: the bridge parks it in the scheduler,
   and the program's other threads keep running. An event query answers on the program's side.
   An occlusion query's count is asked of the renderer once its end is issued, and the program's

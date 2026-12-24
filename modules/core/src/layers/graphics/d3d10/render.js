@@ -3369,7 +3369,7 @@ export function createRenderer(services){
             },
         });
         return {
-            gpu, program, groupLayouts, slots: layout.slots,
+            gpu, groupLayouts, slots: layout.slots,
             steps: layout.buffers.map((/** @type {any} */ buffer)=>buffer.stepMode),
             strides: layout.buffers.map((/** @type {any} */ buffer)=>buffer.arrayStride ?? 0),
         };
@@ -4201,7 +4201,7 @@ export function createRenderer(services){
      * What a map of a staging resource waits for till the bytes a command brings it are there.
      *
      * @param {any} to @returns {{ promise: Promise<void>, sequence: number, delivered: boolean,
-     *     arrive: (brought?: boolean) => void }}  not `brought`, its bytes are as they were
+     *     arrive: () => void }}
      */
     const waitingOn = to=>{
         /** @type {(value?: any) => void} */

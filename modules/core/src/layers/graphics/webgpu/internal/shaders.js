@@ -19,6 +19,8 @@
  * rejected promise at the point of the mistake.
  */
 
+import { contentName } from '../../../../system/hash.js';
+
 /**
  * A module is held while something builds from it, and weakly after: alive, one costs
  * the GPU process 340 KB to 1.1 MB, the pipeline built from it 64 to 250 KB, and it is
@@ -41,14 +43,14 @@ export function createShaderCache(options){
     /** Milliseconds from a module's creation until the compiler answered, summed. */
     let buildMs = 0;
     const now = options.now ?? (()=>performance.now());
-    /** Each shader's module by its code: its build, then the module held weakly.
+    /** Each shader's module by its code's name: its build, then the module held weakly.
      * @type {Map<string, Promise<any> | WeakRef<any>>} */
     const built = new Map();
-    const collected = new FinalizationRegistry((/** @type {string} */ code)=>{
-        const held = built.get(code);
+    const collected = new FinalizationRegistry((/** @type {string} */ name)=>{
+        const held = built.get(name);
         if (held instanceof WeakRef && held.deref() === undefined)
         {
-            built.delete(code);
+            built.delete(name);
         }
     });
 
@@ -73,7 +75,9 @@ export function createShaderCache(options){
 
     return {
         /**
-         * @param {{ code: string, label?: string }} request
+         * @param {{ label?: string, code?: string,
+         *     text?: import('./shader-text.js').ShaderText }} request  the code, or a text
+         *     let go of here, which is asked for where no module lives
          * @returns {Promise<any>}
          */
         build(request){
@@ -82,20 +86,25 @@ export function createShaderCache(options){
             // shader objects take it: a draw state is a pipeline, and a
             // program may make one shader again.
             // By the code alone: the label names the first shader that had it.
-            const { code } = request;
-            const held = built.get(code);
+            const { text } = request;
+            const given = request.code ?? '';
+            const held = built.get(text ? text.name : contentName(given));
             const found = held instanceof WeakRef ? held.deref() : held;
             if (found !== undefined)
             {
                 reused++;
+                text?.letGo();
                 return Promise.resolve(found);
             }
+            const code = text ? text.read() : given;
+            text?.letGo();
+            const name = text ? text.name : contentName(given);
             const building = compile(label, code);
-            built.set(code, building);
+            built.set(name, building);
             building.then(module=>{
-                built.set(code, new WeakRef(module));
-                collected.register(module, code);
-            }, ()=>built.delete(code));
+                built.set(name, new WeakRef(module));
+                collected.register(module, name);
+            }, ()=>built.delete(name));
             return building;
         },
 

@@ -215,7 +215,7 @@ const FLOODFILLSURFACE = 1;
  * carries a premultiplied alpha in each pixel.
  */
 const AC_SRC_OVER = 0;
-export const AC_SRC_ALPHA = 1;
+const AC_SRC_ALPHA = 1;
 /**
  * GradientFill's last mode, triangles; the two before it are rectangles
  * shaded across and shaded down.

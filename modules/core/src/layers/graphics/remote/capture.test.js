@@ -143,7 +143,7 @@ const batchesOf = async written=>{
 
 test('the frames marked end the capture, the memory of the last batch in it; ended twice, it is'
     + ' written once', async()=>{
-    const { capture, written } = captureHere({ memory: true, commit: 'abc' });
+    const { capture, written } = captureHere({ commit: 'abc' });
     capture.open('count', { features: new Set(['depth-clip-control']),
         limits: Object.create({ maxBindGroups: 4 }) });
     const id = capture.root({ api: 'd3d9', options: {}, lending: true, memory: 1 << 16 });
@@ -176,15 +176,19 @@ test('the frames marked end the capture, the memory of the last batch in it; end
     [1, 2, 1].map(byte=>[[0, 8, 0x1000, 64, byte]]));
 });
 
-test('without the memory asked for, the device reads through nothing of the capture', ()=>{
-    const { capture } = captureHere();
-    const memory = memoryOf({ byte: 1 });
-    assert.equal(capture.reading(()=>1, memory), memory);
+test('a capture made without the program\'s memory is refused, not played with zeros', async()=>{
+    const opened = { kind: CAPTURE.OPEN, root: 0, json: { format: 2, memory: false } };
+    await assert.rejects(async()=>{
+        for await (const record of capturedBatches(/** @type {any} */ ([opened])))
+        {
+            assert.fail(`played ${record.kind}`);
+        }
+    }, /make it again/);
 });
 
 test('a capture stops at its limit and says so, whole up to the batch it had no room for',
     async()=>{
-        const { capture, written } = captureHere({ memory: true, limit: 200000 });
+        const { capture, written } = captureHere({ limit: 200000 });
         capture.open('count');
         const id = capture.root({ api: 'd3d9', options: {}, lending: true, memory: 1 << 20 });
         const held = { byte: 0 };
@@ -207,7 +211,7 @@ test('a capture stops at its limit and says so, whole up to the batch it had no 
 
 test('a batch not played whole goes without its memory, and the capture is read up to it',
     async()=>{
-        const { capture, written } = captureHere({ memory: true });
+        const { capture, written } = captureHere();
         capture.open('count');
         const id = capture.root({ api: 'd3d9', options: {}, lending: true, memory: 1 << 16 });
         const batch = oneCall();
@@ -229,8 +233,12 @@ test('a capture goes out in pieces as it is made, and one that is refused ends i
     writer.u8(0);
     writer.u8(WAIT.NONE);
     const { buffer, length } = writer.give();
-    capture.calls(id, buffer, length);
-    capture.calls(id, buffer, length);
+    const memory = capture.reading(()=>id, memoryOf({ byte: 0 }));
+    for (let batch = 0; batch < 2; batch++)
+    {
+        capture.calls(id, buffer, length);
+        memory.unlend();
+    }
     assert.equal(written.length, 1, 'gone out before the end');
     capture.finish();
     const calls = (await batchesOf(written)).filter(record=>record.kind === CAPTURE.CALLS);

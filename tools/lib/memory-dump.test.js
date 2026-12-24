@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { account, accountedLines, compact, diffLines, footprintOf,
-    memoryLines, protections, summariseMemory,
+    memoryLines, protections, smapsRegions, summariseMemory,
     systemOf } from './memory-dump.mjs';
 
 const MB = 1 << 20;
@@ -180,6 +180,40 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
     assert.ok(three.includes('      241 MB     236 MB     226 MB  footprint'), three.join('\n'));
     assert.ok(three.includes('       20 MB      20 MB      10 MB  malloc, allocator overhead'
         + ' (free slots, metadata) (from the dump)'), three.join('\n'));
+});
+
+test('Linux\'s map is accounted without tags: code by protection, the rest by the dump', ()=>{
+    const one = (/** @type {string} */ range, /** @type {string} */ prot,
+        /** @type {number} */ anonymous, /** @type {number} */ swap = 0, name = '')=>
+        `${range} ${prot} 00000000 00:00 0 ${name}\nSize: 4 kB\nRss: 999999 kB\n`
+        + `Anonymous: ${anonymous * 1024} kB\nSwap: ${swap * 1024} kB\nVmFlags: rd wr\n`;
+    const view = smapsRegions([
+        // The run's memory, 64 MiB of a reservation, and its guard.
+        one('200000000-204000000', 'rw-p', 38, 2), one('204000000-400000000', '---p', 0),
+        // Heaps and partitions, untold from each other; code; a library's own pages.
+        one('500000000-520000000', 'rw-p', 100), one('600000000-608000000', 'rwxp', 30),
+        one('700000000-700100000', 'r--p', 1, 0, '/lib/libc.so.6')].join(''));
+    assert.equal(view.footprint, 171 * MB);
+    const allocators = [['v8', 60], ['v8/workers/heap', 50], ['v8/workers/heap/code_space', 20],
+        ['blink_gc', 5], ['malloc', 30], ['malloc/allocated_objects', 24], ['partition_alloc', 10],
+        ['partition_alloc/allocated_objects', 9]].map(([name, mb])=>({ name: String(name),
+        size: Number(mb) * MB, effective: Number(mb) * MB }));
+    const { owners } = account(compact(view), allocators, [], null,
+        [{ name: 'the guest\'s', bytes: 64 * MB }]);
+    assert.deepEqual(Object.fromEntries(owners.map(o=>[o.owner, o.bytes / MB])), {
+        'JS code (V8 code space)': 20,
+        'wasm code (executable pages past JS code)': 10,
+        'wasm memory: the guest\'s': 40,
+        'V8 heaps but code (old, new, large, trusted)': 30,
+        'Oilpan (Blink GC)': 5,
+        'malloc, live': 24,
+        'malloc, allocator overhead (free slots, metadata)': 6,
+        'Blink partitions (buffers, array buffers, strings), live': 9,
+        'Blink partitions, allocator overhead': 1,
+        'anonymous memory, rest (no heap, memory or allocator counts it)': 25,
+        'system: the rest (libraries\' data, stacks, page tables, smaller tags)': 1,
+    });
+    assert.equal(owners.reduce((sum, o)=>sum + o.bytes, 0), view.footprint);
 });
 
 test('vmmap\'s regions are read by start, end and protection', ()=>{

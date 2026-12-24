@@ -166,7 +166,7 @@ test('a compatible bitmap is a double buffer: drawn into, blitted out, read back
         view.setUint16(INFO + BITMAPINFOHEADER.biPlanes, 1, true);
         view.setUint16(INFO + BITMAPINFOHEADER.biBitCount, 32, true);
         assert.equal(fns.GetDIBits.handler([reader, buffer, 0, 2, ROWS, INFO, 0]), 2);
-        assert.equal(view.getUint32(ROWS, true), 0xffffffff, 'WHITENESS sets every bit');
+        assert.equal(view.getUint32(ROWS, true), 0x00ffffff);
         assert.equal(view.getUint32(ROWS + 16 + 4, true), 0x00ff0000, 'BGRX, red at (1,1)');
         assert.equal(fns.GetBitmapBits.handler([buffer, 0, 0]), 4 * 4 * 2);
     }

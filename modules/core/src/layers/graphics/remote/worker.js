@@ -121,7 +121,6 @@ const NO_TEXELS = Object.freeze({ compressedDigest: { count: 0, bytes: 0, hash: 
 /**
  * @typedef {Object} CaptureAsked  a capture of what this worker is sent (`capture.js`)
  * @property {string} to  the URL each piece of it is posted to, in order
- * @property {boolean} [memory]  the guest memory the calls read is kept too
  * @property {number} [limit]  the most bytes it may be, before compression
  * @property {string} [commit]  the engine's, written into it
  */

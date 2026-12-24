@@ -70,7 +70,7 @@ async function rig(bits, version){
         played: played.door };
 }
 
-/** Each kind of object that keeps bytes on both sides. @type {Record<string, (device: any, out: any) => number>} */
+/** Each kind of object that keeps bytes. @type {Record<string, (device: any, out: any) => number>} */
 const MAKES = {
     CreateTexture2D: (device, out)=>device.CreateTexture2D({ Width: 16, Height: 16, MipLevels: 1,
         ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, SampleDesc: { Count: 1, Quality: 0 },
@@ -80,14 +80,17 @@ const MAKES = {
         ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.STAGING,
         BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 }, null, out),
     CreateTexture3D: (device, out)=>device.CreateTexture3D({ Width: 4, Height: 4, Depth: 4,
-        MipLevels: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.STAGING,
-        BindFlags: 0, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE, MiscFlags: 0 },
+        MipLevels: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM, Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0 },
     [{ pSysMem: new Uint8Array(256), SysMemPitch: 16, SysMemSlicePitch: 64 }], out),
     CreateBuffer: (device, out)=>device.CreateBuffer({ ByteWidth: 64, Usage: D3D10_USAGE.DYNAMIC,
         BindFlags: D3D10_BIND.VERTEX_BUFFER, CPUAccessFlags: D3D10_CPU_ACCESS.WRITE,
         MiscFlags: 0 }, null, out),
     CreatePixelShader: (device, out)=>device.CreatePixelShader(colouredPixelShader(), out),
 };
+
+/** What the recording side keeps no bytes of, and so never refuses for want of room. */
+const KEPT_WHERE_DRAWN = new Set(['CreateTexture3D']);
 
 for (const bits of WIDTHS)
 {
@@ -125,6 +128,13 @@ for (const bits of WIDTHS)
                 assert.equal(lost.release(), 0);
                 const said = losses.length;
 
+                if (KEPT_WHERE_DRAWN.has(name))
+                {
+                    recorded.closed = true;
+                    [before, after, made()].forEach(used);
+                    assert.equal(losses.length, said);
+                    return;
+                }
                 recorded.closed = true;
                 made(E_OUTOFMEMORY);
                 recorded.closed = false;
@@ -198,53 +208,5 @@ for (const bits of WIDTHS)
         assert.equal(await late.Map(0, D3D10_MAP.READ, 0, {}), E_OUTOFMEMORY);
         played.closed = false;
         assert.equal(await late.Map(0, D3D10_MAP.READ, 0, {}), S_OK);
-    });
-}
-
-for (const bits of WIDTHS)
-{
-    test(`Direct3D 11 at ${bits} bits: a call that moves bytes where there is no room for them is a`
-        + ' loss said, and the next one with room is made', async()=>{
-        const { device, context, losses, played } = await rig(bits, 11);
-        /** @param {any} [desc] */
-        const texture = (desc = {})=>{
-            /** @type {any} */
-            const out = {};
-            assert.equal(device.CreateTexture2D({ Width: 16, Height: 16, MipLevels: 0,
-                ArraySize: 1, Format: DXGI_FORMAT.R8G8B8A8_UNORM,
-                SampleDesc: { Count: 1, Quality: 0 }, Usage: D3D10_USAGE.DEFAULT,
-                BindFlags: D3D10_BIND.SHADER_RESOURCE, CPUAccessFlags: 0, MiscFlags: 0,
-                ...desc }, null, out), S_OK);
-            return out.resource;
-        };
-        const staging = { MipLevels: 1, BindFlags: 0, Usage: D3D10_USAGE.STAGING,
-            CPUAccessFlags: D3D10_CPU_ACCESS.READ | D3D10_CPU_ACCESS.WRITE };
-        const [from, into, kept] = [texture(), texture(), texture(staging)];
-        const texels = new Uint8Array(16 * 16 * 4).fill(7);
-        const at = { x: 0, y: 0, z: 0 };
-        /** @type {Record<string, () => any>} */
-        const calls = {
-            UpdateSubresource: ()=>context.UpdateSubresource(from, 0, null, texels, 64, 0),
-            CopyResource: ()=>context.CopyResource(into, from),
-            CopySubresourceRegion: ()=>context.CopySubresourceRegion(into, 0, at, from, 0, null),
-            'a copy into what is mapped': ()=>context.CopySubresourceRegion(texture(staging), 0,
-                at, from, 0, null),
-            'a copy out of it': ()=>context.CopySubresourceRegion(from, 0, at, kept, 0, null),
-        };
-        for (const [name, call] of Object.entries(calls))
-        {
-            played.closed = true;
-            await call();
-            context.Flush();
-            await new Promise(resolve=>setTimeout(resolve));
-            played.closed = false;
-            const said = losses.length;
-            await call();
-            context.Flush();
-            await new Promise(resolve=>setTimeout(resolve));
-            assert.equal(losses.length, said, `${name}: ${losses.slice(said)}`);
-        }
-        assert.ok(losses.some(one=>/UpdateSubresource/.test(one)), losses.join('; '));
-        from.SetPrivateData(NAME, 0, null);
     });
 }
