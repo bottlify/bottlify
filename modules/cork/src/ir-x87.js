@@ -658,11 +658,13 @@ function readWords(state, address){
 
 /**
  * Writes the scratch's two words: a store of a double, or of a quadword the
- * scratch holds.
+ * scratch holds. The whole of it is tested first, here as in every store of
+ * more than one part: one that faults writes nothing.
  *
  * @param {import('./ir.js').EvalState} state @param {number} address
  */
 function writeWords(state, address){
+    state.memory.probeStore?.(address, 8);
     state.memory.write(address, 4, scratchU32[0]);
     state.memory.write(address + 4, 4, scratchU32[1]);
 }
@@ -672,6 +674,7 @@ function writeMem(state, address, size, value){
     const word = BigInt.asUintN(64, BigInt(value));
     if (size === 8)
     {
+        state.memory.probeStore?.(address, 8);
         state.memory.write(address, 4, Number(word & 0xffffffffn));
         state.memory.write(address + 4, 4, Number(word >> 32n));
         return;
@@ -688,6 +691,7 @@ function writeMem(state, address, size, value){
  */
 function writeQuad(state, address, value){
     const high = Math.floor(value / 4294967296);
+    state.memory.probeStore?.(address, 8);
     state.memory.write(address, 4, (value - high * 4294967296) >>> 0);
     state.memory.write(address + 4, 4, high >>> 0);
 }
@@ -793,6 +797,7 @@ function writeF80(state, at, words){
         }
         signExponent |= 15372 - count;
     }
+    state.memory.probeStore?.(at, 10);
     state.memory.write(at, 4, mantissaLow);
     state.memory.write(at + 4, 4, mantissaHigh);
     state.memory.write(at + 8, 2, signExponent & 0xffff);
@@ -823,9 +828,10 @@ function loadFloat(state, address, size){
     {
         // No IE for a signalling NaN in this format: the SDM's FLD raises it
         // for the narrower ones alone, and the NaN goes on as it is.
-        const high = state.memory.read(address + 8, 2);
+        // From the first byte on: a fault names the lowest that is not there.
         const lo = state.memory.read(address, 4) >>> 0;
         const hi = state.memory.read(address + 4, 4) >>> 0;
+        const high = state.memory.read(address + 8, 2);
         const value = f80ToF64(lo, hi, high);
         if (!Number.isNaN(value))
         {
@@ -956,17 +962,19 @@ function conditionBits(state, a, c, ordered, t1){
 /**
  * `fxsave`: the 512-byte x87/SSE image -- control and status words, the
  * abridged tag byte (a bit per physical register, set when it holds a value),
- * MXCSR and its mask, ST(0)..ST(7) in 16-byte slots and XMM0..XMM7. The
+ * MXCSR and its mask, ST(0)..ST(7) in 16-byte slots and the XMM registers,
+ * eight of them or, in long mode, sixteen (`xmms`). The
  * instruction and operand pointers are zero, as the rest of the model keeps
  * none, and the reserved tail is left as it was. The mask leaves out DAZ
  * (0xffbf), which the SSE model does not implement, so a program that tests it
  * before setting it does not.
  *
- * @param {import('./ir.js').EvalState} state @param {number} where
+ * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
-export function fxsave(state, where){
+export function fxsave(state, where, xmms = 8){
     /** @param {number} offset @param {number} size @param {number} value */
     const put = (offset, size, value)=>state.memory.write(where + offset, size, value >>> 0);
+    state.memory.probeStore?.(where, 512);
     put(0, 2, state.control);
     put(2, 2, statusWord(state));
     put(4, 2, ~state.empty & 0xff);
@@ -983,19 +991,19 @@ export function fxsave(state, where){
         writeF80(state, where + 32 + 16 * i, scratchU32);
         put(32 + 16 * i + 10, 2, 0);
         put(32 + 16 * i + 12, 4, 0);
-        for (let j = 0; j < 4; j++)
-        {
-            put(160 + 16 * i + 4 * j, 4, state.xmm[i * 4 + j]);
-        }
+    }
+    for (let j = 0; j < xmms * 4; j++)
+    {
+        put(160 + 4 * j, 4, state.xmm[j]);
     }
 }
 
 /**
  * `fxrstor`: the image `fxsave` writes, read back.
  *
- * @param {import('./ir.js').EvalState} state @param {number} where
+ * @param {import('./ir.js').EvalState} state @param {number} where @param {number} [xmms]
  */
-export function fxrstor(state, where){
+export function fxrstor(state, where, xmms = 8){
     state.control = state.memory.read(where, 2);
     const word = state.memory.read(where + 2, 2);
     state.status = word & ~0x3800;
@@ -1006,10 +1014,10 @@ export function fxrstor(state, where){
     for (let i = 0; i < 8; i++)
     {
         restoreF80(state, (state.top + i) & 7, where + 32 + 16 * i);
-        for (let j = 0; j < 4; j++)
-        {
-            state.xmm[i * 4 + j] = state.memory.read(where + 160 + 16 * i + 4 * j, 4) >>> 0;
-        }
+    }
+    for (let j = 0; j < xmms * 4; j++)
+    {
+        state.xmm[j] = state.memory.read(where + 160 + 4 * j, 4) >>> 0;
     }
 }
 
@@ -1675,6 +1683,7 @@ function stepX87(instruction, state, address){
             // where the processor masks every exception (`emit/x87.js`).
             const save = op === 'fnsave';
             const where = address(dst);
+            state.memory.probeStore?.(where, save ? 108 : 28);
             state.memory.write(where, 4, (state.control | 0xffff0000) >>> 0);
             state.memory.write(where + 4, 4, (statusWord(state) | 0xffff0000) >>> 0);
             state.memory.write(where + 8, 4, (tagWord(state) | 0xffff0000) >>> 0);
@@ -1730,6 +1739,7 @@ function stepX87(instruction, state, address){
             // integer indefinite, as the processor does.
             const value = orIndefinite(stOf(state, 0), guard(state, ONE_SOURCE[0], false));
             const where = address(dst);
+            state.memory.probeStore?.(where, 10);
             const rounded = roundBy(value, state.control);
             const magnitude = Math.abs(rounded);
             if (!(magnitude < 1e18))

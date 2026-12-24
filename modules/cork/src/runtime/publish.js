@@ -61,7 +61,7 @@ export function createPublish(state, onPublished){
         formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
         askAgain, cameOf, checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts,
-        cover, coverKeys, crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
+        cover, coverKeys, crtFormed, dropped, emitOptions, goneRegions, freeTranslator, heldStarts,
         inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
@@ -393,16 +393,14 @@ export function createPublish(state, onPublished){
         cameOf(keyOf(eip, one.entryTop));
         rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
-        const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
-        if (bounced !== undefined && record.held !== undefined)
+        if (goneRegions.cameBack(record) && record.held !== undefined)
         {
             // Let go and asked for again: what the program runs does not fit
             // under the ceiling, so its module stays a while, longer each time,
             // and the return counts as a visit at relink.
-            counts.broughtBack++;
             record.heat = (record.heat ?? 0) + 1;
             record.held.keepUntil = Math.max(record.held.keepUntil,
-                rt.corkRetired + EVICT_HOLD * 2 ** Math.min(bounced - 1, 6));
+                rt.corkRetired + EVICT_HOLD * 2 ** Math.min(goneRegions.times(record) - 1, 6));
         }
         counts.publishMs += clock() - publishAt;
         return 1;

@@ -409,15 +409,17 @@ test('a hot address becomes a region after translatePending, and runs under a bu
 });
 
 test('a runtime that ended still answers its diagnostics, with nothing of its regions', async()=>{
-    const m = machine();
+    const m = machine({ heldDigests: true });
     m.write(CODE, COUNTDOWN);
     m.runtime.noteHot(CODE);
     assert.equal(await m.runtime.translatePending(), 1);
-    assert.equal(m.runtime.diagnostics().entered.regions.never, 1);
-    m.runtime.releaseModules();
+    const diagnosed = ()=>/** @type {Record<string, any>} */ (m.runtime.diagnostics());
+    assert.equal(diagnosed().entered.regions.never, 1);
+    assert.equal(diagnosed().heldDigests.regions.length, 1);
+    m.runtime.releaseModules?.();
     // Asked by whoever watches a run, while its process is put away.
-    const { entered, heldModules } = m.runtime.diagnostics();
-    assert.deepEqual([entered, heldModules], [undefined, 1]);
+    const { entered, heldDigests, heldModules } = diagnosed();
+    assert.deepEqual([entered, heldDigests, heldModules], [undefined, undefined, 1]);
 });
 
 test('the translator reads the clock for its own account only when asked (timings)', async()=>{
@@ -1831,10 +1833,10 @@ test('a block of a stored region that can no longer be published is translated a
         await settle();
         assert.ok(first.runtime.entryOf(LOOP) >= 0);
         await first.runtime.flush();
-        // The region's entry is an instruction no region begins with now (iret); the
+        // The region's entry is an instruction no region begins with now (retf); the
         // loop's head, a block of it in the store's map, is met again and again.
         const second = machine({ store, bundleId: 'test' });
-        second.write(CODE, [0xcf, ...COUNTDOWN.slice(1)]);
+        second.write(CODE, [0xcb, ...COUNTDOWN.slice(1)]);
         second.setReg(4, 0x80000);
         await settle();
         for (let turn = 0; turn < 6 && second.runtime.entryOf(LOOP) < 0; turn++)
