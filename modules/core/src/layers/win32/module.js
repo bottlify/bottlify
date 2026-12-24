@@ -8,7 +8,7 @@ import { openedRights } from './kernel32/access.js';
 import { compileSpace } from './d3dx9/compile-cache.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
-import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
+import { WAIT_IN_GUEST, createThreadingFunctions, listProcesses } from './kernel32/threading.js';
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
 import { createNamedObjects, createRemoteNamedObjects } from './kernel32/named-objects.js';
@@ -3996,6 +3996,7 @@ export function createWin32Module(){
                         setLastError: setError,
                         namedObjects,
                         processors,
+                        queuedWord: address=>apcs.mirror(address),
                         close: handle=>closeHandle(handle),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
@@ -7070,6 +7071,16 @@ export function createWin32Module(){
                     guest: (/** @type {any} */ builder)=>sleep.guestEx(builder, sleepEx),
                     guestLong: true,
                 };
+            }
+
+            // The waits whose exports are the alertable ones' or a set's: on one object they
+            // are answered where WaitForSingleObject is.
+            const waitInGuest = /** @type {any} */ (libraries['KERNEL32.dll'])[WAIT_IN_GUEST];
+            for (const name of ['WaitForSingleObjectEx', 'WaitForMultipleObjects',
+                'WaitForMultipleObjectsEx'])
+            {
+                const entry = libraries['KERNEL32.dll'][name];
+                libraries['KERNEL32.dll'][name] = { ...entry, ...waitInGuest(name, entry) };
             }
 
             // The runtime before msvcrt, built from it: the same entries under the
