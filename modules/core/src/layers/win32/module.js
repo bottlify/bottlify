@@ -5158,6 +5158,11 @@ export function createWin32Module(){
                         // ones WinVerifyTrust judges a signature by.
                         // CryptQueryObject's files.
                         files: volume,
+                        fullPath: path=>filesystem.resolve(path).path,
+                        pathOfHandle: handle=>(kernel.handles.typeOf(handle) === 'file'
+                            ? kernel.handles.resolve(handle, 'file').path ?? null : null),
+                        callerThread: ()=>bridge.callerThread(),
+                        setLastErrorFor: setErrorOn,
                         trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
                             (typeof root === 'string'

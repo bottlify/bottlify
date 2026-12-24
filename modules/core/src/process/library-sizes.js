@@ -31,7 +31,7 @@ export const LIBRARY_SIZES = Object.freeze({
     'ADVPACK.dll': [[1, 0, 4], [1, 0, 4]],
     'PSAPI.DLL': [[1, 0, 14], [1, 0, 14]],
     'DBGHELP.dll': [[1, 0, 37], [1, 0, 37]],
-    'CRYPT32.dll': [[1, 0, 55], [1, 0, 55]],
+    'CRYPT32.dll': [[1, 0, 57], [1, 0, 57]],
     'POWRPROF.dll': [[1, 0, 18], [1, 0, 18]],
     'pdh.dll': [[1, 0, 10], [1, 0, 10]],
     'bcrypt.dll': [[1, 0, 24], [1, 0, 24]],
