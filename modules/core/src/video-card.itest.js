@@ -6,7 +6,7 @@
 
 /**
  * One machine has one card, whoever is asked: DirectDraw, Direct3D 8 and 9, the driver's file,
- * DXGI, the display devices, SetupAPI and the registry, WMI and DxDiag, for each card the
+ * DXGI, the display devices, SetupAPI and the registry, WMI, DxDiag and nvapi, for each card the
  * machine can be shown with, in a 32-bit and a 64-bit program from one source
  * (`test/fixtures/src/card.c` says which calls).
  */
@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
-import { VIDEO_CARDS } from './layers/win32/devices.js';
+import { VIDEO_ADAPTER_NAME, VIDEO_CARDS } from './layers/win32/devices.js';
 
 const MB = 1024 * 1024;
 
@@ -24,7 +24,8 @@ const MB = 1024 * 1024;
  * for what it does not say.
  *
  * @param {string} name @param {any} options
- * @returns {Promise<Record<string, (string | null)[]>>}
+ * @returns {Promise<{ said: Record<string, (string | null)[]>, nvapi: string }>}
+ *     `nvapi`: what the NVIDIA driver's own interface says, or that there is none
  */
 async function answers(name, options){
     const app = await createApp({ ...options, executable: new Uint8Array(await readFile(
@@ -37,7 +38,9 @@ async function answers(name, options){
         });
         const code = await app.run({ timeoutMs: 100000 });
         assert.equal(code, 0, output);
-        return Object.fromEntries(output.split('\r\n').filter(Boolean).map(answerOf));
+        const lines = output.split('\r\n').filter(Boolean);
+        return { nvapi: /** @type {string} */ (lines.pop()),
+            said: Object.fromEntries(lines.map(answerOf)) };
     }
     finally
     {
@@ -69,12 +72,20 @@ function answerOf(line){
 const ASKED = ['ddraw', 'd3d8', 'd3d9', 'file', 'dxgi', 'budget', 'user32', 'setupapi', 'wmi',
     'dxdiag'];
 
-/** @param {any} options @param {string[]} wanted  The ids, the version and the megabytes. */
+/** What nvapi says beside each card: the driver as NVIDIA counts it, and the one GPU's name. */
+const RELEASES = /** @type {Record<string, number>} */ ({ sm1: 6693, sm3: 8443, sm4: 10065,
+    sm5: 27061 });
+
+/**
+ * @param {any} options @param {string[]} wanted  The ids, the version and the megabytes.
+ */
 async function everyoneSays(options, wanted){
+    const release = RELEASES[options.gpuProfile];
     for (const [name, asked] of /** @type {[string, string[]][]} */ ([['card', ASKED],
         ['card64', ASKED.filter(who=>who !== 'd3d8')]]))
     {
-        const said = await answers(name, options);
+        const { said, nvapi } = await answers(name, options);
+        assert.equal(nvapi, release ? `nvapi ${release} ${VIDEO_ADAPTER_NAME}` : 'nvapi absent');
         assert.deepEqual(Object.keys(said), asked, name);
         for (const [who, parts] of Object.entries(said))
         {

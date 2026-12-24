@@ -36,7 +36,7 @@ import { createCriticalSections } from './kernel32/critical.js';
 import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
-import { videoCard } from './devices.js';
+import { PCI_VENDOR_IDS, videoCard } from './devices.js';
 import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
 import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
@@ -321,13 +321,6 @@ const ERROR_INVALID_PARAMETER = 87;
 const ERROR_NOT_SUPPORTED = 50;
 /** Every right a token has, which a service asks of the user's token for its programs. */
 const TOKEN_ALL_ACCESS = 0x000f01ff;
-
-/**
- * The nvapi interfaces there are, by the id nvapi_QueryInterface is asked
- * with (the SDK's nvapi_interface.h): a start and an end that succeed, and
- * nothing between them, every other id absent.
- */
-const NVAPI_INTERFACES = new Map([[0x0150e828, 'NvAPI_Initialize'], [0xd22bdd7e, 'NvAPI_Unload']]);
 
 /**
  * The kinds of handle a child started with bInheritHandles takes besides pipe
@@ -1067,28 +1060,6 @@ export function createWin32Module(){
              */
             const runProcesses = ()=>listProcesses(kernel, { id: processId,
                 parent: (config?.parentProcessId ?? 0) >>> 0, path: modules.imagePath() });
-            /**
-             * nvapi under its name: the library a program links for it starts
-             * the driver's interface, and loads it again at every call while
-             * that fails.
-             *
-             * @param {string} name
-             */
-            const nvapi = name=>({
-                nvapi_QueryInterface: {
-                    sig: 'void *nvapi_QueryInterface(unsigned int id)',
-                    convention: 'cdecl',
-                    handler: (/** @type {number[]} */ [id])=>{
-                        const found = NVAPI_INTERFACES.get(id >>> 0);
-                        return found ? /** @type {any} */ (modules.find(name))?.addressOf(found) ?? 0
-                            : 0;
-                    },
-                },
-                // NVAPI_OK: started, and nothing it offers.
-                NvAPI_Initialize: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
-                NvAPI_Unload: { argBytes: 0, convention: 'cdecl', handler: ()=>0 },
-            });
-
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */
             const kernel32Export = name=>modules.find('kernel32.dll')?.addressOf?.(name) ?? 0;
             /**
@@ -5228,15 +5199,18 @@ export function createWin32Module(){
                 // Libraries every Windows has and nothing here calls into: a
                 // program loads them to learn whether LoadLibraryEx searches
                 // System32 alone, and asks again on every call while they fail.
-                // The display driver's interface, there because the adapter is
-                // NVIDIA's: it offers no function, so a program takes the path
-                // it takes on a driver without the one it asks for. Missing,
-                // the library linked into a program loads it at every call.
-                'nvapi.dll': ()=>nvapi('nvapi.dll'),
-                'nvapi64.dll': ()=>nvapi('nvapi64.dll'),
                 'cryptbase.dll': ()=>({}),
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
+
+                // The display driver's interface, beside an NVIDIA card alone: a program
+                // tells whose card this is by whether the library loads.
+                ...Object.fromEntries((card.vendorId === PCI_VENDOR_IDS.nvidia
+                    ? ['nvapi.dll', 'nvapi64.dll'] : []).map(library=>[library,
+                    (/** @type {any} */ { createNvapiFunctions })=>createNvapiFunctions({
+                        guest, card, divergence: config?.divergence,
+                        addressOf: (/** @type {string} */ name)=>
+                            /** @type {any} */ (modules.find(library))?.addressOf(name) ?? 0 })])),
 
                 'SFC.dll': ({ createSfcFunctions })=>createSfcFunctions({ guest, files: volume }),
                 // The OLE dialogs MFC's library imports by number, embedding or not.
