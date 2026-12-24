@@ -406,7 +406,7 @@ function pageRunner(){
         /** @param {Uint8Array} bytes @param {number} [misc] */
         const buffer = (bytes, misc = 0)=>{
             check('CreateBuffer', d3d.CreateBuffer({ ByteWidth: bytes.length, Usage: 0,
-                BindFlags: misc ? 0 : 1, CPUAccessFlags: 0, MiscFlags: misc },
+                BindFlags: misc ? 0 : 1, CPUAccessFlags: 0, MiscFlags: 0, MiscFlags11: misc },
             { pSysMem: bytes }, made));
             return made.resource;
         };

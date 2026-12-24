@@ -1236,9 +1236,6 @@ draws. *2026-11-07.*
 buffer's bytes when they change: textureSize is exact up to 8192 texels and counts whole rows
 past them, and what transform feedback wrote on the device is not seen (A129). *2026-11-07.*
 
-**A152. Temporary: an assembly program reads a swizzled texture unswizzled,** and says so each
-time. *2026-11-07.*
-
 **A153. GL_MAX_RECTANGLE_TEXTURE_SIZE is GL_MAX_TEXTURE_SIZE (2048), and
 GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT is 4:** nothing here needs a coarser boundary. *2026-11-07.*
 
@@ -3096,8 +3093,9 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
-yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+**A302. A Direct3D 8 or 9 buffer's bytes are guest memory's alone unless it is dynamic, and a lock
+waits where a draw not played yet has still to read them.** Direct3D keeps a managed resource's
+system copy and one on the GPU, and a default one's on the GPU, whose memory a lock lends out.
 Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
 cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
 from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
@@ -3107,7 +3105,9 @@ bits) among its indices is rewritten too, and looking for one at every strip wou
 indices: they are looked through when the program next locks any of them to write, and if one is there
 the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
 indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
-test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
+test's shared memory; in a browser not measured). A dynamic buffer keeps the third copy: its many
+small writes gather there for one upload a frame. *2026-12-21, indices 2026-12-22, the default and
+system pools 2026-12-24.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
@@ -3391,6 +3391,25 @@ The exceptions, each with its reason. `MSVCR80.dll` stays ours, its calls being 
 where Microsoft's `msvcp80` and `msvcp90` miss 10 and 9 and stand over ours. D3DX stays as it is,
 the engine's before a copy in `system32`: two of it in a process share no format. A file put in
 place while a process runs counts from the next one. *2026-12-24.*
+
+**A331. In Safari, draws by indices the GPU itself wrote earlier in the same frame may be missing.**
+Safari 26.6.2 holds indices written between a draw's encoding and its submit to what an earlier
+frame's draw of the same range was proven against, and drops the draws of that buffer without a word
+(`tools/run/webkit-probe/index-order.html`). What a program writes goes to the GPU before a frame's
+first draw is encoded; what a Direct3D 11 view writes into an index buffer keeps its place among the
+frame's calls, and is not covered. No program that does so has been looked for. *2026-12-24.*
+
+**A332. With a graphics worker an OpenGL buffer's store that finds no room is a loss in the report
+and not `GL_OUT_OF_MEMORY`.** The worker alone keeps a buffer object's bytes and takes their room
+when it plays `glBufferData`, after the program has gone on; `glGetError` would have to wait for
+it at each call. The program is not told, the report is. Without a worker, and for a buffer the
+program has asked the bytes of, the error is raised as the specification has it. *2026-12-24.*
+
+**A333. A 64-bit process has Direct3D 1 to 7, which Windows' own 64-bit ddraw.dll has not.** There
+IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (Wine's ddraw7.c,
+`is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
+answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
+64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
 
 **A340. In JavaScriptCore a bottle under 640 MiB reads memory by the frame table.** One run, faster
 in V8, is slower there where memory is short. Doom 3 in 512 MiB (Safari 26.6.2, M1, one executor, two

@@ -1446,6 +1446,8 @@ export function createAudioClients(host, endpoint){
             played: stream.track ? Math.floor(stream.track.playedBytes()
                 / stream.format.blockAlign) : Math.floor(stream.clockFrames),
             trackPending: stream.track?.pending() ?? null,
+            // Its slot in the output, -1 while it plays by the clock; null with no output.
+            slot: stream.track?.slot ?? null,
             queuedBytes: stream.queued,
             ...stream.counts,
         })),

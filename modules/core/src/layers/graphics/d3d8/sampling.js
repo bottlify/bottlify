@@ -14,7 +14,6 @@ import { D3DTADDRESS, D3DTSS } from './constants.js';
 import { LEGACY_STAGES } from '../d3d9/shader.js';
 import { D3DVERTEXTEXTURESAMPLER0 } from '../d3d9/samplerstates.js';
 import { TRANSFORM_PROJECTED } from '../webgpu/internal/fixedfunction.js';
-import { bitsFloat } from '../../../system/floats.js';
 
 /**
  * What of a device's state a draw's reads depend on.
@@ -138,8 +137,25 @@ const LOD_BIAS_LIMIT = 16;
  * @returns {number}
  */
 export function lodBiasOf(dword){
-    const bias = bitsFloat(dword);
-    return Number.isFinite(bias)
+    putLodBias(ONE_BIAS, 0, dword);
+    return ONE_BIAS[0];
+}
+const ONE_BIAS = new Float32Array(1);
+/** A float and its bits. */
+const BIAS = new Float32Array(1);
+const BIAS_BITS = new Uint32Array(BIAS.buffer);
+
+/**
+ * `lodBiasOf` where a block keeps it. Put there and not answered: a fraction answered is an
+ * object made, sixteen a draw's constants.
+ *
+ * @param {Float32Array} into @param {number} at @param {number} dword
+ */
+export function putLodBias(into, at, dword){
+    BIAS_BITS[0] = dword;
+    const bias = BIAS[0];
+    // No number and an infinity are the two whose difference with themselves is none.
+    into[at] = bias - bias === 0
         ? Math.min(LOD_BIAS_LIMIT, Math.max(-LOD_BIAS_LIMIT, bias)) + 0 : 0;
 }
 

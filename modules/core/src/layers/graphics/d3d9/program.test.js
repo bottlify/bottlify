@@ -2630,3 +2630,64 @@ test('a shader drawn with and released is let go of, where a dump may ask for th
             'the one set is there to be asked for');
         assert.equal(liveDump.shaderText?.(`ps${made[1].id}`), null, 'one gone answers nothing');
     });
+
+test('a shader\'s text made anew after the draws that followed is the one its module was built of',
+    async()=>{
+        const liveDump = /** @type {{ dumpFrames: number, shaderText?: (id: string) => any }} */ (
+            { dumpFrames: 0 });
+        const h = harness({ liveDump, model: 3 });
+        let seed = 7;
+        const pick = (/** @type {readonly any[]} */ list)=>{
+            seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+            return list[(seed >>> 8) % list.length];
+        };
+        /** @type {(tokens: readonly number[], kind: 'Vertex' | 'Pixel') => any} */
+        const made = (tokens, kind)=>{
+            /** @type {{ shader?: any }} */
+            const out = {};
+            assert.equal(h.device[`Create${kind}Shader`](tokens, out), D3D_OK);
+            return out.shader;
+        };
+        const vertex = [made(VERTEX_SHADER, 'Vertex'), made(VERTEX_SHADER, 'Vertex'), null];
+        const pixel = [made(PIXEL_SHADER, 'Pixel'), made([versionToken(SHADER_KIND.PIXEL, 1, 1),
+            OPCODE.TEX, 0xb00f0000, OPCODE.MOV, 0x800f0000, 0xb0e40000, END_TOKEN], 'Pixel'), null];
+        const states = [[D3DRS.FOGENABLE, [0, 1]], [D3DRS.FOGTABLEMODE, [0, 1, 3]],
+            [D3DRS.ALPHATESTENABLE, [0, 1]], [D3DRS.ALPHAFUNC, [3, 5, 7]],
+            [D3DRS.SHADEMODE, [1, 2]], [D3DRS9.SRGBWRITEENABLE, [0, 1]],
+            [D3DRS.CLIPPLANEENABLE, [0, 1, 3]], [D3DRS.LIGHTING, [0, 1]]];
+        h.device.SetTexture(0, h.texture);
+        for (let draw = 0; draw < 200; draw++)
+        {
+            h.device.SetVertexShader(pick(vertex));
+            h.device.SetPixelShader(pick(pixel));
+            const [state, values] = pick(states);
+            assert.equal(h.device.SetRenderState(state, pick(values)), D3D_OK);
+            h.device.SetSamplerState(0, D3DSAMP.ADDRESSU, pick([1, 2, 4]));
+            await h.draw();
+        }
+        const built = new Set(h.gpu.of('createShaderModule').map(({ descriptor })=>
+            descriptor.code));
+        let again = 0;
+        for (const [stage, shaders] of /** @type {[string, any[]][]} */ (
+            [['vs', vertex], ['ps', pixel]]))
+        {
+            for (const shader of shaders.filter(Boolean))
+            {
+                for (const { tag, wgsl } of liveDump.shaderText?.(`${stage}${shader.id}`)
+                    .translations ?? [])
+                {
+                    // The plain one is asked what it reads and writes, and never built.
+                    if (tag !== 'vs')
+                    {
+                        assert.ok(built.has(wgsl), `${stage}${shader.id} ${tag}`);
+                        again++;
+                    }
+                }
+            }
+        }
+        assert.ok(again > 40, `${again} made anew`);
+        assert.deepEqual(h.losses, []);
+        const { shaderTexts } = h.device.diagnostics();
+        assert.ok(shaderTexts.madeAnew >= again && shaderTexts.held < 5,
+            JSON.stringify(shaderTexts));
+    });
