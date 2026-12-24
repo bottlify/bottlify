@@ -2497,6 +2497,7 @@
    "question": "Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it",
    "command": "",
    "parts": [
+    "tools/fixtures/file-views.mjs",
     "tools/fixtures/random-views.mjs"
    ],
    "tests": []
