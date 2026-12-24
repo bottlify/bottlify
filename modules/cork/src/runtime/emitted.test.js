@@ -316,6 +316,8 @@ const EMITTED = {
     269: '7d2f88d5059a064e',
     // Flat, accesses off one sum of registers each take their displacement in the instruction.
     270: '3186422fa811c93b',
+    // An address an instruction computes itself is not the one prepared before it.
+    271: 'de2c19f936f3a67e',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -516,6 +518,12 @@ function digest(){
     hash.update('aligned:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
         ramSize: 2 << 20, bits: 64, space: 2 ** 33,
         code: [0x0f, 0x28, 0x03, 0x0f, 0x29, 0x43, 0x10, 0xf4] }).wasm);
+    // An address the instruction computes itself, after one off its registers' sum:
+    // mov eax, [esp+8]; mov ecx, [esp+12]; bt [ecx+0x520], eax; hlt.
+    hash.update('own address:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x8b, 0x44, 0x24, 8, 0x8b, 0x4c, 0x24, 12, 0x0f, 0xa3, 0x81, 0x20, 5, 0, 0, 0xf4],
+    }).wasm);
     return hash.digest('hex').slice(0, 16);
 }
 

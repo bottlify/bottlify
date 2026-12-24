@@ -1952,8 +1952,12 @@ export class RegionEmitter {
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
-        /** Whether the access goes off its registers' sum (`sharesBase` in integer.js). */
-        this.sharedNext = false;
+        /**
+         * The operand prepared last, where its accesses go off its registers' sum (`sharesBase`
+         * in integer.js): one whose address an instruction computes itself is not it.
+         * @type {import('../decode/decoder.js').Operand | null}
+         */
+        this.shared = null;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
