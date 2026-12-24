@@ -15,7 +15,7 @@ import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
 import { WINDOWS_VERSIONS } from './versions.js';
-import { shellFolders } from '../advapi32/registry.js';
+import { shellFolders } from '../common/known-folders.js';
 import { decodeAnsi } from './locale.js';
 import { argBytesOf } from '../../../system/signature.js';
 

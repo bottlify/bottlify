@@ -4,12 +4,13 @@
  * See LICENSE for details
  */
 
-import { calleeCleanup, registerArgumentCount } from './conventions.js';
+import { Convention, calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
     ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
+import { placesByHand, shapeOf } from '../../../system/signature.js';
 
 /**
  * A trap becomes a host call.
@@ -26,6 +27,8 @@ import { isDriven } from './drive.js';
  * @property {string} name
  * @property {string} [convention]  Unused, and may be omitted, by a `site` entry.
  * @property {number} [argBytes]    Unused, and may be omitted, by a `site` entry.
+ * @property {any} [spec]  Its declaration, for what it says of the arguments: read at the first
+ *     call (`shapeOf`), and none of it kept here before.
  * @property {Function} handler
  * @property {boolean} [forwards]  The call goes on into guest code afterwards,
  *     so the handler's answer is not the call's answer.
@@ -485,6 +488,22 @@ const NO_ERROR = ()=>0;
  */
 export function createDispatcher(deps){
     return new Dispatcher(deps);
+}
+
+/**
+ * What a function's spec says of its arguments, read onto it (`shapeOf`), once.
+ *
+ * @param {any} fn
+ */
+function declare(fn){
+    if (fn.spec === undefined)
+    {
+        return;
+    }
+    // `library!export`: a C++ export's decorated name is a declaration.
+    Object.assign(fn, shapeOf(fn.spec, { thiscall: fn.convention === Convention.THISCALL,
+        name: fn.name.slice(fn.name.indexOf('!') + 1) }));
+    fn.spec = undefined;
 }
 
 /**
@@ -1804,8 +1823,14 @@ class Dispatcher {
         {
             throw new Error(`bridge: trap ${id} is already implemented by ${fn.name}`);
         }
-        // Checked now, made when first called (`entry`): a process registers
-        // every export of every system library, and calls a few hundred.
+        // Checked now, made when first called (`entry`), what its signature says of its
+        // arguments read then too (`spec`): a process registers every export of the system
+        // libraries it loads, and calls a few hundred.
+        if (fn.spec !== undefined && placesByHand(fn.spec))
+        {
+            // What is named by hand is refused where it is written.
+            declare(fn);
+        }
         const { hook } = this.shape(fn);
         this.pending[id] = fn;
         this.implemented++;
@@ -1835,6 +1860,7 @@ class Dispatcher {
             return undefined;
         }
         this.pending[id] = undefined;
+        declare(fn);
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
             addresses, sizes, numbers, words } = this.shape(fn);
         /** @type {Entry} */

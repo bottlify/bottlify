@@ -65,8 +65,11 @@ enum
 #define AF 0x10u
 #define ZF 0x40u
 #define SF 0x80u
+#define TF 0x100u
 #define DF 0x400u
 #define OF 0x800u
+/* What popf changes in user mode, as decode/table.js has it: NT, AC and ID with the rest. */
+#define USER_FLAGS (0xcd5 | TF | DF | OF | (1u << 14) | (1u << 18) | (1u << 21))
 #define ARITH (CF | PF | AF | ZF | SF | OF)
 #define INACCESSIBLE 1u
 #define HAS_CODE 2u
@@ -3467,9 +3470,13 @@ static u32 runInteger(u32 budget)
         case 0x9d:
         {
             u64 v;
-            u32 w = (0xcd5 | DF | (1u << 11) | (1u << 14) | (1u << 18) | (1u << 21))
+            u32 w = USER_FLAGS
                 & (operand16 ? 0xffff : 0xffffffff);
-            POP_AT(v, stack);
+            READ_CHECK(regs[4], stack);
+            v = load(GA(regs[4]), stack);
+            /* One that sets TF, and what runs while it is set, is the JavaScript interpreter's. */
+            if (v & TF) LEAVE(W_UNSUPPORTED);
+            regs[4] += stack;
             FOLD();
             fl = (fl & ~w) | ((u32)v & w) | 2;
             break;
@@ -4659,7 +4666,8 @@ static u32 runInteger(u32 budget)
             if (opsize != 4) LEAVE(W_UNSUPPORTED);
             u32 at = regs[4];
             READ_CHECK(at, 4);
-            u32 v = guest32(at), w = 0xcd5 | DF | (1u << 11) | (1u << 14) | (1u << 18) | (1u << 21);
+            u32 v = guest32(at), w = USER_FLAGS;
+            if (v & TF) LEAVE(W_UNSUPPORTED);
             regs[4] = at + 4;
             lk = 0;
             fl = (fl & ~w) | (v & w) | 2;

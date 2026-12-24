@@ -451,6 +451,9 @@ export async function layerConfig(deps){
                 },
             } : {},
             choice: options.graphicsApi,
+            // The GPU that draws, and the profile its adapter is shown with (`seam/adapter.js`).
+            gpu: options.gpu && { ...options.gpu, ...options.gpuProfile
+                && options.gpuProfile !== 'host' ? { profile: options.gpuProfile } : {} },
             // The run's memory: a root's rings lie there, and where the RAM lies in it (as
             // the cpu's above) a root lends from it, its lending placed there.
             run: options.run,
@@ -505,10 +508,6 @@ export async function layerConfig(deps){
             device: options.device
                 ? {
                     ...options.device,
-                    // The profile the adapter is shown with (`seam/adapter.js`).
-                    adapter: options.gpuProfile && options.gpuProfile !== 'host'
-                        ? { ...options.device.adapter, profile: options.gpuProfile }
-                        : options.device.adapter,
                     /** @param {any} frame */
                     presentTo: frame=>{
                         closeFrame();

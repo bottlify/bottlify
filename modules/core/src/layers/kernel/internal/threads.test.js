@@ -1425,35 +1425,45 @@ test('the registers of the thread on this executor\'s processor are read off it,
 });
 
 test('another executor\'s thread asking for the registers of the thread on this processor gets'
-    + ' them off the processor', ()=>{
+    + ' that thread\'s, not its own', ()=>{
     // The collector ran on the other executor: its GetThreadContext was
     // answered here with `current` its own thread, and the thread parked on
     // this processor was read from what it had saved at an older slice's end.
+    // Then it was read off the processor, which holds the asker's registers
+    // while its call is answered: a thread sent elsewhere by SetThreadContext
+    // went on with the asker's stack.
     const { cpu } = twoExecutors();
-    let captures = 0;
-    const counting = { ...cpu, captureContext: ()=>({ captured: ++captures }) };
-    const sched = scheduled({ cpu: counting, switcher: createSwitcher({ cpu: counting }),
-        quantum: 5000 });
+    const [remote] = cpu.executors();
+    // What the processor holds, and the other executor's block: swapped for an answer.
+    const held = { here: 'main', there: 'worker' };
+    const swapped = (/** @type {() => void} */ work)=>{
+        [held.here, held.there] = [held.there, held.here];
+        work();
+        [held.here, held.there] = [held.there, held.here];
+    };
+    const real = { ...cpu, captureContext: ()=>({ of: held.here }),
+        onExecutor: (/** @type {number} */ index, /** @type {() => void} */ work)=>swapped(work) };
+    const sched = scheduled({ cpu: real, switcher: createSwitcher({ cpu: real }), quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
-    counting.runSlice = ()=>{
+    real.runSlice = ()=>{
         main.awaitingHost = true;
         return 65;
     };
     assert.equal(sched.runOnce().ran, main);
     assert.equal(sched.processorOf(worker), 1, 'the worker runs on the other executor');
-    const [remote] = cpu.executors();
     /** @type {boolean[]} */
     const answers = [];
     const saved = main.context;
     remote.step = /** @type {any} */ ((/** @type {(reply: () => void) => void} */ around)=>{
-        around(()=>answers.push(sched.settle(main)));
+        swapped(()=>around(()=>answers.push(sched.settle(main))));
         remote.step = ()=>null;
         return null;
     });
     sched.runOnce();
     assert.deepEqual(answers, [true]);
     assert.notEqual(main.context, saved, 'taken off this processor');
+    assert.deepEqual(main.context, { of: 'main' });
 });
 
 test('the report says how long a short-period thread went without the processor', ()=>{

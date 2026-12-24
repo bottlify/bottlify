@@ -12,7 +12,7 @@ import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
-import { shapeOf } from '../../system/signature.js';
+import { argBytesOf } from '../../system/signature.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -523,10 +523,7 @@ export function createBridgeModule(){
                     convention = Convention.STDCALL, handler,
                     preserveResult = false, lastError = true,
                 } = spec;
-                const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
-                    numbers } = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
-                    // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) });
+                const argBytes = argBytesOf(spec);
                 if (argBytes === undefined)
                 {
                     throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
@@ -548,10 +545,7 @@ export function createBridgeModule(){
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
                 state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                    ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
-                    ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                    ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
-                    ...numbers ? { numbers } : {} });
+                    spec });
                 state.dispatcher.placed(address, name);
                 return address;
             };
@@ -1238,6 +1232,14 @@ export function createBridgeModule(){
                  */
                 callbackCaller: (thread, stack)=>(live() && thread
                     ? state.callbacks.callerOf(thread, stack >>> 0) : null),
+
+                /** Where a thread in a call the host has not answered goes on (`callback.js`). */
+                goesOnAt: (/** @type {any} */ thread)=>(live() && thread
+                    ? state.callbacks.goesOnAt(thread) : null),
+                /** @param {any} thread @param {any} where */
+                sendOn(thread, where){
+                    state.callbacks.sendOn(thread, where);
+                },
 
                 /**
                  * The recorded session: every event at this seam, in order.

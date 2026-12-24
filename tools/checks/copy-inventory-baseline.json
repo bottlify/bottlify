@@ -996,6 +996,13 @@
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 2
   },
+  "src/layers/win32/dnsapi/functions.js": {
+   "block into a JS array ([...])": 1,
+   "block into block (.set)": 2,
+   "guest -> host, string": 1,
+   "guest window (may join frames)": 1,
+   "host -> guest (writeMemory)": 3
+  },
   "src/layers/win32/dplayx/session.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 7,
@@ -1877,7 +1884,7 @@
   },
   "src/layers/win32/shell32/extras.js": {
    "block into block (.set)": 2,
-   "guest -> host, string": 5,
+   "guest -> host, string": 4,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/shell32/functions.js": {

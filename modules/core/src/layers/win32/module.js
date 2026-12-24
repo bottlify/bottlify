@@ -100,9 +100,9 @@ import { userLayouts, writeWindowClass } from './user32/structs.js';
 import { createCryptoFunctions } from './advapi32/crypto.js';
 import {
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, shellFolderDirectories,
-    shellFolders,
+    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ,
 } from './advapi32/registry.js';
+import { shellFolderDirectories, shellFolders } from './common/known-folders.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
 import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
@@ -4173,6 +4173,9 @@ export function createWin32Module(){
                             memory.compareExchangeU64(address, expected, value),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
+                        goesOnAt: (/** @type {any} */ thread)=>bridge.goesOnAt(thread),
+                        sendOn: (/** @type {any} */ thread, /** @type {any} */ where)=>
+                            bridge.sendOn(thread, where),
                         critical,
                         /** @param {number} bytes */
                         allocate: bytes=>heap.allocate(bytes),
@@ -4870,6 +4873,16 @@ export function createWin32Module(){
                     // NotifyAddrChange's handle, which a program may wait on.
                     openEvent: (/** @type {string} */ name)=>kernel.handles.open('event',
                         kernel.createEvent({ handleOwned: true, manualReset: true, name })),
+                }),
+                // The DNS client asks the resolver the sockets' lookups ask.
+                'DNSAPI.dll': ({ HOSTNAME, createDnsapiFunctions })=>createDnsapiFunctions({
+                    guest, hostName: HOSTNAME, resolve: name=>sockets.resolve(name),
+                    now: ()=>kernel.clock.virtualTime(),
+                    allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
+                        .handler([0x40, bytes])),
+                    free: address=>void libraries['KERNEL32.dll'].LocalFree
+                        .handler([address]),
+                    divergence: config?.divergence,
                 }),
                 // TransmitFile is wsock32's and mswsock's, never ws2_32's.
                 'WS2_32.dll': code=>Object.fromEntries(Object.entries(winsockOf(code).sockets)

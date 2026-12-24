@@ -423,7 +423,7 @@
  "modules/core/src/layers/win32/advapi32/named-security.js": 5,
  "modules/core/src/layers/win32/advapi32/perf.js": 1,
  "modules/core/src/layers/win32/advapi32/registry-service.js": 1,
- "modules/core/src/layers/win32/advapi32/registry.js": 6,
+ "modules/core/src/layers/win32/advapi32/registry.js": 4,
  "modules/core/src/layers/win32/advapi32/security.js": 2,
  "modules/core/src/layers/win32/advapi32/services.js": 3,
  "modules/core/src/layers/win32/advapi32/text.js": 1,

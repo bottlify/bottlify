@@ -514,7 +514,8 @@ const bytesFor = (indices, length, fill)=>(indices
  *     | { kind: 'viewport', rect: number[] }
  *     | { kind: 'present' }
  *     | { kind: 'hold', on: string, offset: number, size: number, flags: number }
- *     | { kind: 'write', on: string, offset: number, size: number, fill: number }
+ *     | { kind: 'write', on: string, offset: number, size: number, fill: number,
+ *         kept?: boolean }
  *     | { kind: 'release', on: string }
  *     | { kind: 'refused', on: string, offset: number, size: number, flags: number }} Step
  *
@@ -1308,6 +1309,12 @@ export async function play(version, guestCode, steps, worker = false, bits = 32,
     /** Where each buffer's last lock put its first byte, for the writes after it. */
     /** @type {Map<string, number>} */
     const lockedAt = new Map();
+    /** And its lock before that, whose pointer a program may have kept. @type {Map<string, number>} */
+    const keptAt = new Map();
+    /** The storages written through a kept pointer, and how many a later lock handed out again. */
+    /** @type {Set<number>} */
+    const keptWritten = new Set();
+    let intoKept = 0;
     /** The storages each buffer's locks handed out, by where each begins. */
     /** @type {Map<string, Set<number>>} */
     const storages = new Map();
@@ -1336,6 +1343,11 @@ export async function play(version, guestCode, steps, worker = false, bits = 32,
         {
             moves++;
         }
+        if (ahead && keptWritten.delete(at - offset))
+        {
+            intoKept++;
+        }
+        keptAt.set(on, lockedAt.get(on) ?? at - offset);
         lockedAt.set(on, at - offset);
         storages.set(on, (storages.get(on) ?? new Set()).add(at - offset));
         return { answer, at, ahead };
@@ -1359,8 +1371,12 @@ export async function play(version, guestCode, steps, worker = false, bits = 32,
         }
         else if (step.kind === 'write')
         {
-            write(/** @type {number} */ (lockedAt.get(step.on)) + step.offset,
-                bytesFor(step.on === IB, step.size, step.fill));
+            const base = /** @type {number} */ ((step.kept ? keptAt : lockedAt).get(step.on));
+            if (step.kept)
+            {
+                keptWritten.add(base);
+            }
+            write(base + step.offset, bytesFor(step.on === IB, step.size, step.fill));
         }
         else if (step.kind === 'release')
         {
@@ -1587,7 +1603,7 @@ export async function play(version, guestCode, steps, worker = false, bits = 32,
     run(calls.device('EndScene'));
     run(calls.present);
     await idle(m.gpu);
-    return { answers, gpu, inGuest, done, moves, heldAcross, drains,
+    return { answers, gpu, inGuest, done, moves, intoKept, heldAcross, drains,
         storages: Object.fromEntries([...storages].map(([on, set])=>[on, set.size])),
         guestSlots: m.guestSlots() };
 }
@@ -1935,6 +1951,40 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
             present, draw, lock(22), draw, present, draw, lock(33), draw];
         const wrong = await partings(version, gate, steps, new Map(), bits);
         assert.deepEqual(wrong, []);
+    });
+
+    scenario(`${named}: a storage written through a pointer kept from an older lock is moved onto`
+        + ` and draws what is written then, ${gate.subject}`, locks, async()=>{
+        // The buffer goes round its storages. Each time one is let go of, the program writes its
+        // first half through the pointer its lock gave, then the next DISCARD hands it out: all
+        // of it, or a part, the rest copied from the storage left. Once a call into the host
+        // comes between the write and the move, and once the write and two moves lie in one run.
+        // A device that draws itself has one storage: a draw between reads the other half.
+        const STREAM = STREAMS[0];
+        const length = bytesOfBuffer(STREAM);
+        const lock = (/** @type {number} */ fill, size = 0)=>/** @type {Step} */ ({
+            kind: 'lock', on: STREAM, offset: 0, size, flags: D3DLOCK_DISCARD, fill, twice: false,
+            between: null });
+        const drawFrom = (/** @type {number} */ start)=>/** @type {Step} */ ({ kind: 'draw',
+            type: D3DPT_TRIANGLELIST, start, triangles: 2 });
+        const draw = drawFrom(0);
+        const half = Math.floor(length / 2 / FORMATS[0].stride) * FORMATS[0].stride;
+        const other = drawFrom(half / FORMATS[0].stride);
+        const kept = (/** @type {number} */ fill)=>/** @type {Step} */ ({ kind: 'write',
+            on: STREAM, offset: 0, size: half, fill, kept: true });
+        const present = /** @type {Step} */ ({ kind: 'present' });
+        const steps = [draw, lock(11), draw, lock(22), draw, present, kept(200), present, other,
+            lock(33), draw, present, other, kept(201), lock(44), draw, lock(55), draw, present,
+            other, kept(202), lock(66), draw, lock(77, half), draw, other, present, draw, other];
+        /** @type {Map<string, Played>} */
+        const played = new Map();
+        assert.deepEqual(await partings(version, gate, steps, played, bits), []);
+        for (const [name] of gate.arms.filter(([, guestCode, , drained])=>guestCode && !drained))
+        {
+            assert.ok((played.get(name)?.intoKept ?? 0) >= 2,
+                `${name}: a storage so written was handed out again, ${
+                    played.get(name)?.intoKept} times`);
+        }
     });
 
     let streamMoves = 0;
