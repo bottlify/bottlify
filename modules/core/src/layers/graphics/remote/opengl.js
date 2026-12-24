@@ -24,7 +24,12 @@ import { createPort, observed } from '../../../system/port.js';
 const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 'readDrawable',
     // A level's image: this side keeps no texels, the side that draws reads the device.
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
-    'glGetCompressedTexImageARB']);
+    'glGetCompressedTexImageARB',
+    // And a buffer object's bytes, which this side keeps only once asked for them.
+    'bufferStore',
+    // What the engine's context leaves out of a ring's runs (`PASSED`).
+    'glGetProgramEnvParameterfvARB', 'glGetProgramLocalParameterfvARB', 'getUniform',
+    'getnUniform']);
 
 /**
  * What a call reads the program's memory for, as the channel counts it
@@ -128,7 +133,8 @@ export function playedOpengl(factory, services){
         allocate: memory.allocate,
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower, counting: GL_COUNTS });
+        borrower: services.borrower, counting: GL_COUNTS, lostAnswer: 0,
+        lose: services.divergence && (detail=>services.divergence?.(detail, 'loss')) });
     /** Apart from `spent`, which made what this closes over at every batch.
      * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
     const spentAfter = (sent, buffer, give)=>{

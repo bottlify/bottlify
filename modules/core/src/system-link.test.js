@@ -78,10 +78,8 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
                 const described = system.windows.describe(found, 0x2010);
                 const sent = system.windows.post(0x2010, found, 0x401, 0xffffffff, 0x80000000);
                 const stale = system.windows.post(0x2010, 0, 0x401, 1, 2);
-                const process = system.objects.process(0xffffffff);
-                const poll = system.objects.poll(process.id, 1);
-                const exit = system.objects.exitCode(0xffffffff);
-                parentPort.postMessage({ ids, hello, found, described, sent, stale, poll, exit });
+                const poll = system.objects.poll(-1 - 0xffffffff, 1);
+                parentPort.postMessage({ ids, hello, found, described, sent, stale, poll });
             })().catch(e=>parentPort.postMessage({ error: String(e && e.stack || e) }));`,
         { eval: true, workerData: { end: b, machine: HKEY_LOCAL_MACHINE,
             link: import.meta.resolve('@bottlify/cellar'),
@@ -100,7 +98,7 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
         worker.once('error', reject);
     });
     assert.deepEqual(answer, { ids: [0x2008, 0x2010], hello: system.windows.register('hello'),
-        found: game, sent: true, stale: false, poll: 0, exit: 42,
+        found: game, sent: true, stale: false, poll: 0,
         described: { threadId: 0x2001, className: 'Game', title: 'Game', processId: 0x2000 } });
     assert.deepEqual(posted, [[game, 0x401, 0xffffffff, 0x80000000]],
         'the directory delivered one post over Link to the owning process');

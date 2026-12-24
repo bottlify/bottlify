@@ -78,23 +78,6 @@ export function processController(deps){
     const drainRings = core.modules.some((/** @type {{ name: string }} */ module)=>
         module.name === 'graphics') ? core.api('graphics').drainRings ?? null : null;
     /**
-     * What other threads wait on this one for, between turns and between the pieces of a turn
-     * that runs on (`lookAsideWith`): what the run's cache was asked is answered, as a graphics
-     * worker's hold waits for it and this thread's event loop comes only with a yield; and a
-     * device's command ring holding much is played, as a host call would play it, so a frame
-     * reaches the graphics worker in parts as the program draws it.
-     */
-    const lookAside = ()=>{
-        cacheAsked?.();
-        if (drainRings)
-        {
-            journal.begin('ring-drain', journal.PhaseKind.HOST);
-            drainRings();
-            journal.end('ring-drain');
-        }
-    };
-    kernel.lookAsideWith?.(lookAside);
-    /**
      * The volume as the embedder sees it from outside: through no process's
      * view of it (a 32-bit process's file system redirection on a 64-bit
      * Windows), and a child's image at the path its parent resolved.
@@ -149,6 +132,9 @@ export function processController(deps){
                         decoded: blocks()?.decoded?.().blocks ?? 0,
                         decodedBytes: blocks()?.decoded?.().bytes ?? 0,
                         decodeMs: Math.round(blocks()?.decoded?.().ms ?? 0),
+                        // Compressed blocks a thread of their own unpacked, how often
+                        // it was opened, and lost (`unpacker.js`).
+                        unpacked: blocks()?.unpacked?.() ?? null,
                         // What was read of the session laid under C:, where
                         // there is one (`session-source.js`); the pieces it
                         // keeps are the run's cache's (`spaces.session`).
@@ -405,7 +391,20 @@ export function processController(deps){
                         filmAudio?.play));
                     journal.end('videoTick');
 
-                    lookAside();
+                    // And what the run's cache was asked from another thread is answered:
+                    // a graphics worker's hold waits for it, and this thread reaches its
+                    // event loop only between turns that yield.
+                    cacheAsked?.();
+
+                    // And a device's command ring holding much is played now, as
+                    // a host call would play it, so a frame reaches the graphics
+                    // worker in parts as the program draws it.
+                    if (drainRings)
+                    {
+                        journal.begin('ring-drain', journal.PhaseKind.HOST);
+                        drainRings();
+                        journal.end('ring-drain');
+                    }
 
                     // And a turn is also when anything waiting for something to
                     // arrive -- a message loop with an empty queue -- gets to look
@@ -1032,6 +1031,12 @@ export function processController(deps){
              * @param {number} address @param {number} length
              */
             read: (address, length)=>memory.readBytes(address >>> 0, length),
+            /**
+             * Lets go every translated module of a paused program, which comes back from the
+             * store as it runs on: what they cost is what a collection then gives back.
+             * Answers how many went.
+             */
+            letGoModules: ()=>core.api('cpu').letGoModules(),
             /**
              * A program of the volume started beside this one, as its
              * CreateProcess would start it: the child's process id, or null.

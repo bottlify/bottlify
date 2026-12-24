@@ -20,7 +20,7 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** Every process is a space (2 GiB, 4 GiB for a large-address-aware program, 16 GiB at
 64 bits) over the run's one shared `WebAssembly.Memory`, with no memory of its own;
-`memorySize` (1 GiB by default, 16 GiB at most) is a limit on what the program is given of it,
+`memorySize` (1 GiB by default, 512 MiB in JavaScriptCore, 16 GiB at most) is a limit on what the program is given of it,
 refused past it at the commit limit. A process runs on
 the run's memory (Cellar's `createMemory`) - a memory64 past 4 GiB, whose frame entries are 8
 bytes, a delta of the whole address, and every access of whose code takes an i64 address (the
@@ -256,10 +256,10 @@ for the access keeps testing one window for several (`closedReached`).
 - **Counting instructions.** Each block subtracts its instruction count from a budget on the way
   out, and the budget is checked on backward jumps. Translated code is given the turn's whole
   budget; another executor's call ends it early at a back edge. How long a turn is (the 100,000-instruction quantum,
-  a quarter of a millisecond, about 750,000 for fast translated code, and several such pieces for a
-  thread nobody is ready beside) is in
-  [`core/configuration.md`](../core/configuration.md#kernel). While other executors run threads, one
-  runs on so only where their calls interrupt the process's slice.
+  a quarter of a millisecond among ready threads, about 750,000 for fast translated code, and a
+  solo turn of ten quanta) is in [`core/configuration.md`](../core/configuration.md#kernel). While
+  other executors run threads, a solo turn comes only where their calls interrupt the process's
+  slice.
 - **Two interpreters.** The first 8192 units of a process's work (instructions, plus 128 for each new
   jump target) run on the JS interpreter, the rest on the wasm interpreter.
 - **Memory and self-modifying code.** Every access goes through the frame table
@@ -289,8 +289,11 @@ for the access keeps testing one window for several (`closedReached`).
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
   closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
-  own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
-  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
+  own RAM, so one of less than 512 MiB has too few for a program's addresses and its processes
+  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run); in
+  JavaScriptCore, which pays for a memory's length, one of less than 640. Places for a part of a
+  program are worth nothing: a region whose accesses go both ways reads the table for all of
+  them. While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
   executor's state page holds (`runTop`), and tests no page; reads at addresses of the code's own,
   three or more in a region, share one such look at its entry (`reaches`). It tests them once one may

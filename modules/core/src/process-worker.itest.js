@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createApp } from './app.js';
 import { READ_AHEAD_BYTES } from './process/bundle-mount.js';
-import { ARENA_BYTES } from './layers/audio/output/mix.js';
+import { RESERVED_MOST } from './system/reserved.js';
 import { writeBundle } from './bundle-node.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -517,13 +517,13 @@ test('a child in a worker of its own mixes on the run\'s table and its whole are
     app.on('process-started', ()=>freeAtStart.push(arenaFree()));
     app.on('process-resumed', (/** @type {any} */ event)=>childLayers.push(event.diagnostics));
     assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
-    assert.deepEqual(freeAtStart, [ARENA_BYTES, ARENA_BYTES],
+    assert.deepEqual(freeAtStart, [RESERVED_MOST, RESERVED_MOST],
         'nothing of the arena set aside for the program or its child as they start');
     const child = childLayers[0]?.find((/** @type {any} */ layer)=>layer.name === 'audio')?.metrics;
     assert.ok(child?.buffers >= 1, 'the child made its sound buffer');
     assert.equal(child?.arenaAt, output().arenaAt, 'its mixer on the run\'s arena');
-    assert.equal(child?.arenaFree, ARENA_BYTES, 'the whole of it');
-    assert.equal(arenaFree(), ARENA_BYTES, 'every span free once both were gone');
+    assert.equal(child?.arenaFree, RESERVED_MOST, 'the whole of it');
+    assert.equal(arenaFree(), RESERVED_MOST, 'every span free once both were gone');
 });
 
 for (const where of ['in its own place', 'in a worker of its own'])

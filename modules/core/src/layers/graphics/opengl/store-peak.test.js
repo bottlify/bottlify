@@ -17,7 +17,7 @@ import { glRun } from './run.fixture.js';
 test('a store defined small after a large one of its frame does not keep the large room', ()=>{
     // A level load fills one buffer object with a large store and then with its small last one.
     const rooms = createScratches(roomy.api.hold);
-    const root = createOpenglRoot({ run: glRun, model: true, holds: rooms.hold });
+    const root = createOpenglRoot({ run: glRun, holds: rooms.hold });
     const gl = /** @type {any} */ (root.CreateContext({}));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     gl.glBindBufferARB(GL.ARRAY_BUFFER, 1);

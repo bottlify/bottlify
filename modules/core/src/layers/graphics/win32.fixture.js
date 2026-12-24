@@ -25,5 +25,7 @@ export const graphicsWin32 = (over = {})=>({
     applicationDeactivated: ()=>false,
     applicationDeactivations: ()=>0,
     setLastError: ()=>{},
+    writable: ()=>true,
+    whenHeapFull: ()=>{},
     ...over,
 });

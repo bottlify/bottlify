@@ -78,7 +78,12 @@ flowchart TB
   `viewOf`). The call played, what it began is done, and a lend of its own no read reached given
   back unread (`release`). A lend made ahead waits unbegun until a read reaches it, so a store
   before that stashes it; one wholly under a newer lend told is read by nothing more, and is
-  given back then. A call's lend takes a slot and no room of the stash; a claim of one not begun
+  given back then. A block a device lets go of goes back to the program's heap once every lend
+  made of it is read (`whenRead`): one made ahead is found by its address, and that address given
+  away meanwhile read as zeros, or as what the program wrote there next. No more waits so than
+  the stash holds: a call past that waits for the worker, as the blocks' pages are pinned; and a
+  heap about to refuse the program asks for them first (`takeBack`). A call's lend takes a slot
+  and no room of the stash; a claim of one not begun
   copies it into one room (never in pieces: Cellar's borrower reads a lend in pieces by its
   number only whole), and a copy that finds no room sends the batch first (`beforeWait`) and
   waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
@@ -196,18 +201,24 @@ flowchart TB
   cache and reused by the next level, so a texture written every frame grows them once; on a
   root drawn in the graphics worker they are held under the root's names there, a root that
   lends guest memory too (the program's thread waits on the worker only for a lend being read,
-  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the call fails. Direct3D 10's
+  which asks the keeper nothing). A room the cache has none for is refused (`NoRoom`): the
+  call fails, and where the graphics worker plays it, it alone - or the one record of a ring - is
+  not made and is a loss (`internal/lost-rooms.js`), as the program has gone on. Before that the
+  worker gives up a reserve of 1 MiB it holds for it (`cache/scratch.js` `createReserve`), and
+  holds it again at the next frame shown: no room a frame of Direct3D 8 or 9 asks for is larger -
+  a level goes up in bands, a buffer that is not dynamic straight from guest memory, and a dynamic
+  one the cache has no room for as that one does. Direct3D 10's
   converted formats, each volume slice in its place, are bytes of the call, gone when it
   returns. A
   DirectDraw blit works in rooms kept between blits - its copy of the source rectangle, it
   converted to the destination's format, a DXTn source's texels and the row it builds - each a
   scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
   that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
-  uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
-  the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
+  uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), in
+  pages of 1 MiB, as many as a frame needs and a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
-  first lock (`webgpu/internal/buffers.js`, `room`) - but a managed Direct3D 8 or 9
-  buffer, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
+  first lock (`webgpu/internal/buffers.js`, `room`) - but a Direct3D 8 or 9
+  buffer that is not dynamic, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
   in guest memory into on its way up (`webgpu/internal/presenter.js`) are scratches the same
   way, where the graphics layer made them; the run's presenter, which the run makes outside
   the layer, holds them under names of the run's own (`RunCache.scratch`), and the backend in
@@ -222,7 +233,10 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  the frame that read it replayed, and all of them when the device goes. What a level's load
+  needed goes back as the game is played, by one rule (`cache/scratch.js` `Use`): once in 120
+  frames shown, an upload's room, an arena or a page of the uniform ring that is over twice the
+  most asked of it in them is let go of, and an arena no frame took in them. A draw takes a block
   there only where its constants hold other bits than the last draw's of the frame
   (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
   registers up to the last its shader reads and the few the renderer adds, or the fixed
@@ -265,10 +279,13 @@ flowchart TB
   written into it later keep the texture BC.
   An OpenGL buffer object's store is memory held in the run's cache (`opengl/context-arrays.js`
   `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
-  the store is made again, the buffer deleted or its share group collected; where the cache has
+  the store is made again, the buffer deleted or the last context of its share group; where the cache has
   no room the call is `GL_OUT_OF_MEMORY`, said as a loss, and the buffer keeps the store it had.
-  A recorded context keeps one too, to answer the program's reads, as the played one draws from
-  its own. A linked program's uniform values are memory held there as well
+  With a graphics worker the store is the worker's alone: the engine keeps none until a call there
+  reads a buffer's bytes (`storesAsked`: a read, a map that shows them, the bounds of indices over
+  client arrays, an unpack buffer), which waits for the worker's answer once and keeps them from
+  then on; `openglStoresAsked` counts those by call. There `GL_OUT_OF_MEMORY` is not raised
+  (decision A332). A linked program's uniform values are memory held there as well
   (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
   let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
   keeps what linked last. An OpenGL context's matrix stacks, one a mode and one a texture unit, of
@@ -337,13 +354,18 @@ flowchart TB
   address, and an unmap reads the pages written since (`d3d10/render.js`, `GuestStorage`).
   The host's copy of every resource's bytes, which a copy, an update and a read-back work in,
   is held in the run's cache (`backingOf`, `cache/scratch.js` `hold`): from the start for one the
-  program may map or a buffer given its first bytes, for another from the first call that writes or
-  reads them. A texture the program cannot map holds none (`unkept`): its texels go to the GPU
-  through room held for the passing, and what is asked of them later is copied or read back there.
-  Kept as before are the textures the GPU holds in another format than the program's, those of a
-  depth buffer's typeless families, and multisampled ones. A device recorded for the graphics
-  worker holds no texture's bytes but the mapped ones'; a staging resource copied into out of the
-  GPU's is mapped through the device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
+  program may map, for another from the first call that writes or reads them. A texture or buffer the
+  program cannot map holds none (`unkept`), nor does the backend a copy of the buffer: its bytes go
+  to the GPU out of the program's memory, a texture's through room held for the passing, and what is
+  asked of them later is copied or read back there; a buffer's bytes that are no whole words are
+  merged with the words they lie in at the frame's end (`mergeBehind`). What the program maps lies
+  in its memory: a dynamic texture goes up from there, a dynamic buffer through the backend's copy,
+  the one kept of it, so that a ring's many maps go up as one write. Kept are constant buffers and an
+  indirect draw's arguments (`keptBuffer`), staging resources where they are drawn, the textures the GPU holds in another
+  format than the program's, those of a depth buffer's typeless families, and multisampled ones. A
+  device recorded for the graphics worker holds of all these the constant buffers and arguments the
+  program does not map; a staging resource copied into out of the GPU's is mapped through the
+  device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
   worker; refused (`NoRoom`: the maker fails, a later call is a loss) where the cache has no room. It is let go of with the
@@ -370,9 +392,18 @@ flowchart TB
   whether an error is possible at all: each keeps the arguments it has seen, with the words of
   the block an error of the call hangs on, and marks the block doubtful at any it has not
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
-  the host's that may change what an error hangs on, empties the table. With a graphics worker the
-  engine's own context makes no draw of the ring that could leave nothing there but an error it
-  can rule out (`passedOn`): the worker's alone does. A draw whose copied
+  the host's that may change what an error hangs on, empties the table. Beside that the block
+  keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
+  matrix mode and its stacks' depths) and each array's last pointer call (`GL_POINTERS`). A name
+  bound for the first time is a doubt, so its object is made before any `glGen*` looks for a
+  free one, which plays the group's rings first. With a graphics worker the engine's own context plays a run
+  its routines had no doubt of without the calls whose effect it has otherwise (the command
+  table's `knownFrom`; `opengl/left-out.itest.js` holds all its state against every call made):
+  draws and clears, binds, pointers and array enables, which it takes from the block once the
+  run is played (`takeBound`), and program parameters and uniforms, whose getters the worker
+  answers. The binds are played where the run also writes into what is bound, or is played
+  between turns, when its thread may be past it. A doubtful run is played whole, so an error,
+  a new name and its object are found as they always were. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
   them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
   that range, so a graphics worker is sent the copy once and the address after, until the
@@ -463,8 +494,9 @@ flowchart TB
   frame does not pace the program. OpenGL's `SwapBuffers` waits the same way, as many blanks on as
   `wglSwapIntervalEXT` set (one unless set, none for zero), once three frames wait to be shown. Only the calls whose result only the renderer knows wait for
   an answer. For Direct3D 8/9 those are `GetData` on a query other than an event or occlusion
-  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect` and `GetDC` on a render
-  target, and `CopyRects` out of one something has drawn into since it was last read back. And
+  query, `GetRenderTargetData`, `GetFrontBuffer(Data)`, plus `LockRect`, `GetDC` and `CopyRects`
+  out of a render target something has drawn into since it was last read back
+  (`graphics/internal/target-pictures.js`). And
   what waits is the program's thread, not the engine's: the bridge parks it in the scheduler,
   and the program's other threads keep running. An event query answers on the program's side.
   An occlusion query's count is asked of the renderer once its end is issued, and the program's

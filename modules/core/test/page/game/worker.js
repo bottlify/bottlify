@@ -73,6 +73,12 @@ self.onmessage = ({ data })=>{
                     } });
                 });
             break;
+        case 'tabHeld':
+            // An error here would leave whoever asked waiting.
+            Promise.resolve().then(()=>harness?.tabHeld() ?? null)
+                .catch(e=>({ error: String(e?.message ?? e) }))
+                .then(value=>self.postMessage({ type: 'answer', id: data.id, value }));
+            break;
         case 'frameReport':
             self.postMessage({ type: 'answer', id: data.id,
                 value: harness?.frameReport() ?? null });

@@ -621,6 +621,36 @@ test('a call refused memory after it waited, or between its steps, is answered t
     assert.equal(machine.resumed[1].returnValue >>> 0, 0x8007000e);
 });
 
+test('steps refused memory once they have waited are answered as any late call is', async()=>{
+    const machine = await bridge();
+    const sig = 'HRESULT Waits(void)';
+    const refused = ()=>new RoomRefused('no page', 'none');
+    /** @type {[string, () => import('./internal/drive.js').Steps][]} */
+    const ways = [
+        ['after a wait', function*(){
+            yield Promise.resolve(1);
+            throw refused();
+        }],
+        ['by what they wait for', function*(){
+            yield Promise.reject(refused());
+        }],
+        // eslint-disable-next-line require-yield
+        ['by their answer', function*(){
+            return Promise.reject(refused());
+        }],
+    ];
+    for (const [n, [way, steps]] of ways.entries())
+    {
+        machine.api.register(`TEST.dll!Waits${n}`, { sig, handler: ()=>
+            machine.api.drive(steps()) });
+        machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+        await settle();
+        assert.equal(machine.resumed.length, n + 1, `the thread goes on, refused ${way}`);
+        assert.equal(machine.resumed[n].returnValue >>> 0, 0x8007000e, way);
+        assert.equal(machine.api.suspended(), 0, way);
+    }
+});
+
 test('steps that call the guest for nothing answer as a plain handler does', async()=>{
     const machine = await bridge();
     machine.api.register('TEST.dll!NoSteps', {
@@ -634,6 +664,41 @@ test('steps that call the guest for nothing answer as a plain handler does', asy
     assert.equal(machine.regs.eax, 42);
     assert.deepEqual(machine.resumed, []);
 });
+
+for (const waits of [false, true])
+{
+    test(`an exception a handler raises is dispatched as steps, ${
+        waits ? 'once it has waited' : 'at once'}`, async()=>{
+        const machine = await bridge();
+        const refused = Object.assign(new Error('refused'), { code: 'GUEST_ACCESS',
+            address: 0x10, length: 4, mode: 'write' });
+        machine.api.onGuestFault(()=>machine.api.drive((/** @returns {import('./internal/drive.js').Steps} */ function*(){
+            return (yield { entry: 0x00402000, args: [5], thread: machine.main }) + 1;
+        })()));
+        machine.api.register('TEST.dll!Refused', { argBytes: 0, handler: ()=>{
+            if (waits)
+            {
+                return Promise.resolve().then(()=>{
+                    throw refused;
+                });
+            }
+            throw refused;
+        } });
+        machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(machine.api.failure(), null);
+        // The handler of the program's, entered in the slice or on the thread's resume.
+        const esp = waits ? machine.resumed.at(-1).esp : machine.regs.esp;
+        assert.equal(waits ? machine.resumed.at(-1).eip : machine.regs.eip, 0x00402000);
+        assert.equal(machine.readU32(esp + 4), 5);
+        machine.regs.esp = esp + 4;
+        machine.regs.ecx = 6;
+        machine.trap(/** @type {number} */ (machine.api.sentinelTrap()), machine.main, esp + 4);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(waits ? machine.resumed.at(-1).returnValue : machine.regs.eax, 7);
+        assert.equal(machine.api.suspended(), 0);
+    });
+}
 
 /**
  * An object with a method answered in place and one that is not, published

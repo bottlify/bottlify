@@ -205,6 +205,7 @@ const pair = processor=>{
         const divergences = [];
         const opengl = createOpengl({
             run: glRun,
+            verifyBlock: true,
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
@@ -1624,10 +1625,11 @@ test('a getter after calls the ring took sees them, and the first error is the o
         { host: 'glGetError' },
         { host: 'glGetError' },
         { host: 'glIsEnabled', args: [GL.BLEND] },
-        // Inside glBegin/glEnd: a vertex is taken there, a matrix mode is an error.
+        // Inside glBegin/glEnd: a vertex is taken there, a matrix mode is an error and
+        // the host's, as the block keeps the mode.
         { ring: 'glBegin', args: [GL.TRIANGLES], expect: 'taken' },
         { ring: 'glVertex2f', args: floats([0, 0]), expect: 'taken' },
-        { ring: 'glMatrixMode', args: [GL.PROJECTION], expect: 'taken' },
+        { ring: 'glMatrixMode', args: [GL.PROJECTION], expect: 'trap' },
         { ring: 'glColor3ub', args: [0xff, 0, 0x80], expect: 'taken' },
         { ring: 'glEnd', args: [], expect: 'taken' },
         { host: 'glGetError' },
@@ -2004,6 +2006,26 @@ test('a run whose calls its routines have all seen raises no error, whatever bec
     assert.ok(raised > 500, `${raised} errors`);
 });
 
+/** A program, 4, whose geometry shader takes points and no other primitive. @param {Gl} gl */
+const pointsOnly = gl=>{
+    const program = [[GL.VERTEX_SHADER, `#version 150 compatibility
+void main() { gl_Position = gl_Vertex; }`], [GL.GEOMETRY_SHADER, `#version 150 compatibility
+layout(points) in; layout(points, max_vertices = 1) out;
+void main() { gl_Position = gl_in[0].gl_Position; EmitVertex(); }`],
+    [GL.FRAGMENT_SHADER, `#version 150 compatibility
+void main() { gl_FragColor = vec4(1.0); }`]].map(([kind, text])=>{
+        const shader = gl('glCreateShader', /** @type {number} */ (kind));
+        const at = gl.put(new TextEncoder().encode(`${text}\0`));
+        gl('glShaderSource', shader, 1, gl.put([at]), 0);
+        gl('glCompileShader', shader);
+        return shader;
+    });
+    const made = gl('glCreateProgram');
+    program.forEach(shader=>gl('glAttachShader', made, shader));
+    gl('glLinkProgram', made);
+    assert.equal(made, 4);
+};
+
 /** @param {string} ring @param {(number | string)[]} args @returns {Step} */
 const step = (ring, ...args)=>({ ring, args, data: [0x00010000, 2, 0, 0] });
 /** @param {string} host @param {(number | string)[]} args @returns {Step} */
@@ -2074,6 +2096,20 @@ const HANGS = {
         then: [step('glUseProgram', 0), step('glUniform1f', 0, f(1))],
         error: GL.INVALID_OPERATION,
     },
+    'the primitives its geometry shader takes, at glBegin': {
+        made: [{ make: pointsOnly }],
+        seen: [step('glUseProgram', 4), step('glUseProgram', 0),
+            step('glBegin', GL.TRIANGLES), step('glEnd')],
+        then: [step('glUseProgram', 4), step('glBegin', GL.TRIANGLES)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the primitives its geometry shader takes, at a draw': {
+        made: [{ make: drawable() }, { make: pointsOnly }],
+        seen: [step('glUseProgram', 4), step('glUseProgram', 0),
+            step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        then: [step('glUseProgram', 4), step('glDrawArrays', GL.TRIANGLES, 0, 3)],
+        error: GL.INVALID_OPERATION,
+    },
     'what a name was made for since': {
         seen: [step('glBindTexture', GL.TEXTURE_2D, 1)],
         then: [atHost('glDeleteTextures', 1, 'data'),
@@ -2086,6 +2122,35 @@ const HANGS = {
             step('glBindTexture', GL.TEXTURE_CUBE_MAP, 2)],
         then: [step('glBindTexture', GL.TEXTURE_CUBE_MAP, 1)],
         error: GL.INVALID_OPERATION,
+    },
+    'the level a copy goes into': {
+        made: [{ make: COPIED }, atHost('glBindTexture', GL.TEXTURE_2D, 6)],
+        seen: [step('glBindTexture', GL.TEXTURE_2D, 6), step('glBindTexture', GL.TEXTURE_2D, 5),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glBindTexture', GL.TEXTURE_2D, 6),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the unit a copy is made on': {
+        made: [{ make: COPIED }],
+        seen: [step('glActiveTextureARB', GL.TEXTURE0 + 1), step('glActiveTextureARB', GL.TEXTURE0),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glActiveTextureARB', GL.TEXTURE0 + 1),
+            step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        error: GL.INVALID_OPERATION,
+    },
+    'the size of a copy': {
+        made: [{ make: COPIED }],
+        seen: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)],
+        then: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 0, 0, 2, 5)],
+        error: GL.INVALID_VALUE,
+    },
+    'the size of the level': {
+        made: [{ make: COPIED }],
+        seen: [step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 2, 2, 0, 0, 2, 2)],
+        then: [atHost('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 2, 2, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, 0), step('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 2, 2, 0, 0, 2, 2)],
+        error: GL.INVALID_VALUE,
     },
     'a list it was compiled into': {
         seen: [atHost('glNewList', 1, GL.COMPILE), step('glEnable', BAD), atHost('glEndList')],
@@ -2174,4 +2239,95 @@ test('a frame made again raises no doubt, however many calls of a kind it makes'
     assert.deepEqual(wrong, []);
     assert.deepEqual(doubts.errors, { asked: 3, sure: 2 });
     assert.equal(doubts.runs.doubtful, 1);
+});
+
+test('names a routine bound are handed out by no glGen, and are again once deleted', ()=>{
+    /** What glGen* answered into 'out', then the names given back. @type {Step[]} */
+    const steps = [];
+    for (const [gen, remove, bind, target] of /** @type {[string, string, string, number][]} */ ([
+        ['glGenTextures', 'glDeleteTextures', 'glBindTexture', GL.TEXTURE_2D],
+        ['glGenBuffersARB', 'glDeleteBuffersARB', 'glBindBufferARB', GL.ARRAY_BUFFER],
+        ['glGenProgramsARB', 'glDeleteProgramsARB', 'glBindProgramARB', GL.VERTEX_PROGRAM_ARB]]))
+    {
+        steps.push(step(bind, target, 1), step(bind, target, 3), step(bind, target, 0),
+            { host: gen, args: [4, 'out'], out: 16 },
+            { host: remove, args: [2, 'data'], data: [1, 3] },
+            { host: gen, args: [3, 'out'], out: 12 },
+            step(bind, target, 20000), { host: gen, args: [1, 'out'], out: 4 });
+    }
+    const { wrong, answers } = sequence(steps);
+    assert.deepEqual(wrong, []);
+    const words = (/** @type {any} */ answer)=>[...new Uint32Array(Uint8Array.from(answer[1])
+        .buffer)];
+    for (const from of [0, 4, 8])
+    {
+        assert.deepEqual(words(answers[from]), [2, 4, 5, 6]);
+        assert.deepEqual(words(answers[from + 2]), [1, 3, 7]);
+        assert.deepEqual(words(answers[from + 3]), [8]);
+    }
+});
+
+test('a name whose bind was refused is handed out as one nobody bound', ()=>{
+    const words = (/** @type {any} */ answer)=>[...new Uint32Array(Uint8Array.from(answer[1])
+        .buffer)];
+    // A target there is not; then a core context, which binds no name glGen* did not give.
+    const refused = sequence([step('glBindBufferARB', BAD, 1),
+        { host: 'glGenBuffersARB', args: [1, 'out'], out: 4 }]);
+    assert.deepEqual(refused.wrong, []);
+    assert.deepEqual(words(refused.answers[0]), [1]);
+    for (const [bind, target, gen] of /** @type {[string, number, string][]} */ ([
+        ['glBindBuffer', GL.ARRAY_BUFFER, 'glGenBuffers'],
+        ['glBindTexture', GL.TEXTURE_2D, 'glGenTextures']]))
+    {
+        const core = sequence([
+            { host: 'wglCreateContextAttribsARB', args: [HDC, 0, 'data'], keep: 'core',
+                data: [0x2091, 3, 0x2092, 2, 0x9126, 1, 0] },
+            { host: 'wglMakeCurrent', args: [HDC, 'core'] },
+            step(bind, target, 1),
+            { host: gen, args: [1, 'out'], out: 4 }]);
+        assert.deepEqual(core.wrong.filter(line=>!line.startsWith('step 0')), [], bind);
+        assert.deepEqual(words(core.answers.at(-1)), [1], bind);
+    }
+});
+
+test('a matrix stack is in no doubt until it is full or empty, each its own', ()=>{
+    const saves = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
+        step('glPushMatrix'));
+    const takes = (/** @type {number} */ count)=>Array.from({ length: count }, ()=>
+        step('glPopMatrix'));
+    for (const [mode, limit, before] of /** @type {[number, number, Step[]][]} */ ([
+        [GL.MODELVIEW, 32, []], [GL.PROJECTION, 2, []],
+        [GL.TEXTURE, 2, [step('glActiveTextureARB', GL.TEXTURE0 + 3)]]]))
+    {
+        const steps = [...before, step('glMatrixMode', mode), atHost('glGetError'),
+            ...saves(limit - 1), ...takes(limit - 1), atHost('glGetError')];
+        const within = sequence([...steps, ...steps]);
+        assert.deepEqual(within.wrong, []);
+        assert.equal(within.answers.every(answer=>answer === GL.NO_ERROR), true);
+        assert.equal(within.doubts.by.glPushMatrix, undefined);
+        assert.equal(within.doubts.by.glPopMatrix, undefined);
+        const over = sequence([...steps, ...saves(limit), atHost('glGetError')]);
+        assert.deepEqual(over.wrong, []);
+        assert.equal(over.answers.at(-1), GL.STACK_OVERFLOW);
+        const under = sequence([...steps, ...saves(1), ...takes(2), atHost('glGetError')]);
+        assert.deepEqual(under.wrong, []);
+        assert.equal(under.answers.at(-1), GL.STACK_UNDERFLOW);
+    }
+});
+
+test('a ring played while its thread stands inside a routine settles no doubt', ()=>{
+    const processor = machine();
+    const { ring } = pair(processor);
+    const settled = ()=>/** @type {any} */ (ring.opengl.diagnostics().doubts).runs.doubtful;
+    ring.gl('glGetError');
+    const before = settled();
+    // As the routine leaves it that has raised its doubt and not written its call.
+    const slot = GL_COMMANDS.commandSlot('glEnable');
+    const [block] = new Uint32Array(processor.host.readPhysical(TEBS[0] + TEB_GL_CONTEXT, 4)
+        .slice().buffer);
+    processor.host.writePhysical(block + GL_DOUBT.CALL, new Uint8Array(u32(slot)));
+    ring.opengl.drainRings(0);
+    assert.equal(settled(), before);
+    ring.gl('glGetError');
+    assert.equal(settled(), before + 1);
 });

@@ -242,6 +242,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 flush();
             }
         },
+        clock: shared,
         recordOpen: ()=>open > 0 });
     /**
      * The calls the program's thread waited on the played side for, by name:
@@ -739,6 +740,58 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         return number;
     };
 
+    /**
+     * Waits until a block let go of that the played side still reads
+     * is read and given back, and answers whether one was: the heap has no
+     * room, or too much waits (`leavingMost`). Inside an open record nothing can be sent, so
+     * only a block whose lends are all sent is waited for. A lend not sent is not claimed
+     * either: one made ahead is found by its address, stashed or not.
+     */
+    const takeBack = ()=>{
+        const before = lender?.leaving() ?? 0;
+        if (before === 0)
+        {
+            return false;
+        }
+        if (open === 0)
+        {
+            flush();
+        }
+        if (!lender?.leavingSent())
+        {
+            return false;
+        }
+        const deadline = now() + FENCE_MS;
+        for (;;)
+        {
+            whileFull?.();
+            const seen = back.seen();
+            back.drain();
+            lender.giveRead();
+            if (lender.leaving() < before)
+            {
+                return true;
+            }
+            // A lend read rings no bell: looked at again each millisecond.
+            if (now() >= deadline || ended || failure || back.wait(seen, 1) === 'closed')
+            {
+                return false;
+            }
+        }
+    };
+
+    /** At a record's end: no more waits for the played side than the stash would have held. */
+    const brake = ()=>{
+        if (open > 0)
+        {
+            return;
+        }
+        while (lender?.leavingMost() && takeBack())
+        {
+            // Each turn one block or more is back.
+        }
+    };
+
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
     /**
@@ -749,9 +802,17 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
      */
     const answerTo = (number, name, arrived)=>{
         const since = now();
+        // Not once the lender ended: its place is the run's again.
+        const watch = lender && !lender.reader.closed() ? lender.watch : null;
+        const wait = watch?.began() ?? 0;
+        const began = watch ? shared() : 0;
         return new Promise((resolve, reject)=>waiting.set(number, {
             settle: (reply, parts)=>{
                 waited(name, since, parts);
+                if (watch && !lender?.reader.closed())
+                {
+                    watch.ended(wait, began, `the answer to ${name}`, 0, {});
+                }
                 arrived?.(reply);
                 resolve(reply);
             },
@@ -799,6 +860,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 return answerTo(number, name, arrived);
             }
             recordEnded();
+            brake();
             if (wait === WAIT.PACED)
             {
                 presents++;
@@ -873,6 +935,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
             }
         },
+
+        takeBack,
 
         /** Takes what the played side has said by now, for a poll that finds nothing yet. */
         heard(){
@@ -950,6 +1014,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** A call's record is begun: a growth said before it ends is marked after it. */
         writing(){
+            if (open === 0 && lender && lender.leaving() > 0)
+            {
+                if (lender.unsent())
+                {
+                    flush();
+                }
+                lender.giveHeard();
+            }
             open++;
         },
 
@@ -993,6 +1065,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         ended: ()=>ended,
         /** What the played side's diagnostics said last. */
         reported: ()=>diagnostics,
+        /** Why the played side stopped before its end, or null. */
+        stopped: ()=>failure,
 
         /**
          * Ends both rings: the played side ends the root, and nothing more comes back. The
@@ -1225,11 +1299,17 @@ export { shared as sharedNow };
  *     test driving both sides in one thread reads it there
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where a
  *     batch that came in parts is gathered
+ * @param {(name: string, kind?: string) => void} [options.did]  told of each call ended and of
+ *     each batch come (`worker-watch.js`)
+ * @param {{ name: string }} [options.doing]  where the call being played is named
  */
 export function createReceiver({ played, rings, serve = true, seen = ()=>{}, marked = ()=>true,
-    latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null })
+    latency, gpuMemory, holding = ()=>null, times, whileFull = null, run = null,
+    did = ()=>{}, doing = { name: '' } })
 {
     let presented = 0;
+    /** Whether the reading stopped for what the call played last still reads. */
+    let stopped = false;
     /** What this side says goes back through the root's ring, built in place. */
     const say = openRingOut(rings.replies, { identity: run?.identity, strings: SAID_STRINGS,
         replies: run, whileFull });
@@ -1287,8 +1367,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** Presents finish in their order, whatever order their answers settle in.
      * @type {Promise<void> | null} */
     let presents = null;
-    /** When those not finished were sent, the oldest first. @type {number[]} */
-    const presentsSent = [];
     let outstanding = 0;
     let immediate = 0;
 
@@ -1362,7 +1440,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
     };
     const complete = ()=>{
-        presentsSent.shift();
         if (--outstanding === 0)
         {
             presents = null;
@@ -1377,7 +1454,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             return;
         }
         outstanding++;
-        presentsSent.push(batch.sentAt);
         const done = presents ? presents.then(()=>held) : held;
         presents = done.then(complete, fail);
     };
@@ -1402,7 +1478,9 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             ownViews(call.a);
         }
         const began = call.wait === WAIT.ANSWER ? shared() : 0;
+        doing.name = call.m ?? 'a member';
         const answer = played.play(call);
+        did(doing.name);
         if (call.m === 'diagnostics')
         {
             post({ type: 'diagnostics', diagnostics: crossable(answer),
@@ -1441,6 +1519,8 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         {
             return true;
         }
+        did(stopped ? doing.name : '', stopped ? 'no reading, bytes still read by '
+            : 'nothing to read');
         const arrived = shared();
         batch.sentAt = sentAt ?? arrived;
         batch.queued = arrived - batch.sentAt;
@@ -1475,6 +1555,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         }
         played.spent(buffer, batchSpent);
         batch.taking = false;
+        stopped = !batch.given;
         return batch.given;
     };
 
@@ -1566,10 +1647,10 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         },
 
         /**
-         * When the program presented the frame that ends now, on its thread's clock: a Present
-         * sends its batch at once, and one that waits for a pipeline ends in its turn.
+         * When the calls being played were sent, on their thread's clock: a Present sends its
+         * batch at once, so as it is played that is when the program presented.
          */
-        presentedAt: ()=>(batch.taking || !presentsSent.length ? batch.sentAt : presentsSent[0]),
+        sentAt: ()=>batch.sentAt,
 
         /** Settles once the root's ring of calls is closed and read to its end. */
         served: ()=>serving,

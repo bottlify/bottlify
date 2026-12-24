@@ -126,6 +126,9 @@ const SHARES_KEPT = 900;
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
 
+/** How far off, in guest ms, the soonest deadline must be for a turn to be a solo one. */
+const SOLO_CLEAR_MS = 16;
+
 /** A wait this short or shorter, in guest ms, is a thread working in short periods. */
 const SHORT_WAIT_MS = 20;
 
@@ -377,7 +380,7 @@ function isOpen(remotes, index){
  * @param {number} [options.quantum]  Retired instructions per turn.
  * @param {number} [options.turnMs]  Host ms a turn among ready threads lasts, as the
  *        instructions the thread retires a ms make it: no fewer than a quantum, no more
- *        than `pieceMost`. One that calls the host ends once it has lasted that long
+ *        than a solo one. One that calls the host ends once it has lasted that long
  *        (`turnOver`), whatever it retired. Unset, every such turn is a quantum.
  * @param {number} [options.quantumMs]  Host ms of the processor a thread is owed before its
  *        equals (`giveWay`), however many turns that is: a turn's end is the host's look, and
@@ -385,12 +388,9 @@ function isOpen(remotes, index){
  * @param {number} [options.leadMs]  Host ms a thread may have had more than the one that had the
  *        least and still go before its equals when its wait ends (`rejoin`); the quantum unless
  *        given.
- * @param {number} [options.pieceMost]  The most instructions given at a time, however fast the
- *        thread; ten quanta unless given.
- * @param {number} [options.soloMs]  Host ms a thread no other is ready beside runs on for in one
- *        turn, in pieces of `turnMs` (`goesOn`). Unset, or without `turnMs`, one piece a turn.
- * @param {() => void} [options.lookAside]  Answers those on other threads that wait on this one,
- *        between two pieces of such a turn as between turns.
+ * @param {number} [options.soloQuantum]  Retired instructions per turn of a thread no other
+ *        is ready beside, with no other executor and no deadline near (`SOLO_CLEAR_MS`); ten
+ *        quanta unless given.
  * @param {number} [options.starvation]
  *        Guest milliseconds a ready thread may be passed over before it is
  *        raised above everything for one turn. Windows uses about four seconds.
@@ -423,8 +423,7 @@ function isOpen(remotes, index){
  *        the schedulers of the processes beside or after this one.
  * @param {import('./executor-need.js').NeedRule} [options.needRule]  When one executor more is
  *        opened and one let go.
- * @param {'spread' | 'concentrate' | 'firstBeside' | null} [options.placement]  Where a process
- *     with
+ * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
  * @param {(thread: any) => void} [options.runsAgain]  Told as a thread that waited for a
@@ -440,9 +439,8 @@ function isOpen(remotes, index){
  */
 export function createScheduler(options){
     const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
-    const pieceMost = options.pieceMost ?? quantum * 10;
+    const soloQuantum = options.soloQuantum ?? quantum * 10;
     const turnMs = options.turnMs ?? 0;
-    const soloMs = turnMs > 0 ? options.soloMs ?? 0 : 0;
     const heldLong = options.heldLong ?? null;
     const hostAnswering = options.hostAnswering ?? (()=>false);
     // The run's tables, never memory of its own: whoever builds a scheduler places them.
@@ -574,10 +572,6 @@ export function createScheduler(options){
     const wall = options.wall ?? (()=>performance.now());
     /** How the threads are placed: spread, unless the run concentrates them. */
     const concentrated = options.placement === 'concentrate';
-    /** For a run under observation: the process's first thread lives on another executor. */
-    const firstBeside = options.placement === 'firstBeside';
-    /** The first thread, kept from this executor while another is open. @type {any} */
-    let besideAlways = null;
     /**
      * Told what a parked thread is about to be resumed with: which wait it
      * was in and the value the call answers. The only record of that answer
@@ -1340,7 +1334,7 @@ export function createScheduler(options){
      */
     const account = (next, instructions, from, at, asked = quantum, remote)=>{
         const began = remote ? remote.began : times[BEGAN];
-        next.ranHere = remote === undefined && next !== besideAlways;
+        next.ranHere = remote === undefined;
         const row = threadFields.numbers(next);
         // Resumed during the slice and suspended again by its end: passed over at a
         // choice it could have had (`resume`).
@@ -1469,6 +1463,7 @@ export function createScheduler(options){
                 slowSliceTable.use(slowSlices.length);
             }
         }
+        creditPage(from, instructions);
         turns++;
         counters.add(0, 1, 1);
         // Whether the slice we asked for is the slice we got.
@@ -1663,9 +1658,9 @@ export function createScheduler(options){
      * and whether its slice was running.
      */
     let onProcessor = /** @type {{ thread: any, inSlice: boolean } | null} */ (null);
-    /** Host ms the turn running here may go on for once its first piece is filled (`goesOn`). */
-    let turnFor = 0;
-    /** Set while a turn here may run past a quantum: a thread made ready ends it. */
+    /** Set while this executor's thread runs a long turn with the others free (`runHere`). */
+    let soloShared = false;
+    /** Set while a turn among ready threads runs past a quantum (`turnMs`). */
     let longTurn = false;
     /** Threads made ready in the call being answered, an executor idle for each. @type {any[]} */
     const woken = [];
@@ -1730,6 +1725,7 @@ export function createScheduler(options){
         // thread waited out the worker's turn with the other executor idle.
         if (canMove && allowedOn(thread, 0) && !keptHere(current))
         {
+            soloShared = false;
             cpu.stop();
         }
     };
@@ -2042,10 +2038,6 @@ export function createScheduler(options){
      * @returns {number} the executor's index, 0 for this one
      */
     const homeOf = (thread, remotes)=>{
-        if (thread === besideAlways)
-        {
-            return isOpen(remotes, 1) ? 1 : 0;
-        }
         if (thread.home !== undefined && allowedOn(thread, thread.home)
             && (thread.home === 0 || isOpen(remotes, thread.home)))
         {
@@ -2136,7 +2128,7 @@ export function createScheduler(options){
     const placedMayRunHere = ()=>{
         for (let at = 0; at < placed.length; at++)
         {
-            if (placed[at].thread !== besideAlways && allowedOn(placed[at].thread, 0))
+            if (allowedOn(placed[at].thread, 0))
             {
                 return true;
             }
@@ -2522,7 +2514,6 @@ export function createScheduler(options){
                 {
                     cpu.remoteFault(ended.fault);
                 }
-                creditPage(on.from, ended.instructions);
                 account(on.thread, ended.instructions, on.from, at, quantum, on);
                 // Called back after little beside what this executor did
                 // meanwhile, or nothing: the two take turns. Called back after
@@ -2567,7 +2558,7 @@ export function createScheduler(options){
         // long one ends, so the next choice places it (`noteReady`).
         // A thread whose call the host answers later goes on only once the
         // answer's promise settles, and that waits for this executor's event
-        // loop: run to the turn's end, that of a lone thread spinning on the
+        // loop: run to the turn's end, a solo turn of a thread spinning on the
         // other's exit code held it a million instructions per call (a thread
         // that loads a library and leaves: 590 ms a round, 2 ms between turns).
         if (inTurn && heldInAnswer)
@@ -2626,67 +2617,6 @@ export function createScheduler(options){
     };
 
     /**
-     * The instructions of a thread's next piece here: as many as it retires in `turnMs`, no fewer
-     * than a quantum. A quantum is 30 us of translated code at its fastest and a turn's own cost
-     * about 9, so threads taking turns lost a fifth to turning; code that runs slower keeps the
-     * quantum. A quantum too with a deadline within a few such pieces, or other executors' calls
-     * waiting for the turn's end.
-     *
-     * @param {Float64Array} row  the thread's figures
-     * @param {boolean} others  the other executors' calls do not wait for the turn's end
-     */
-    const pieceOf = (row, others)=>{
-        const clear = soonestDue() - now();
-        // The thread's own rate, this executor's until it has one: threads of different code
-        // given one rate's instructions had turns of different length.
-        const perMs = row[RATE] === 0 ? times[PER_MS] : row[RATE];
-        // None past the soonest deadline, at that rate: the wait due then ends with the piece,
-        // as a timer's interrupt ends a slice on Windows, not a quantum later. A multimedia
-        // timer's thread woke 2 to 5 ms late one time in three, and the sound it wakes ran dry.
-        const untilDeadline = clear === Infinity || perMs === 0 ? Infinity
-            : Math.max(DEADLINE_SLICE, Math.floor(perMs * Math.max(0, clear)));
-        return Math.min(untilDeadline, turnMs > 0 && others && clear > turnMs * TURN_CLEAR
-            ? Math.min(pieceMost, Math.max(quantum, Math.floor(perMs * turnMs))) : quantum);
-    };
-
-    /**
-     * Runs `next` for `asked` instructions. One that runs out inside a routine the host placed
-     * to run unbroken - one writing a record another thread's entry into the host reads - runs on
-     * to the routine's end: none of them waits, so the end is a few instructions away.
-     *
-     * @param {any} next @param {number} asked
-     */
-    const runPiece = (next, asked)=>{
-        let instructions = cpu.runSlice(asked);
-        for (let more = 0; more < ATOMIC_STEPS && atomic.starts.length !== 0
-            && next.state === ThreadState.RUNNING && insideAtomic(cpu.eip()); more++)
-        {
-            instructions += cpu.runSlice(ATOMIC_STEP);
-        }
-        return instructions;
-    };
-
-    /**
-     * Whether a thread alone here, its piece filled, runs on in the same turn: for `soloMs` in
-     * all, then the run loop has its look. Until then those that wait on this thread are answered
-     * between pieces (`lookAside`), and the guest's clock moved, a deadline that came ending the
-     * turn (`turnOver`).
-     *
-     * @param {any} next
-     */
-    const goesOn = next=>{
-        if (next.state !== ThreadState.RUNNING || queue.isAway(next)
-            || wall() - times[BEGAN] >= turnFor || hostAnswering())
-        {
-            return false;
-        }
-        options.lookAside?.();
-        options.refreshClock?.();
-        // A thread the look made ready, or a stop asked for by it.
-        return longTurn && !turnOver();
-    };
-
-    /**
      * Gives the CPU of the process's own executor to `next` for a quantum,
      * answering the other executors at each of its crossings.
      *
@@ -2736,34 +2666,66 @@ export function createScheduler(options){
         }
         inSlice = true;
         mostAtOnce = Math.max(mostAtOnce, placed.length + 1);
-        // A thread nobody else is ready beside has nobody to be fair to: it runs on in the same
-        // turn (`goesOn`), as the turn itself - the choice, the account, the event loop's look -
-        // is the cost. Not while a host call is still to answer, which the event loop brings,
-        // nor with other executors' threads running where their calls are answered only between
-        // turns: where they interrupt this one's slice (`interruptible`) it is as with none.
+        // A thread nobody else is ready beside has nobody to be fair to: its
+        // turn is longer, as the turn itself -- the host's account, the next
+        // choice, the event loop's look -- was a quarter of the time of a
+        // workload translated code ran at three billion instructions a second,
+        // for whom a quantum is 30 microseconds. A deadline coming near keeps
+        // the quantum, so a timed wait ends no later than it did. So does a
+        // process whose other executors run a thread: their calls into the
+        // host are answered here between turns. With none placed, a thread
+        // readied mid-turn that one of them could take ends the turn at once
+        // (`noteReady`) -- on two executors 7-Zip's single-threaded benchmark
+        // ran a fifth slower in turns of a quantum.
+        // Among ready threads a turn is a quantum, or as many instructions as
+        // `turnMs` takes at the thread's rate when that is more: a quantum
+        // is 30 us of translated code at its fastest, and a turn's own cost
+        // about 9 us, so threads taking turns on one executor lost a fifth to
+        // turning where a lone thread lost nothing; code that runs slower
+        // keeps the quantum, and no ready thread waits longer than it did for
+        // a quantum of it. Not with a deadline within a few such turns, nor
+        // with other executors' threads running where their calls are
+        // answered only between turns and at this one's crossings: where they
+        // interrupt this one's slice (`interruptible`), at its next back edge,
+        // its turns are as long with them running as without.
+        const clear = soonestDue() - now();
         const others = placed.length === 0 || cpu.interruptible() === true;
-        const alone = readyAtSlice === 0 && (!shared || others);
+        const solo = (!shared || others) && readyAtSlice === 0
+            && clear > SOLO_CLEAR_MS;
+        // The thread's own rate, this executor's until it has one: threads of different code
+        // given one rate's instructions had turns of different length.
         const row = threadFields.numbers(next);
-        let asked = pieceOf(row, others);
-        // A thread made ready ends a turn longer than a quantum at once (`noteReady`).
-        longTurn = alone && soloMs > 0 || asked > quantum;
+        const perMs = row[RATE] === 0 ? times[PER_MS] : row[RATE];
+        // No turn past the soonest deadline, at that rate:
+        // the wait due then ends at the turn's end, as a timer's interrupt
+        // ends a slice on Windows, not a quantum later. A multimedia timer
+        // thread, time-critical, woke behind a game thread's 100 000
+        // instructions, a tick 2 to 5 ms late one time in three, and the
+        // sound thread it wakes ran dry.
+        const untilDeadline = clear === Infinity || perMs === 0 ? Infinity
+            : Math.max(DEADLINE_SLICE, Math.floor(perMs * Math.max(0, clear)));
+        const asked = Math.min(untilDeadline, solo ? soloQuantum
+            : turnMs > 0 && others && clear > turnMs * TURN_CLEAR
+                ? Math.min(soloQuantum, Math.max(quantum, Math.floor(perMs * turnMs)))
+                : quantum);
+        soloShared = shared && solo;
+        longTurn = !solo && asked > quantum;
         publishReady();
-        let instructions = runPiece(next, asked);
-        creditPage(from, instructions);
-        turnFor = alone ? soloMs : 0;
-        while (instructions >= asked && goesOn(next))
-        {
-            const at = cpu.eip();
-            const more = pieceOf(row, others);
-            const ran = runPiece(next, more);
-            creditPage(at, ran);
-            asked += more;
-            instructions += ran;
-        }
+        let instructions = cpu.runSlice(asked);
+        soloShared = false;
         longTurn = false;
         noteAllBusy();
         inSlice = false;
         lastSlice = instructions;
+        // A slice that ran out inside a routine the host placed to run
+        // unbroken -- one writing a record another thread's entry into the
+        // host reads -- runs on to the routine's end: none of them waits,
+        // so the end is a few instructions away.
+        for (let more = 0; more < ATOMIC_STEPS && atomic.starts.length !== 0
+            && next.state === ThreadState.RUNNING && insideAtomic(cpu.eip()); more++)
+        {
+            instructions += cpu.runSlice(ATOMIC_STEP);
+        }
         const held = wall() - began;
         if (held > 0 && (instructions >= asked || turnMs > 0 && held >= turnMs))
         {
@@ -2840,7 +2802,7 @@ export function createScheduler(options){
      *
      * @param {any} thread
      */
-    const keptHere = thread=>thread !== besideAlways && allowedOn(thread, 0)
+    const keptHere = thread=>allowedOn(thread, 0)
         && (concentrated || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
 
@@ -2949,7 +2911,7 @@ export function createScheduler(options){
         {
             for (let at = 0; at < goingThreads.length; at++)
             {
-                if (goingThreads[at] !== besideAlways && allowedOn(goingThreads[at], 0))
+                if (allowedOn(goingThreads[at], 0))
                 {
                     here = goingThreads[at];
                     free.push(goingRemotes[at]);
@@ -3321,9 +3283,10 @@ export function createScheduler(options){
             }
         }
         emptied(woken);
-        if (left && longTurn)
+        if (left && (longTurn || soloShared))
         {
             longTurn = false;
+            soloShared = false;
             cpu.stop();
         }
     };
@@ -3577,10 +3540,6 @@ export function createScheduler(options){
                 throw e;
             }
             waitingThreads[thread.waitId] = thread;
-            if (firstBeside && threads.length === 0)
-            {
-                besideAlways = thread;
-            }
             threads.push(thread);
             queue.join(thread);
             hasHad(thread, leastHad(thread));
@@ -4410,7 +4369,7 @@ export function createScheduler(options){
                 wakes: { boundsUs: WAKE_BOUNDS_US,
                     here: { ...wakes.here, under: [...wakes.here.under] },
                     elsewhere: { ...wakes.elsewhere, under: [...wakes.elsewhere.under] } },
-                placement: JSON.stringify({ way: options.placement ?? 'spread' }),
+                placement: JSON.stringify({ way: concentrated ? 'concentrate' : 'spread' }),
                 // The processor each executor plays, where a trade moved one
                 // (`playPinned`), and how many trades.
                 played: trades === 0 ? '' : `${Array.from({ length: Math.max(played.length, 1) },

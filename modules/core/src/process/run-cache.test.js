@@ -13,6 +13,7 @@ import {
     openKeeper, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
 import { PLACE_WORDS, waitFor } from '@bottlify/cellar/advanced';
+import { fullOfFrames } from './full-of-frames.fixture.js';
 import { CACHE_CALLS, openRunCache, placedPeak } from './run-cache.js';
 import { createCacheModule } from '../layers/cache/module.js';
 import { testAccount } from '../layers/cpu/testing.fixture.js';
@@ -909,4 +910,17 @@ async()=>{
         run.close();
         memory.close();
     }
+});
+
+test('a cold body waited for with the run\'s memory full of cold frames has one go for it: the'
+    + ' cache\'s reader hears why it was refused', async()=>{
+    const { home, space, close } = await fullOfFrames(async({ reader })=>{
+        assert.equal(reader.put('blocks/7', new Uint8Array(65536).fill(7), 0), true);
+        assert.equal(reader.coolNow('blocks/7'), true);
+    });
+    const was = space.figures().evictions;
+    assert.equal(home.reader.look('blocks/7'), 'cold');
+    assert.equal(home.reader.with('blocks/7', body=>body[65535], { wait: true }), 7);
+    assert.ok(space.figures().evictions > was);
+    close();
 });

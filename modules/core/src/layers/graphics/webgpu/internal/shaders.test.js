@@ -84,6 +84,53 @@ test('the ring drops the oldest distinct message rather than growing without bou
     assert.equal(shaders.stats().dropped, 1, 'and says how many it dropped');
 });
 
+test('of many modules asked for at once two are made at a time, in their order',
+    async()=>{
+        /** @type {{ code: string, answer: (messages?: any[]) => void }[]} */
+        const asked = [];
+        const shaders = createShaderCache({ device: /** @type {any} */ ({
+            createShaderModule: (/** @type {{ code: string }} */ { code })=>({ code,
+                getCompilationInfo: ()=>new Promise(resolve=>{
+                    asked.push({ code, answer: (messages = [])=>resolve({ messages }) });
+                }) }) }) });
+        const turn = ()=>new Promise(resolve=>setImmediate(resolve));
+        const built = ['a', 'b', 'c', 'd', 'e'].map(code=>shaders.build({ code, label: code }));
+        const again = shaders.build({ code: 'e' });
+        const refused = assert.rejects(built[0], /no such thing/);
+        await turn();
+        assert.deepEqual(asked.map(({ code })=>code), ['a', 'b'], 'the others wait');
+        assert.equal(shaders.stats().waitedMost, 3);
+        asked[0].answer([{ type: 'error', message: 'no such thing', lineNum: 1, linePos: 1 }]);
+        await refused;
+        await turn();
+        assert.deepEqual(asked.map(({ code })=>code), ['a', 'b', 'c'], 'one ends, one begins');
+        for (let at = 1; at < 5; at++)
+        {
+            asked[at].answer();
+            await turn();
+        }
+        assert.deepEqual(asked.map(({ code })=>code), ['a', 'b', 'c', 'd', 'e']);
+        const modules = await Promise.all(built.slice(1));
+        assert.deepEqual(modules.map(({ code })=>code), ['b', 'c', 'd', 'e']);
+        assert.equal(await again, modules[3], 'asked for while it waited: the same one');
+    });
+
+test('a text let go of by another while its module waits its turn is compiled all the same',
+    async()=>{
+        const { shaders } = cache();
+        let gone = false;
+        const text = /** @type {any} */ ({ name: 'shared', letGo: ()=>{
+            gone = true;
+        }, read: ()=>{
+            assert.equal(gone, false, 'its shader is released: it cannot be made again');
+            return 'fn main(){}';
+        } });
+        const before = ['a', 'b'].map(code=>shaders.build({ code }));
+        const [one, other] = await Promise.all([shaders.build({ text }), shaders.build({ text })]);
+        assert.equal(one, other);
+        await Promise.all(before);
+    });
+
 test('one shader\'s code is compiled once, however many pipelines ask for it', async()=>{
     const gpu = createFakeDevice();
     let clock = 0;

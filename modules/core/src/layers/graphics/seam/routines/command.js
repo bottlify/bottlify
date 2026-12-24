@@ -19,7 +19,8 @@ import {
 } from './assemble.js';
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
-    GL_ARRAY_BIT, GL_BLOCK, GL_DOUBT, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
+    GL_ARRAY_BIT, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_POINTERS, GL_TEXTURE_SLOTS, GL_UNITS,
+    GL_UNIT_WORDS, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
 import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
@@ -657,6 +658,11 @@ export function commandCode(at, trap, shape, width = I386){
     }
     else if (elements)
     {
+        // Without a vertex array it draws nothing, and the side that draws keeps no indices of
+        // it: the host's.
+        parts.push(
+            [0xf6, 0x81, ...imm32(GL_BLOCK.ARRAYS), 0x01],       // test byte [ecx+ARRAYS], 1
+            { jcc: 0x74, to: 'out', near: true });               // jz out
         // Nothing with an element buffer bound; else indices there, more than none, of a
         // type there is, at most `most` bytes. Anything else is the host's.
         const { most } = elements;
@@ -1482,9 +1488,19 @@ const capabilityBit = Object.freeze([
  * buffer is bound, as the context takes its buffer then.
  *
  * @param {readonly Part[]} bit  EAX = the array's bit
+ * @param {number} kind  of `GL_POINTERS.KIND` @param {number} args  how many the call has
  * @returns {Part[]}
  */
-const pointerMirror = bit=>[
+const pointerMirror = (bit, kind, args)=>[
+    ...bit,
+    [0xc1, 0xe0, Math.log2(GL_POINTERS.WORDS * 4)],              // shl eax, log2 of its bytes
+    [0xc7, 0x84, 0x01, ...imm32(GL_POINTERS.AT), ...imm32(kind)], // mov dword [ecx+eax+AT], kind
+    ...Array.from({ length: args }, (_, arg)=>/** @type {Part[]} */ ([
+        argAt([0x8b], EDX, arg),                                 // mov edx, [esp+arg]
+        [0x89, 0x94, 0x01, ...imm32(GL_POINTERS.AT + 4 * (GL_POINTERS.ARGUMENTS + arg))],
+    ])).flat(),
+    [0x8b, 0x91, ...imm32(GL_BLOCK.ARRAY_BUFFER)],               // mov edx, [ecx+ARRAY_BUFFER]
+    [0x89, 0x94, 0x01, ...imm32(GL_POINTERS.AT + 4 * GL_POINTERS.BUFFER)], // mov [..], edx
     ...bit,
     [0x8b, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],              // mov edx, [ecx+CLIENT_ARRAYS]
     [0x0f, 0xab, 0xc2],                                          // bts edx, eax
@@ -1529,6 +1545,46 @@ export const GL_MIRRORS = Object.freeze({
         [0x89, 0x91, ...imm32(GL_BLOCK.ELEMENT_BUFFER)],         // mov [ecx+ELEMENT_BUFFER], edx
         { label: 'bound' },
     ]),
+    /** The active unit; one past the units is an error, and leaves it. */
+    activeUnit: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x2d, ...imm32(GL.TEXTURE0)],                           // sub eax, TEXTURE0
+        [0x83, 0xf8, GL_UNITS],                                  // cmp eax, units
+        { jcc: 0x73, to: 'past' },                               // jae past
+        [0x89, 0x81, ...imm32(GL_BOUND.ACTIVE_UNIT)],            // mov [ecx+ACTIVE_UNIT], eax
+        { label: 'past' },
+    ]),
+    /** The active unit's texture of a target; a target there is not is the host's to refuse. */
+    texture: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x8b, 0x91, ...imm32(GL_BOUND.ACTIVE_UNIT)],            // mov edx, [ecx+ACTIVE_UNIT]
+        [0xc1, 0xe2, Math.log2(GL_UNIT_WORDS)],                  // shl edx, log2 of a unit's words
+        ...GL_TEXTURE_SLOTS.flatMap(target=>/** @type {Part[]} */ ([
+            [0x3d, ...imm32(target)],                            // cmp eax, target
+            { jcc: 0x74, to: 'slot', near: true },               // je slot
+            [0x42],                                              // inc edx
+        ])),
+        { jcc: 0xeb, to: 'out', near: true },                    // jmp out
+        { label: 'slot' },
+        argAt([0x8b], EAX, 1),                                   // mov eax, [esp+8]
+        [0x89, 0x84, 0x91, ...imm32(GL_BOUND.TEXTURES)],         // mov [ecx+edx*4+disp], eax
+    ]),
+    assemblyProgram: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        argAt([0x8b], EDX, 1),                                   // mov edx, [esp+8]
+        [0x3d, ...imm32(GL.VERTEX_PROGRAM_ARB)],                 // cmp eax, VERTEX_PROGRAM_ARB
+        { jcc: 0x75, to: 'fragment' },                           // jne fragment
+        [0x89, 0x91, ...imm32(GL_BOUND.VERTEX_PROGRAM)],         // mov [ecx+disp], edx
+        { label: 'fragment' },
+        [0x3d, ...imm32(GL.FRAGMENT_PROGRAM_ARB)],               // cmp eax, FRAGMENT_PROGRAM_ARB
+        { jcc: 0x75, to: 'other' },                              // jne other
+        [0x89, 0x91, ...imm32(GL_BOUND.FRAGMENT_PROGRAM)],       // mov [ecx+disp], edx
+        { label: 'other' },
+    ]),
+    matrixMode: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x89, 0x81, ...imm32(GL_BOUND.MATRIX_MODE)],            // mov [ecx+MATRIX_MODE], eax
+    ]),
     /** The client-active unit; one past the units is the host's. */
     clientUnit: Object.freeze([
         argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
@@ -1537,11 +1593,11 @@ export const GL_MIRRORS = Object.freeze({
         { jcc: 0x73, to: 'out', near: true },                    // jae out
         [0x89, 0x81, ...imm32(GL_BLOCK.CLIENT_UNIT)],            // mov [ecx+CLIENT_UNIT], eax
     ]),
-    vertexPointer: Object.freeze(pointerMirror(fixedBit(0))),
-    normalPointer: Object.freeze(pointerMirror(fixedBit(2))),
-    colorPointer: Object.freeze(pointerMirror(fixedBit(3))),
-    texCoordPointer: Object.freeze(pointerMirror(unitBit)),
-    attribPointer: Object.freeze(pointerMirror(genericBit)),
+    vertexPointer: Object.freeze(pointerMirror(fixedBit(0), GL_POINTERS.KIND.VERTEX, 4)),
+    normalPointer: Object.freeze(pointerMirror(fixedBit(2), GL_POINTERS.KIND.NORMAL, 3)),
+    colorPointer: Object.freeze(pointerMirror(fixedBit(3), GL_POINTERS.KIND.COLOR, 4)),
+    texCoordPointer: Object.freeze(pointerMirror(unitBit, GL_POINTERS.KIND.TEXTURE, 4)),
+    attribPointer: Object.freeze(pointerMirror(genericBit, GL_POINTERS.KIND.GENERIC, 6)),
     enableClientState: Object.freeze(enableMirror(capabilityBit, true)),
     disableClientState: Object.freeze(enableMirror(capabilityBit, false)),
     enableAttrib: Object.freeze(enableMirror(genericBit, true)),

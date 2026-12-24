@@ -89,9 +89,6 @@
    "block into block (.set)": 10,
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/cpu/internal/executor.js": {
-   "cloned to another thread (postMessage)": 2
-  },
   "src/layers/cpu/internal/fpu-image.js": {
    "block into block (.set)": 2
   },
@@ -182,11 +179,11 @@
   "src/layers/graphics/d3d10/render.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 3,
-   "block into block (.set)": 11,
+   "block into block (.set)": 22,
    "guest -> host (readMemory)": 1,
-   "guest -> unverified destination": 2,
+   "guest -> unverified destination": 3,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 1
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/graphics/d3d10/shader-fixtures.js": {
    "block into a JS array ([...])": 4,
@@ -237,7 +234,7 @@
    "block into a JS array ([...])": 1,
    "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
-   "guest -> unverified destination": 5,
+   "guest -> unverified destination": 4,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
@@ -323,8 +320,8 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/context-arrays.js": {
-   "block into block (.set)": 6,
-   "guest -> unverified destination": 4,
+   "block into block (.set)": 5,
+   "guest -> unverified destination": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/opengl/context-legacy.js": {
@@ -335,7 +332,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/graphics/opengl/context-programs.js": {
-   "block into a JS array ([...])": 2
+   "block copied (.slice)": 2
   },
   "src/layers/graphics/opengl/context-textures.js": {
    "block copied (.slice)": 4,
@@ -355,13 +352,13 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/graphics/opengl/exports.js": {
-   "host -> guest (writeMemory)": 11
+   "host -> guest (writeMemory)": 12
   },
   "src/layers/graphics/opengl/gpu-layout.js": {
    "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 7,
+   "block into block (.set)": 8,
    "guest -> host (readMemory)": 5,
    "guest read use": 5
   },
@@ -521,7 +518,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block into block (.set)": 1
+   "block into block (.set)": 3
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
    "block into block (.set)": 1
@@ -1210,6 +1207,13 @@
   "src/layers/win32/kernel32/object-attributes.js": {
    "guest -> host, string": 1
   },
+  "src/layers/win32/kernel32/own-context.js": {
+   "block copied (.slice)": 1,
+   "guest -> host (readMemory)": 1,
+   "guest -> unverified destination": 1,
+   "guest read use": 1,
+   "host -> guest (writeMemory)": 2
+  },
   "src/layers/win32/kernel32/pipes.js": {
    "block into a JS array ([...])": 1,
    "block into block (.set)": 1,
@@ -1255,7 +1259,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/seh64.js": {
-   "block copied (.slice)": 1,
+   "block copied (.slice)": 2,
    "block into block (.set)": 2,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 1,
@@ -1269,7 +1273,7 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/slist.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/spawn.js": {
    "guest -> host, string": 10,
@@ -1280,9 +1284,8 @@
   },
   "src/layers/win32/kernel32/sync.js": {
    "guest -> host (readMemory)": 1,
-   "guest -> new host destination": 1,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/system.js": {
    "block into block (.set)": 1,
@@ -2162,9 +2165,9 @@
    "block into a JS array ([...])": 2
   },
   "src/storage.js": {
-   "block copied (.slice)": 2,
+   "block copied (.slice)": 1,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 4,
+   "block into block (.set)": 3,
    "guest -> host (readMemory)": 1,
    "guest read use": 1
   },
@@ -2188,6 +2191,9 @@
   "src/system/laid-image.js": {
    "block into block (.set)": 1
   },
+  "src/system/open-worker.js": {
+   "cloned to another thread (postMessage)": 2
+  },
   "src/system/port.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 2,
@@ -2195,6 +2201,10 @@
    "guest read use": 2,
    "guest window (may join frames)": 4,
    "host -> guest (writeMemory)": 4
+  },
+  "src/system/recode.js": {
+   "block copied (.slice)": 1,
+   "block into block (.set)": 1
   },
   "src/system/records.js": {
    "block into block (.set)": 2,

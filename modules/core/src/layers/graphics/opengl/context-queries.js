@@ -425,7 +425,11 @@ export function installQueryCalls(context, kernel){
             }
             /** @param {number} value */
             const put = value=>{
-                buffer.data.set(resultBytes(value, wide, signed), offset);
+                if (!buffer.away)
+                {
+                    buffer.data.set(resultBytes(value, wide, signed), offset);
+                }
+                buffer.blank = false;
                 widenWritten(buffer, offset, offset + size);
                 buffer.version++;
             };

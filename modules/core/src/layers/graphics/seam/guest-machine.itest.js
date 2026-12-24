@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { createGraphicsLibraries } from './exports.js';
-import { callMachine } from './call-machine.itest.js';
+import { callMachine, countedHeap } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
 import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
@@ -303,8 +303,10 @@ export function machine(version, guestCode, options = {}){
     const onDevice = options.onDevice ?? (()=>{});
     const gpu = options.gpu ? createFakeDevice() : null;
     const space = options.worker ?? null;
-    const { host, memory, vtables, word, writeBytes, readU32, writeU32, allocate, allocateCode,
-        call: callThrough, isTrap } = callMachine({ bits: options.bits, space });
+    const { host, memory, vtables, word, readBytes, writeBytes, readU32, writeU32, allocate: place,
+        allocateCode, call: callThrough, isTrap } = callMachine({ bits: options.bits, space });
+    const heap = countedHeap(place, { readBytes, writeBytes });
+    const { allocate, free } = heap;
 
     /**
      * What a played run of the ring named that the host had let go of.
@@ -346,7 +348,7 @@ export function machine(version, guestCode, options = {}){
                 // The device keeps its resources in this machine's memory, as
                 // the graphics layer has it keep them in the guest's, and
                 // draws through a backend over the recording GPU when asked.
-                const services = { ...options.caps, allocate, free: ()=>{},
+                const services = { ...options.caps, allocate, free,
                     guest: memory.guest };
                 const drawing = gpu ? {
                     backend: createBackend({ scratches: testScratch,
@@ -390,6 +392,7 @@ export function machine(version, guestCode, options = {}){
         screen: ()=>({ width: 640, height: 480, bitsPerPixel: 32 }),
         windowClientSize: ()=>({ width: 64, height: 64 }),
         allocate,
+        free,
         allocateCode,
         guestCode,
         guestTraps: options.traps ?? [],
@@ -559,6 +562,8 @@ export function machine(version, guestCode, options = {}){
         gpu,
         pending,
         gone,
+        /** The heap the graphics layer holds (`countedHeap`). */
+        heap,
         /** Which of the objects named so far the host has let go of, in naming order. */
         ended: ()=>[...objectOf.entries()].filter(([, object])=>ended(object))
             .map(([key])=>key),

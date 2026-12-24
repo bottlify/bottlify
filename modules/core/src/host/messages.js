@@ -51,6 +51,7 @@
  *     storage?: 'opfs' | 'local' | { files: { path: string, bytes: Uint8Array }[] } | null,
  *     device?: { skipTexture?: string | null, probeTexture?: string | null,
  *         keepImages?: number[], digestTexels?: boolean, fog?: boolean, mips?: boolean,
+ *         verifyBlock?: boolean,
  *         dumpDraws?: boolean, dumpEvery?: number,
  *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' | 'canvas' },
  *     watch?: { libraries: Record<string, number[] | null>, strings: number[] },

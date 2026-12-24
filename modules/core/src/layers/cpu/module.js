@@ -6,7 +6,7 @@
 
 import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { packStretch, stretchRecorder } from './internal/stretch.js';
-import { DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE,
+import { DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, defaultMemorySize,
     DEFAULT_THUNK_CAPACITY, MAX_EXECUTORS, processorsFor } from './machine.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
@@ -29,6 +29,7 @@ import {
     SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
+import { readWaited } from '../../system/waited.js';
 
 /**
  * The translator's zone of the tab's memory: its modules and their compiled
@@ -734,7 +735,7 @@ export function createCpuModule(){
                 // are megabytes each, and the memory itself, since a title loads
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
-                memorySize: config?.memorySize ?? DEFAULT_MEMORY_SIZE,
+                memorySize: config?.memorySize ?? defaultMemorySize(),
                 // What the guest may be given of it in all: the program's RAM
                 // (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,
@@ -1175,7 +1176,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const warmBody = (space, key)=>{
-                        if (cache.space(space).with(key, ()=>true, { wait: true }) === true)
+                        if (readWaited(cache.space(space), key, ()=>true) === true)
                         {
                             return true;
                         }
@@ -1190,8 +1191,7 @@ export function createCpuModule(){
                      * @param {string} space @param {string} key
                      */
                     const bringBody = (space, key)=>{
-                        const here = ()=>cache.space(space).with(key, ()=>true, { wait: true })
-                            === true;
+                        const here = ()=>readWaited(cache.space(space), key, ()=>true) === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
@@ -1205,6 +1205,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody, needBodies: cache.need });
@@ -1603,6 +1604,8 @@ export function createCpuModule(){
                  * @param {number} address @param {number} length
                  */
                 wordsLent: (address, length)=>state.host?.wordsLent?.(address, length),
+                /** Lets go the modules this thread's translator holds, for a tool: how many. */
+                letGoModules: ()=>state.host?.cork().letGoModules?.() ?? 0,
                 /** A frame was presented: marked in a stretch being recorded. */
                 presented: ()=>state.host?.presented?.(),
                 /**
@@ -1651,6 +1654,8 @@ export function createCpuModule(){
                     ? state.host.outsideFrames(work) : work()),
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
+                /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */
+                commitRoom: ()=>state.host?.commitRoom?.() ?? null,
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
@@ -1921,6 +1926,9 @@ export function createCpuModule(){
                  * from the start, before the others are made.
                  */
                 processors: ()=>processorsFor({ executors: settings.executors }),
+                /** `work` as one step beside the guest's split locks (`CorkHost.lockHeld`). */
+                lockHeld: (/** @type {() => any} */ work)=>(state.host?.lockHeld
+                    ? state.host.lockHeld(work) : work()),
                 /** The word their turns ring: one wait for all of them. */
                 executorBell: ()=>state.bell,
                 /**
@@ -2144,6 +2152,22 @@ export function createCpuModule(){
                         state.host.useGuestClock(readMs, state.creditGuest);
                     }
                     whenMoved?.(times=>state.host?.publishGuestClock?.(times));
+                },
+
+                /**
+                 * The guest's clock as the time-stamp counter has it, in milliseconds: never
+                 * behind a count the program was told, as the clock last credited may be. For
+                 * what the program reads both by a call and by `rdtsc`.
+                 *
+                 * @param {Float64Array} into @param {number} at  where it is put
+                 */
+                readTimeStamp(into, at){
+                    if (state.host?.readTimeStamp)
+                    {
+                        state.host.readTimeStamp(into, at);
+                        return;
+                    }
+                    into[at] = state.guestClock?.() ?? 0;
                 },
 
                 /**

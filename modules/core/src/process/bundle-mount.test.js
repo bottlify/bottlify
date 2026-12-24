@@ -792,6 +792,67 @@ test('a bundle on this device brings a block back before it answers, whatever pa
         }
     });
 
+test('a block on its way is brought at once all the same, and its request writes over no other',
+    async()=>{
+        const { file, container } = await containerOf('DDZSDDDD');
+        const plain = fromBytes(container);
+        let release = ()=>{};
+        const held = new Promise(resolve=>{
+            release = ()=>resolve(undefined);
+        });
+        let asked = 0;
+        /** @type {import('../bundle-fetch.js').BundleFetch} */
+        const fetch = async(offset, places, watch)=>{
+            if (inBlocks(offset, container) && ++asked > 1)
+            {
+                await held;
+            }
+            await plain(offset, places, watch);
+        };
+        const now = (/** @type {number} */ offset, /** @type {Uint8Array} */ into)=>{
+            into.set(container.subarray(offset, offset + into.length));
+            return true;
+        };
+        const run = await mounted(Object.assign(fetch, { now }), { local: true, budget: 32 << 20 });
+        try
+        {
+            // The first alone, the rest of its window behind it.
+            await readOf(run.bundle, 0, 16);
+            assert.equal(asked, 2);
+            const place = run.bundle.source.placeOf('game.dat');
+            const nameOf = (/** @type {number} */ block)=>
+                `${place.prefix}${place.firstBlock + block}`;
+            const bytesOf = (/** @type {number} */ block)=>run.run.reader.with(
+                `${place.space}/${nameOf(block)}`,
+                (/** @type {Uint8Array} */ body)=>Buffer.from(body));
+            const plainOf = (/** @type {number} */ block)=>
+                Buffer.from(file.subarray(block * BLOCK, (block + 1) * BLOCK));
+            for (const block of [1, 2, 5])
+            {
+                assert.equal(run.bundle.bringNow(place.space, nameOf(block)), true,
+                    `block ${block}`);
+                assert.deepEqual(bytesOf(block), plainOf(block));
+            }
+            run.run.reader.coolNow(`${place.space}/${nameOf(1)}`);
+            assert.equal(run.run.reader.look(`${place.space}/${nameOf(1)}`), 'hot',
+                'it stays where the request writes yet');
+            release();
+            assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+            const keeping = ()=>run.run.reader.figures().keeping;
+            for (let looks = 0; keeping() > 0 && looks < 100; looks++)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 20));
+            }
+            assert.equal(keeping(), 0, 'and no longer');
+            assert.deepEqual([run.retries, run.losses], [[], []]);
+        }
+        finally
+        {
+            release();
+            run.close();
+        }
+    });
+
 test('a block the device does not answer is a loss, and a bundle to be waited for has none at once',
     async()=>{
         const { container } = await containerOf('SS');

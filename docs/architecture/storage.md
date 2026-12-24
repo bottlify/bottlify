@@ -89,9 +89,10 @@ flowchart TD
   (`bundle.fetch(offset, places)`, [`bundle-fetch.js`](../../modules/core/src/bundle-fetch.js)):
   a response's or a file's byte stream read into one buffer of the request's own and copied
   from there (a stream of another kind chunk by chunk), a file on a host's disk read into each
-  room. No array of the range is made. A zstd block's packed bytes are held in the cache until
-  it is decoded; a deflated block's are an array of its own, as the platform's inflate takes no
-  view of shared memory. A block fetched ahead that has no room is not asked for at either end of its request, and a block a read
+  room. No array of the range is made. A compressed block's packed bytes are held in the cache until
+  a thread of the bundle's own has unpacked them into the block's room ([threads](threads.md)); one
+  unpacked on the engine's thread is an array of its own where it is deflated, as the platform's
+  inflate takes no view of shared memory. A block fetched ahead that has no room is not asked for at either end of its request, and a block a read
   waits on is given its room before those fetched ahead of it. A range that fails, short or
   damaged, is asked for again into the same rooms, and nothing is committed before its
   checksums pass. A room is one request's: a block on

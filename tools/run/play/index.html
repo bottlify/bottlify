@@ -40,7 +40,7 @@
 <canvas id="screen" width="640" height="480" hidden></canvas>
 <div id="status"></div>
 <script type="module">
-import { createApp } from '/bottlify/core.js';
+import { createApp, openSpeaker } from '/bottlify/core.js';
 import { MODES, modeOf } from '/modes.js';
 
 const query = new URLSearchParams(location.search);
@@ -113,12 +113,17 @@ const say = text=>{
 async function play(){
     start.hidden = true;
     say('loading');
+    // Inside the click, before anything is awaited: a browser starts sound nowhere else.
+    const speaker = openSpeaker({ worklet: '/bottlify/worklet.js' });
     const manifest = await (await fetch(`${base}/manifest.json`)).json();
     const executable = new Uint8Array(await (await fetch(`${base}/entry`)).arrayBuffer());
 
-    // Sound: the worklet mixes from the engine's shared track table.
-    const audio = new AudioContext();
-    await audio.audioWorklet.addModule('/bottlify/worklet.js');
+    const { running, reason } = await speaker.ready();
+    if (!running)
+    {
+        console.warn(`bottlify: no sound: ${reason}`);
+        await speaker.close();
+    }
 
     // Where the bottle is mounted on C: -- where its installation put it
     // (`root`), or C:\App for a bottle packed from a directory -- and the
@@ -130,6 +135,8 @@ async function play(){
     const app = await createApp({
         canvas,
         executable,
+        // Handed over, not copied: the page has no use for it past here.
+        transfer: [executable.buffer],
         imagePath: `C:\\${prefix ? `${prefix}\\` : ''}${manifest.entry}`,
         bundle: { url: `${base}/bundle.btl`, id, prefix,
             indexSha256: manifest.bundle?.indexSha256 },
@@ -142,17 +149,9 @@ async function play(){
         ...drive ? {} : { driveGuestCalls: false },
         ...concurrency ? { concurrency } : {},
         ...graphics ? { device: { graphicsWorker: graphics === 'off' ? false : graphics } } : {},
-        audio: { drained: true, sampleRate: audio.sampleRate },
+        ...running ? { audio: speaker.audioOptions() } : {},
     });
-    const { channels } = app.audio.format();
-    const node = new AudioWorkletNode(audio, 'bottlify-output', {
-        outputChannelCount: [channels],
-        processorOptions: { table: app.audio.memory()?.table ?? null, channels },
-    });
-    // The run's table comes once the program opens a sound device.
-    app.on('sound-table', ({ id, table })=>node.port.postMessage({ type: 'table', id, table }));
-    app.on('sound-table-closed', ({ id })=>node.port.postMessage({ type: 'untable', id }));
-    node.connect(audio.destination);
+    running && speaker.connect(app);
 
     app.input.attach(canvas);
     app.on('frame', ({ width, height })=>say(`${manifest.title ?? id} ${width}×${height}`

@@ -679,6 +679,35 @@ test('DispatchIndirect from a buffer a shader writes reads its grid on the GPU',
     assert.deepEqual(dispatch.indirect, { buffer: args.gpu, offset: 12 });
 });
 
+for (const [what, BindFlags] of /** @type {const} */ ([
+    ['the program filled', D3D10_BIND.VERTEX_BUFFER],
+    ['a shader writes', D3D11_BIND_UNORDERED_ACCESS]]))
+{
+    test(`an indirect call out of a buffer ${what}, not made for arguments, is a loss said and`
+        + ' the frame goes on', async()=>{
+        const h = harness();
+        /** @type {any} */
+        const made = {};
+        assert.equal(h.device.CreateBuffer({ ByteWidth: 32, Usage: D3D10_USAGE.DEFAULT,
+            BindFlags, CPUAccessFlags: 0, MiscFlags: 0 },
+        [{ pSysMem: new Uint8Array(new Uint32Array(8).fill(1).buffer) }], made), S_OK);
+        h.context.CSSetShader(computeShader(h, WRITE_IDS), null, 0);
+        for (const call of ['DispatchIndirect', 'DrawInstancedIndirect',
+            'DrawIndexedInstancedIndirect'])
+        {
+            h.divergences.length = 0;
+            h.context[call](made.resource, 0);
+            assert.equal(h.divergences.length, 1, call);
+            assert.match(h.divergences[0], /lost: an indirect call .* without DRAWINDIRECT_ARGS/);
+        }
+        h.context.Dispatch(1, 1, 1);
+        h.context.Flush();
+        await h.device.idle();
+        assert.deepEqual(h.gpu.errors, []);
+        assert.equal(h.gpu.count('dispatchWorkgroups'), 1, 'the dispatch after them alone');
+    });
+}
+
 test('a texture the device refuses on the spot is kept in memory and said, and the device goes'
     + ' on', ()=>{
     const h = harness((descriptor, made)=>{

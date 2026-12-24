@@ -18,7 +18,7 @@
  * the slice it was called in: the thread goes from the host call into the
  * guest routine and back with no park, no turn and no microtask between.
  *
- * `stepsThroughPromises` runs the same steps the other way, through
+ * `stepsThroughPromises` (`system/steps.js`) runs the same steps the other way, through
  * `callGuest`: what a host that cannot drive them does, and the second path
  * of the gate that holds the two to the same answers.
  */
@@ -26,32 +26,25 @@
 /** Marks a host call's answer that is the steps themselves, for the bridge to run. */
 const DRIVEN = Symbol('driven');
 
-/**
- * One guest call a step asks for.
- *
- * @typedef {{ entry: number, args?: number[], thread?: any }} GuestCall
- */
-
-/**
- * Steps: a generator that yields a guest call, is handed back what it returned
- * (EAX, signed), and returns the host call's answer.
- *
- * @typedef {Generator<GuestCall, any, number>} Steps
- */
+/** @typedef {import('../../../system/steps.js').GuestCall} GuestCall */
+/** @typedef {import('../../../system/steps.js').Steps} Steps */
 
 /**
  * The token a handler returns for the bridge to run its steps; `onDone` is
- * told the answer, for a trace that records it when it comes.
+ * told the answer, for a trace that records it when it comes. `raises` is what a
+ * guest access memory refused in a step becomes: an exception in the program.
  *
- * @typedef {{ [DRIVEN]: true, steps: Steps, first: GuestCall | null,
- *     onDone: ((value: any) => void) | null }} Driven
+ * @typedef {{ [DRIVEN]: true, steps: Steps, first: GuestCall | Promise<any> | null,
+ *     onDone: ((value: any) => void) | null,
+ *     raises: ((thrown: unknown) => number | Promise<any>) | null }} Driven
  */
 
 /**
  * @param {Steps} steps
  * @returns {Driven}
  */
-export const driven = steps=>({ [DRIVEN]: true, steps, first: null, onDone: null });
+export const driven = steps=>({ [DRIVEN]: true, steps, first: null, onDone: null,
+    raises: null });
 
 /**
  * @param {any} value
@@ -59,27 +52,3 @@ export const driven = steps=>({ [DRIVEN]: true, steps, first: null, onDone: null
  */
 export const isDriven = value=>typeof value === 'object' && value !== null
     && value[DRIVEN] === true;
-
-/**
- * Runs steps through promises: each guest call through `callGuest`, awaited.
- *
- * @param {Steps} steps
- * @param {(call: GuestCall) => Promise<number>} callGuest
- * @returns {Promise<any>}
- */
-export async function stepsThroughPromises(steps, callGuest){
-    // Begun once the handler has returned and its caller is parked, as a
-    // handler's promise always began: a step's guest call names its thread.
-    await null;
-    /** @type {number | undefined} */
-    let returned;
-    for (;;)
-    {
-        const next = steps.next(/** @type {number} */ (returned));
-        if (next.done)
-        {
-            return next.value;
-        }
-        returned = await callGuest(next.value);
-    }
-}

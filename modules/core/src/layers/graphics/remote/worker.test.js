@@ -7,6 +7,7 @@
 import { bytesHeldOf } from '../module.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { RESERVE_BYTES } from '../../cache/scratch.js';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
@@ -142,7 +143,9 @@ function rootOn(send, data){
  * @param {import('../../cache/scratch.js').Hold} [hold]
  * @param {typeof lent} [over]  the run it serves
  */
-async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent){
+async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = lent,
+    frames = 'count')
+{
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any[]} */
     const posted = [];
@@ -157,7 +160,7 @@ async function openedWorker(gpu = createFakeDevice(), hold = roomyHold, over = l
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
             transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
     });
-    scope.onmessage({ data: { type: 'open', frames: 'count' } });
+    scope.onmessage({ data: { type: 'open', frames } });
     await settle();
     return { gpu, scope, posted, told: linking.told, served, linking };
 }
@@ -323,7 +326,7 @@ test('Direct3D objects made and let go of one after another leave nothing of the
             const at = next;
             next += (bytes + 0xff) & ~0xff;
             return at;
-        } });
+        } }, null);
     await settle();
     const before = used();
     for (let made = 0; made < 12; made++)
@@ -388,7 +391,7 @@ test('Direct3D objects made and let go of one after another leave nothing of the
     assert.equal(used(), before);
     // DirectDraw's object is what a Direct3D 7 one goes with.
     const ddraw = createDirectDraw({});
-    end.root('d3d7', ()=>null, { ddraw, guest: portOver(over.ram) });
+    end.root('d3d7', ()=>null, { ddraw, guest: portOver(over.ram) }, null);
     await settle();
     assert.equal(served.roots(), 1);
     assert.equal(ddraw.release('IDirectDraw7'), 0);
@@ -812,10 +815,11 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
         await draw(0xff000003);
         assert.equal(frames().length, 3);
         assert.deepEqual([second, frames()[2].pixels[0]], [2, 3], 'each frame its own picture');
-        assert.equal((await keeper.under()).bodies, 1, 'the frame in flight held');
+        // Beside the reserve, which stays.
+        assert.equal((await keeper.under()).bodies, 2, 'the frame in flight held');
         take(frames()[2].serial);
         await settle();
-        assert.equal((await keeper.under()).bodies, 0, 'taken, their memory let go of');
+        assert.equal((await keeper.under()).bodies, 1, 'taken, their memory let go of');
         const readBacks = gpu.of('createBuffer').filter((/** @type {any} */ call)=>
             (call.descriptor.usage & 1) !== 0);
         assert.equal(readBacks.length, 1, 'frames of one size read back through one buffer');
@@ -882,6 +886,8 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
             // What its device's buffers uploaded, which this side's backend has none of.
             const uploads = sender.gpuMemory()?.uploads;
+            assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times, 0 waits for nothing\)$/,
+                'the rooms by who asked for them cross with it');
             const own = createBackend({ scratches: testScratch, device: gpu.device,
                 queue: gpu.queue, presentTo: ()=>{} });
             const said = reportedBufferTotals(own, { gpuMemory: { uploads } });
@@ -1287,6 +1293,52 @@ test('the screen\'s next device is of the adapter the run asked for', async()=>{
         await linking.close();
     }
 });
+
+test('a frame that waited for its pipelines says when it was presented, not what came meanwhile',
+    async()=>{
+        const gpu = createFakeDevice({ pipelineDelayMs: 60 });
+        Object.assign(gpu.device, { queue: gpu.queue });
+        const { scope, linking, posted, served } = await openedWorker(gpu, (key, size, urgent)=>
+            roomyHold(`presented/${key}`, size, urgent), lent, 'bitmap');
+        linking.showing();
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
+            source: 0x100 });
+        try
+        {
+            const { device } = deviceOn(sender);
+            device.BeginScene();
+            assert.equal(device.SetFVF(0x004 | 0x040), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1,
+                new Uint8Array(20 * 3).fill(7), 20), D3D_OK);
+            device.EndScene();
+            const before = sharedNow();
+            void device.Present();
+            sender.flush();
+            await settle();
+            const presented = sharedNow();
+            assert.equal(gpu.count('submit'), 0, 'the frame waits');
+            // What the program does next, as letting its device go.
+            await new Promise(resolve=>setTimeout(resolve, 10));
+            device.BeginScene();
+            device.EndScene();
+            sender.flush();
+            const shown = ()=>posted.find(message=>message.type === 'frame');
+            for (const from = sharedNow(); !shown() && sharedNow() - from < 5000;)
+            {
+                await settle();
+            }
+            const frame = shown();
+            assert.ok(frame, 'shown once its pipelines came');
+            assert.ok(frame.at >= before && frame.at <= presented,
+                `${(frame.at - presented).toFixed(1)} ms after it was presented`);
+        }
+        finally
+        {
+            sender.close();
+            served.close();
+            await linking.close();
+        }
+    });
 
 test('each process\'s frames keep a slot of their own, say whose they are, and are sent in turn',
     async()=>{
@@ -1750,8 +1802,9 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
         const held = await keeper.under();
         const { prefix } = keeper;
         assert.match(prefix, /^scratch\/\d+\/$/, 'an owner of the run\'s, numbered there');
-        assert.equal(held.bodies, 2);
-        assert.equal(held.hotBytes, figures.heldBytes, 'counted under the backend\'s names');
+        assert.equal(held.bodies, 3, 'and the reserve');
+        assert.equal(held.hotBytes, figures.heldBytes + RESERVE_BYTES,
+            'counted under the backend\'s names');
     }
     finally
     {

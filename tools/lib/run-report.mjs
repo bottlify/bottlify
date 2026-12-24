@@ -494,6 +494,51 @@ export function describeTogether(together){
 }
 
 /**
+ * Whether the audio device took what the program played. Loud where it took nothing: the player
+ * page was mute for a week, each run's figures saying so and no one reading them.
+ *
+ * @param {any} audio  the audio layer's figures, or null
+ * @returns {string}
+ */
+export function describeSoundTaken(audio){
+    if (typeof audio?.deviceBlocks !== 'number' || typeof audio.pumps !== 'number')
+    {
+        return 'sound: what the device took is not measured';
+    }
+    // A pump with no track open is an idle one, so any other had something to play.
+    const played = audio.pumps > audio.idlePumps;
+    return !played ? 'sound: the program opened none'
+        : audio.deviceBlocks > 0 ? `sound: the device took ${audio.deviceBlocks} blocks,`
+            + ` ${audio.starvedBlocks ?? 0} of them with too little there`
+            : '!!! NO SOUND: the program plays and the audio device took no block of it: no one'
+                + ' pressed to start it, the page connected no speaker, or its worklet is not'
+                + ' this build\'s !!!';
+}
+
+/**
+ * Whether translated code reads the program's memory at a constant or by the frame table
+ * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
+ * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
+ *
+ * @param {any} cork  the translator's figures, or null
+ * @param {(hot: number) => number} flatBytesOf  the engine's rule (app.js), so that the size
+ *     named is its own
+ * @returns {string}
+ */
+export function describeMemoryRoad(cork, flatBytesOf){
+    if (typeof cork?.oneRun !== 'boolean')
+    {
+        return 'memory: oneRun not measured';
+    }
+    const least = Array.from({ length: 64 }, (_, k)=>(k + 1) * 64).find(mb=>
+        flatBytesOf(mb * 2 ** 20) > 0);
+    return cork.oneRun ? 'memory: oneRun true, read at a constant'
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a 32-bit`
+            + ` program has one from ${least} MB up here, and these figures are not to be set`
+            + ' beside such a one\'s !!!';
+}
+
+/**
  * The tab's account in one line. It is no measurement: the browser's own part is one
  * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
  * and names what measures the tab.
@@ -532,6 +577,39 @@ export function describeFootprint(looks){
         : `, ${failed.length} more failed: ${failed[0].failed}`}): the page's renderer`
         + ` ${mb(last.renderer)} at ${last.at} s, at most ${mb(most.renderer)} at ${most.at} s;`
         + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
+}
+
+/**
+ * What the watch of memory given back looked at (`--watch-left`) and found written since.
+ *
+ * @param {{ rooms: any, pages: any }} watched
+ */
+export function describeWatchedLeft({ rooms, pages }){
+    const said = (/** @type {string} */ what, /** @type {any} */ one)=>(one
+        ? `${one.given} ${what} given back, ${one.looked} looks, ${one.found} written after`
+        : `${what} NOT WATCHED`);
+    return `memory given back: ${said('rooms of the cache', rooms)}; ${said('pages', pages)}`;
+}
+
+/**
+ * Who holds the bottle's pages, by kind, the most first (`runPlaces`, `runCache`): what a run
+ * that is refused memory is short of.
+ *
+ * @param {any} places @param {any} cache
+ */
+export function describeBottle(places, cache){
+    if (!places || typeof cache?.segmentBytes !== 'number')
+    {
+        return 'the bottle\'s pages: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    const kinds = [['the programs\' frames', places.frames],
+        ['the cache\'s bodies', cache.segmentBytes],
+        ['the processes\' tables and the cache\'s own words', places.cache - cache.segmentBytes],
+        ['placed by the engine', places.placed + places.taken], ['free', places.free]];
+    return `the bottle's pages: ${kinds.sort((a, b)=>b[1] - a[1])
+        .map(([what, bytes])=>`${what} ${mb(bytes)}`).join(', ')}; the memory is ${
+        mb(places.length)} long, ${mb(places.above)} of what is no program's past its low part`;
 }
 
 /**
