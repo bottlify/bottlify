@@ -56,7 +56,8 @@ export const LONG_CALL_CODE = Object.freeze([
 ]);
 
 
-/** The quadwords a 64-bit frame always holds: four registers, the return, four homes, a spare. */
+/** The quadwords a 64-bit frame always holds: four registers, the return, four homes, a spare.
+ * An exception's walk knows such a call by where it returns (seh64.js `NESTED_REACH`). */
 const LONG_FRAME_SLOTS = 10;
 
 /**

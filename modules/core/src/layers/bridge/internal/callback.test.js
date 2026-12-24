@@ -660,6 +660,8 @@ test('a 64-bit routine is handed a negative argument sign-extended, any other ze
         assert.deepEqual(quad(24), [0xffffffff, 0xffffffff], 'R9, an LPARAM of -1');
         assert.deepEqual(quad(0), [0x40, 0]);
         assert.deepEqual(quad(32), [SENTINEL, 0], 'the return into the sentinel');
+        assert.equal(0x2ff000 - (frameBase + 40), 6 * 8,
+            'where RSP is once it returned, as a walk counts (seh64.js NESTED_REACH)');
     });
 
 test('a 64-bit routine is handed a quadword whole: an argument that came into the host whole', ()=>{
