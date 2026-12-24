@@ -43,6 +43,8 @@ function loopOf(next, bits){
             [0x31, 0xc0, 0x88, 0xc8], //                        xor eax, eax; mov al, cl
             [0x89, 0xc8, 0x83, 0xe0, 0x3f], //                  mov eax, ecx; and eax, 3Fh
             [0x89, 0xc8, 0xc1, 0xe8, 0x19], //                  mov eax, ecx; shr eax, 25
+            // mov eax, edx; and eax, 100h; mov al, cl
+            [0x89, 0xd0, 0x25, 0, 1, 0, 0, 0x88, 0xc8],
         ]);
         const scaled = pick([[], [0x8d, 0x04, 0x80], [0xc1, 0xe0, 0x02]]); // lea eax, [eax*5]; shl
         // add edx, [edi or ebx + eax*scale + disp]

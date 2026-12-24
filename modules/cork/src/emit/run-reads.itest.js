@@ -290,7 +290,9 @@ function tableOf(next){
         [0x33, 0xc0, 0x8a, 0xc1],                               // xor eax, eax; mov al, cl
         [0x8b, 0xc1, 0x83, 0xe0, 0x3f],                         // mov eax, ecx; and eax, 3Fh
         [0x8b, 0xc1, 0xc1, 0xe8, 0x1a],                         // mov eax, ecx; shr eax, 26
-    ][Math.floor(next() * 4)];
+        // mov eax, edx; and eax, 100h; mov al, cl: a byte over a register that is not 0
+        [0x8b, 0xc2, 0x25, 0, 1, 0, 0, 0x8a, 0xc1],
+    ][Math.floor(next() * 5)];
     const scaled = pick([0, 1]) === 0 ? [] : [0x8d, 0x04, 0x80, 0xc1, 0xe0, 0x01];
     const [table, disp] = [pick([EDI, EBX]), pick([0, 4, 0x10, -8])];
     // mov / add edx, [eax + table + disp], or by four

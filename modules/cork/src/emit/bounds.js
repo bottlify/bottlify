@@ -42,7 +42,9 @@ export function mostAt(instructions, at, reg){
         }
         if (to.size === 4)
         {
-            const most = Math.max(mostWritten(instructions, k), low);
+            const above = mostWritten(instructions, k);
+            // A byte written over it since leaves what lies above that byte.
+            const most = low === 0 ? above : Math.floor(above / 256) * 256 + low;
             return most <= 2 ** 31 ? most : UNKNOWN;
         }
         // The low byte alone: the rest is what it was.
