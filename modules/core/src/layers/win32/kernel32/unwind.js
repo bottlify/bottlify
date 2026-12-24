@@ -69,7 +69,7 @@ const CHAIN_LIMIT = 32;
  * @property {number} rip
  * @property {number} eflags
  * @property {Uint8Array} xmm   Sixteen registers of sixteen bytes, shared by a
- *     context's copies: whoever changes one gives its context another array (`setXmm`).
+ *     context's copies: whoever changes one gives its context another array (`ownXmm`).
  * @property {number} mxcsr
  */
 
@@ -83,15 +83,14 @@ export const copyContext = context=>({
 });
 
 /**
- * XMM registers of a context changed, from the byte `at` on: a walk copies its
- * context for every frame, and hardly a frame saves one of them.
+ * A context's XMM registers as an array of its own, to be written in: a walk copies
+ * its context for every frame, and hardly a frame saves one of them.
  *
- * @param {UnwindContext} context @param {number} at @param {Uint8Array} bytes
+ * @param {UnwindContext} context
  */
-export const setXmm = (context, at, bytes)=>{
-    const xmm = context.xmm.slice();
-    xmm.set(bytes, at);
-    context.xmm = xmm;
+export const ownXmm = context=>{
+    context.xmm = context.xmm.slice();
+    return context.xmm;
 };
 
 /**
@@ -529,12 +528,12 @@ export function createUnwinder(host){
                         context.gpr[opInfo] = guest.u64(frame + far(index + 1));
                         break;
                     case UWOP.SAVE_XMM128:
-                        setXmm(context, opInfo * 16,
-                            guest.snapshot(frame + slot(index + 1) * 16, 16));
+                        guest.snapshot(frame + slot(index + 1) * 16, 16, ownXmm(context),
+                            opInfo * 16);
                         break;
                     case UWOP.SAVE_XMM128_FAR:
-                        setXmm(context, opInfo * 16,
-                            guest.snapshot(frame + far(index + 1), 16));
+                        guest.snapshot(frame + far(index + 1), 16, ownXmm(context),
+                            opInfo * 16);
                         break;
                     case UWOP.PUSH_MACHFRAME:
                     {
