@@ -111,7 +111,7 @@ flowchart TB
   heard.
 - **waveOut** is one track per device. A track holds 64 KB: `waveOutWrite` copies what it has room
   for at once and the rest as it drains, read where the program's block lies (`winmm/player.js`,
-  which PlaySound's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
+  which PlaySound's and MCI's sounds go through too), and `WOM_DONE` arrives when the adapter has taken it.
 - **WASAPI** shared-mode streams hand what `ReleaseBuffer` released to their track at once; the
   padding is what the adapter has not taken yet. An event-driven stream's event is set when the
   program has a period's room, looked at twice a period by a timer the kernel's clock fires on the
@@ -130,5 +130,7 @@ flowchart TB
   [`core/limits.md`](../core/limits/README.md#sound).
 
 Where to look in the code: [`core/src/layers/audio/`](../../modules/core/src/layers/audio/): `output/mixer.js`, `output/mix.js`,
-`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut is
-[`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js).
+`output/worklet.js`, `dsound/buffers.js`, `asi/provider.js`; waveOut and PlaySound are
+[`core/src/layers/win32/winmm/functions.js`](../../modules/core/src/layers/win32/winmm/functions.js),
+MCI [`mci.js`](../../modules/core/src/layers/win32/winmm/mci.js) with its wave device in
+[`mci-wave.js`](../../modules/core/src/layers/win32/winmm/mci-wave.js).

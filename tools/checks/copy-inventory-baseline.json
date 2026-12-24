@@ -2066,8 +2066,11 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/winmm/functions.js": {
-   "guest -> host, string": 6,
+   "guest -> host, string": 2,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/winmm/mci-calls.js": {
+   "guest -> host, string": 1
   },
   "src/layers/win32/winmm/mmio.js": {
    "block into a JS array ([...])": 1,
