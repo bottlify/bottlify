@@ -1869,7 +1869,6 @@ export function createCpuModule(){
                     state.host?.playProcessor?.(processor);
                 },
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
-                wantExecutors: (/** @type {number} */ count)=>wantExecutors(count),
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for

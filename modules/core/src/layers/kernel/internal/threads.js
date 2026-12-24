@@ -1693,10 +1693,33 @@ export function createScheduler(options){
         return best;
     };
 
+    /** The executors asked for in this turn, a bit each: one a thread. */
+    let asked = 0;
+    /**
+     * Asks for an executor that is not open and that `thread` may run on, the
+     * lowest no other thread has asked for in this turn.
+     *
+     * @param {any} thread @param {any[]} remotes
+     * @returns {boolean} whether one is opening for it
+     */
+    const askFor = (thread, remotes)=>{
+        const count = cpu.processors();
+        for (let index = 1; index < count; index++)
+        {
+            if ((asked >>> index & 1) === 0 && allowedOn(thread, index)
+                && !isOpen(remotes, index) && cpu.wantExecutor(index))
+            {
+                asked |= 1 << index;
+                return true;
+            }
+        }
+        return false;
+    };
+
     /**
      * Whether `thread` waits for an executor its mask names to open: it names
      * neither this one nor any open (`remotes`), and the first it names that
-     * the cpu layer can open is opening (`wantExecutor`). A mask naming only
+     * the cpu layer can open is opening (`askFor`). A mask naming only
      * executors that cannot open leaves the thread where every thread may run.
      *
      * @param {any} thread @param {any[]} remotes
@@ -1707,14 +1730,9 @@ export function createScheduler(options){
         {
             return false;
         }
-        for (let index = 1; index < 32; index++)
-        {
-            if (allowedOn(thread, index) && cpu.wantExecutor(index))
-            {
-                return true;
-            }
-        }
-        return false;
+        // Two threads pinned to one processor wait for the same executor.
+        asked = 0;
+        return askFor(thread, remotes);
     };
 
     /**
@@ -2256,15 +2274,11 @@ export function createScheduler(options){
     /**
      * The ready threads this executor may run while it is the only one open,
      * the others' executors asked for: one for every ready thread past the
-     * one that runs (`wantExecutors`), and a thread whose mask names another
-     * waiting for it to open.
+     * one that runs that may run on it (`askFor`), and a thread whose mask
+     * names another waiting for it to open.
      */
     const hereNow = ()=>{
         const candidates = ready(readyHere);
-        if (cpu.wantExecutors === undefined)
-        {
-            return candidates;
-        }
         const here = mayRunHere;
         emptied(here);
         for (let at = 0; at < candidates.length; at++)
@@ -2275,9 +2289,13 @@ export function createScheduler(options){
             }
         }
         awaitingExecutor = here.length < candidates.length;
-        if (here.length > 1)
+        asked = 0;
+        // Everyone but one asks. The one who runs here meanwhile is one that
+        // gets no other: bound to the host, or its mask names none.
+        let stays = false;
+        for (let at = 0; here.length > 1 && at < here.length - (stays ? 0 : 1); at++)
         {
-            cpu.wantExecutors(here.length - 1);
+            stays = keptHere(here[at]) || !askFor(here[at], NONE_OPEN) || stays;
         }
         return here;
     };
@@ -2624,17 +2642,17 @@ export function createScheduler(options){
                 break;
             }
         }
-        // Ready threads left without an executor: as many more opened, as the
-        // process has (`wantExecutors`); until they open they take turns. One
-        // bound to the host waits for this executor and wants no other, and so
-        // does one that waits for a visitor to go (`waitsHere`).
-        let unplaced = 0;
+        // Ready threads left without an executor: one more opened for each that
+        // may run on it (`askFor`); until they open they take turns. One bound
+        // to the host waits for this executor and wants no other, and so does
+        // one that waits for a visitor to go (`waitsHere`).
+        asked = 0;
         let left = false;
         for (let at = 0; at < candidates.length; at++)
         {
             if (!keptHere(candidates[at]))
             {
-                unplaced++;
+                askFor(candidates[at], remotes);
                 left = true;
             }
         }
@@ -2645,12 +2663,11 @@ export function createScheduler(options){
                 && thread.state === ThreadState.READY)
             {
                 left = true;
-                unplaced += placedElsewhere(thread) ? 0 : 1;
+                if (!placedElsewhere(thread))
+                {
+                    askFor(thread, remotes);
+                }
             }
-        }
-        if (unplaced > 0)
-        {
-            cpu.wantExecutors(remotes.length + unplaced);
         }
         // This executor with nothing to run while another keeps a thread it
         // could run: past RECALL_MS that one lets it go at its slice's end and

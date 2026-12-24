@@ -715,7 +715,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
     // opened yet, and the turn read as a machine with nothing left -- "every
     // thread ended without the process exiting".
     const opening = new Set();
-    const cpu = { ...fakeCpu(), executors: ()=>[], wantExecutors: ()=>0,
+    const cpu = { ...fakeCpu(), executors: ()=>[], processors: ()=>2,
         /** @param {number} index */
         wantExecutor: index=>{
             opening.add(index);
@@ -2269,8 +2269,8 @@ test('a thread whose mask names only processors whose executors cannot open runs
         // with the executor of one it named failed to open, the thread had
         // nowhere it could run, and the run stopped with no thread left.
         const { cpu } = twoExecutors();
-        const sched = scheduled({ cpu: { ...cpu, wantExecutor: ()=>false,
-            wantExecutors: ()=>1 }, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        const sched = scheduled({ cpu: { ...cpu, processors: ()=>4,
+            wantExecutor: ()=>false }, switcher: createSwitcher({ cpu }), quantum: 5000 });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         main.affinityMask = 1 << 2;
         assert.equal(sched.runOnce().ran, main);
@@ -2278,12 +2278,72 @@ test('a thread whose mask names only processors whose executors cannot open runs
         // And with no other executor open at all.
         const alone = fakeCpu();
         const single = scheduled({
-            cpu: { ...alone, executors: ()=>[], wantExecutor: ()=>false, wantExecutors: ()=>0 },
+            cpu: { ...alone, executors: ()=>[], processors: ()=>4, wantExecutor: ()=>false },
             switcher: createSwitcher({ cpu: alone }), quantum: 5000 });
         const first = single.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         first.affinityMask = 1 << 1;
         assert.equal(single.runOnce().ran, first);
     });
+
+test('an executor is opened for a ready thread that may run on it, and for no other', ()=>{
+    /**
+     * What a turn asks for: `masks` a ready thread each, 0 for none, 'host' for one bound
+     * to the host; `open` whether executor 1 is, of the four there may be.
+     *
+     * @param {(number | 'host')[]} masks @param {boolean} open
+     */
+    const asked = (masks, open)=>{
+        const { cpu } = twoExecutors();
+        const [remote] = cpu.executors();
+        /** @type {Set<number>} */
+        const wanted = new Set();
+        let now = 0;
+        const sched = scheduled({ cpu: { ...cpu, executors: ()=>(open ? [remote] : []),
+            processors: ()=>4,
+            wantExecutor: (/** @type {number} */ index)=>{
+                wanted.add(index);
+                return true;
+            } }, switcher: createSwitcher({ cpu }), quantum: 5000, wall: ()=>(now += 0.01) });
+        masks.forEach((mask, index)=>{
+            const thread = sched.create({ entry: 1, stackTop: 2,
+                tebAddress: 0xa000 + index * 0x1000, name: `thread ${index}` });
+            if (mask === 'host')
+            {
+                Object.assign(thread, { crossSeen: true, crossRate: 1 / 100 });
+            }
+            else if (mask !== 0)
+            {
+                thread.affinityMask = mask;
+            }
+        });
+        // Its slice lasts a few looks of this one.
+        let looks = 0;
+        remote.step = ()=>{
+            if (remote.started === 0 || ++looks % 6 !== 0)
+            {
+                return null;
+            }
+            remote.started = 0;
+            return { instructions: 1000, fault: null };
+        };
+        for (let turn = 0; turn < 4; turn++)
+        {
+            sched.runOnce();
+        }
+        return [...wanted];
+    };
+    const [HERE, NEXT, NEXT_OR_LAST] = [0b1, 0b10, 0b1010];
+    assert.deepEqual(asked([HERE, HERE], false), [], 'both may run only here');
+    assert.deepEqual(asked([HERE, HERE], true), [], 'nor would a third executor take them');
+    assert.deepEqual(asked([0, NEXT, NEXT], true), [], 'both wait for the one that is open');
+    assert.deepEqual(asked([0, NEXT], true), [], 'one each');
+    assert.deepEqual(asked([0, 0, 0], true), [2], 'one more than there are');
+    assert.deepEqual(asked(['host', 'host'], false), [], 'bound to the host: it is here');
+    assert.deepEqual(asked(['host', 0], false), [1]);
+    assert.deepEqual(asked([0, 0, 0], false), [1, 2]);
+    assert.deepEqual(asked([0, HERE], false), [1], 'the one that may go asks, whoever is first');
+    assert.deepEqual(asked([0, NEXT, NEXT_OR_LAST], true), [3], 'the one its mask names');
+});
 
 test('a thread called back after doing as much beside this executor as it did keeps the other one',
     ()=>{
