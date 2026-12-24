@@ -34,7 +34,7 @@ import { AF, CF, CS, DF, OF, PF, SELECTORS, SF, SS, USER_FLAGS, ZF } from './dec
 import { Fault, Unsupported, condition } from './ir.js';
 import { cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
-import { evaluateX87, isX87Op } from './ir-x87.js';
+import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
 
 const ARITH = CF | PF | AF | ZF | SF | OF;
 /** IF, set for a user-mode program and not its to change. */
@@ -241,7 +241,7 @@ export function evaluate64(instruction, state){
         state.rip = next;
         return;
     }
-    if (isX87Op(instruction))
+    if (isX87Op(instruction) || instruction.op === 'fxsave' || instruction.op === 'fxrstor')
     {
         x87(instruction, state);
         state.rip = next;
@@ -1202,8 +1202,20 @@ function x87(instruction, state){
         reg: Uint32Array.from(state.r, value=>Number(value & 0xffffffffn)),
         eflags: state.rflags,
         memory: narrow.memory,
+        xmm: state.xmm,
+        mxcsr: state.mxcsr,
     }));
-    if (!evaluateX87(instruction, view, narrow.address))
+    if (instruction.op === 'fxsave' || instruction.op === 'fxrstor')
+    {
+        const where = narrow.address(instruction.operands[0]);
+        if (where % 16 !== 0)
+        {
+            throw new Fault(13, instruction.eip);
+        }
+        (instruction.op === 'fxsave' ? fxsave : fxrstor)(view, where, 16);
+        state.mxcsr = view.mxcsr;
+    }
+    else if (!evaluateX87(instruction, view, narrow.address))
     {
         throw new Unsupported(instruction.op, instruction.eip);
     }
