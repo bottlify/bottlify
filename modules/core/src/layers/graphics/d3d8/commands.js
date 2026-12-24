@@ -166,6 +166,10 @@ export function commandRefusals(report){
  * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
  *     routine keeps of the state in the block (`commandCode`)
  * @property {import('../seam/routines/proof.js').Proof} [proof]  what an OpenGL call's error hangs on
+ * @property {'twin' | 'block' | 'next'} [knownFrom]  where the side that records knows the
+ *     call's effect from when it does not make it (`leftOut`); none: it makes the call
+ * @property {string} [binds]  the kind of object it binds @property {string} [writes]  or the
+ *     kind bound that it writes into: a run with one makes the binds of that kind
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
@@ -425,6 +429,24 @@ export function commandSet(slots, table){
         return tokens ?? NO_TOKENS;
     };
     /**
+     * What a run leaves out where a twin makes every call (`runCommands`), by slot: the calls
+     * whose effect is known from one of `from`. `twin`: only getters read it here, and the twin
+     * answers them. `block`: the guest's routines keep it, up to where the ring's thread stands.
+     * `next`: the next of its kind undoes it, so only the last before a call made is made.
+     *
+     * @param {readonly NonNullable<CommandEntry['knownFrom']>[]} from
+     * @param {(kind: string) => boolean} [written]  whether the run writes into what is bound
+     * @returns {Uint8Array}
+     */
+    const leftOut = (from, written = ()=>false)=>Uint8Array.from(bySlot, entry=>{
+        if (!entry?.knownFrom || !from.includes(entry.knownFrom)
+            || (entry.binds !== undefined && written(entry.binds)))
+        {
+            return 0;
+        }
+        return entry.knownFrom === 'next' ? 2 : 1;
+    });
+    /**
      * Whether a run applies a state block by its token: what it binds the run
      * does not name, so a recording sends every texture's waiting bytes ahead
      * of it.
@@ -445,9 +467,8 @@ export function commandSet(slots, table){
      * @param {(name: string, hr: number) => void} refused  told each call the device refused
      * @param {number} [from]  where in `records` the run begins, in bytes
      * @param {number} [to]  and where it ends
-     * @param {Uint8Array | null} [passed]  by slot: 1 for a call not made here, its effect
-     *     known to this side by other means; 2 for one the next with a 2 undoes, made only
-     *     before a call that is made
+     * @param {Uint8Array | null} [passed]  the calls not made here (`leftOut`), 2 for one the
+     *     next with a 2 undoes, made only before a call that is made; null makes all
      * @returns {number} how many calls were made
      */
     const runCommands = (device, records, objects, refused, from = 0, to = records.byteLength,
@@ -638,7 +659,7 @@ export function commandSet(slots, table){
         return made;
     };
 
-    return { COMMANDS: table, commandSlot, commandObjects, runCommands, appliesBlocks,
+    return { COMMANDS: table, commandSlot, commandObjects, runCommands, leftOut, appliesBlocks,
         tokensApplied };
 }
 

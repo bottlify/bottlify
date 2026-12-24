@@ -346,6 +346,23 @@ test('a ring run\'s pieces are its records while the run is played, a run inside
             'each run played its own records, in the order they ran');
     });
 
+test('a call is left out for what the block keeps only where its routine keeps it', ()=>{
+    const known = Object.entries(GL_COMMANDS.COMMANDS).filter(([, entry])=>entry.knownFrom);
+    assert.deepEqual(known.filter(([, entry])=>entry.knownFrom !== 'twin' && !entry.mirror)
+        .map(([name])=>name), []);
+    // A name the table gained since says nothing, and is made.
+    const silent = Object.entries(GL_COMMANDS.COMMANDS).filter(([, entry])=>!entry.knownFrom);
+    for (const passed of [PASSED.unread, ...PASSED.bound])
+    {
+        assert.deepEqual(silent.filter(([name])=>passed[GL_COMMANDS.commandSlot(name)] !== 0), []);
+    }
+    // A run that writes into the buffer bound makes the binds of buffers, and of textures likewise.
+    const bind = GL_COMMANDS.commandSlot('glBindBuffer');
+    assert.deepEqual(PASSED.bound.map(passed=>passed[bind]), [1, 0, 1, 0]);
+    assert.deepEqual(PASSED.bound.map(passed=>passed[GL_COMMANDS.commandSlot('glBindTexture')]),
+        [1, 1, 0, 0]);
+});
+
 test('of the calls that choose a unit a run makes the last before each call that is made', ()=>{
     /** @param {string} name @param {number[]} args */
     const record = (name, ...args)=>[GL_COMMANDS.commandSlot(name), 8 + args.length * 4, ...args];

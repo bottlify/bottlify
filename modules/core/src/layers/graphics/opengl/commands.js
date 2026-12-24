@@ -635,12 +635,33 @@ function addCoordinates(){
 }
 addCoordinates();
 
-/** What an error of each hangs on, for its routine (`proofs.js`). */
+/**
+ * Where the engine's own context knows each call's effect from that it need not make. Uniforms
+ * but a sampler's unit are the worker's, which answers their getters; a bind the block does not
+ * keep is always in doubt (`proofs.js`). The unit chosen is made before a call that may be
+ * about a unit.
+ *
+ * @type {[RegExp, Partial<import('../d3d8/commands.js').CommandEntry>][]}
+ */
+const KNOWN = [
+    [/^glClear$|^glDraw(Arrays|Elements|RangeElementsEXT)$/, { knownFrom: 'twin' }],
+    [/^glProgram(Env|Local)Parameter|^glUniform(?!1iv?$)/, { knownFrom: 'twin' }],
+    [/^glBindBuffer(ARB)?$/, { knownFrom: 'block', binds: 'buffer' }],
+    [/^glBindTexture$/, { knownFrom: 'block', binds: 'texture' }],
+    [/^glBindProgramARB$|^glClientActiveTexture|Pointer(ARB)?$/, { knownFrom: 'block' }],
+    [/^gl(En|Dis)able(ClientState|VertexAttribArray(ARB)?)$/, { knownFrom: 'block' }],
+    [/^glActiveTexture/, { knownFrom: 'next' }],
+    [/^glBuffer(Sub)?Data/, { writes: 'buffer' }],
+    [/^glTexParameter|^glCopyTexSubImage2D$/, { writes: 'texture' }],
+];
+
+/** What an error of each hangs on, for its routine (`proofs.js`), and what is known of it. */
 function addProofs(){
     for (const [name, entry] of Object.entries(TABLE))
     {
         // A name of its own though the entry is another's: the proofs are by name.
-        TABLE[name] = { ...entry, proof: PROOFS[name] };
+        TABLE[name] = Object.assign({ ...entry, proof: PROOFS[name] },
+            ...KNOWN.filter(([names])=>names.test(name)).map(([, known])=>known));
     }
 }
 addProofs();
@@ -663,39 +684,29 @@ function indexElements(){
 }
 indexElements();
 
-/**
- * The calls the engine's own context leaves to the one that draws, in a run its routines had no
- * doubt of (`proofs.js`). `unread`: draws, and what only a getter reads that the worker answers.
- * `bound`: also what the block says where the ring's thread stands between two calls
- * (`GL_BOUND`, `GL_POINTERS`), by what the run writes into (`WRITES`), whose binds are played.
- * The unit chosen is played where a call follows that may be about a unit (2, `runCommands`).
- */
-const WRITES = Object.freeze({ BUFFER: 1, TEXTURE: 2 });
-const slots = ()=>new Uint8Array(NAMES.length + 3);
-export const PASSED = { unread: slots(), bound: Array.from({ length: 4 }, slots) };
-/** What of `WRITES` each call does. By slot. */
-const WRITING = slots();
-function listPassed(){
-    const values = new RegExp('^glProgram(Env|Local)Parameter|^glUniform(?!1iv?$)'
-        + '|^glDraw(Arrays|Elements|Range)|^glClear$');
-    const said = new RegExp('^glBindProgramARB$|^glClientActiveTexture|Pointer(ARB)?$'
-        + '|ClientState$|VertexAttribArray(ARB)?$');
-    for (const [name] of NAMES)
+/** What a run may write into of what is bound, a bit a kind, and the bits of each call by slot. */
+const WRITES = Object.freeze({ buffer: 1, texture: 2 });
+const WRITING = Uint8Array.from({ length: NAMES.length + 3 });
+function markWriting(){
+    for (const [name, { writes }] of Object.entries(TABLE))
     {
-        const slot = GL_COMMANDS.commandSlot(name);
-        PASSED.unread[slot] = values.test(name) ? 1 : 0;
-        WRITING[slot] = /^glBuffer(Sub)?Data/.test(name) ? WRITES.BUFFER
-            : /^glTexParameter|^glCopyTex/.test(name) ? WRITES.TEXTURE : 0;
-        const binds = /^glBindBuffer(ARB)?$/.test(name) ? WRITES.BUFFER
-            : name === 'glBindTexture' ? WRITES.TEXTURE : 0;
-        PASSED.bound.forEach((passed, writes)=>{
-            passed[slot] = values.test(name) || said.test(name)
-                || (binds !== 0 && (writes & binds) === 0) ? 1
-                : name.startsWith('glActiveTexture') ? 2 : 0;
-        });
+        WRITING[GL_COMMANDS.commandSlot(name)] = writes === undefined ? 0
+            : WRITES[/** @type {keyof typeof WRITES} */ (writes)];
     }
 }
-listPassed();
+markWriting();
+
+/**
+ * What the engine's own context leaves to the one that draws of a run its routines had no
+ * doubt of (`proofs.js`, `leftOut`). `unread`: played between turns, when the block may be ahead
+ * of the ring. `bound`: played for its thread's own call, by the kinds the run writes into.
+ */
+export const PASSED = {
+    unread: GL_COMMANDS.leftOut(['twin']),
+    bound: Array.from({ length: 4 }, (unused, bits)=>GL_COMMANDS.leftOut(
+        ['twin', 'block', 'next'],
+        kind=>(bits & WRITES[/** @type {keyof typeof WRITES} */ (kind)]) !== 0)),
+};
 
 /** How a ring's elements draw names its indices by the program's address (`markRing`). */
 export const RING_KEPT = 1;
@@ -729,7 +740,7 @@ export function markRing(records, since, keep){
     MARKED.count = 0;
     MARKED.written = 0;
     // Not looked at: any of them.
-    MARKED.writes = keep ? 0 : WRITES.BUFFER | WRITES.TEXTURE;
+    MARKED.writes = keep ? 0 : WRITES.buffer | WRITES.texture;
     if (!keep)
     {
         return MARKED;
