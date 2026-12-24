@@ -26,7 +26,6 @@
  * reading nothing after it meanwhile, as a ring frees only from its head.
  */
 
-import { bufferNow } from '../../../system/buffer-now.js';
 import { bufferReaching, GatherRefused, RingClosed, createRingMemory, openRing, ringBytes,
     ringMemoryAt } from '@bottlify/cellar';
 import { ByteRange } from '../../../system/byte-range.js';
@@ -90,7 +89,8 @@ export function placeRings(run, { calls = CALLS_BYTES, replies = REPLIES_BYTES,
         }
         // Placement can grow memory. Use the same view for both headers so
         // Cellar can locate the reply ring's own bell from either offset.
-        const memory = bufferNow(run.memory);
+        const memory = bufferReaching(run.memory, Math.max(callsAt
+            + ringBytes({ capacity: calls }), repliesAt + ringBytes({ capacity: replies })));
         if (typeof SharedArrayBuffer === 'undefined' || !(memory instanceof SharedArrayBuffer))
         {
             throw new TypeError('remote: graphics rings need shared memory');

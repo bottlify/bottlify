@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
@@ -2219,9 +2220,9 @@ export function createCorkHost(config){
     const wordOf = into=>{
         if (into !== intoLast)
         {
-            // The memory's buffer as this thread sees it now is this memory too, though no
-            // view of the RAM was taken at its size.
-            const here = into.buffer === memory.buffer || ramBuffers.has(into.buffer);
+            // Another object of the memory's is this memory too, though no view of the RAM was
+            // taken over it: one a thread was answered as it asked how long the memory is.
+            const here = ramBuffers.has(into.buffer) || liesIn(into, memory);
             if (here && !ramBuffers.has(into.buffer))
             {
                 ramBuffers.add(into.buffer);

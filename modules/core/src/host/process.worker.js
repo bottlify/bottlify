@@ -24,7 +24,6 @@
  */
 
 // Its machine's layers with it: this worker builds one at once.
-import { bufferNow } from '../system/buffer-now.js';
 import { haveMachine } from '../layers/index.js';
 import * as machine from '../layers/machine.js';
 import { fileBytes } from '../layers/loader/internal/pe.js';
@@ -291,7 +290,8 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     /** What the translator raises with each batch it posts. */
     const postedAt = here.place(4);
     const posted = { index: postedAt / 4,
-        buffer: bufferNow(here.memory) };
+        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+            bufferReaching(here.memory, postedAt + 4))) };
     // The page's input, while this process stands, measured on the canvas
     // the run shows it on when the run says how large that is.
     const viewport = { width: 0, height: 0 };

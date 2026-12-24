@@ -12,6 +12,7 @@
  * but `start` go on it.
  */
 
+import { liesIn } from '../system/buffer-now.js';
 import { LinkClosed, createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { linkSide } from '../system/run-link.js';
@@ -31,11 +32,6 @@ export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
 const native = Symbol('native handle');
 
 /** @typedef {import('@bottlify/cellar').LinkEnd['memory']} RunMemory */
-
-/** Whether a view lies in the run's memory, by the buffer this thread has of it now.
- * @param {Uint8Array} view @param {RunMemory} memory */
-const liesIn = (view, memory)=>(memory instanceof WebAssembly.Memory
-    ? view.buffer === memory.buffer : view.buffer === memory);
 
 /**
  * Keep plain subtrees by reference. Only a container with a changed field needs

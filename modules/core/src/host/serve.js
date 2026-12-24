@@ -20,7 +20,7 @@
  * worker at all; `engine.worker.js` is the two lines that bind it to a real one.
  */
 
-import { bufferNow } from '../system/buffer-now.js';
+import { bufferReaching } from '@bottlify/cellar';
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
 import { linkable, openEngineEnd, placePageLink } from './page-link.js';
@@ -609,7 +609,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 }
                 // Placed before the buffer is asked for, which the place may grow.
                 const postedAt = run.place(4);
-                const posted = { buffer: bufferNow(run.memory), index: postedAt / 4 };
+                const posted = { buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+                    bufferReaching(run.memory, postedAt + 4))), index: postedAt / 4 };
                 return {
                     ...clocked,
                     pacing: ringPacing({ inbound: link,
