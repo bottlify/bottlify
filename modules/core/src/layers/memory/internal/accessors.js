@@ -272,6 +272,54 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         return length ? raw.readInto(address, length, into, at) : 0;
     };
 
+    /** Where in its string the chunk began that a `scan` answered from. */
+    let scannedFrom = 0;
+    /**
+     * Folds a string a chunk at a time until `look` finds its end, and answers what it found.
+     *
+     * The limit is how far the caller is willing to look, not a claim that all of it is there:
+     * the memory is asked for as the scan comes to it, up to where what is readable ends.
+     *
+     * @template T
+     * @param {string} what  What is looked for. @param {number} unit  The bytes it takes.
+     * @param {number} address @param {number} limit
+     * @param {(found: T, offset: number, bytes: Uint8Array) => T} look
+     * @param {T} seed  A negative number or the answer that nothing was found.
+     * @returns {T}
+     */
+    const scan = (what, unit, address, limit, look, seed)=>{
+        address = wholeAddress(address);
+        let at = 0;
+        // How much of the string is known to be there: to a frame's end at least.
+        let there = 0;
+        while (at < limit)
+        {
+            const wanted = Math.min(SCAN_CHUNK, limit - at);
+            if (at + wanted > there)
+            {
+                there = regions.extent(address + at, 'read', address + at + wanted) - address;
+            }
+            if (there <= 0)
+            {
+                throw guestFault(`Unmapped read at 0x${address.toString(16)}`, address, limit,
+                    'read');
+            }
+            const size = Math.floor(Math.min(wanted, there - at) / unit) * unit;
+            if (size <= 0)
+            {
+                break;
+            }
+            const found = foldBytes(address + at, size, look, seed);
+            if (typeof found === 'number' ? found >= 0 : found !== seed)
+            {
+                scannedFrom = at;
+                return found;
+            }
+            at += size;
+        }
+        throw unended(what, address, limit, at, unit);
+    };
+
     /**
      * The terminator's place in a UTF-16 string, in code units: its length,
      * for a caller that does not want the text.
@@ -281,44 +329,9 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * @returns {number}
      */
     const scanWideString = (address, limit = 8192)=>{
-        // The byte limit can be twice INT_MAX. Keep it positive even
-        // where no region bounds the scan and the first read must fault.
-        const whole = Math.floor(limit / 2) * 2;
-        const span = Math.floor(scannable(address, whole) / 2) * 2;
-        for (let at = 0; at < span; at += SCAN_CHUNK)
-        {
-            const end = foldBytes(address + at, Math.min(SCAN_CHUNK, span - at), wideEnd, -1);
-            if (end >= 0)
-            {
-                return (at + end) / 2;
-            }
-        }
-        throw unended('wide NUL', address, whole, span, 2);
-    };
-
-    /**
-     * How far a scan for a terminator may actually read.
-     *
-     * A limit is how far the caller is willing to look, not a claim that all of
-     * it is mapped -- a string at the end of a region is ordinary, and demanding
-     * the whole limit be readable fails on it. Clamped to where the readable
-     * regions from it end, so the scan still cannot wander past them.
-     *
-     * @param {number} address
-     * @param {number} limit
-     */
-    const scannable = (address, limit)=>{
-        address = wholeAddress(address);
-        if (limit <= 0)
-        {
-            return limit;
-        }
-        const end = regions.extent(address, 'read', address + limit);
-        if (end <= address)
-        {
-            throw guestFault(`Unmapped read at 0x${address.toString(16)}`, address, limit, 'read');
-        }
-        return Math.min(limit, end - address);
+        // The byte limit can be twice INT_MAX: floored, never cut to 32 bits.
+        const end = scan('wide NUL', 2, address, Math.floor(limit / 2) * 2, wideEnd, -1);
+        return (scannedFrom + end) / 2;
     };
 
     /**
@@ -771,22 +784,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          * @returns {string}
          */
         readCString(address, limit = 4096){
-            const span = scannable(address, limit);
-            let length = -1;
-            for (let at = 0; at < span; at += SCAN_CHUNK)
-            {
-                const size = Math.min(SCAN_CHUNK, span - at);
-                const end = foldBytes(address + at, size, narrowEnd, -1);
-                if (end !== -1)
-                {
-                    length = at + end;
-                    break;
-                }
-            }
-            if (length === -1)
-            {
-                throw unended('NUL', address, limit, span, 1);
-            }
+            const end = scan('NUL', 1, address, limit, narrowEnd, -1);
+            const length = scannedFrom + end;
             // Decoded where it lies: nothing runs between the scan and the decode.
             return readGuestText(foldBytes, address, length, false, readInto);
         },
@@ -809,18 +808,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          * @returns {{ index: number, byte: number }}
          */
         scanCString(address, limit = 4096, wanted = NO_BYTES){
-            const span = scannable(address, limit);
-            for (let at = 0; at < span; at += SCAN_CHUNK)
-            {
-                const size = Math.min(SCAN_CHUNK, span - at);
-                const found = foldBytes(address + at, size, findByte, wanted);
-                if (!(found instanceof Uint8Array))
-                {
-                    found.index += at;
-                    return found;
-                }
-            }
-            throw unended('NUL', address, limit, span, 1);
+            const found = /** @type {{ index: number, byte: number }} */ (
+                scan('NUL', 1, address, limit, findByte, wanted));
+            found.index += scannedFrom;
+            return found;
         },
 
         /**
