@@ -208,25 +208,23 @@ test('an object of another process handed over after the wait had ended goes bac
     assert.equal(one.objects.poll(one.id, 9), OBJECT_0, 'and the other event was set again');
 });
 
-test('a process of the run is found across the link by its id: its exit is an object a thread'
-    + ' there waits on, and its code is read once it has one', ()=>{
-    const here = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
-    const record = { kind: 'process', id: 8120, threadId: 8121, imagePath: 'C:\\ngen.exe',
-        completed: false, exitCode: 259,
-        exited: here.createEvent({ manualReset: true, signalled: false, name: 'process 8120' }) };
-    const { objects, woken } = service(undefined, new Map([[8120, record]]));
-    assert.equal(objects.process(8200), null, 'an id no process of the run has');
-    const found = /** @type {any} */ (objects.process(8120));
-    assert.deepEqual({ ...found, id: typeof found.id }, { id: 'number', threadId: 8121,
-        imagePath: 'C:\\ngen.exe', exitCode: null }, 'running: no code yet');
-    assert.equal(objects.wait(9, 11, found.id), null, 'a wait on a running process is queued');
-    record.completed = true;
-    record.exitCode = 3;
-    here.setEvent(record.exited);
-    assert.deepEqual(woken, [[11, OBJECT_0]], 'its exit reached the waiter there');
-    assert.equal(/** @type {any} */ (objects.process(8120)).exitCode, 3);
-    assert.equal(objects.poll(found.id, 9), OBJECT_0, 'and stays signalled, as a process does');
-});
+test('a process of the run is waited on across the link by its id: its exit is an object there',
+    ()=>{
+        const here = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+        const record = { kind: 'process', id: 8120, threadId: 8121, imagePath: 'C:\\ngen.exe',
+            completed: false, exitCode: 259,
+            exited: here.createEvent({ manualReset: true, signalled: false,
+                name: 'process 8120' }) };
+        const { objects, woken } = service(undefined, new Map([[8120, record]]));
+        const exit = -1 - 8120;
+        assert.throws(()=>objects.poll(-1 - 8200, 9), /no process/, 'an id no process of the run has');
+        assert.equal(objects.wait(9, 11, exit), null, 'a wait on a running process is queued');
+        record.completed = true;
+        record.exitCode = 3;
+        here.setEvent(record.exited);
+        assert.deepEqual(woken, [[11, OBJECT_0]], 'its exit reached the waiter there');
+        assert.equal(objects.poll(exit, 9), OBJECT_0, 'and stays signalled, as a process does');
+    });
 
 /**
  * Two processes on one link, as a child started beside its parent in one
@@ -811,8 +809,7 @@ test('looking up process exits leaves no numbered objects on a live link', async
     const find = ()=>{
         const exited = { kind: 'event', manualReset: true, signalled: true, waiters: [] };
         directory.set(42, { exited });
-        const found = /** @type {any} */ (objects.process(42));
-        assert.equal(objects.poll(found.id, 9), OBJECT_0);
+        assert.equal(objects.poll(-1 - 42, 9), OBJECT_0);
         directory.delete(42);
         return new WeakRef(exited);
     };

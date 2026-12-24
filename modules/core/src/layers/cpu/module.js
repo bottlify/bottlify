@@ -1225,6 +1225,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onStands: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody, needBodies: cache.need });
@@ -1686,6 +1687,8 @@ export function createCpuModule(){
                     ? state.host.outsideFrames(work) : work()),
                 /** @param {number} length @param {number} count */
                 makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
+                /** What may still be committed (`CorkHost.commitRoom`). @returns {number | null} */
+                commitRoom: ()=>state.host?.commitRoom?.() ?? null,
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
