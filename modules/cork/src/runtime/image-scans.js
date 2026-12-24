@@ -12,7 +12,9 @@
  */
 
 import { PAGE_BYTES } from '@bottlify/cellar';
-import { SCAN_HOT, keepCodeMap } from './code-maps.js';
+import { knownBy } from './by-function.js';
+import { SCAN_HOT, SCAN_TAKEN, codeMapKey, keepCodeMap } from './code-maps.js';
+import { isCodeMap } from './code-map.js';
 import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
 
 /** The regions of an image an executor forms before it is worth a scan: most libraries of a
@@ -26,8 +28,8 @@ const AGAIN_MS = 5000, TRIES = 4;
 /**
  * An image a process mapped from its file, as the host tells of it: its addresses; its word of
  * `words`, which all executors share (`keepCodeMap`); the bits of `changed` (`isFiles`); whether
- * it is mapped; and on the executor that can have it scanned, its file's place in the run's
- * cache, the maps' names there, and what brings back a block, answering whether it came.
+ * it is mapped; its file's place in the run's cache and the maps' names there; and on the
+ * executor that can have it scanned, what brings back a block, answering whether it came.
  * @typedef {{ from: number, end: number, words: Int32Array, at: number, changed: Int32Array,
  *     live: () => boolean, shared?: import('@bottlify/cellar').SharedIndex,
  *     place?: import('./code-maps.js').BodiesPlace, maps?: import('./code-maps.js').CodeMaps,
@@ -39,9 +41,10 @@ const AGAIN_MS = 5000, TRIES = 4;
 /**
  * @param {import('../emit/workspace.js').WorkspaceRun | null} run  whose pages a scan works in
  * @param {number} codeBase  what the images' addresses have over the regions'
+ * @param {boolean} wanted  whether regions are formed by the maps
  * @param {() => Translator | null} idle  a translator nothing is wanted of now
  */
-export function createImageScans(run, codeBase, idle){
+export function createImageScans(run, codeBase, wanted, idle){
     /** @type {{ image: MappedImage, formed: number, tries: number, after: number }[]} */
     let images = [];
     /** The scan under way. @type {{ id: number, translator: Translator, lent: Uint8Array[],
@@ -50,8 +53,10 @@ export function createImageScans(run, codeBase, idle){
     let scan = null;
     let scans = 0;
     /** `ms`: what the translators worked at scans; `heldMs`: the longest this thread was held
-     * by one, keeping its map; `bytes`: of the maps. */
-    const counts = { made: 0, failed: 0, why: '', lentMost: 0, ms: 0, heldMs: 0, bytes: 0 };
+     * by one, keeping its map; `bytes`: of the maps; `away`: how often one was asked and not in
+     * memory, made still or on the disk. */
+    const counts = { made: 0, failed: 0, why: '', lentMost: 0, ms: 0, heldMs: 0, bytes: 0,
+        away: 0 };
 
     const giveBack = ()=>{
         for (const { byteOffset, length } of scan?.lent.splice(0) ?? [])
@@ -118,16 +123,33 @@ export function createImageScans(run, codeBase, idle){
         translator.adapter.post({ scan: id, place, shared }, []);
     });
 
+    /** @param {number} entry  a region's address */
+    const mappedAt = entry=>{
+        const address = entry + codeBase;
+        return images.find(({ image })=>address >= image.from && address < image.end);
+    };
+
     return {
         /** An image is mapped. @param {MappedImage} image */
         mapped(image){
+            if (!wanted)
+            {
+                return;
+            }
             images = images.filter(one=>one.image.live());
             images.push({ image, formed: 0, tries: 0, after: 0 });
+            // One an earlier run made, or another process, serves from the first region on.
+            const key = image.place && codeMapKey(image.place);
+            if (key !== undefined && image.maps !== undefined && image.maps.look(key) !== null)
+            {
+                Atomics.or(image.words, image.at, SCAN_TAKEN);
+                // On the disk, it is asked back for the first batch.
+                image.maps.with(key, ()=>true);
+            }
         },
         /** A region is formed at `entry`. @param {number} entry */
         formed(entry){
-            const address = entry + codeBase;
-            const one = images.find(({ image })=>address >= image.from && address < image.end);
+            const one = mappedAt(entry);
             if (one !== undefined && ++one.formed === HOT_REGIONS && one.image.live())
             {
                 Atomics.or(one.image.words, one.image.at, SCAN_HOT);
@@ -139,7 +161,7 @@ export function createImageScans(run, codeBase, idle){
             {
                 return;
             }
-            const due = images.find(({ image, tries, after })=>image.shared !== undefined
+            const due = images.find(({ image, tries, after })=>image.bring !== undefined
                 && tries < TRIES && Atomics.load(image.words, image.at) === SCAN_HOT
                 && image.live() && performance.now() >= after);
             const translator = due === undefined ? null : idle();
@@ -165,6 +187,32 @@ export function createImageScans(run, codeBase, idle){
                 counts.why = String(e?.message ?? e);
             });
         },
+        /**
+         * What `use` answers of the map of the image at `entry`, given null where there is
+         * none, or none in memory now.
+         *
+         * @template T @param {number} entry @param {(known: import('./by-function.js').Known
+         *     | null) => T} use
+         * @returns {T}
+         */
+        known(entry, use){
+            const image = mappedAt(entry)?.image;
+            const taken = image !== undefined && image.live()
+                && (Atomics.load(image.words, image.at) & SCAN_TAKEN) !== 0;
+            /** @type {{ made: T } | undefined} */
+            const answer = taken && image.place !== undefined ? image.maps?.with(
+                codeMapKey(image.place), map=>(isCodeMap(map) ? { made:
+                    use(knownBy(map, image.from, image.changed, codeBase)) } : undefined))
+                : undefined;
+            counts.away += taken && answer === undefined ? 1 : 0;
+            return answer === undefined ? use(null) : answer.made;
+        },
+        /** The images whose maps a translator may find, as it is told of them. */
+        told: ()=>images.filter(({ image })=>image.live()
+            && (Atomics.load(image.words, image.at) & SCAN_TAKEN) !== 0).map(({ image })=>({
+            from: image.from, end: image.end, changed: image.changed, place: image.place })),
+        /** The run's cache those lie in. */
+        cache: ()=>images.find(({ image })=>image.shared !== undefined)?.image.shared,
         /** What a translator says of its scan. @param {ScanAnswer} answer */
         answered({ scan: id, room, missing, end: ending, ms = 0 }){
             if (scan === null || scan.id !== id)

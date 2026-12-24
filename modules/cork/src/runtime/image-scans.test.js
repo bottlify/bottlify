@@ -23,7 +23,7 @@ import { finish, readerOf } from '../testing/images.js';
 import { machine, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 import { codeMapSteps } from './code-map.js';
-import { SCAN_HOT, codeMapKey } from './code-maps.js';
+import { SCAN_HOT, SCAN_TAKEN, codeMapKey } from './code-maps.js';
 import * as recordFrames from './record-frame.js';
 import { openTranslationWorker } from './translator.js';
 import { translatorWorkerUrl } from './translators.js';
@@ -51,7 +51,7 @@ async function process({ lent = false } = {}){
     const maps = cacheSpace(cache.reader, 'code-maps', { disk: 'kept' });
     const m = machine({ store: createCacheTranslationStore(cache, 'game', recordFrames),
         worker: true, translators: lent ? 0 : 1, batchRegions: 4, maxBatchRegions: 4,
-        relinkAfter: 0, run: memory }, { now: ()=>performance.now() });
+        relinkAfter: 0, functionStarts: true, run: memory }, { now: ()=>performance.now() });
     await untilTranslatorsLoaded(m, lent ? 0 : 1);
     /** @type {string[]} */
     const brought = [];
@@ -137,8 +137,8 @@ test('an image hot on another executor is scanned, and one whose map there is is
         const words = new Int32Array(new SharedArrayBuffer(4));
         words[0] = SCAN_HOT;
         p.m.runtime.imageMapped?.({ ...p.image, words });
+        assert.equal(words[0], SCAN_HOT | SCAN_TAKEN, 'known as it is mapped');
         await p.run(STARTS.slice(4, 12));
-        assert.notEqual(words[0], SCAN_HOT, 'looked at');
         assert.equal(p.scans().made, 1);
         assert.equal(p.scans().underWay, false);
     }

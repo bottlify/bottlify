@@ -453,7 +453,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
- * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never' }) => {
+ * @property {((name: string, options?: { disk?: 'kept' | 'run' | 'never',
+ *     idle?: 'go' | 'stay' }) => {
  *     with: <T>(key: string, read: (body: Uint8Array) => T,
  *     options?: { wait?: boolean }) => T | undefined,
  *     look?: (key: string) => 'hot' | 'cold' | null,
@@ -2005,8 +2006,8 @@ export function createCorkHost(config){
         return true;
     };
     /**
-     * Tells the runtime of the image in slot `slot`: on the process's own executor, which
-     * reaches the run's cache, with what a translator needs to scan its file.
+     * Tells the runtime of the image in slot `slot`, where its file and its map lie; the
+     * process's own executor, which reaches the run's keeper, may have it scanned.
      *
      * @param {number} slot @param {MappedFile} image
      */
@@ -2014,14 +2015,15 @@ export function createCorkHost(config){
         const words = /** @type {Int32Array} */ (images);
         const at = slotWord(slot);
         const serial = Atomics.load(words, at);
-        const shared = executor === 0 ? config.cacheIndex?.() : undefined;
-        const maps = shared && bodies?.('code-maps', { disk: 'kept' });
+        const shared = config.cacheIndex?.();
+        const maps = shared && bodies?.('code-maps', { disk: 'kept', idle: 'stay' });
         runtime.imageMapped?.({ from: base, end: base + size, words, at: at + MAP_WORD,
             changed: /** @type {Int32Array} */ (changedFrames),
             live: ()=>Atomics.load(words, at) === serial,
             ...maps?.look === undefined || maps.put === undefined ? {}
-                : { shared, place, maps: { look: maps.look, put: maps.put },
-                    bring: (/** @type {string} */ key)=>bringBlock(place.space, key) } });
+                : { shared, place, maps: { look: maps.look, put: maps.put, with: maps.with },
+                    ...executor === 0 ? { bring: (/** @type {string} */ key)=>
+                        bringBlock(place.space, key) } : {} } });
     };
     /** Has a block of an image's file brought back, held up by nothing: whether it came.
      * @param {string} named  the file's space @param {string} key */

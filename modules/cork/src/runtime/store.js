@@ -88,6 +88,9 @@ export function createStore(state){
         + (settings.crossTailCalls === false ? 'X' : '')
         + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
+        // The same code cut otherwise: right for each other, but not what is asked for.
+        + (settings.functionStarts === true ? 'B' : '')
+        + (settings.functionStops === true ? 'E' : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,
         layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' };
@@ -331,7 +334,8 @@ export function createStore(state){
         let stoppedAt = null;
         let whole = [0, 0];
         const seam = rt.seamStops.get(keyOf(eip, entryTop));
-        const { region: stopped, unrun, held } = formFirst({
+        const { region: stopped, unrun, held } = rt.stoppedBy(eip, known=>formFirst({
+            known,
             form: (told, first)=>formAt(eip, told, together, first ? liveBase : undefined),
             seen,
             running: settings.translateOnce === false ? null
@@ -355,7 +359,7 @@ export function createStore(state){
                     whole = ownSpan(everything);
                 }
             },
-        }, entryTop, seam);
+        }, entryTop, seam));
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)

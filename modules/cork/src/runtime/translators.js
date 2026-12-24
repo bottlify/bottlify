@@ -205,6 +205,7 @@ export function createTranslators(state){
     };
     /** The images' scans take a translator only while no batch is out. */
     const imageScans = createImageScans(runOfWorkspace, emitLayout.codeBase ?? 0,
+        settings.functionStarts === true || settings.functionStops === true,
         ()=>(batchesOut() ? null : freeTranslator()));
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
@@ -262,11 +263,14 @@ export function createTranslators(state){
         {
             Atomics.store(translator.progress, 0, 0);
         }
+        const cache = translator.toldCache === true || first === undefined ? undefined
+            : imageScans.cache();
+        translator.toldCache ||= cache !== undefined;
         translator.adapter.post(translator.words === undefined
             ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                ...first === undefined ? {} : { first: first.request }, room,
+                ...first === undefined ? {} : { first: first.request, cache }, room,
                 ahead: pending.ahead, ...version }, transfer);
     };
 

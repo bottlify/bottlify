@@ -241,6 +241,14 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
+    // Regions by the functions a scan of the image found (`by-function.js`); with either, an
+    // image whose code runs hot is scanned (`image-scans.js`).
+    functionStarts: { kind: 'debug', value: false,
+        doc: '`true` forms a function from its start once code inside it runs hot, where a scan'
+            + ' of the program\'s image knows the function.' },
+    functionStops: { kind: 'debug', value: false,
+        doc: '`true` stops a region at a block of its function that another region holds, on no'
+            + ' loop of the function, where a scan of the program\'s image knows it.' },
     // What no store holds formed where it is emitted (`first-batch.js`).
     formsApart: { kind: 'debug', value: true,
         doc: '`false` forms every new region on the engine\'s thread, rather than on the'

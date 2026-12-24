@@ -266,14 +266,16 @@ const ascending = (a, b)=>a - b;
 
 /** @param {Region} region @param {number} entryTop
  * @param {(address: number, top: number) => number} holderAt  its facts, or `NO_FACTS`
- * @param {(facts: number, address: number) => boolean} holds */
-export function stopsOf(region, entryTop, holderAt, holds){
+ * @param {(facts: number, address: number) => boolean} holds
+ * @param {import('./by-function.js').Known | null} [known]  what a map knows of its image */
+export function stopsOf(region, entryTop, holderAt, holds, known = null){
     openTables();
     try
     {
         const { blocks, entry } = region;
         const walk = new Walk(blocks);
         const link = loops(walk);
+        const own = known === null ? -1 : known.functionOf(entry);
         const tracked = blocks.some(hasX87) ? trackedAt(region, entryTop) : null;
         /** @type {number[]} */
         const stops = [];
@@ -285,6 +287,15 @@ export function stopsOf(region, entryTop, holderAt, holds){
             if (top === undefined || (flags & INSIDE) && !(flags & CALLEE)
                 || link[at] < 0 && !(flags & CALLEE))
             {
+                // A block of the entry's function another region holds, on no loop of either.
+                if (known !== null && own >= 0 && top !== undefined && link[at] < 0
+                    && !(flags & INSIDE) && block.start !== entry
+                    && holderAt(block.start, top) !== NO_FACTS
+                    && known.functionOf(block.start) === own && !known.looped(block.start))
+                {
+                    known.stops++;
+                    stops.push(block.start);
+                }
                 continue;
             }
             const count = flags & INSIDE ? 1 : Math.max(1, instructionCount(block));
