@@ -498,7 +498,7 @@ test('a run that ends in the middle of publishing a batch has stored the whole o
     assert.equal(regions.length, made, regions.join(' '));
 });
 
-for (const [when, config, wait] of /** @type {[string, any, 'batch' | 'one']} [] */ ([
+for (const [when, config, wait] of /** @type {const} */ ([
     ['its answer comes', { translators: 0 }, 'batch'],
     ['a batch is half published', { translators: 0, holdMs: 1e-6 }, 'one'],
 ]))
@@ -527,7 +527,7 @@ for (const [when, config, wait] of /** @type {[string, any, 'batch' | 'one']} []
             }
         }
         assert.ok(published() < starts.length, `${published()} published`);
-        m.runtime.releaseModules();
+        m.runtime.releaseModules?.();
         const tables = new Uint8Array(m.memory.buffer, m.layout.tables, tablesSize(m.layout));
         tables.fill(0);
         answers();

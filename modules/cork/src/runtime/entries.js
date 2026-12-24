@@ -129,6 +129,7 @@ export const factsIn = (rows, row)=>
 export function createEntries({ memory, hashBase = -1, shift = 16, load: share = 0.75,
     zeroed = false, run = undefined } = {})
 {
+    const identity = run?.identity;
     const hashed = memory !== undefined && hashBase >= 0;
     // As many slots as the shift leaves bits for; past `share` of them live,
     // entries stay in the map alone -- an open-addressed probe grows long as
@@ -138,6 +139,13 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     const view = ()=>new DataView(/** @type {WebAssembly.Memory} */ (memory).buffer);
     const clear = ()=>new Uint8Array(/** @type {WebAssembly.Memory} */ (memory).buffer)
         .fill(0, hashBase, hashBase + slotCount * Tables.HASH_SLOT);
+    /** How many lived as they were released. @type {number | undefined} */
+    let ended;
+    /**
+     * Whether the hash is this runtime's to write. Released, or its thread said gone from the
+     * run, the memory is another's by then, which a thread not yet stopped does not know.
+     */
+    const mine = ()=>ended === undefined && identity?.fenced() !== true;
     let inHash = 0;
     let removed = 0;
     if (hashed && !zeroed)
@@ -153,7 +161,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      */
     const insert = (eip, table, label, top, empty)=>{
         // A sentinel would give two entries the same slot on the next collision.
-        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED)
+        if (!hashed || table < 0 || inHash >= load || eip === EMPTY || eip === REMOVED || !mine())
         {
             return -1;
         }
@@ -293,8 +301,6 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      */
     const blocked = new Set();
     let live = 0;
-    /** How many lived as they were released. @type {number | undefined} */
-    let ended;
     // The last entry found: the interpreter stops at an address it finds an
     // entry for, and the host's slice loop asks for the same one next.
     let lastEip = -1;
@@ -327,7 +333,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         free = row + 1;
         lastEip = -1;
         live--;
-        if (slot < 0)
+        if (slot < 0 || !mine())
         {
             return;
         }
@@ -532,7 +538,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             fns[row] = fn;
             set(row, TABLE, table);
             const slot = get(row, SLOT) | 0;
-            if (slot >= 0)
+            if (slot >= 0 && mine())
             {
                 view().setUint32(hashBase + slot * Tables.HASH_SLOT + 4, table, true);
             }
