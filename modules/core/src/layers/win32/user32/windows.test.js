@@ -12,13 +12,13 @@ import {
     DEVMODE, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
 } from './structs.js';
 import { createWindowFunctions, endEllipsis, lowLevelLayout, watchDispatch } from './windows.js';
-import { createWindowDirectory } from './directory.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { intersectAreas } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { longCall } from '../common/long-call.fixture.js';
 import { paramsOf } from '../common/pointers.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testDirectory } from './directory.fixture.js';
 
 const DEVMODEA = DEVMODE.at(4, 1);
 
@@ -211,7 +211,7 @@ const PARKED = Object.freeze({ parked: true });
  * not).
  *
  * @param {{ rect: any, color: number, quiet: boolean }[]} fills
- * @param {number[]} presents
+ * @param {any[]} presents  The context each showing was for.
  * @param {any[]} clips  The area each context was cut down to, last one last.
  * @param {any[]} [scrolls]  The screen's pixels moved, by draw.scroll.
  */
@@ -237,7 +237,7 @@ function paintedHost(fills, presents, clips, scrolls = []){
                 /** @type {number} */ color)=>fills.push({ rect, color, quiet: true }),
             clip: (/** @type {any} */ hdc, /** @type {any} */ rect)=>clips.push(rect),
         },
-        present: ()=>presents.push(1),
+        present: (/** @type {any} */ dc)=>presents.push(dc),
     };
 }
 
@@ -286,7 +286,8 @@ function paintedHost(fills, presents, clips, scrolls = []){
  */
 function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
-    caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
+    caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [],
+    directory = testDirectory(),
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
     windowClass, registerProcedure, timeNow, readAt,
 } = {})
@@ -301,7 +302,6 @@ function setup({
         } };
     }
     const handles = fakeHandles();
-    const queue = createMessageQueue(queueNow ? { now: queueNow } : {});
     /** @type {any[]} */
     const dispatched = [];
     /** @type {any[]} */
@@ -327,12 +327,14 @@ function setup({
      */
     /** @type {{ rect: any, color: number, quiet: boolean }[]} */
     const fills = [];
-    /** @type {number[]} */
+    /** @type {any[]} */
     const presents = [];
     /** @type {any[]} */
     const clips = [];
     /** What GetKeyState answers for a key, as a test holds it. @type {Map<number, number>} */
     const keys = new Map();
+    const queue = createMessageQueue({ ...queueNow ? { now: queueNow } : {},
+        currentThread: ()=>caller.current, keyState: key=>keys.get(key) ?? 0 });
     /** Every event SendInput and its spellings handed the input layer. @type {any[]} */
     const inputs = [];
 
@@ -3597,28 +3599,84 @@ test('a window dragged -- moved while it holds the mouse -- paints nothing, its 
     fns.ReleaseCapture.handler();
     assert.deepEqual(scrolls.at(-1), { drop: { left: 5, top: 5, right: 55, bottom: 45 } });
 });
-test('the screen is half drawn while a shown window has an area to paint, and not for ever', ()=>{
-    // A draw in the middle of a pass -- a frame painted before the page inside
-    // it -- would show the window with nothing inside if the desktop were
-    // shown then; the window manager shows it when the pass is over.
+test('what a program draws in the middle of a paint pass is shown once, when the pass is over or '
+    + 'its time', ()=>{
+    // A frame painted before the page inside it would show the window with nothing inside. A
+    // program that never paints still has its picture seen, the last one too.
     let clock = 0;
-    const { fns, memory, service } = setup({ paint: true, now: ()=>clock });
+    /** @type {{ due: number, fire: () => void }[]} */
+    const waiting = [];
+    const { fns, memory, queue, service, presents } = setup({ paint: true, now: ()=>clock,
+        later: (delay, fire)=>waiting.push({ due: clock + delay, fire }) > 0 });
+    const advance = (/** @type {number} */ by)=>{
+        clock += by;
+        const due = waiting.filter(each=>each.due <= clock);
+        due.forEach(each=>waiting.splice(waiting.indexOf(each), 1)[0].fire());
+    };
+    /** How often the screen is shown by what is done. @param {() => void} act */
+    const shown = act=>{
+        presents.length = 0;
+        act();
+        return presents.length;
+    };
+    const dc = { window: 1 };
+    const draw = ()=>service.drawn(dc);
     putClass(memory);
     fns.RegisterClassA.handler([CLASS_STRUCT]);
     const hwnd = createWindow(fns, memory);
-    assert.equal(service.painting(), false, 'a hidden window paints nothing');
+    assert.equal(shown(draw), 1, 'a hidden window has nothing to paint');
     fns.ShowWindow.handler([hwnd, SW_SHOW]);
-    assert.equal(service.painting(), true, 'shown, it has everything to paint');
-    pump(fns, hwnd);
-    assert.equal(service.painting(), false, 'painted');
+    assert.equal(shown(draw), 0, 'shown, it has everything to paint');
+    assert.equal(shown(()=>pump(fns, hwnd)), 1, 'painted');
+    assert.equal(shown(()=>advance(1000)), 0, 'and not again when the time is over');
+    assert.equal(shown(draw), 1);
 
+    // Drawn once, twice, and never painted.
     fns.InvalidateRect.handler([hwnd, 0, 0]);
-    assert.equal(service.painting(), true);
-    clock += 300;
-    assert.equal(service.painting(), false, 'a window nobody paints holds nothing back for long');
+    assert.equal(shown(()=>{
+        draw();
+        advance(100);
+        draw();
+        advance(149);
+    }), 0);
+    assert.equal(waiting.length, 1, 'one wait for the pass, not one a draw');
+    assert.equal(shown(()=>advance(1)), 1, 'shown once, at the pass\'s 250 ms');
+    assert.equal(presents.at(-1), dc, 'as the program drew it');
+    assert.equal(shown(()=>advance(1000)), 0);
+    assert.equal(shown(draw), 1, 'a window nobody paints holds nothing back for longer');
+
+    // A pass that ends, and another begun before the first one's time.
     pump(fns, hwnd);
     fns.InvalidateRect.handler([hwnd, 0, 0]);
-    assert.equal(service.painting(), true, 'and a new pass is held again');
+    draw();
+    advance(200);
+    pump(fns, hwnd);
+    fns.InvalidateRect.handler([hwnd, 0, 0]);
+    assert.equal(shown(draw), 0, 'a new pass is held again');
+    assert.equal(shown(()=>advance(50)), 0, 'for a time of its own');
+    assert.equal(shown(()=>advance(200)), 1);
+
+    // The look that ends the pass has to reach here: the guest answers one at an empty queue.
+    /** @type {(number | null)[]} */
+    const stirs = [];
+    queue.whenStirred(thread=>stirs.push(thread));
+    pump(fns, hwnd);
+    fns.InvalidateRect.handler([hwnd, 0, 0]);
+    stirs.length = 0;
+    draw();
+    assert.deepEqual(stirs, [null], 'a draw held back stirs every queue');
+    pump(fns, hwnd);
+    stirs.length = 0;
+    draw();
+    assert.deepEqual(stirs, [], 'one shown at once does not');
+
+    // Made valid with nothing painted: the pass is over all the same.
+    fns.ValidateRect.handler([hwnd, 0]);
+    pump(fns, hwnd);
+    fns.InvalidateRect.handler([hwnd, 0, 0]);
+    assert.equal(shown(draw), 0);
+    fns.ValidateRect.handler([hwnd, 0]);
+    assert.equal(shown(()=>pump(fns, hwnd)), 1);
 });
 
 test('a window with an area to paint is handed WM_PAINT when nothing else is queued', ()=>{
@@ -4571,7 +4629,7 @@ test('a VK_PACKET press keeps its character through a MSG of the program\'s own'
     {
         const lParam = (1 | (character & 0xff) << 16) >>> 0;
         h.queue.compose(character, lParam);
-        h.queue.post({ hwnd: 0x40, message: WM_KEYDOWN, wParam: 0xe7, lParam });
+        h.queue.post({ hwnd: 0x40, message: WM_KEYDOWN, wParam: 0xe7, lParam, x: 0, y: 0 });
     }
     for (const character of typed)
     {
@@ -6457,7 +6515,7 @@ test('text ending just short of the end of its memory is read without reading pa
     assert.equal(memory.readCString(TEXT_BUFFER, 64), 'Ready');
 
     // A WM_SETTEXT for another program's window carries the text across.
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const first = setup({ directory, processId: 0x100,
         caller: { current: { name: 'main', id: 0x104 } } });
     const second = setup({ directory, processId: 0x200, heap: true,
@@ -6480,7 +6538,7 @@ test('text ending just short of the end of its memory is read without reading pa
 
 test('a queued cross-process message owns its text and data before the sender returns',
     async()=>{
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const sender = setup({ directory, processId: 0x100, memorySize: 0x40000,
             caller: { current: { name: 'main', id: 0x104 } } });
         const receiver = setup({ directory, processId: 0x200, heap: true, memorySize: 0x40000,
@@ -6529,7 +6587,7 @@ for (const [from, to] of /** @type {(4 | 8)[][]} */ ([[8, 8], [8, 4], [4, 8]]))
 {
     test(`WM_COPYDATA from a ${from * 8}-bit program is laid out for a ${to * 8}-bit one`,
         async()=>{
-            const directory = createWindowDirectory();
+            const directory = testDirectory();
             const sender = setup({ directory, processId: 0x100, pointerSize: from,
                 caller: { current: { name: 'main', id: 0x104 } } });
             const { memory, fns, dispatched } = setup({ directory, processId: 0x200, heap: true,
@@ -6560,7 +6618,7 @@ for (const [from, to] of /** @type {(4 | 8)[][]} */ ([[8, 8], [8, 4], [4, 8]]))
 
 test('a wide message crossing pages has a complete zero unit in the receiving process',
     async()=>{
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const sender = setup({ directory, processId: 0x100,
             caller: { current: { name: 'main', id: 0x104 } } });
         const receiver = setup({ directory, processId: 0x200, heap: true,
@@ -7555,6 +7613,214 @@ test('an MDI child brought to the top is told WM_CHILDACTIVATE and becomes the a
     assert.deepEqual(told, [], 'SWP_NOACTIVATE: nothing said');
 });
 
+test('Alt+F4 and the close box are the window menu\'s Close, where there is one', async()=>{
+    // The menu's own text names the shortcut (Close, Alt+F4); a CS_NOCLOSE class has no Close.
+    const [SYSKEYDOWN, SYSCOMMAND, CLOSE, NCLBUTTONDOWN] = [0x0104, 0x0112, 0x0010, 0x00a1];
+    const [F4, SC_CLOSE, HTCLOSE, ALT_HELD, CS_NOCLOSE] = [0x73, 0xf060, 20, 0x20000000, 0x200];
+    /** @type {number[][]} */
+    const seen = [];
+    const { fns, memory, queue } = listening(({ hwnd, message, wParam })=>{
+        if (message === SYSCOMMAND || message === CLOSE)
+        {
+            seen.push([hwnd, message, wParam & 0xfff0]);
+        }
+        return message === CLOSE ? 0 : undefined;
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    /** @param {number} to @param {number} message @param {number} wParam @param {number} lParam */
+    const told = async(to, message, wParam, lParam)=>{
+        seen.length = 0;
+        await fns.SendMessageA.handler([to, message, wParam, lParam]);
+        const posted = queue.peek({ hwnd: null, first: SYSCOMMAND, last: SYSCOMMAND,
+            remove: true });
+        if (posted)
+        {
+            await fns.SendMessageA.handler([posted.hwnd, SYSCOMMAND, posted.wParam, 0]);
+        }
+        return seen.splice(0);
+    };
+    // The key's command is posted: it waits behind what is in the queue already.
+    await fns.SendMessageA.handler([child, SYSKEYDOWN, F4, ALT_HELD]);
+    assert.deepEqual(seen, [], 'nothing inside the key\'s own message');
+    const waiting = queue.peek({ hwnd: null, first: 0, last: 0, remove: true });
+    assert.deepEqual([waiting?.hwnd, waiting?.message, waiting?.wParam],
+        [hwnd, SYSCOMMAND, SC_CLOSE]);
+    const closed = [[hwnd, SYSCOMMAND, SC_CLOSE], [hwnd, CLOSE, 0]];
+    assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), closed);
+    assert.deepEqual(await told(child, SYSKEYDOWN, F4, ALT_HELD), closed, 'the top-level window');
+    assert.deepEqual(await told(hwnd, NCLBUTTONDOWN, HTCLOSE, 0), closed);
+    assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, 0), [], 'F4 with nobody focused, no Alt');
+    const menu = fns.GetSystemMenu.handler([hwnd, 0]);
+    for (const [what, change, back] of /** @type {[string, () => any, () => any][]} */ ([
+        ['grayed', ()=>fns.EnableMenuItem.handler([menu, SC_CLOSE, 1]),
+            ()=>fns.EnableMenuItem.handler([menu, SC_CLOSE, 0])],
+        ['taken out', ()=>fns.DeleteMenu.handler([menu, SC_CLOSE, 0]),
+            ()=>fns.GetSystemMenu.handler([hwnd, 1])],
+        ['of a CS_NOCLOSE class', ()=>fns.SetClassLongA.handler([hwnd, -26, CS_NOCLOSE]),
+            ()=>fns.SetClassLongA.handler([hwnd, -26, 0])]]))
+    {
+        change();
+        assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), [], what);
+        assert.deepEqual(await told(hwnd, NCLBUTTONDOWN, HTCLOSE, 0), [], what);
+        back();
+        assert.deepEqual(await told(hwnd, SYSKEYDOWN, F4, ALT_HELD), closed, `not ${what} again`);
+    }
+});
+
+test('Ctrl+F6 moves to the next MDI child though Ctrl is up by the time it is taken', async()=>{
+    const [CLIENT_CLASS, CLIENT_CREATE] = [0x10400, 0x10500];
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const { fns, memory, queue } = setup({ heap: true, pointerSize,
+            reply: ({ message })=>(message === WM_NCCREATE ? 1 : 0) });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, pointerSize === 4 ? [0x0003, WNDPROC, 0, 0, HINSTANCE, 0, 0,
+            0, 0, CLASS_NAME] : [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            CLASS_NAME, 0]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const frame = await createWindow(fns, memory);
+        memory.putString(CLIENT_CLASS, 'mdiclient');
+        memory.putU32s(CLIENT_CREATE, [0, pointerSize === 4 ? 0x100 : 0, 0x100, 0]);
+        const client = await fns.CreateWindowExA.handler([0, CLIENT_CLASS, 0,
+            WS_CHILD | WS_VISIBLE, 0, 0, 200, 160, frame, 1, HINSTANCE, CLIENT_CREATE]);
+        assert.notEqual(await fns.CreateMDIWindowA.handler([CLASS_NAME, TITLE, WS_VISIBLE, 0, 0,
+            50, 40, client, HINSTANCE, 0]), 0);
+        /** The chord's messages, and what each was to the client. @param {number[][]} keys */
+        const told = async keys=>{
+            keys.forEach(([message, wParam])=>queue.post({ hwnd: 0, message, wParam, lParam: 0,
+                x: 0, y: 0 }));
+            const answers = [];
+            while (fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]) !== 0)
+            {
+                answers.push(await fns.TranslateMDISysAccel.handler([client, MSG_BUFFER]));
+            }
+            return answers.slice(0, keys.length);
+        };
+        const [down, up, control, F6] = [WM_KEYDOWN, 0x0101, 0x11, 0x75];
+        assert.deepEqual(await told([[down, control], [down, F6], [up, F6], [up, control]]),
+            [0, 1, 0, 0], `${pointerSize}`);
+        assert.deepEqual(await told([[down, F6], [up, F6]]), [0, 0], 'and F6 alone is none');
+    }
+});
+
+test('a Shift let go in another thread\'s window is up for the first when the person comes back',
+    async()=>{
+        const [SHIFT, LEFT_SHIFT, A] = [0x10, 0xa0, 0x41];
+        for (const pointerSize of /** @type {const} */ ([4, 8]))
+        {
+            for (const destroyed of [false, true])
+            {
+                const [first, second] = [{ id: 0x104 }, { id: 0x108 }];
+                const caller = { current: /** @type {any} */ (first) };
+                const { fns, memory, queue, keys } = setup({ heap: true, pointerSize, caller,
+                    reply: ({ message })=>(message === WM_NCCREATE ? 1 : 0) });
+                memory.putString(CLASS_NAME, 'MainWnd');
+                memory.putU32s(CLASS_STRUCT, pointerSize === 4 ? [0x0003, WNDPROC, 0, 0, HINSTANCE,
+                    0, 0, 0, 0, CLASS_NAME] : [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, CLASS_NAME, 0]);
+                assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+                const own = await createWindow(fns, memory, { style: WS_VISIBLE });
+                caller.current = second;
+                const other = await createWindow(fns, memory, { style: WS_VISIBLE });
+                /**
+                 * A key of the keyboard's: it has moved before the message is posted.
+                 *
+                 * @param {number} vk @param {boolean} down
+                 */
+                const key = (vk, down)=>{
+                    for (const each of vk === SHIFT ? [SHIFT, LEFT_SHIFT] : [vk])
+                    {
+                        keys.set(each, down ? 0x8000 : 0);
+                    }
+                    queue.post({ hwnd: 0, message: down ? WM_KEYDOWN : 0x0101, wParam: vk,
+                        lParam: 0x00010001, x: 0, y: 0 });
+                };
+                /** The characters the thread's loop takes. */
+                const typed = ()=>{
+                    let text = '';
+                    while (fns.PeekMessageA.handler([MSG_BUFFER, 0, 0x100, 0x108, PM_REMOVE]) !== 0)
+                    {
+                        const [message, wParam] = [pointerSize, pointerSize * 2].map(at=>
+                            memory.guest.u32(MSG_BUFFER + at));
+                        text += message === 0x0102 ? String.fromCharCode(wParam) : '';
+                        fns.TranslateMessage.handler([MSG_BUFFER]);
+                    }
+                    return text;
+                };
+                const told = `${pointerSize}, ${destroyed ? 'its window gone' : 'untaken'}`;
+                /** @param {{ id: number }} thread @param {number} hwnd */
+                const focus = async(thread, hwnd)=>{
+                    caller.current = thread;
+                    await fns.SetForegroundWindow.handler([hwnd]);
+                    await fns.SetFocus.handler([hwnd]);
+                    assert.equal(fns.GetFocus.handler(), hwnd);
+                };
+                await focus(first, own);
+                key(SHIFT, true);
+                key(A, true);
+                assert.equal(typed(), 'A', told);
+                await focus(second, other);
+                key(SHIFT, false);
+                if (destroyed)
+                {
+                    await fns.DestroyWindow.handler([other]);
+                }
+                await focus(first, own);
+                key(A, true);
+                assert.equal(typed(), 'a', told);
+                assert.equal(fns.GetKeyState.handler([SHIFT]) & 0x8000, 0);
+            }
+        }
+    });
+
+test('Shift+F10 and the Menu key ask for the context menu without a mouse', async()=>{
+    // msg.c WmShiftF10Seq: sent to the window inside the key's own message, at (-1, -1), and F10
+    // let go is still the menu's key. WmVkAppsSeq: the Menu key's is posted once it is let go.
+    const [KEYDOWN, KEYUP, SYSKEYDOWN, SYSKEYUP] = [0x0100, 0x0101, 0x0104, 0x0105];
+    const [SYSCOMMAND, CONTEXTMENU] = [0x0112, 0x007b];
+    const [SHIFT, F10, APPS, SC_KEYMENU] = [0x10, 0x79, 0x5d, 0xf100];
+    const NOWHERE = 0xffffffff;
+    /** @type {number[][]} */
+    const seen = [];
+    const { fns, memory, queue } = listening(({ hwnd, message, wParam, lParam })=>{
+        if (message === SYSCOMMAND || message === CONTEXTMENU)
+        {
+            seen.push([hwnd, message, wParam >>> 0, lParam >>> 0]);
+            return 0;
+        }
+    });
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const child = createWindow(fns, memory, { style: WS_VISIBLE | WS_CHILD, parent: hwnd });
+    const send = (/** @type {number} */ message, /** @type {number} */ key)=>
+        fns.SendMessageA.handler([child, message, key, 1]);
+    /** @param {number} down */
+    const shift = down=>{
+        const keys = new Uint8Array(256);
+        keys[SHIFT] = down;
+        queue.setSyncedKeyboard(keys);
+    };
+    await send(SYSKEYDOWN, F10);
+    assert.deepEqual(seen, [], 'F10 alone asks for none');
+    shift(0x80);
+    await send(SYSKEYDOWN, F10);
+    assert.deepEqual(seen.splice(0), [[child, CONTEXTMENU, child, NOWHERE]]);
+    await send(SYSKEYUP, F10);
+    assert.deepEqual(seen.splice(0), [[hwnd, SYSCOMMAND, SC_KEYMENU, 0]]);
+    shift(0);
+
+    await send(KEYDOWN, APPS);
+    await send(KEYUP, APPS);
+    assert.deepEqual(seen, [], 'posted, not sent');
+    const posted = queue.peek({ hwnd: null, first: CONTEXTMENU, last: CONTEXTMENU,
+        remove: true });
+    assert.deepEqual([posted?.hwnd, posted?.wParam, (posted?.lParam ?? 0) >>> 0],
+        [child, child, NOWHERE]);
+    await send(KEYUP, F10);
+    assert.equal(queue.peek({ hwnd: null, first: CONTEXTMENU, last: CONTEXTMENU,
+        remove: true }), null);
+});
+
 test('a window draws around a sibling over a child that clips its siblings, and its children'
     + ' under WS_CLIPCHILDREN, and under a top-level window over it', ()=>{
     // Inside one top-level window a visible region leaves out what is over
@@ -7814,7 +8080,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
                 state ^= state << 5;
                 return (state >>> 0) % below;
             };
-            const directory = createWindowDirectory();
+            const directory = testDirectory();
             const { memory, fns, service } = setup({ directory, memorySize: 0x14000 });
             putClass(memory);
             fns.RegisterClassA.handler([CLASS_STRUCT]);
@@ -7924,7 +8190,7 @@ test('another program\'s window taking the foreground is the run\'s, and both pr
     const WM_ACTIVATE = 0x0006;
     const WM_ACTIVATEAPP = 0x001c;
     const WA_INACTIVE = 0;
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     // Threads with identifiers, as the scheduler's are: a message from
     // another process waits in the queue of the thread it names.
     const first = setup({ directory, processId: 0x100, hookReply: ()=>1,
@@ -8381,7 +8647,7 @@ test('a window made the foreground one and destroyed hands the run\'s foreground
         // the window before it active again, and the run's keyboard goes there;
         // a run whose foreground and focus went with the popup sent no key to
         // anybody.
-        const directory = createWindowDirectory();
+        const directory = testDirectory();
         const { memory, fns } = setup({ directory });
         putClass(memory);
         fns.RegisterClassA.handler([CLASS_STRUCT]);
@@ -8592,7 +8858,7 @@ test('a window goes inside another process\'s window, and both ask the tree acro
     // into a child another process made, and back out.
     const GA_PARENT = 1;
     const GA_ROOT = 2;
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     const first = setup({ directory, processId: 0x100,
         caller: { current: { name: 'main', id: 0x104 } } });
     const second = setup({ directory, processId: 0x200,
@@ -8857,7 +9123,7 @@ test('a 64-bit window made by a class name past 4 GiB reads that name where it l
 });
 
 test('the run is told of a window only when a field of it changed', async()=>{
-    const directory = createWindowDirectory();
+    const directory = testDirectory();
     /** @type {any[]} */
     const told = [];
     const publish = directory.publish;

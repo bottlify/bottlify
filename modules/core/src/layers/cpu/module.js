@@ -22,7 +22,7 @@ import { createThunkTable, FORWARD_SAVE } from './internal/thunks.js';
 import { describeFault, hostFault } from './internal/faults.js';
 import {
     clearGeneralRegisters, contextStore, freshThreadFpu, releaseContext, setContextEflags,
-    setContextLong, setThreadBase,
+    setContextLong, setStackOf, setThreadBase, stackOf,
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
@@ -330,14 +330,13 @@ CPU_COUNTERS.push('executorReports', 'executorReportsRefused');
 export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
- * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it, unless one is out; it answers between its slices. One refused is
- * said in the row and counted (`executorReportsRefused`); one still out says since when it was
- * asked and whether a slice is out, and an answer how long ago it was asked for (`agedMs`).
+ * Another executor's row of the process's account, as its translator answered last, how long
+ * ago that was, and the next report asked of it, unless one is out; it answers between its
+ * slices. One refused is said in the row and counted (`executorReportsRefused`); one asked before
+ * and still out is `waiting`, with since when and whether a slice is out: the figures are older.
  *
- * @param {{ figures: any, remoteFigures: Map<number, any>,
- *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number>,
- *     remoteAnswered: Map<number, number> }} instance
+ * @param {{ figures: any, remoteFigures: Map<number, any>, remoteAnswered: Map<number, number>,
+ *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
  * @param {any} remote
  */
 export function executorRow(instance, remote){
@@ -347,12 +346,11 @@ export function executorRow(instance, remote){
     if (asked === undefined)
     {
         instance.figures?.add(0, EXECUTOR_REPORTS, 1);
-        const at = performance.now();
-        remoteAsked.set(remote.index, at);
+        remoteAsked.set(remote.index, performance.now());
         remote.diagnostics().then((/** @type {any} */ value)=>{
             remoteAsked.delete(remote.index);
             instance.remoteFigures.set(remote.index, value);
-            instance.remoteAnswered.set(remote.index, at);
+            instance.remoteAnswered.set(remote.index, performance.now());
             instance.remoteUnanswered.delete(remote.index);
         }, (/** @type {any} */ e)=>{
             remoteAsked.delete(remote.index);
@@ -366,6 +364,9 @@ export function executorRow(instance, remote){
     }
     const figures = instance.remoteFigures.get(remote.index);
     const unanswered = instance.remoteUnanswered.get(remote.index) ?? null;
+    const out = `not answered yet: ${asked === undefined ? 'asked now, for the first time'
+        : `asked ${Math.round(performance.now() - asked)} ms ago`},`
+        + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}`;
     // What its slices retired is the process's to say, now, and
     // so is what the process's turns in their channel woke.
     const instructions = remote.retired?.() ?? null;
@@ -373,7 +374,6 @@ export function executorRow(instance, remote){
     return figures ? {
         index: remote.index,
         instructions,
-        agedMs: Math.round(performance.now() - (instance.remoteAnswered.get(remote.index) ?? 0)),
         retired: figures.retired,
         translatedShare: figures.translatedShare,
         regions: figures.regions,
@@ -400,13 +400,14 @@ export function executorRow(instance, remote){
         // `cork` above: what it formed, took from the store and left.
         cork: figures,
         said,
-        // Why the last report asked was not answered: the figures above are the one before.
-        unanswered,
+        // How old the figures above are; and why the last report asked was not answered, or
+        // that it is still out: they are the one before.
+        answeredMsAgo: Math.round(performance.now()
+            - /** @type {number} */ (instance.remoteAnswered.get(remote.index))),
+        waiting: unanswered === null && asked !== undefined,
+        unanswered: unanswered ?? (asked === undefined ? null : out),
     } : { index: remote.index, instructions, said, waiting: unanswered === null,
-        answer: unanswered ?? `not answered yet: ${asked === undefined
-            ? 'asked now, for the first time'
-            : `asked ${Math.round(performance.now() - asked)} ms ago`},`
-            + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}` };
+        answer: unanswered ?? out };
 }
 
 /**
@@ -581,7 +582,7 @@ export function createCpuModule(){
                 awaited: null,
                 // The other executors' translator figures, as each last answered.
                 remoteFigures: new Map(),
-                // By its index, when the answer there was asked for.
+                // And when that was.
                 remoteAnswered: new Map(),
                 // Why the last report asked of each was not answered, where it was not.
                 remoteUnanswered: new Map(),
@@ -1754,6 +1755,28 @@ export function createCpuModule(){
                 },
                 /** @param {string} name @param {number} value */
                 writeReg32: (name, value)=>started().writeReg32(name, value),
+                /**
+                 * Where the running thread's stack is, whole: ESP, or RSP, which a
+                 * 64-bit program puts past 4 GiB as it likes. No other place reads
+                 * or sets it (`check-stack-pointer`).
+                 *
+                 * @returns {number}
+                 */
+                stackPointer: ()=>(settings.bits === 64 ? Number(started().readReg64('rsp'))
+                    : started().readReg32('esp') >>> 0),
+                /** @param {number} address */
+                setStackPointer(address){
+                    if (settings.bits === 64)
+                    {
+                        started().writeReg64('rsp', BigInt(address));
+                    }
+                    else
+                    {
+                        started().writeReg32('esp', address);
+                    }
+                },
+                /** Where a saved thread's is. @param {any} context */
+                stackOf: context=>stackOf(context),
                 /** The register width: 64 for an x86-64 process. @returns {32 | 64} */
                 bits: ()=>settings.bits,
                 /**
@@ -1778,6 +1801,14 @@ export function createCpuModule(){
                  * @param {number} index @param {Uint32Array} words
                  */
                 writeXmm: (index, words)=>started().writeXmm(index, words),
+                /**
+                 * The instruction at `address`, decoded at the process's width off the bytes
+                 * `read` answers; one `refused` where there is none.
+                 *
+                 * @param {(at: number) => number} read @param {number} address
+                 */
+                instructionAt: (read, address)=>state.engine.decode(read, address,
+                    { bits: settings.bits }),
                 /**
                  * A long-mode thread's state whole, as it stands on the
                  * processor: the sixteen general registers, the flags, the
@@ -1893,7 +1924,6 @@ export function createCpuModule(){
                     state.host?.playProcessor?.(processor);
                 },
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
-                wantExecutors: (/** @type {number} */ count)=>wantExecutors(count),
                 ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for
@@ -2257,7 +2287,7 @@ export function createCpuModule(){
                     }
                     if (esp !== null)
                     {
-                        context.reg32[4] = esp | 0; // ESP
+                        setStackOf(context, esp);
                     }
                     context.inHlt = 0;
                 },
@@ -2296,7 +2326,7 @@ export function createCpuModule(){
                     // dword view below would leave in place.
                     clearGeneralRegisters(context);
                     context.eip = entry;
-                    context.reg32[4] = stackTop; // ESP
+                    setStackOf(context, stackTop);
                     context.reg32[5] = stackTop; // EBP
                     // A thread begins with interrupts enabled and no other
                     // flag, as GetThreadContext reads a new thread on Windows;
@@ -2350,6 +2380,13 @@ export function createCpuModule(){
                     state.stacks.push([at, size]);
                     state.host?.noteStack?.(at, size);
                 },
+                /**
+                 * Has every store through esp tested from now on, on each executor:
+                 * one where no memory lies faults at once, as any other does.
+                 *
+                 * @param {string} said  why, for the report
+                 */
+                testStacks: said=>state.host?.testStacks?.(said),
                 /**
                  * Watch before reading so `take` includes later writes by the
                  * host and every executor. With no watch, read the whole range.

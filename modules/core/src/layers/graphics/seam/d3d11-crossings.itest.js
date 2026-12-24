@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
 import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { d3d11FramesProgram } from '../../../../../../tools/fixtures/d3d11-frames-program.mjs';
 
 /** The frames of the shorter run, and how many the longer has more. */

@@ -6,6 +6,7 @@
 
 import { guestFields } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
+import { XMM as XMM_FIRST, callerFrameAt, registersAtEntry } from './routine-frames.js';
 
 /**
  * x64 unwinding: how a 64-bit frame is taken off the stack without running
@@ -53,6 +54,7 @@ const RUNTIME_FUNCTION_SIZE = 12;
 
 /** RSP's number, as the codes and the encoding name the registers. */
 const RSP = 4;
+const DIRECTION = 0x400;
 
 /** Chained entries followed at most before the data is taken as damaged. */
 const CHAIN_LIMIT = 32;
@@ -114,6 +116,10 @@ export const stackOf = context=>Number(BigInt.asUintN(64, context.gpr[RSP]));
  *     table: { address: number, size: number } | null } | null} imageOf
  *     The image an address lies in and its exception directory, an RVA and a
  *     size; null outside every image.
+ * @property {(address: number) => (import('./routine-faults.js').Routine | null)} [routineOf]
+ *     The routine of ours an address lies in: guest code with no unwind data of its own.
+ * @property {(read: (at: number) => number, address: number) => any} [instructionAt]
+ *     The instruction there, decoded.
  * @property {(entry: number, args: number[]) => Promise<number | bigint>} [callGuest]
  *     Calls a routine of the program's and answers RAX: how a range a program
  *     described with RtlInstallFunctionTableCallback is asked for its entry.
@@ -317,11 +323,9 @@ export function createUnwinder(host){
     };
 
     /**
-     * Whether the instructions at `pc` are the rest of an epilogue, as the
-     * specification allows one to be written -- `add rsp, n` or
-     * `lea rsp, [frame register + n]` at most once, pops of non-volatile
-     * registers, then a return or a jump out of the function -- and if so
-     * the context as it is once they have run.
+     * The context once the rest of an epilogue has run, null where `pc` is in none: `add rsp, n`
+     * or `lea rsp, [frame register + n]` at most once, pops of non-volatile registers, then a
+     * return or a jump out of the function, all the specification allows.
      *
      * @param {FunctionEntry} fn @param {number} pc @param {UnwindContext} context
      * @param {number} frameRegister
@@ -556,6 +560,57 @@ export function createUnwinder(host){
      */
     const unwindLeaf = context=>returnFrom(context);
 
+    /**
+     * The registers as a routine of ours was entered with them, RSP at its return address, from
+     * where its bytes say it has them (`routine-frames.js`).
+     *
+     * @param {UnwindContext} context @param {number} [args]  its arguments, for those that
+     *     came in registers to be back too
+     * @returns {boolean}  false, the context as it was, where `rip` is in none, or what it did
+     *     with a register is not known
+     */
+    const enterRoutine = (context, args = 0)=>{
+        const pc = wholeAddress(context.rip);
+        const routine = host.routineOf?.(pc) ?? null;
+        const { instructionAt } = host;
+        const found = routine && instructionAt ? callerFrameAt(
+            at=>instructionAt(address=>guest.u8(address), at), routine, pc, { args }) : null;
+        if (found === null)
+        {
+            return false;
+        }
+        const rsp = stackOf(context);
+        context.gpr = registersAtEntry(found, context.gpr, rsp, at=>guest.u64(at), BigInt);
+        for (const { reg, at } of found.kept)
+        {
+            if (reg >= XMM_FIRST && at !== undefined)
+            {
+                const words = new DataView(context.xmm.buffer, context.xmm.byteOffset);
+                const place = (reg - XMM_FIRST) * 16;
+                words.setBigUint64(place, guest.u64(rsp + at), true);
+                words.setBigUint64(place + 8, guest.u64(rsp + at + 8), true);
+            }
+        }
+        // A copy downwards is stopped with the direction set, which its caller never has.
+        context.eflags &= ~DIRECTION;
+        return true;
+    };
+
+    /**
+     * One frame off a routine of ours, which has no entry in a table and need not be a leaf.
+     *
+     * @param {UnwindContext} context
+     * @returns {boolean}  as `enterRoutine`
+     */
+    const unwindRoutine = context=>{
+        const entered = enterRoutine(context);
+        if (entered)
+        {
+            returnFrom(context);
+        }
+        return entered;
+    };
+
     return {
         lookup,
         resolve,
@@ -573,6 +628,10 @@ export function createUnwinder(host){
         imageBase: pc=>host.imageOf(wholeAddress(pc))?.base ?? 0,
         virtualUnwind,
         unwindLeaf,
+        unwindRoutine,
+        enterRoutine,
+        /** @param {number} pc */
+        routineOf: pc=>host.routineOf?.(wholeAddress(pc)) ?? null,
         known,
 
         /**

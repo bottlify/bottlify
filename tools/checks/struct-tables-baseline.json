@@ -15,7 +15,6 @@
   "layers/win32/advapi32/tokens.js": 1,
   "layers/win32/comctl32/imagelist-stream.js": 1,
   "layers/win32/iphlpapi/functions.js": 1,
-  "layers/win32/kernel32/fibers.js": 1,
   "layers/win32/kernel32/files.js": 1,
   "layers/win32/kernel32/filetime.js": 3,
   "layers/win32/kernel32/heap.js": 2,

@@ -429,7 +429,9 @@ function isOpen(remotes, index){
  *        Sleep(0) could give its turn to, as that changes (`readyCount`).
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
  *        The guest memory's region holding an address: where a stack pointer past its
- *        thread's stack lies (`pastItsStack`). Without it no overflow is told.
+ *        thread's stack lies (`leftItsStack`). Without it no overflow is told.
+ * @param {(address: number) => boolean} [options.backed]  Whether memory lies behind an address
+ *        of a region, whose frames come and go within it.
  */
 export function createScheduler(options){
     const { cpu, switcher, quantum = 100_000, now = ()=>0, skipTo = ()=>0 } = options;
@@ -658,29 +660,36 @@ export function createScheduler(options){
     /** @type {Map<any, number>} */
     const lowWater = new Map();
     /**
-     * Whether a stack pointer below its thread's stack lies where no stack can:
-     * nothing mapped, another thread's stack, memory the guest may not write
-     * (the engine's tables among them). A stack the program made itself -- a
-     * fiber's, in memory it allocated -- is writable memory of another kind.
+     * What a stack pointer off its thread's stack is to be told of. Translated
+     * code writes through esp without testing the page (cork's `looseStacks`), so
+     * a push that runs out of its stack goes on through whatever lies below, the
+     * other stacks and the engine's own tables among it.
      *
-     * Translated code writes through esp without testing the page (cork's
-     * `looseStacks`), so a thread whose stack runs out has no guard page to
-     * touch: its pushes go on through whatever lies below, and the process's
-     * own copy of the engine's tables lies under the stacks. Windows raises
-     * STATUS_STACK_OVERFLOW at the guard page and ends the process when it
-     * cannot be handled; here the process stops on the overflow at the next
-     * turn (roadmap/decisions.md), before the walk reaches anything of the
-     * engine's.
+     * In no memory esp may be a number the program keeps there, as Windows allows,
+     * which looks at esp only where it has something to dispatch: from then on
+     * every store through esp is tested, and one that is a push faults at once.
+     * Below its stack in another thread's, or in memory the guest may not write, a
+     * push may have been before anybody looked: the process stops on the overflow.
+     * A stack the program made itself -- a fiber's, in memory it allocated -- is
+     * writable memory of another kind (roadmap/decisions.md A285).
      *
-     * @param {number} esp
+     * @param {any} thread @param {number} esp
      */
-    const pastItsStack = esp=>{
+    const leftItsStack = (thread, esp)=>{
         if (options.regionAt === undefined)
         {
-            return false;
+            return;
         }
         const region = options.regionAt(esp);
-        return region === undefined || region.kind === 'stack' || !region.access.includes('w');
+        if (region === undefined || options.backed?.(esp) === false)
+        {
+            cpu.testStacks(`${thread.name}'s stack pointer at 0x${esp.toString(16)}, in no memory`);
+        }
+        else if (esp < thread.stackLimit
+            && (region.kind === 'stack' || !region.access.includes('w')))
+        {
+            tellOverflow(thread, esp);
+        }
     };
     /** @type {Set<any>} */
     const overflowed = new Set();
@@ -759,7 +768,7 @@ export function createScheduler(options){
         {
             return;
         }
-        const esp = cpu.readReg32('esp') >>> 0;
+        const esp = cpu.stackPointer();
         const low = lowWater.get(thread);
         if (low === undefined || esp < low)
         {
@@ -768,11 +777,11 @@ export function createScheduler(options){
         if (esp < thread.stackLimit || esp > thread.stackBase)
         {
             noteEscape(thread, esp);
-        }
-        // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
-        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit && pastItsStack(esp))
-        {
-            tellOverflow(thread, esp);
+            // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
+            if (esp >= NO_MEMORY_BELOW)
+            {
+                leftItsStack(thread, esp);
+            }
         }
     };
     /** A thread's first stack pointer outside its stack. @param {any} thread @param {number} esp */
@@ -1702,10 +1711,33 @@ export function createScheduler(options){
         return best;
     };
 
+    /** The executors asked for in this turn, a bit each: one a thread. */
+    let askedFor = 0;
+    /**
+     * Asks for an executor that is not open and that `thread` may run on, the
+     * lowest no other thread has asked for in this turn.
+     *
+     * @param {any} thread @param {any[]} remotes
+     * @returns {boolean} whether one is opening for it
+     */
+    const askFor = (thread, remotes)=>{
+        const count = cpu.processors();
+        for (let index = 1; index < count; index++)
+        {
+            if ((askedFor >>> index & 1) === 0 && allowedOn(thread, index)
+                && !isOpen(remotes, index) && cpu.wantExecutor(index))
+            {
+                askedFor |= 1 << index;
+                return true;
+            }
+        }
+        return false;
+    };
+
     /**
      * Whether `thread` waits for an executor its mask names to open: it names
      * neither this one nor any open (`remotes`), and the first it names that
-     * the cpu layer can open is opening (`wantExecutor`). A mask naming only
+     * the cpu layer can open is opening (`askFor`). A mask naming only
      * executors that cannot open leaves the thread where every thread may run.
      *
      * @param {any} thread @param {any[]} remotes
@@ -1716,14 +1748,9 @@ export function createScheduler(options){
         {
             return false;
         }
-        for (let index = 1; index < 32; index++)
-        {
-            if (allowedOn(thread, index) && cpu.wantExecutor(index))
-            {
-                return true;
-            }
-        }
-        return false;
+        // Two threads pinned to one processor wait for the same executor.
+        askedFor = 0;
+        return askFor(thread, remotes);
     };
 
     /**
@@ -2061,7 +2088,13 @@ export function createScheduler(options){
     /** The placement whose crossing `answerCrossing` answers. @type {any} */
     let answeringOn = null;
     /** The thread and slice the processor had while another's crossing is answered. */
-    const heldProcessor = { thread: /** @type {any} */ (null), inSlice: false };
+    const heldProcessor = { thread: /** @type {any} */ (null), inSlice: false,
+        on: /** @type {Placement | null} */ (null) };
+    /** Takes that thread's registers, from where they are kept (`settle`). */
+    const takeHeld = ()=>{
+        const { thread } = heldProcessor;
+        thread.context = cpu.captureContext(thread.context);
+    };
     /**
      * A crossing of the thread on another executor (`answeringOn`), answered
      * with it as the current thread. One function for every crossing, not a
@@ -2088,6 +2121,7 @@ export function createScheduler(options){
         {
             heldProcessor.thread = was;
             heldProcessor.inSlice = wasInSlice;
+            heldProcessor.on = on;
             onProcessor = heldProcessor;
         }
         current = on.thread;
@@ -2102,6 +2136,7 @@ export function createScheduler(options){
             {
                 onProcessor = null;
                 heldProcessor.thread = null;
+                heldProcessor.on = null;
             }
             inSlice = wasInSlice;
             // Another executor can end this thread during the crossing.
@@ -2276,15 +2311,11 @@ export function createScheduler(options){
     /**
      * The ready threads this executor may run while it is the only one open,
      * the others' executors asked for: one for every ready thread past the
-     * one that runs (`wantExecutors`), and a thread whose mask names another
-     * waiting for it to open.
+     * one that runs that may run on it (`askFor`), and a thread whose mask
+     * names another waiting for it to open.
      */
     const hereNow = ()=>{
         const candidates = ready(readyHere);
-        if (cpu.wantExecutors === undefined)
-        {
-            return candidates;
-        }
         const here = mayRunHere;
         emptied(here);
         for (let at = 0; at < candidates.length; at++)
@@ -2295,9 +2326,13 @@ export function createScheduler(options){
             }
         }
         awaitingExecutor = here.length < candidates.length;
-        if (here.length > 1)
+        askedFor = 0;
+        // Everyone but one asks. The one who runs here meanwhile is one that
+        // gets no other: bound to the host, or its mask names none.
+        let stays = false;
+        for (let at = 0; here.length > 1 && at < here.length - (stays ? 0 : 1); at++)
         {
-            cpu.wantExecutors(here.length - 1);
+            stays = keptHere(here[at]) || !askFor(here[at], NONE_OPEN) || stays;
         }
         return here;
     };
@@ -2644,17 +2679,17 @@ export function createScheduler(options){
                 break;
             }
         }
-        // Ready threads left without an executor: as many more opened, as the
-        // process has (`wantExecutors`); until they open they take turns. One
-        // bound to the host waits for this executor and wants no other, and so
-        // does one that waits for a visitor to go (`waitsHere`).
-        let unplaced = 0;
+        // Ready threads left without an executor: one more opened for each that
+        // may run on it (`askFor`); until they open they take turns. One bound
+        // to the host waits for this executor and wants no other, and so does
+        // one that waits for a visitor to go (`waitsHere`).
+        askedFor = 0;
         let left = false;
         for (let at = 0; at < candidates.length; at++)
         {
             if (!keptHere(candidates[at]))
             {
-                unplaced++;
+                askFor(candidates[at], remotes);
                 left = true;
             }
         }
@@ -2665,12 +2700,11 @@ export function createScheduler(options){
                 && thread.state === ThreadState.READY)
             {
                 left = true;
-                unplaced += placedElsewhere(thread) ? 0 : 1;
+                if (!placedElsewhere(thread))
+                {
+                    askFor(thread, remotes);
+                }
             }
-        }
-        if (unplaced > 0)
-        {
-            cpu.wantExecutors(remotes.length + unplaced);
         }
         // This executor with nothing to run while another keeps a thread it
         // could run: past RECALL_MS that one lets it go at its slice's end and
@@ -3117,13 +3151,15 @@ export function createScheduler(options){
         /** @returns {any} the thread on the CPU, or null */
         current: ()=>current,
         /**
-         * The running thread's stack overflowed at `esp`: an exception has no stack
-         * left to be dispatched on. The process stops on it, once.
+         * An exception has no stack left at `esp` to be dispatched on. The process stops
+         * on the overflow, once, where that is the running thread's stack; past one the
+         * program made itself it ends as one nothing handles the exception of.
          *
          * @param {number} esp
          */
         stackOverflowed: esp=>{
-            if (current !== null)
+            if (current !== null && !(esp > current.stackBase)
+                && options.regionAt?.(esp)?.kind !== 'arena')
             {
                 tellOverflow(current, esp);
             }
@@ -3624,11 +3660,20 @@ export function createScheduler(options){
             const here = onProcessor ?? { thread: current, inSlice };
             if (thread === here.thread && thread !== null)
             {
-                if (here.inSlice)
+                if (here.inSlice || onProcessor !== null && answeringOn !== heldProcessor.on)
                 {
                     return false;
                 }
-                thread.context = cpu.captureContext(thread.context);
+                if (onProcessor === null)
+                {
+                    thread.context = cpu.captureContext(thread.context);
+                }
+                else
+                {
+                    // The processor holds the asker's while its call is answered, and that
+                    // executor's block this thread's: taken off there.
+                    cpu.onExecutor(answeringOn.remote.index, takeHeld);
+                }
                 return true;
             }
             const runs = ()=>placedElsewhere(thread);
@@ -3964,7 +4009,7 @@ export function createScheduler(options){
                 // leaves is reading from. The running one's are the processor's.
                 contexts: threads.filter(thread=>thread !== current && thread.context?.reg32)
                     .map(thread=>`${thread.name} eip=${(thread.context.eip >>> 0).toString(16)}`
-                        + ` esp=${(thread.context.reg32[4] >>> 0).toString(16)}`
+                        + ` esp=${cpu.stackOf(thread.context).toString(16)}`
                         + ` ebp=${(thread.context.reg32[5] >>> 0).toString(16)}`
                         + ` ebx=${(thread.context.reg32[3] >>> 0).toString(16)}`),
                 // A thread that has been waiting on the same thing for a long

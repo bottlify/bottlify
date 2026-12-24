@@ -17,8 +17,9 @@
  */
 
 import { GuestSpan, checkedSpan } from '../../../system/byte-source.js';
-import { ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, WM_PAINT, WM_QUIT, WM_TIMER, threadIdOf }
-    from './messages.js';
+import {
+    ANY_WINDOW, QS_KEY, QS_MOUSEBUTTON, WM_PAINT, WM_QUIT, WM_TIMER, keyStateOf, threadIdOf,
+} from './messages.js';
 import { characterOf } from './keys.js';
 import {
     createPaintFunctions, intersectAreas, layoutText, offsetArea, subtractAreas,
@@ -65,7 +66,7 @@ import {
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import { convertCharacter, textAs, toOurs, translated } from './unicode.js';
-import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
+import { DESKTOP_WINDOW, HWND_BROADCAST } from './directory.js';
 import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
@@ -182,6 +183,16 @@ const SC_MOUSEMENU = 0xf090;
 const SC_KEYMENU = 0xf100;
 const VK_MENU = 0x12;
 const VK_F10 = 0x79;
+const VK_F4 = 0x73;
+const VK_APPS = 0x5d;
+const VK_SHIFT = 0x10;
+/** WM_CONTEXTMENU's place when the keyboard asked for it: (-1, -1). */
+const NO_PLACE = 0xffffffff;
+/** A system key message's lParam bit: ALT was down as the key was pressed. */
+const ALT_HELD = 0x20000000;
+/** A class whose windows have no Close. */
+const CS_NOCLOSE = 0x0200;
+const [MF_GRAYED, MF_DISABLED] = [0x0001, 0x0002];
 const SPACE = 0x20;
 /** The keys that open a window's menu when let go alone. */
 const MENU_KEYS = new Set([VK_MENU, VK_F10]);
@@ -411,7 +422,7 @@ const lowLevelStructure = (kind, message)=>{
             carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time]);
     }
     const LLKHF_EXTENDED = 0x01, LLKHF_ALTDOWN = 0x20, LLKHF_UP = 0x80;
-    const VK_SHIFT = 0x10, VK_CONTROL = 0x11, RIGHT_SHIFT_SCAN = 0x36;
+    const VK_CONTROL = 0x11, RIGHT_SHIFT_SCAN = 0x36;
     const scan = (message.lParam >>> 16) & 0xff;
     const extended = ((message.lParam >>> 24) & 1) !== 0;
     let vk = message.wParam & 0xff;
@@ -803,7 +814,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Runs a dialog another library made as DialogBox runs one, on the
  *           thread named, each message offered to `first` before the dialog
  *           manager: what a property sheet's own loop is on Windows.
- * @property {() => boolean} painting
+ * @property {(dc: any) => void} drawn
  *           Whether a window on the screen is still to paint what it was asked
  *           to: the screen is half drawn, and the window manager shows it once
  *           the pass is over rather than now.
@@ -815,10 +826,10 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *     have their pointers, handles and message parameters eight bytes wide.
  * @property {number} [processId]  The running process's identifier, which
  *           GetWindowThreadProcessId reports for this process's windows.
- * @property {ReturnType<typeof createWindowDirectory>} [directory]
+ * @property {ReturnType<typeof import('./directory.js').createWindowDirectory>} directory
  *           The run's windows (`directory.js`): where a window handle comes
  *           from, and how a window of another process is found, described and
- *           posted to. A host with no other process gets one of its own.
+ *           posted to.
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  *           The display every system metric is derived from.
  * @property {any} [registry]  The run's registry hive, where SystemParametersInfo
@@ -839,8 +850,9 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           Makes a GDI region hold a rectangle, for GetUpdateRgn.
  * @property {(region: number) => void} [deleteRegion]
  *           Deletes a GDI region the system took from GetDCEx.
- * @property {() => void} [present]
- *           Shows the desktop. Called once a paint pass has finished.
+ * @property {(dc?: any) => void} [present]
+ *           Shows the desktop: once a paint pass has finished, and what a program drew
+ *           through a context of the screen.
  * @property {(delay: number, fire: () => void) => boolean} [later]
  *           Runs `fire` once `delay` milliseconds of the guest's clock have
  *           passed, whatever the program's threads are doing; false when
@@ -1029,10 +1041,6 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           caller's array: the high bit down and the low bit the toggle for
  *           CapsLock, NumLock and ScrollLock. Absent means no keyboard, and
  *           then the caller's array is zeroed.
- * @property {(bytes: Uint8Array) => void} [setKeyboardState]
- *           Makes the table GetKeyboardState would read: the down bits and
- *           the toggle bits in those 256 bytes become the synchronous state.
- *           Absent leaves the state untouched.
  * @property {(rect: { left: number, top: number, right: number,
  *           bottom: number } | null) => void} [clipCursor]
  *           The cursor space a program declares with ClipCursor, forwarded to
@@ -1176,7 +1184,7 @@ export function createWindowFunctions(host){
         });
     }
     const processId = host.processId ?? 0x1000;
-    const directory = host.directory ?? createWindowDirectory();
+    const { directory } = host;
     /** What this library's guest code reads (`user-words.js`). */
     const userWords = createUserWords(host, word=>directory.mirror?.(processId, word));
     host.queue.whenStirred?.(userWords.stirred);
@@ -4867,6 +4875,15 @@ export function createWindowFunctions(host){
     /** Whether something has been drawn since the desktop was last shown. */
     let presentPending = false;
     /**
+     * The one context a program drew it through; undefined where there were several or the
+     * window manager drew.
+     *
+     * @type {any}
+     */
+    let presentFor;
+    /** Whether the clock was asked to show a draw held back (`showHeld`). */
+    let showing = false;
+    /**
      * When the windows on the screen last started to have something to
      * paint, by the guest's clock; null while none has.
      *
@@ -4875,6 +4892,7 @@ export function createWindowFunctions(host){
     let paintingSince = null;
     const painted = ()=>{
         presentPending = true;
+        presentFor = undefined;
         // Shown by the next look that finds nothing to paint.
         host.queue.stir?.(null);
     };
@@ -4887,8 +4905,44 @@ export function createWindowFunctions(host){
     const presentIfPainted = ()=>{
         if (presentPending)
         {
+            const dc = presentFor;
             presentPending = false;
-            host.present?.();
+            presentFor = undefined;
+            host.present?.(dc);
+        }
+    };
+
+    /** Whether a draw now is the middle of a paint pass (`WindowService.drawn`). */
+    const midPass = ()=>{
+        for (const record of windows.values())
+        {
+            if (paint.owesPaint(record) && !record.destroyed && shown(record) && !frozen(record))
+            {
+                const at = host.now?.() ?? 0;
+                paintingSince ??= at;
+                return at - paintingSince < PAINT_HOLD_MS;
+            }
+        }
+        paintingSince = null;
+        return false;
+    };
+
+    /** Shows what is held back once its time is over, for a program that never paints. */
+    const showHeld = ()=>{
+        if (!midPass())
+        {
+            presentIfPainted();
+            return;
+        }
+        // The pass may end with nothing painted: the look that finds it so has to come here.
+        host.queue.stir?.(null);
+        if (presentPending && !showing)
+        {
+            showing = host.later?.(PAINT_HOLD_MS - ((host.now?.() ?? 0)
+                - /** @type {number} */ (paintingSince)), ()=>{
+                showing = false;
+                showHeld();
+            }) ?? false;
         }
     };
 
@@ -5996,12 +6050,19 @@ export function createWindowFunctions(host){
         return next(0);
     };
 
+    /**
+     * Whether a key is down for the message being handled.
+     *
+     * @param {number} vk @param {unknown} [thread]
+     */
+    const keyDown = (vk, thread)=>(keyStateOf(host, vk, thread) & 0x8000) !== 0;
+
     /** The buttons and keys held, as a client mouse message's wParam reports them. */
-    const mouseKeys = ()=>{
+    const mouseKeys = (/** @type {unknown} */ thread = undefined)=>{
         let keys = 0;
         for (const [vk, bit] of MOUSE_KEYS)
         {
-            keys |= ((host.keyState?.(vk) ?? 0) & 0x8000) !== 0 ? bit : 0;
+            keys |= keyDown(vk, thread) ? bit : 0;
         }
         return keys;
     };
@@ -6347,7 +6408,7 @@ export function createWindowFunctions(host){
             {
                 const origin = geometry.clientOrigin(found.record);
                 entry.message = clientKind;
-                entry.wParam = (high | (client ? entry.wParam & 0xffff : mouseKeys())) >>> 0;
+                entry.wParam = (high | (client ? entry.wParam & 0xffff : mouseKeys(thread))) >>> 0;
                 entry.lParam = (((y - origin.y) & 0xffff) << 16 | (x - origin.x) & 0xffff) >>> 0;
             }
             else
@@ -6586,6 +6647,20 @@ export function createWindowFunctions(host){
     };
     let printSaid = false;
 
+    /**
+     * Whether a window's menu has Close to choose, which its box and Alt+F4 are too: not in a
+     * CS_NOCLOSE class, nor where the program grayed the item or took it out (that a gray one
+     * stops the key too is chosen, no test of Windows says it).
+     *
+     * @param {any} record
+     */
+    const closes = record=>{
+        const menu = menus.menuOf(record.systemMenu ?? 0);
+        const item = menu?.items.find((/** @type {any} */ each)=>each.id === SC_CLOSE);
+        return ((record.cls ?? classNamed(record.className))?.style & CS_NOCLOSE) === 0
+            && (!menu || Boolean(item) && ((item.state ?? 0) & (MF_GRAYED | MF_DISABLED)) === 0);
+    };
+
     /** The key of `MENU_KEYS` held with nothing pressed since, or 0. */
     let menuKey = 0;
     /**
@@ -6695,7 +6770,8 @@ export function createWindowFunctions(host){
                 }
                 if (hit === HTCLOSE)
                 {
-                    return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
+                    return !closes(record) ? 0 : send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE,
+                        message.lParam, thread);
                 }
                 if (hit === HTMENU)
                 {
@@ -6714,6 +6790,30 @@ export function createWindowFunctions(host){
             case WM_KEYDOWN:
             case WM_SYSKEYDOWN:
                 menuKey = MENU_KEYS.has(message.wParam & 0xff) ? message.wParam & 0xff : 0;
+                // Alt+F4, the window menu's shortcut for Close, posted: behind what is queued.
+                if (message.message === WM_SYSKEYDOWN && (message.wParam & 0xff) === VK_F4
+                    && (message.lParam & ALT_HELD) !== 0)
+                {
+                    const top = topLevelOf(record);
+                    if (closes(top))
+                    {
+                        host.queue.post({ hwnd: top.hwnd, message: WM_SYSCOMMAND,
+                            wParam: SC_CLOSE, lParam: 0 });
+                    }
+                }
+                // Shift+F10, the right button's click for a person without a mouse (msg.c
+                // WmShiftF10Seq): of no place, and F10 let go is the menu's still.
+                return message.message === WM_SYSKEYDOWN && (message.wParam & 0xff) === VK_F10
+                    && keyDown(VK_SHIFT, thread)
+                    ? andThen(send(record.hwnd, WM_CONTEXTMENU, record.hwnd, NO_PLACE, thread),
+                        ()=>0) : 0;
+            // The Menu key let go, posted as msg.c's WmVkAppsSeq has it.
+            case WM_KEYUP:
+                if ((message.wParam & 0xff) === VK_APPS)
+                {
+                    host.queue.post({ hwnd: record.hwnd, message: WM_CONTEXTMENU,
+                        wParam: record.hwnd, lParam: NO_PLACE });
+                }
                 return 0;
             case WM_SYSKEYUP: {
                 const alone = menuKey !== 0 && menuKey === (message.wParam & 0xff);
@@ -7067,12 +7167,6 @@ export function createWindowFunctions(host){
         caret,
     });
 
-    // A modifier as of the message being translated, as Windows reads the
-    // thread's synchronous state; the live state before any key was taken.
-    /** @param {number} vk */
-    const heldAsOfMessage = vk=>host.queue.heldAsOfMessage?.(vk)
-        ?? ((host.keyState?.(vk) ?? 0) & 0x8000) !== 0;
-
     /**
      * What TranslateMessage does: a key press becomes the character the
      * host's own keyboard layout made of it, posted after the press. That is
@@ -7095,10 +7189,10 @@ export function createWindowFunctions(host){
         const character = isDown
             ? host.queue.takeComposed?.(message.lParam, message.wParam & 0xffff)
                 ?? characterOf(message.wParam & 0xff, {
-                    shift: heldAsOfMessage(0x10),
-                    capsLock: ((host.keyState?.(0x14) ?? 0) & 0x0001) !== 0,
-                    control: heldAsOfMessage(0x11),
-                    alt: heldAsOfMessage(0x12),
+                    shift: keyDown(0x10),
+                    capsLock: (keyStateOf(host, 0x14) & 0x0001) !== 0,
+                    control: keyDown(0x11),
+                    alt: keyDown(0x12),
                 })
             : null;
         if (character !== null)
@@ -7222,7 +7316,7 @@ export function createWindowFunctions(host){
         capture: ()=>captured,
         releaseCapture,
         sysColor,
-        keyDown: key=>((host.keyState?.(key) ?? 0) & 0x8000) !== 0,
+        keyDown,
         allocate: host.allocate,
         release: host.release,
         block: host.block,
@@ -7360,6 +7454,7 @@ export function createWindowFunctions(host){
 
     const mdi = createMdi({
         host,
+        keyDown,
         call: (name, args)=>/** @type {any} */ (table)[name].handler(args),
         position: (args, thread)=>placeWindow(args, thread),
         send,
@@ -7566,27 +7661,17 @@ export function createWindowFunctions(host){
             ? runModal(hwnd >>> 0, thread, first) : 0),
 
         /**
-         * A window on the screen has an area to paint, and has had one for
-         * less than PAINT_HOLD_MS: a draw then is the middle of a pass -- a
-         * frame painted before the window inside it, a page's controls before
-         * the page -- and the desktop is shown when the pass ends. A window
-         * nobody paints for longer holds nothing back: a program drawing
-         * through GetDC every frame and never pumping its messages still has
-         * its frames seen.
+         * A program drew on the screen, which is shown: at once, or where a window on it has had
+         * an area to paint for less than PAINT_HOLD_MS, once the pass is over. A draw then is
+         * the middle of a pass -- a frame painted before the window inside it, a page's controls
+         * before the page. A window nobody paints for longer holds nothing back: a program
+         * drawing through GetDC and never pumping its messages has its picture seen, the last
+         * one too.
          */
-        painting(){
-            for (const record of windows.values())
-            {
-                if (paint.owesPaint(record) && !record.destroyed && shown(record)
-                    && !frozen(record))
-                {
-                    const at = host.now?.() ?? 0;
-                    paintingSince ??= at;
-                    return at - paintingSince < PAINT_HOLD_MS;
-                }
-            }
-            paintingSince = null;
-            return false;
+        drawn(dc){
+            presentFor = !presentPending || presentFor === dc ? dc : undefined;
+            presentPending = true;
+            showHeld();
         },
 
         /**
@@ -8762,8 +8847,7 @@ export function createWindowFunctions(host){
                 focus: focusWindow, setFocus, send, sendAcross, callProcedure, geometry,
                 emptied, askText, children: childrenOf,
                 defDlgProc: controls.helpers.dialogProc, markDefault: controls.helpers.markDefault,
-                keyDown: (/** @type {number} */ key)=>
-                    ((host.keyState?.(key) ?? 0) & 0x8000) !== 0,
+                keyDown,
                 show: (/** @type {number} */ hwnd, /** @type {unknown} */ thread)=>{
                     const record = live(hwnd);
                     return record ? showWindow(record, SW_SHOW, thread) : 0;

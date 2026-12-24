@@ -59,11 +59,11 @@ export function rowsOf(report){
     return found;
 }
 
-/** How long before the report each executor's rows were asked for, by its index.
+/** How long before the report each executor gave its rows, by its index.
  * @param {any} report @returns {[number, number][]} */
 const agesOf = report=>(Array.isArray(report) ? report : report.executors ?? [])
-    .filter((/** @type {any} */ one)=>one.agedMs !== undefined)
-    .map((/** @type {any} */ one)=>[one.index, one.agedMs]);
+    .filter((/** @type {any} */ one)=>one.answeredMsAgo !== undefined)
+    .map((/** @type {any} */ one)=>[one.index, one.answeredMsAgo]);
 
 /** @param {number} first @param {number} later @param {Row[]} one @param {Row[]} other */
 export function tell(first, later, one, other){
@@ -154,10 +154,10 @@ if (isMain(import.meta.url))
     const rows = rowsOf(report);
     const all = [...rows.keys()].sort((a, b)=>a - b);
     // Of a report that kept an old answer the later's code would look like the first's alone.
-    const old = agesOf(report).filter(([, ms])=>ms > 10_000);
+    const old = agesOf(report).filter(([, ms])=>ms > 15_000);
     if (old.length > 0)
     {
-        throw new Error('not measured: rows asked for long before the report, of executors '
+        throw new Error('not measured: rows from long before the report, of executors '
             + old.map(([index, ms])=>`${index} (${(ms / 1000).toFixed(0)} s)`).join(', '));
     }
     const pairs = values.pair ? [values.pair.split(',').map(Number)]

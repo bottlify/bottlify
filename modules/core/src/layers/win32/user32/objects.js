@@ -40,6 +40,7 @@ import {
 } from './icon-bits.js';
 import { charactersOf } from '../common/scan-windows.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
+import { keyStateOf } from './messages.js';
 import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
 import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
@@ -1749,9 +1750,8 @@ export function createObjectFunctions(options){
         return count;
     };
 
-    /** Whether a key is down as the thread's messages have it (GetKeyState). @param {number} key */
-    const keyDown = key=>((host.queue?.syncedKeyState?.(key) ?? host.keyState?.(key) ?? 0)
-        & 0x8000) !== 0;
+    /** Whether a key is down as the thread's messages have it. @param {number} key */
+    const keyDown = key=>(keyStateOf(host, key) & 0x8000) !== 0;
 
     /**
      * Whether an entry is what the message says was pressed: a virtual key with the modifiers

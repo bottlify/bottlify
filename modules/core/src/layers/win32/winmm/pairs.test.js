@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { gatePairs, sideOf } from '../common/text.fixture.js';
 import { createWinmmFunctions } from './functions.js';
+import { createMmioFunctions } from './mmio.js';
 
 const SND_ASYNC = 0x1;
 const SND_FILENAME = 0x20000;
@@ -19,6 +20,12 @@ const SND_RESOURCE = 0x40004;
 const [MCI_OPEN, MCI_INFO, MCI_CLOSE] = [0x803, 0x80a, 0x804];
 const [OPEN_ELEMENT, OPEN_ALIAS, OPEN_TYPE, INFO_FILE] = [0x200, 0x400, 0x2000, 0x200];
 const FILE = 'C:\\sound.wav';
+const [MMIO_PARSE, MMIO_INSTALLPROC] = [0x100, 0x10000];
+const [MMIOM_OPEN, MMIOM_RENAME] = [3, 6];
+/** Where the program's I/O procedure is. */
+const IO_PROCEDURE = 0x401000;
+/** @param {string} name */
+const fourcc = name=>new Uint32Array(Uint8Array.from(name, one=>one.charCodeAt(0)).buffer)[0];
 
 /** A tenth of a second of 8 kHz mono 8-bit sound as a WAVE file. */
 const WAVE = new Uint8Array(new Uint32Array([0x46464952, 36 + 800, 0x45564157, 0x20746d66,
@@ -35,6 +42,8 @@ const side = at=>sideOf({ ...at, make: (guest, bytes)=>{
     };
     /** @type {any[]} */
     const asked = [];
+    /** What the program's I/O procedure was called with. @type {{ message: number, texts: string[] }[]} */
+    const called = [];
     const winmm = createWinmmFunctions({ guest, now: ()=>0, allocate, free: ()=>{},
         readFile: async name=>{
             asked.push(name);
@@ -50,7 +59,15 @@ const side = at=>sideOf({ ...at, make: (guest, bytes)=>{
             asked.push([name, type]);
             return null;
         } });
-    return { fns: /** @type {Record<string, any>} */ (winmm.table), errors: [], asked };
+    const mmio = createMmioFunctions(/** @type {any} */ ({ guest, allocate, free: ()=>{},
+        files: { stat: ()=>null },
+        call: async(/** @type {number} */ entry, /** @type {number[]} */ [, message, ...names])=>{
+            assert.equal(entry, IO_PROCEDURE);
+            const text = at.wide ? guest.W : guest.A;
+            called.push({ message, texts: names.map(one=>text.optional(one) ?? '') });
+            return 0;
+        } }));
+    return { called, fns: /** @type {Record<string, any>} */ ({ ...winmm.table, ...mmio }), errors: [], asked };
 } });
 
 /** @typedef {ReturnType<typeof side>} Side */
@@ -145,7 +162,37 @@ gatePairs(side, {
             s.holds(name, FILE, 32), await sendCommand(s, 1, MCI_CLOSE, 0, 0));
         return answers;
     },
+    ...Object.fromEntries(['waveInGetDevCaps', 'midiInGetDevCaps', 'midiOutGetDevCaps',
+        'mixerGetDevCaps', 'mixerGetLineInfo', 'mixerGetLineControls'].map(name=>[name,
+        (/** @type {Side} */ s)=>s.call(name, 0, s.buffer(64), 64)])),
+    mmioOpen: async(s, text)=>{
+        const name = s.kept(text).replace(/\0/g, '') || 'none';
+        s.call('mmioInstallIOProc', fourcc('ABC '), IO_PROCEDURE, MMIO_INSTALLPROC);
+        const answers = [await s.call('mmioOpen', s.put(`${name}.abc+x`), 0, 0)];
+        assert.deepEqual(s.called.map(({ message, texts })=>[message, texts[0]]),
+            [[MMIOM_OPEN, `${name}.abc+x`]], 'handed the name in the width it was installed by');
+        for (const room of [4, 260])
+        {
+            const at = s.buffer(room);
+            s.text.write(at, 'C:\\a.wav', room);
+            answers.push(s.call('mmioOpen', at, 0, MMIO_PARSE) !== 0, s.text.read(at, room));
+        }
+        return answers;
+    },
+    mmioRename: async(s, text)=>{
+        const [from, to] = [`${s.kept(text)}.abc+x`, `${s.kept(text)}-`];
+        s.call('mmioInstallIOProc', fourcc('ABC '), IO_PROCEDURE, MMIO_INSTALLPROC);
+        const answer = await s.call('mmioRename', s.put(from), s.put(to), 0, 0);
+        assert.deepEqual(s.called.map(({ message, texts })=>[message, ...texts]),
+            [[MMIOM_RENAME, from, to]]);
+        return answer;
+    },
+    mmioStringToFOURCC: (s, text)=>[0, 0x10].map(flags=>
+        s.call('mmioStringToFOURCC', s.put(s.kept(text)), flags)),
     mciGetDeviceID: (s, text)=>s.call('mciGetDeviceID', s.put(s.kept(text))),
     mciGetDeviceIDFromElementID: (s, text)=>
         s.call('mciGetDeviceIDFromElementID', 1, s.put(text)),
-}, 12);
+}, 23, {
+    mmioOpen: 'mmio lays MMIOINFO out for a 32-bit process and cuts a block it allocates',
+    mmioRename: 'the same',
+});

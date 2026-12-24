@@ -72,6 +72,7 @@ function wideMachine({ callFunclet = ()=>0n, interpreter, vectored, host = {} } 
     const seh = createSeh64(/** @type {any} */ ({
         unwinder,
         guest,
+        writable: ()=>true,
         longState: ()=>({ gpr, eflags: 0x202, xmm: new Uint8Array(256), mxcsr: 0x1f80 }),
         currentThread: ()=>({}),
         vectored,
@@ -302,7 +303,7 @@ test('the 64-bit last-chance filter is asked while there is stack left for it', 
     {
         /** @type {any[]} */
         const ended = [];
-        const { seh, funclets } = wideMachine({ host: { isMapped: ()=>room,
+        const { seh, funclets } = wideMachine({ host: { writable: ()=>room,
             stackOverflowed: ()=>ended.push('overflowed'),
             terminate: (/** @type {any} */ what)=>ended.push(what.code) } });
         seh.table.SetUnhandledExceptionFilter.handler([0x71000]);
