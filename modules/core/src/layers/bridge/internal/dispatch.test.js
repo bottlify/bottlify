@@ -11,6 +11,7 @@ import { Convention } from './conventions.js';
 import { createParking, isParkedCall } from './parking.js';
 import { createDispatcher } from './dispatch.js';
 import { longMachine as machine64 } from './long-machine.fixture.js';
+import { shapeOf } from '../../../system/signature.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 
@@ -2013,6 +2014,23 @@ test('an undeclared address past 4 GiB a handler takes as its low dword is a los
             + ' taken as its low dword', 'loss']], 'once, the first one cut; a handle, a sign\'s'
             + ' ones, a half read whole and one declared are none');
     });
+
+test('what a 64-bit caller leaves above a declared dword is no loss, and a handle\'s is', ()=>{
+    // PuTTY's CreateFontA: a compiler writes an int argument's four bytes on the stack alone.
+    /** @type {string[]} */
+    const said = [];
+    const { dispatcher } = machine64({
+        registers: { rcx: 0x1_0000_0001n, r11: 0x1_0000_0002n, r8: 0x1_0000_0003n, r9: 0n },
+        divergence: (api, detail)=>said.push(`${api}: ${detail}`) });
+    const typed = (/** @type {string} */ sig)=>({ ...STDCALL, ...shapeOf({ sig }),
+        handler: ()=>0 });
+    dispatcher.register(1, { name: 'X!Font', ...typed('HFONT Font(int h, DWORD w, BYTE c)') });
+    dispatcher.register(2, { name: 'X!Handle', ...typed('BOOL Handle(DWORD d, HANDLE h)') });
+    dispatcher.dispatch(1);
+    dispatcher.dispatch(2);
+    assert.deepEqual(said, ['X!Handle: argument 1, 0x100000002, an address past 4 GiB taken as'
+        + ' its low dword']);
+});
 
 test('an address cut after a float is a loss: the float\'s own dword alone is skipped',
     ()=>{

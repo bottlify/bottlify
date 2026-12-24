@@ -1313,9 +1313,6 @@ export function createGraphicsModule(){
                 const screen = services.screen;
                 const rects = windowsAbove(win32.windows(), holder,
                     { left: 0, top: 0, right: screen.width, bottom: screen.height });
-                // ponytail: the whole desktop is uploaded at each paint while a
-                // window is over the picture; only the windows' rows if a
-                // dialog that paints often over a game shows in a profile.
                 const desktop = rects.length > 0 ? screens.compose() : null;
                 state.shown.overlay(desktop, desktop ? rects : []);
             };

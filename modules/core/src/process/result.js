@@ -6,7 +6,8 @@
 
 /**
  * @typedef {{ code: number, diagnostics: any, systemLibraries: string[], journal?: any }
- *     | { message: string, diagnostics: any, memoryRefused: boolean }} Report
+ *     | { message: string, reason?: string, diagnostics: any, memoryRefused: boolean }} Report
+ *     `reason`: what `run` rejected with there (`fail` in controller.js), where it had begun
  */
 
 /**

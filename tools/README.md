@@ -105,7 +105,7 @@ machine's data. Run `node tools/run/ui-layout.mjs [card regex] (launcher running
 run -> 1
 ```
 
-From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1`. Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).
+From `node tools/run/install-watch.mjs --bundle wine-d3d8 --args stateblock --every 5 --minutes 1`. Each line is seconds since the start and what happened: OUT is what the program printed, divergence a call answered otherwise than Windows would, then how each process ended. `loss` is something the program made that did not happen; NO ROOM names the option that gives a setup larger than its machine the room. Here Wine's stateblock test ran 9283 checks and one failed (render state 0x9b read back 1.0, expected 0).
 
 ### What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?
 
@@ -1180,6 +1180,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-frame-writes.mjs`](checks/check-frame-writes.mjs) - Every write of the frame table is told to the runtime (flat addressing holds) (`npm run check:boundaries`)
 - [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
 - [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
+- [`checks/check-text-pairs.mjs`](checks/check-text-pairs.mjs) - no A function and its W twin are written apart past the baseline (`node tools/checks/check-text-pairs.mjs [--write] [--list [library]]`)
 - [`checks/check-control-structs.mjs`](checks/check-control-structs.mjs) - no common control reads a structure in guest memory by a number past the baseline (`node tools/checks/check-control-structs.mjs [--list]`)
 - [`checks/check-source-characters.mjs`](checks/check-source-characters.mjs) - Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread? (`node tools/checks/check-source-characters.mjs`)
 - [`checks/check-bundle-characters.mjs`](checks/check-bundle-characters.mjs) - Every built Core JavaScript file fits in Latin-1, including regular expressions (`npm run build && node tools/checks/check-bundle-characters.mjs`)

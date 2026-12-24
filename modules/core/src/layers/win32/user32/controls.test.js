@@ -12,7 +12,7 @@ import { createWindowFunctions } from './windows.js';
 import { MSG } from './structs.js';
 import { createGdiFunctions } from '../gdi32/functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
-import { surfaceForDibSection } from '../../graphics/gdi/surface.js';
+import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { createScreen } from '../../graphics/gdi/screen.js';
 import { createCommonControls } from '../comctl32/controls.js';
 import { createRichEditControls } from '../riched/richedit.js';
@@ -359,7 +359,8 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
                 {
                     return screen.surfaceFor(dc);
                 }
-                return bitmap.bits ? surfaceForDibSection(bitmap, memory.bytes, 0) : null;
+                return bitmap.pixels ? surfaceForDdb(bitmap)
+                    : bitmap.bits ? surfaceForDibSection(bitmap, memory.bytes, 0) : null;
             },
             ...(engine ? {
                 fontMetrics: metricsOf,
@@ -390,6 +391,7 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
             release: (hwnd, hdc)=>gdi.table.ReleaseDC.handler([hwnd, hdc]),
         }),
         draw: gdi.draw,
+        bitmapSize: bitmap=>gdi.bitmapSize(bitmap),
         windowService: service=>{
             windowService = service;
         },
@@ -1416,6 +1418,38 @@ test('an edit places its caret and selection where the drawn text ends', async()
     assert.equal(context.desktop.read(left + 1 + width + 1, y), paper);
 });
 
+test('a bitmap caret inverts where its bitmap is white, and moves without a trace', async()=>{
+    // PuTTY gives the system a caret of zeros, so as to draw a cursor of its own.
+    const context = setup({ engine: true });
+    const dialog = await openDialog(context);
+    context.memory.writeMemory(OUT, new Uint8Array(8));
+    context.fns.ClientToScreen.handler([dialog, OUT]);
+    const [left, top] = [context.memory.u32(OUT), context.memory.u32(OUT + 4)];
+    const [x, y] = [2, 1];
+    const pixels = (/** @type {number} */ dx = 0)=>[0, 1, 2, 3].map(at=>
+        context.desktop.read(left + x + dx + (at & 1), top + y + (at >> 1)) & 0xffffff);
+    const before = pixels();
+    const moved = pixels(4);
+    const caretOf = async(/** @type {number[]} */ rows)=>{
+        context.memory.writeMemory(OUT, new Uint8Array(rows.flatMap(row=>[row, 0])));
+        const bitmap = context.gdi.table.CreateBitmap.handler([2, 2, 1, 1, OUT]);
+        assert.equal(context.fns.CreateCaret.handler([dialog, bitmap, 0, 0]), 1);
+        context.fns.SetCaretPos.handler([x, y]);
+        context.fns.ShowCaret.handler([dialog]);
+    };
+    const inverted = (/** @type {number} */ colour)=>~colour & 0xffffff;
+    await caretOf([0x80, 0x40]);
+    assert.deepEqual(pixels(), [inverted(before[0]), before[1], before[2], inverted(before[3])],
+        'a diagonal');
+    context.fns.SetCaretPos.handler([x + 4, y]);
+    assert.deepEqual(pixels(), before);
+    assert.deepEqual(pixels(4), [inverted(moved[0]), moved[1], moved[2], inverted(moved[3])]);
+    context.fns.DestroyCaret.handler([]);
+    assert.deepEqual(pixels(4), moved);
+    await caretOf([0, 0]);
+    assert.deepEqual(pixels(), before, 'one of zeros shows nothing');
+});
+
 test('an edit shows the thread\'s caret: the one GetCaretPos reads and HideCaret hides', async()=>{
     // The real edit control creates the caret when it gains the focus and
     // destroys it when it loses it; a program that asks where the caret is,
@@ -1792,6 +1826,25 @@ test('a dropdown list drops a list of its own under the field, and a click there
         assert.deepEqual(codes(), [CBN_DROPDOWN, CBN_SELENDCANCEL, CBN_CLOSEUP,
             CBN_DROPDOWN, CBN_SELENDCANCEL, CBN_CLOSEUP]);
     });
+
+test('the length of a combo box\'s text is its edit\'s, as the text itself is', async()=>{
+    // 7-Zip asks the length of the archive's name first, and reads no name of length 0.
+    const context = setup();
+    const dialog = await openDialog(context);
+    for (const style of [0x0001, 0x0002])
+    {
+        context.memory.putString(TEXT, 'ComboBox');
+        const combo = context.fns.CreateWindowExA.handler([0, TEXT, 0,
+            WS_CHILD | WS_VISIBLE | style, 8, 60, 100, 120, dialog, 500, HINSTANCE, 0]);
+        assert.equal(await context.fns.GetWindowTextLengthA.handler([combo]), 0);
+        context.memory.putString(TEXT, 'numbers.7z');
+        await context.fns.SetWindowTextA.handler([combo, TEXT]);
+        assert.equal(await context.fns.GetWindowTextLengthA.handler([combo]), 10);
+        assert.equal(await context.fns.GetWindowTextLengthW.handler([combo]), 10);
+        assert.equal(await context.fns.GetWindowTextA.handler([combo, OUT, 32]), 10);
+        assert.equal(context.memory.readCString(OUT, 32), 'numbers.7z');
+    }
+});
 
 test('a combo box\'s list is a window of its own for the combo box\'s whole life', async()=>{
     // A program measures or subclasses the list GetComboBoxInfo names

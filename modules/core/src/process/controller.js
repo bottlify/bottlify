@@ -97,7 +97,8 @@ export function processController(deps){
          *
          * @param {Object} [runOptions]
          * @param {number} [runOptions.maxTurns]
-         *     Turns in which the guest ran something. A turn that ran nothing
+         *     Turns in which the guest ran something, for a caller that wants an endless
+         *     program ended; no limit unless it is named. A turn that ran nothing
          *     is the machine waiting -- on a fetch, on a timer -- and waiting
          *     is not the work this bounds: with a yield every turn, a wait of
          *     a few seconds is tens of thousands of such turns.
@@ -109,7 +110,7 @@ export function processController(deps){
          *     bounds it here.
          * @returns {Promise<number>} the guest's exit code
          */
-        async run({ maxTurns = 200000, timeoutMs = null } = {}){
+        async run({ maxTurns = Infinity, timeoutMs = null } = {}){
             stopAsked.value = false;
             let worked = 0;
             const startedAt = performance.now();

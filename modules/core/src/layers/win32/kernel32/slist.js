@@ -9,9 +9,9 @@ import { signed } from '../../../system/signature.js';
 
 /**
  * Interlocked singly linked lists: a LIFO of entries the program owns, each
- * an SLIST_ENTRY whose first word is the next one's address, under an
- * SLIST_HEADER of three fields on a 32-bit system -- the first entry, the
- * depth as a WORD and a WORD sequence that moves with every change.
+ * an SLIST_ENTRY whose first pointer is the next one's address, under an
+ * SLIST_HEADER of three fields - the first entry, the depth as a WORD and a
+ * sequence that moves with every change: eight bytes, on x86-64 sixteen.
  *
  * On Windows each operation is one `lock cmpxchg8b` on the header. Here each
  * is one host call, and the header moves by one compare-and-swap of its
@@ -21,14 +21,6 @@ import { signed } from '../../../system/signature.js';
  * it, so a program that reads it or pushes with its own compare-exchange
  * finds the same words.
  */
-
-/** SLIST_HEADER on a 32-bit system. */
-const HEADER = Object.freeze({
-    NEXT: 0,
-    DEPTH: 4,
-    SEQUENCE: 6,
-    SIZE: 8,
-});
 
 /**
  * @typedef {Object} SListHost
@@ -58,27 +50,37 @@ const FAST_PUSH_LENGTH = 9;
 export function createSListFunctions(host){
     const { guest } = host;
 
-    /** The header's fields, out of its quadword read once. @param {bigint} quad */
-    const fieldsOf = quad=>({
-        next: Number(quad >> BigInt(HEADER.NEXT * 8) & 0xffffffffn),
-        depth: Number(quad >> BigInt(HEADER.DEPTH * 8) & 0xffffn),
-        sequence: Number(quad >> BigInt(HEADER.SEQUENCE * 8) & 0xffffn),
-    });
-
-    /** @param {number} header */
-    const readHeader = header=>fieldsOf(guest.u64(header));
+    /** Whether the header is x86-64's, of two quadwords. */
+    const wide = guest.pointerSize === 8;
 
     /**
-     * @param {number} header @param {number} next @param {number} depth
-     * @param {number} sequence
+     * The header's fields, as `at` has them: at 32 bits out of its quadword read once, and at 64
+     * the depth's word, 48 bits of sequence, and the first entry's address a quadword on.
+     *
+     * @param {number} at @param {bigint} quad  its first quadword
      */
-    const writeHeader = (header, next, depth, sequence)=>{
-        const bytes = new Uint8Array(HEADER.SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(HEADER.NEXT, next >>> 0, true);
-        view.setUint16(HEADER.DEPTH, depth & 0xffff, true);
-        view.setUint16(HEADER.SEQUENCE, sequence & 0xffff, true);
-        guest.setBytes(header, bytes);
+    const fieldsOf = (at, quad)=>(wide
+        ? { next: guest.ptr(at + 8), depth: Number(quad & 0xffffn), sequence: Number(quad >> 16n) }
+        : { next: Number(quad & 0xffffffffn), depth: Number(quad >> 32n & 0xffffn),
+            sequence: Number(quad >> 48n) });
+
+    /** The first quadword of a header that holds this. @param {number} next */
+    const quadOf = (next, /** @type {number} */ depth, /** @type {number} */ sequence)=>(wide
+        ? BigInt(depth & 0xffff) | BigInt.asUintN(48, BigInt(sequence)) << 16n
+        : BigInt(next >>> 0) | BigInt(depth & 0xffff) << 32n | BigInt(sequence & 0xffff) << 48n);
+
+    /**
+     * Writes that quadword in place, and the address beside it.
+     *
+     * @param {number} at @param {number} next @param {bigint} quad
+     */
+    const writeHeader = (at, next, quad)=>{
+        guest.set32(at, Number(quad & 0xffffffffn));
+        guest.set32(at + 4, Number(quad >> 32n));
+        if (wide)
+        {
+            guest.setPtr(at + 8, next);
+        }
     };
 
     /**
@@ -95,19 +97,19 @@ export function createSListFunctions(host){
         for (;;)
         {
             const was = guest.u64(header);
-            const { header: next, answer } = step(fieldsOf(was));
+            const { header: next, answer } = step(fieldsOf(header, was));
             if (next === undefined)
             {
                 return answer;
             }
             const [first, depth, sequence] = next;
-            if (host.compareExchangeU64 === undefined)
+            const value = quadOf(first, depth, sequence);
+            // A program changes a 64-bit header through these calls alone, one at a time here.
+            if (wide || host.compareExchangeU64 === undefined)
             {
-                writeHeader(header, first, depth, sequence);
+                writeHeader(header, first, value);
                 return answer;
             }
-            const value = BigInt(first >>> 0) | BigInt(depth & 0xffff) << 32n
-                | BigInt(sequence & 0xffff) << 48n;
             if (host.compareExchangeU64(header, was, value) === was)
             {
                 return answer;
@@ -122,7 +124,7 @@ export function createSListFunctions(host){
      * @param {number} header @param {number} first @param {number} last @param {number} count
      */
     const pushList = (header, first, last, count)=>change(header, now=>{
-        guest.set32(last, now.next);
+        guest.setPtr(last, now.next);
         return { header: [first, now.depth + count, now.sequence + 1], answer: now.next };
     });
 
@@ -136,11 +138,16 @@ export function createSListFunctions(host){
      * fastcall, so the export is four instructions that put the two
      * registers on the stack under the return address and go on to a stdcall
      * trap of all four arguments, which pops the two the caller pushed with
-     * them:
+     * them. x86-64 has one convention, and there it is a trap as any other:
      *
      *     pop eax; push edx; push ecx; push eax; jmp <slist-push-list>
      */
-    const pushListFast = {
+    const pushListFast = wide ? {
+        argBytes: 16,
+        /** @param {number[]} args */
+        handler: ([header, first, last, count])=>
+            pushList(wholeAddress(header), wholeAddress(first), wholeAddress(last), count >>> 0),
+    } : {
         argBytes: 16,
         /** @param {TrapBuilder} builder */
         guest: builder=>{
@@ -170,7 +177,7 @@ export function createSListFunctions(host){
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>{
-                guest.fill(wholeAddress(header), 0, HEADER.SIZE);
+                guest.fill(wholeAddress(header), 0, wide ? 16 : 8);
                 return 0;
             },
         },
@@ -178,7 +185,8 @@ export function createSListFunctions(host){
         QueryDepthSList: {
             sig: 'USHORT QueryDepthSList(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
-            handler: ([header])=>readHeader(wholeAddress(header)).depth,
+            handler: ([header])=>fieldsOf(wholeAddress(header),
+                guest.u64(wholeAddress(header))).depth,
         },
 
         InterlockedPushEntrySList: {
@@ -208,7 +216,7 @@ export function createSListFunctions(host){
             /** @param {number[]} args */
             handler: ([header])=>change(wholeAddress(header), now=>(now.next === 0
                 ? { answer: 0 }
-                : { header: [guest.u32(now.next), now.depth - 1, now.sequence + 1],
+                : { header: [guest.ptr(now.next), now.depth - 1, now.sequence + 1],
                     answer: now.next })),
         },
 

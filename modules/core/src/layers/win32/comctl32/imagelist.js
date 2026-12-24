@@ -1251,7 +1251,7 @@ export function createImageLists(host){
          * The list is cut to that many images or grown to it, and keeps room
          * for one more (Wine's test_imagelist_storage). The images it keeps
          * are its first; the places it gains are blank until the program
-         * replaces them, as it is documented to.
+         * replaces them, as it is documented to: transparent in a masked list.
          */
         ImageList_SetImageCount: {
             sig: 'BOOL ImageList_SetImageCount(HIMAGELIST himl, UINT uNewCount)',
@@ -1262,6 +1262,11 @@ export function createImageLists(host){
                 if (!list || !resize(list, wanted + 1, Math.min(list.count, wanted)))
                 {
                     return 0;
+                }
+                if (host.gdi32 && list.mask !== 0 && wanted > list.count)
+                {
+                    withDCs([list.mask], target=>gdi('PatBlt', target, list.count * list.cx, 0,
+                        (wanted - list.count) * list.cx, list.cy, WHITENESS));
                 }
                 list.count = wanted;
                 return 1;

@@ -77,14 +77,7 @@ export function longMachine({ registers = {}, xmm = new Map(), words = new Map()
 export function callLong(method, object, machine){
     const { dispatcher, r } = longMachine(machine);
     const declared = shapeOf(method, { method: true });
-    dispatcher.register(1, { name: 'X!Method', convention: Convention.STDCALL,
-        argBytes: declared.argBytes,
-        ...declared.quadwords ? { quadwords: declared.quadwords } : {},
-        ...declared.floats ? { floats: declared.floats } : {},
-        ...declared.structs ? { structs: declared.structs } : {},
-        ...declared.addresses ? { addresses: declared.addresses } : {},
-        ...declared.sizes ? { sizes: declared.sizes } : {},
-        ...declared.numbers ? { numbers: declared.numbers } : {},
+    dispatcher.register(1, { ...declared, name: 'X!Method', convention: Convention.STDCALL,
         /** @param {number[]} args */
         handler: args=>method.invoke?.(object, args.map((value, at)=>(
             declared.addresses?.includes(at) ? wholeAddress(value) : value)).slice(1)) ?? 0 });

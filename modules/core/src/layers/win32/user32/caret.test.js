@@ -31,8 +31,8 @@ function caretOver({ thread = { current: 'main' } } = {}){
     const inverted = [];
     /** @type {number[]} */
     const errors = [];
-    /** @type {string[]} */
-    const said = [];
+    /** What was inverted by a bitmap: the window, the place, the bitmap. @type {number[][]} */
+    const stamped = [];
     let painted = 0;
     /** @type {(thread: unknown) => void} */
     let ended = ()=>assert.fail('no listener');
@@ -48,6 +48,7 @@ function caretOver({ thread = { current: 'main' } } = {}){
                 inverted.push({ hwnd: hdc - 1, rect, gray });
                 return true;
             },
+            invertBy: (hdc, x, y, bitmap)=>stamped.push([hdc - 1, x, y, bitmap]) > 0,
         },
         painted: ()=>{
             painted++;
@@ -55,13 +56,12 @@ function caretOver({ thread = { current: 'main' } } = {}){
         bitmapSize: handle=>(handle === 0x500 ? { width: 3, height: 9 } : null),
         guest: guestOver(memory),
         setLastError: code=>errors.push(code),
-        divergence: (api, detail)=>said.push(`${api}: ${detail}`),
     });
     const point = ()=>{
         const view = new DataView(memory.buffer, POINT, 8);
         return [view.getInt32(0, true), view.getInt32(4, true)];
     };
-    return { caret, table: /** @type {any} */ (caret.table), windows, inverted, errors, said,
+    return { caret, table: /** @type {any} */ (caret.table), windows, inverted, stamped, errors,
         point, thread, ended,
         painted: ()=>painted };
 }
@@ -153,12 +153,19 @@ test('a new caret replaces the old one, and a window gone takes its caret', ()=>
     assert.equal(m.inverted.length, 3, 'and nothing is drawn into a window that is not there');
 });
 
-test('a bitmap caret takes the bitmap\'s size, and says it is drawn as a rectangle', ()=>{
+test('a bitmap caret is drawn and taken off by its bitmap, not its rectangle', ()=>{
     const m = caretOver();
     m.table.CreateCaret.handler([0x10, 0x500, 40, 40]);
     m.table.ShowCaret.handler([0]);
-    assert.deepEqual(m.inverted[0].rect, { left: 0, top: 0, right: 3, bottom: 9 });
-    assert.equal(m.said.length, 1);
+    m.table.SetCaretPos.handler([5, 7]);
+    m.table.DestroyCaret.handler([]);
+    assert.deepEqual(m.stamped, [[0x10, 0, 0, 0x500], [0x10, 0, 0, 0x500], [0x10, 5, 7, 0x500],
+        [0x10, 5, 7, 0x500]]);
+    assert.equal(m.inverted.length, 0);
+    // A handle that is no bitmap leaves the size it was given.
+    m.table.CreateCaret.handler([0x10, 0x501, 4, 6]);
+    m.table.ShowCaret.handler([0]);
+    assert.deepEqual(m.inverted[0].rect, { left: 0, top: 0, right: 4, bottom: 6 });
 });
 
 test('the caret is the thread\'s: another thread has its own, and none in another\'s window', ()=>{

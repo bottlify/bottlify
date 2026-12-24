@@ -45,6 +45,7 @@ export const BASELINES = {
     'tools/checks/method-signatures-baseline.json': 'tools/checks/check-method-signatures.mjs',
     'tools/checks/pointer-outs-baseline.json': 'tools/checks/check-pointer-outs.mjs',
     'tools/checks/struct-tables-baseline.json': 'tools/checks/check-struct-tables.mjs',
+    'tools/checks/text-pairs-baseline.json': 'tools/checks/check-text-pairs.mjs',
     'tools/checks/tools-types-baseline.json': 'tools/checks/check-tools-types.mjs',
 };
 

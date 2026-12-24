@@ -16,13 +16,11 @@ import { wholeAddress } from '../common/pointers.js';
  * queue's does on Windows: GetCaretPos with no caret answers where the last
  * one was.
  *
- * It is drawn by inverting its rectangle in its window's client area, so
- * drawing it twice takes it away again and nothing has to be kept of what
- * was under it. That makes the bookkeeping the whole of it: whether the
- * pixels are inverted right now. A paint of the window would paint over an
- * inverted caret and leave the next inversion drawing a stray one, so a
- * paint takes the caret off first and puts it back after (`paintStarts`,
- * `paintEnds`), as BeginPaint and EndPaint do on Windows.
+ * Its rectangle, or its bitmap's white, is inverted, so drawing it twice takes
+ * it away and nothing is kept of what was under it. A paint would cover an
+ * inverted caret and the next inversion draw a stray one, so a paint takes it
+ * off first and puts it back after (`paintStarts`, `paintEnds`), as BeginPaint
+ * and EndPaint do on Windows.
  *
  * It does not blink. A blink is a redraw of the window twice a second for
  * as long as the program waits for a key, and a display that counts frames
@@ -48,7 +46,7 @@ const GRAY_CARET = 1;
  * @property {number} hwnd
  * @property {number} width
  * @property {number} height
- * @property {boolean} gray
+ * @property {number} bitmap     The program's, which gives the shape; 0 a rectangle, 1 a grey one.
  * @property {number} hidden     How many HideCarets are outstanding.
  * @property {boolean} on        Whether its rectangle is inverted on the screen now.
  * @property {boolean} suspended Taken off for a paint of its window.
@@ -63,13 +61,13 @@ const GRAY_CARET = 1;
  * @property {(record: any) => number} contextOn  A context on the client area, or 0.
  * @property {(record: any, hdc: number) => void} release
  * @property {{ invert?: (hdc: number, rect: { left: number, top: number, right: number,
- *     bottom: number }, halftone?: boolean) => boolean } | null | undefined} draw
+ *     bottom: number }, halftone?: boolean) => boolean, invertBy?: (hdc: number, x: number,
+ *     y: number, bitmap: number) => boolean } | null | undefined} draw
  * @property {() => void} [painted]  Told the screen changed outside a paint.
  * @property {(handle: number) => { width: number, height: number } | null} [bitmapSize]
  * @property {(index: number) => number} [metric]  GetSystemMetrics.
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} [setLastError]
- * @property {(api: string, detail: string) => void} [divergence]
  */
 
 /**
@@ -82,7 +80,6 @@ export function createCaret(host){
      * @type {Map<unknown, { caret: Caret | null, x: number, y: number }>}
      */
     const threads = new Map();
-    let bitmapSaid = false;
 
     /** @param {unknown} thread */
     const stateOf = thread=>{
@@ -109,7 +106,7 @@ export function createCaret(host){
     };
 
     /**
-     * Inverts the caret's rectangle, which draws it or takes it away.
+     * Inverts the caret's rectangle, or by its bitmap, which draws it or takes it away.
      *
      * @param {Caret} caret @param {{ x: number, y: number }} at
      */
@@ -122,8 +119,15 @@ export function createCaret(host){
         }
         try
         {
-            host.draw?.invert?.(hdc, { left: at.x, top: at.y, right: at.x + caret.width,
-                bottom: at.y + caret.height }, caret.gray);
+            if (caret.bitmap > GRAY_CARET)
+            {
+                host.draw?.invertBy?.(hdc, at.x, at.y, caret.bitmap);
+            }
+            else
+            {
+                host.draw?.invert?.(hdc, { left: at.x, top: at.y, right: at.x + caret.width,
+                    bottom: at.y + caret.height }, caret.bitmap === GRAY_CARET);
+            }
         }
         finally
         {
@@ -226,26 +230,17 @@ export function createCaret(host){
                 let across = width | 0;
                 let down = height | 0;
                 const handle = wholeAddress(bitmap);
-                if (handle > GRAY_CARET)
+                const size = handle > GRAY_CARET ? host.bitmapSize?.(handle) ?? null : null;
+                if (size)
                 {
-                    const size = host.bitmapSize?.(handle) ?? null;
-                    if (size)
-                    {
-                        across = size.width;
-                        down = size.height;
-                    }
-                    if (!bitmapSaid)
-                    {
-                        bitmapSaid = true;
-                        host.divergence?.('CreateCaret',
-                            'a bitmap caret is drawn as its inverted rectangle');
-                    }
+                    across = size.width;
+                    down = size.height;
                 }
                 state.caret = {
                     hwnd: record.hwnd >>> 0,
                     width: across > 0 ? across : host.metric?.(SM_CXBORDER) ?? 1,
                     height: down > 0 ? down : host.metric?.(SM_CYBORDER) ?? 1,
-                    gray: handle === GRAY_CARET,
+                    bitmap: size || handle === GRAY_CARET ? handle : 0,
                     hidden: 1,
                     on: false,
                     suspended: false,

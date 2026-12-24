@@ -120,6 +120,7 @@ import { relayFromArgv, rootsFromArgv } from '../lib/relay-option.mjs';
 import { diskDirectory } from '../lib/disk-directory.mjs';
 import { cpuProfiler } from '../lib/thread-profile.mjs';
 import { toPng } from '../lib/png.mjs';
+import { describeNoRoom } from '../lib/run-report.mjs';
 import { isButtonClass, label } from './wizard-buttons.mjs';
 import { createApp } from '../../modules/core/src/app.js';
 import { createMemoryDirectory }
@@ -488,10 +489,21 @@ let app = await createApp(runOptions);
 // The machine's hive before any program ran: what a `--layer` leaves out of its registry.
 const resumed = fromDir ? readSession(fromDir) : null;
 const hiveBefore = resumed?.before ?? app.registry().toJSON();
+let roomAdvised = false;
+/** Says once what gives the run more room, where that is what it lacked. @param {any} said */
+const adviseRoom = said=>{
+    const advice = roomAdvised ? null : describeNoRoom(said, { memory, machine });
+    if (advice !== null)
+    {
+        roomAdvised = true;
+        console.log(seconds(), advice);
+    }
+};
 /** @param {any} running */
 const watchEvents = running=>{
     for (const name of ['process-create', 'process-child', 'process-started', 'process-resumed',
-        'process-server', 'process-server-exit', 'error', 'exit', 'divergence', 'message-box',
+        'process-server', 'process-server-exit', 'error', 'loss', 'exit', 'divergence',
+        'message-box',
         'unimplemented', 'library-missing', 'libraries-missing',
         // `--debug-strings`: what the programs say through OutputDebugString --
         // a client's own log and its assertions, which name where it gave up.
@@ -501,9 +513,12 @@ const watchEvents = running=>{
         // a fault came through and the guest frames that called it are
         // past the length the other events are cut to.
         const [stack, record] = name === 'error' ? [6000, 12000] : [800, 900];
-        running.on(name, (/** @type {any} */ event)=>console.log(seconds(), name,
-            JSON.stringify(event, (key, value)=>(key === 'error' && value
-                ? String(value.stack ?? value).slice(0, stack) : value))?.slice(0, record)));
+        running.on(name, (/** @type {any} */ event)=>{
+            console.log(seconds(), name, JSON.stringify(event, (key, value)=>(
+                key === 'error' && value ? String(value.stack ?? value).slice(0, stack)
+                    : value))?.slice(0, record));
+            adviseRoom(event?.error ?? event);
+        });
     }
 };
 watchEvents(app);
@@ -1073,6 +1088,7 @@ else
     }
     catch (e){
         console.log('stopped:', e instanceof Error ? e.stack?.slice(0, 1500) : e);
+        adviseRoom(e);
     }
 }
 let goingOn = resumed?.session ?? null;
@@ -1110,6 +1126,7 @@ for (const line of thenLines)
     }
     catch (e){
         console.log('stopped:', e instanceof Error ? e.stack?.slice(0, 1500) : e);
+        adviseRoom(e);
     }
 }
 printJournal();

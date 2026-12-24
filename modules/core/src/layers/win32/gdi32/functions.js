@@ -35,28 +35,9 @@ import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeAnsi, encodeAnsi } from '../kernel
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 import {
-    BITMAP,
-    BITMAPINFOHEADER,
-    LF_FACESIZE,
-    LOGFONTA,
-    LOGFONTW_SIZE,
-    colorEntryBytes,
-    ddbStride,
-    dibStride,
-    isDibHeaderSize,
-    logFontBytes,
-    readBitmapInfoHeader,
-    readLogBrush,
-    readLogFont,
-    readLogFontW,
-    readLogPalette,
-    readLogPen,
-    paletteEntryToPixel,
-    writePoint,
-    writeSize,
-    writeTextMetrics,
-    writeTextMetricsW,
-    isDashed,
+    BITMAP, BITMAPINFOHEADER, LF_FACESIZE, LOGFONT, colorEntryBytes, ddbStride, dibStride,
+    isDibHeaderSize, logFontBytes, readBitmapInfoHeader, readLogBrush, readLogFont, readLogPalette,
+    readLogPen, paletteEntryToPixel, writePoint, writeSize, writeTextMetrics,
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
@@ -248,6 +229,7 @@ const BLACK = 0x00000000;
 /** ExtTextOut's clip flag, and the plain copy a bitmap is drawn with. */
 const ETO_CLIPPED = 0x0004;
 const SRCCOPY = 0x00cc0020;
+const SRCINVERT = 0x00660046;
 
 /** GetDeviceCaps indices this layer has an answer for. */
 const DRIVERVERSION = 0;
@@ -2722,7 +2704,7 @@ export function createGdiFunctions(host){
             return 0;
         }
         const request = asked !== undefined ? asked : (logfont >>> 0) === 0 ? null
-            : (wide ? readLogFontW : readLogFont)(guest, logfont >>> 0);
+            : readLogFont(guest, logfont >>> 0, wide ? guest.W : guest.A);
         const charSet = request ? request.charSet : DEFAULT_CHARSET;
         const named = request && request.faceName !== '' ? knownFace(request.faceName) : null;
         const faces = charSet !== DEFAULT_CHARSET && charSet !== ANSI_CHARSET ? []
@@ -2739,7 +2721,7 @@ export function createGdiFunctions(host){
         // Read before the first await: after it the processor is whoever's
         // the scheduler chose.
         const thread = host.callerThread?.();
-        const logSize = wide ? LOGFONTW_SIZE : LOGFONTA.SIZE;
+        const logSize = LOGFONT.sizeOf(4, wide ? 2 : 1);
         const unit = wide ? 2 : 1;
         const enumSize = logSize + (LF_FULLFACESIZE + 2 * LF_FACESIZE) * unit;
         const metricSize = wide ? NEWTEXTMETRICEXW_SIZE : NEWTEXTMETRICEXA_SIZE;
@@ -2759,14 +2741,15 @@ export function createGdiFunctions(host){
                     const metrics = metricsOf(font);
                     const bytes = new Uint8Array(enumSize);
                     bytes.set(logFontBytes({ ...font, height: metrics.height,
-                        width: metrics.aveCharWidth, weight: metrics.weight }, wide));
+                        width: metrics.aveCharWidth, weight: metrics.weight },
+                    wide ? guest.W : guest.A));
                     putText(bytes, logSize, face.substitute ?? face.name, wide);
                     putText(bytes, logSize + LF_FULLFACESIZE * unit, 'Regular', wide);
                     putText(bytes, logSize + (LF_FULLFACESIZE + LF_FACESIZE) * unit, 'Western',
                         wide);
                     guest.setBytes(block, bytes);
                     guest.fill(block + enumSize, 0, metricSize);
-                    (wide ? writeTextMetricsW : writeTextMetrics)(guest, block + enumSize, metrics);
+                    writeTextMetrics(guest, block + enumSize, metrics, wide ? guest.W : guest.A);
                     answer = (await call(proc,
                         [block, block + enumSize, strike ? RASTER_FONTTYPE : ENUMERATED_FONTTYPE,
                             /** @type {number} */ (lParam)], thread)) | 0;
@@ -3397,20 +3380,23 @@ export function createGdiFunctions(host){
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                // Dashes are drawn for a cosmetic pen of the four named styles alone.
-                if (user || kind === PS_ALTERNATE
-                    || geometric && isDashed(kind))
+                if (!geometric && (user || kind === PS_ALTERNATE))
                 {
-                    host.divergence?.('ExtCreatePen', user || kind === PS_ALTERNATE
-                        ? 'a pen of its own dashes draws whole lines'
-                        : 'a dashed geometric pen draws whole lines');
+                    host.divergence?.('ExtCreatePen',
+                        'a cosmetic pen of its own dashes draws whole lines');
                 }
+                // A pattern is copied into a brush of the pen's own: the bitmap may go.
+                const ink = !geometric || !pattern ? 0
+                    : (brushStyle >>> 0) === BS_PATTERN ? patternBrush(hatch)
+                        : dibPatternBrush((brushStyle >>> 0) === BS_DIBPATTERN
+                            ? host.lockGlobal?.(hatch) ?? hatch : wholeAddress(hatch), color >>> 0);
                 return objects.create('pen', {
                     style: kind, width: width | 0, color: pattern ? 0 : color >>> 0,
                     extended: style >>> 0,
                     brushStyle: (brushStyle >>> 0) === BS_DIBPATTERN ? BS_DIBPATTERNPT
                         : brushStyle >>> 0,
                     hatch: hatch >>> 0,
+                    ...ink ? { ink, free: ()=>objects.remove(ink) } : {},
                     entries: user ? Array.from({ length: count >>> 0 },
                         (_, index)=>guest.u32(wholeAddress(dashes) + index * 4)) : [],
                 });
@@ -3532,7 +3518,7 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([logfont])=>(wholeAddress(logfont) === 0
                 ? 0
-                : objects.create('font', readLogFont(guest, logfont))),
+                : objects.create('font', readLogFont(guest, logfont, guest.A))),
         },
 
         /**
@@ -3557,7 +3543,7 @@ export function createGdiFunctions(host){
             /** @param {number[]} args */
             handler: ([logfont])=>(wholeAddress(logfont) === 0
                 ? 0
-                : objects.create('font', readLogFontW(guest, logfont))),
+                : objects.create('font', readLogFont(guest, logfont, guest.W))),
         },
 
         /** CreateFontA with the face name wide. */
@@ -4989,7 +4975,7 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                writeTextMetricsW(guest, out, currentMetrics(dc));
+                writeTextMetrics(guest, out, currentMetrics(dc), guest.W);
                 return 1;
             },
         },
@@ -5027,7 +5013,7 @@ export function createGdiFunctions(host){
                 const metrics = currentMetrics(dc);
                 if (wholeAddress(out) !== 0)
                 {
-                    writeTextMetricsW(guest, wholeAddress(out), metrics);
+                    writeTextMetrics(guest, wholeAddress(out), metrics, guest.W);
                 }
                 if (wholeAddress(height) !== 0)
                 {
@@ -5330,7 +5316,7 @@ export function createGdiFunctions(host){
                 {
                     return 0;
                 }
-                writeTextMetrics(guest, out, currentMetrics(dc));
+                writeTextMetrics(guest, out, currentMetrics(dc), guest.A);
                 return 1;
             },
         },
@@ -5902,6 +5888,33 @@ export function createGdiFunctions(host){
             invert: (hdc, rect, halftone = false)=>{
                 metafiles.drawn.invert(hdc, rect);
                 return drawing.bound(hdc)?.invertRect(hdc >>> 0, rect, halftone) === true;
+            },
+
+            /**
+             * Inverts by a bitmap at a point, each of its pixels exclusive-or'd in: a
+             * monochrome one's black changes nothing and its white inverts. A caret's.
+             *
+             * @param {number} hdc @param {number} x @param {number} y @param {number} bitmap
+             */
+            invertBy: (hdc, x, y, bitmap)=>{
+                const record = drawing.bound(hdc) ? objects.get(bitmap >>> 0) : null;
+                if (record?.type !== 'bitmap')
+                {
+                    return false;
+                }
+                /** @param {string} name @param {...number} args */
+                const call = (name, ...args)=>(/** @type {any} */ (aliased))[name].handler(args);
+                const memory = call('CreateCompatibleDC', hdc);
+                const previous = call('SelectObject', memory, bitmap);
+                const saved = call('SaveDC', hdc);
+                call('SetTextColor', hdc, 0x000000);
+                call('SetBkColor', hdc, 0xffffff);
+                call('BitBlt', hdc, x, y, record.attributes.width,
+                    record.attributes.height, memory, 0, 0, SRCINVERT);
+                call('RestoreDC', hdc, saved);
+                call('SelectObject', memory, previous);
+                call('DeleteDC', memory);
+                return true;
             },
 
             /**

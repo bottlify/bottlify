@@ -29,7 +29,7 @@
  *   to open it.
  */
 
-import { MENU_HEIGHT, frameOf } from './frame.js';
+import { MENU_HEIGHT, WS_CHILD, WS_DISABLED, WS_MINIMIZE, WS_SYSMENU, frameOf } from './frame.js';
 import { layOutBar as layOutItems, paintBar } from './menu-bar.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
@@ -38,12 +38,14 @@ import { ddbToBgra, iconImage } from './cursors.js';
 import {
     bitsFromPicture, blankBits, maskFromPixels, maskStride, pictureFromBits, scaleBits,
 } from './icon-bits.js';
-import { encodeAnsi } from '../kernel32/locale.js';
-import { readText, writeText } from './unicode.js';
 import { charactersOf } from '../common/scan-windows.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
 import { signed } from '../../../system/signature.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
+/** @typedef {import('../common/text.js').PairedHandler} PairedHandler */
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
 function appendCharacters(text, offset, part){
@@ -71,13 +73,13 @@ const DT_SINGLELINE = 0x0020;
 /**
  * What a resource is looked up by: the id an address below 64 KiB is, or the name it points at.
  *
- * @param {{ guest: import('../common/guest.js').Guest }} host
- * @param {number} name @param {boolean} wide
+ * @param {number} name @param {import('../common/text.js').Text} text
  * @returns {number | string}
  */
-export const resourceKey = (host, name, wide)=>{
+export const resourceKey = (name, text)=>{
     const raw = wholeAddress(name);
-    return raw < MAX_INTEGER_RESOURCE ? raw : readText(host, raw, wide, MAX_RESOURCE_NAME);
+    return raw < MAX_INTEGER_RESOURCE ? raw
+        : text.read(raw, MAX_RESOURCE_NAME);
 };
 
 /**
@@ -92,24 +94,23 @@ export const resourceKey = (host, name, wide)=>{
  * of a resource it was built with.
  *
  * @param {{ handles: { open: (type: string, object: any) => number },
- *           guest: import('../common/guest.js').Guest,
  *           findResource?: (instance: number, type: number,
  *               name: number | string) => unknown }} host
  * @param {string} kind    The handle type opened: 'cursor' or 'icon'.
  * @param {number} type    RT_GROUP_CURSOR or RT_GROUP_ICON.
  * @param {number} instance
  * @param {number} name    An integer id or a pointer to a name.
- * @param {boolean} [wide] Whether a name is a wide string.
+ * @param {import('../common/text.js').Text} text  What a name is read by.
  * @param {{ width: number, height: number } | null} [size]  LoadImage's, where it gives one.
  */
-export function loadResourceObject(host, kind, type, instance, name, wide = false, size = null){
+export function loadResourceObject(host, kind, type, instance, name, text, size = null){
     const module = wholeAddress(instance);
     const raw = wholeAddress(name);
     if (module === 0)
     {
         return raw < MAX_INTEGER_RESOURCE ? raw : 0;
     }
-    const key = resourceKey(host, raw, wide);
+    const key = resourceKey(raw, text);
     if (!host.findResource?.(module, type, key))
     {
         return 0;
@@ -123,6 +124,8 @@ const MF_BYPOSITION = 0x0400;
 const MF_GRAYED = 0x0001;
 const MF_DISABLED = 0x0002;
 const MF_CHECKED = 0x0008;
+/** MENUBARINFO's fBarFocused and fFocused. */
+const [BAR_FOCUSED, FOCUSED] = [1, 2];
 const MF_HILITE = 0x0080;
 const MFT_SEPARATOR = 0x0800;
 const MF_BITMAP = 0x0004;
@@ -236,8 +239,15 @@ const FALT = 0x10;
 
 /** The key messages an accelerator may be translated out of. */
 const WM_KEYDOWN = 0x0100;
+const WM_CHAR = 0x0102;
 const WM_SYSKEYDOWN = 0x0104;
+const WM_SYSCHAR = 0x0106;
 const WM_COMMAND = 0x0111;
+const WM_SYSCOMMAND = 0x0112;
+const WM_INITMENU = 0x0116;
+const WM_INITMENUPOPUP = 0x0117;
+/** The high word of a command that says an accelerator made it, not a menu. */
+const FROM_ACCELERATOR = 1 << 16;
 
 /** Virtual keys the modifier flags refer to. */
 const VK_SHIFT = 0x10;
@@ -599,8 +609,9 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        comes or goes; answers what SetMenu answers once the window is told.
  * @param {(hwnd: number, message: number, wParam: number, lParam: number,
  *     thread?: unknown) => number | Promise<number>} [options.send]
- *        SendMessage, for what the clipboard viewer chain is told. Absent,
- *        the chain is kept and told nothing.
+ *        SendMessage, for an accelerator's command and what the clipboard viewer chain is
+ *        told. Absent, the chain is kept and told nothing.
+ * @param {() => number} [options.capture]  The window the mouse is captured to, 0 for none.
  * @param {(record: any) => { x: number, y: number, width: number,
  *     height: number }} [options.menuBar]
  *        Where a window's menu bar lies: its client area's top-left on the
@@ -610,7 +621,8 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
  *         at: { left: number, top: number }, toolkit: any) => void,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any,
- *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout })
+ *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout,
+ *     laidOut: (menu: any, layout: any) => void })
  *         => void} [options.menus]
  *        Handed what the window manager asks of menus: one loaded out of a module, for a
  *        window made with its class's, and a window's bar measured and drawn.
@@ -626,7 +638,7 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  */
 export function createObjectFunctions(options){
     const { host, live, clipboardService, menuChanged, barChanged, trackPopup, openPopup, send,
-        menuBar, pictureOf }
+        capture, menuBar, pictureOf }
         = options;
     const { guest } = host;
     const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
@@ -763,30 +775,11 @@ export function createObjectFunctions(options){
      */
     const layDown = (format, text)=>{
         const clipped = text.slice(0, MAX_CLIPBOARD_TEXT);
-        const wide = format === CF_UNICODETEXT;
-        /** @type {Uint8Array} */
-        let bytes;
-        if (format === CF_TEXT)
-        {
-            bytes = encodeAnsi(`${clipped}\0`);
-        }
-        else
-        {
-            bytes = new Uint8Array((clipped.length + 1) * (wide ? 2 : 1));
-            for (let at = 0; at < clipped.length; at++)
-            {
-                const code = clipped.charCodeAt(at);
-                if (wide)
-                {
-                    bytes[at * 2] = code & 0xff;
-                    bytes[at * 2 + 1] = code >>> 8;
-                }
-                else
-                {
-                    bytes[at] = code < 0x100 ? code : 0x3f;
-                }
-            }
-        }
+        // CF_OEMTEXT is Latin-1 here, with what does not fit a byte as '?'.
+        const bytes = format === CF_UNICODETEXT ? guest.W.encode(clipped, true)
+            : format === CF_TEXT ? guest.A.encode(clipped, true)
+                : Uint8Array.from(`${clipped}\0`, one=>(one.charCodeAt(0) < 0x100
+                    ? one.charCodeAt(0) : 0x3f));
         const address = host.allocate(bytes.length);
         guest.setBytes(address, bytes);
         return address;
@@ -892,25 +885,21 @@ export function createObjectFunctions(options){
         },
     });
 
-    /** @param {boolean} wide */
-    const menuString = wide=>({
-        argBytes: 20,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, id, buffer, room, flags])=>{
-            const menu = menuOf(handle);
-            const found = menu ? findItem(menu, id, flags) : null;
-            const text = found ? String(found.menu.items[found.at].text ?? '') : '';
-            if ((buffer >>> 0) === 0)
-            {
-                return text.length;
-            }
-            if ((room | 0) <= 0)
-            {
-                return 0;
-            }
-            return guest.setText(wholeAddress(buffer), text, wide, room | 0);
-        },
-    });
+    /** @type {PairedHandler} */
+    const menuString = ([handle, id, buffer, room, flags], form)=>{
+        const menu = menuOf(handle);
+        const found = menu ? findItem(menu, id, flags) : null;
+        const text = found ? String(found.menu.items[found.at].text ?? '') : '';
+        if ((buffer >>> 0) === 0)
+        {
+            return form.length(text);
+        }
+        if ((room | 0) <= 0)
+        {
+            return 0;
+        }
+        return form.write(wholeAddress(buffer), text, room | 0);
+    };
 
     /**
      * SetMenuInfo and GetMenuInfo, the structure's layout told by its cbSize:
@@ -985,50 +974,12 @@ export function createObjectFunctions(options){
      * 64 KiB of the address space. A name is an atom underneath, so the case it
      * is spelled in, and the encoding, make no difference.
      *
-     * @param {number} value @param {boolean} [wide]
+     * @param {number} value @param {Text} text
      * @returns {string | number}
      */
-    const propertyKey = (value, wide = false)=>((value >>> 0) <= 0xffff
+    const propertyKey = (value, text)=>((value >>> 0) <= 0xffff
         ? value >>> 0
-        : (wide ? readText(host, value >>> 0, true, MAX_TEXT)
-            : guest.cstr(wholeAddress(value), MAX_TEXT)).toUpperCase());
-
-    /**
-     * SetProp, GetProp and RemoveProp, for either spelling.
-     *
-     * @param {boolean} wide
-     */
-    const propertyCalls = wide=>({
-        /** @param {number[]} args */
-        set: ([hwnd, name, data])=>{
-            const record = live(hwnd);
-            if (!record)
-            {
-                return 0;
-            }
-            propertiesOf(record).set(propertyKey(name, wide), data >>> 0);
-            return 1;
-        },
-        /** @param {number[]} args */
-        get: ([hwnd, name])=>{
-            const record = live(hwnd);
-            return record ? propertiesOf(record).get(propertyKey(name, wide)) ?? 0 : 0;
-        },
-        /** @param {number[]} args */
-        remove: ([hwnd, name])=>{
-            const record = live(hwnd);
-            if (!record)
-            {
-                return 0;
-            }
-            const key = propertyKey(name, wide);
-            const held = propertiesOf(record).get(key) ?? 0;
-            propertiesOf(record).delete(key);
-            return held;
-        },
-    });
-    const ansiProperties = propertyCalls(false);
-    const wideProperties = propertyCalls(true);
+        : text.counted(wholeAddress(value), -1).toUpperCase());
 
     /** @param {any} record @returns {Map<string | number, number>} */
     const propertiesOf = record=>{
@@ -1122,10 +1073,10 @@ export function createObjectFunctions(options){
      * which is not the empty string: a string item without one reads back
      * as a separator.
      *
-     * @param {number} address @param {boolean} wide
+     * @param {number} address @param {Text} form
      * @returns {any | null}
      */
-    const readItemInfo = (address, wide)=>{
+    const readItemInfo = (address, form)=>{
         const declared = ITEM.get(address, 'cbSize');
         if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
         {
@@ -1151,7 +1102,7 @@ export function createObjectFunctions(options){
         if ((mask & (MIIM_STRING | MIIM_TYPE)) !== 0)
         {
             noText = notText || typeData === 0;
-            text = noText ? '' : readText(host, typeData, wide, MAX_TEXT);
+            text = noText ? '' : form.read(typeData, MAX_TEXT);
         }
         return {
             mask,
@@ -1262,10 +1213,11 @@ export function createObjectFunctions(options){
      * the text unless the item is a separator, a bitmap or owner-drawn --
      * when it is a handle or data the program will read back, not a string.
      *
-     * @param {number} uFlags @param {number} id @param {number} newItem
-     * @param {boolean} wide
+     * @param {number} uFlags
+     * @param {number | bigint} id  a UINT_PTR as it came @param {number} newItem
+     * @param {Text} form
      */
-    const flaggedItem = (uFlags, id, newItem, wide)=>{
+    const flaggedItem = (uFlags, id, newItem, form)=>{
         const flags = wholeAddress(uFlags);
         const separator = (flags & MF_SEPARATOR) !== 0;
         const popup = (flags & MF_POPUP) !== 0;
@@ -1273,8 +1225,8 @@ export function createObjectFunctions(options){
         const text = !separator && !bitmap && (flags & MF_OWNERDRAW) === 0;
         return {
             // A popup's id is its submenu's handle, as MENUITEMINFO's wID
-            // reads it back.
-            id: id >>> 0,
+            // reads it back: a UINT, all that is kept of a wider one.
+            id: lowDword(id),
             // The layout flags are the item's type as MENUITEMINFO reads it
             // back, MF_BITMAP among them.
             type: (separator ? MFT_SEPARATOR : 0)
@@ -1283,14 +1235,13 @@ export function createObjectFunctions(options){
             // the flags say (Wine's menu test_CheckMenuRadioItem).
             state: (flags & (MF_GRAYED | MF_DISABLED | MF_CHECKED | MF_HILITE))
                 | (separator ? MF_GRAYED | MF_DISABLED : 0),
-            submenu: popup ? id >>> 0 : 0,
-            data: (flags & MF_OWNERDRAW) !== 0 ? newItem >>> 0 : 0,
+            submenu: popup ? lowDword(id) : 0,
+            data: (flags & MF_OWNERDRAW) !== 0 ? wholeAddress(newItem) : 0,
             // A bitmap item's last argument is its HBITMAP, a magic
             // HBMMENU value or a handle.
-            bitmap: bitmap ? newItem >>> 0 : 0,
-            text: !text || (newItem >>> 0) === 0 ? ''
-                : readText(host, newItem >>> 0, wide, MAX_TEXT),
-            noText: text && (newItem >>> 0) === 0,
+            bitmap: bitmap ? lowDword(newItem) : 0,
+            text: !text || !newItem ? '' : form.read(wholeAddress(newItem), MAX_TEXT),
+            noText: text && !newItem,
         };
     };
 
@@ -1311,20 +1262,16 @@ export function createObjectFunctions(options){
         return at;
     };
 
-    /** AppendMenuA or AppendMenuW. @param {boolean} wide */
-    const appendMenu = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, flags, id, newItem])=>{
-            const menu = menuOf(handle);
-            if (!menu || ((flags & MF_POPUP) !== 0 && !mayHang(menu.handle, id)))
-            {
-                return 0;
-            }
-            menu.items.splice(endOf(menu), 0, flaggedItem(flags, id, newItem, wide));
-            return 1;
-        },
-    });
+    /** AppendMenuA or AppendMenuW. @type {PairedHandler} */
+    const appendMenu = ([handle, flags, id, newItem], text)=>{
+        const menu = menuOf(handle);
+        if (!menu || ((flags & MF_POPUP) !== 0 && !mayHang(menu.handle, id)))
+        {
+            return 0;
+        }
+        menu.items.splice(endOf(menu), 0, flaggedItem(flags, id, newItem, text));
+        return 1;
+    };
 
     /**
      * What a menu bar's layout depends on: a layout made before any of it
@@ -1397,22 +1344,24 @@ export function createObjectFunctions(options){
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE, color),
             bitmap: (bitmap, rect)=>draw.bitmap(hdc, rect.left, rect.top, bitmap,
                 rect.right - rect.left, rect.bottom - rect.top),
-        }, menu.items.map((/** @type {any} */ item, /** @type {number} */ index)=>(
-            index === record.barSelected ? { ...item, state: (item.state ?? 0) | MF_HILITE }
-                : item)),
-        layOutBar(record, menu), at);
+        }, menu.items, layOutBar(record, menu), at);
     };
 
-    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar });
+    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar,
+        /** A popup laid out to be shown, kept as a bar's layout is. */
+        laidOut: (/** @type {any} */ menu, /** @type {any} */ layout)=>{
+            menu.popupLayout = { ...layout, inputs: layoutInputs(menu) };
+        } });
 
     /**
-     * A bar's layout as it stands, or null where none was made or the menu
-     * changed since.
+     * A layout kept with its menu as it stands, or null where none was made or
+     * the menu changed since.
      *
-     * @param {any} menu
+     * @param {any} menu @param {any} layout
      */
-    const currentLayout = menu=>(menu.barLayout && sameInputs(menu, menu.barLayout.inputs)
-        ? menu.barLayout : null);
+    const standing = (menu, layout)=>(layout && sameInputs(menu, layout.inputs) ? layout : null);
+    /** A bar's. @param {any} menu */
+    const currentLayout = menu=>standing(menu, menu.barLayout);
 
     /**
      * How deep a menu tree is: one for a menu with no submenus. A submenu
@@ -1463,52 +1412,45 @@ export function createObjectFunctions(options){
             return menu.handle === (parent >>> 0)
                 || menu.items.some((/** @type {any} */ item)=>holds(item.submenu, seen));
         };
-        return !holds(submenu, new Set()) && depthOf(submenu) < MAX_MENU_DEPTH;
+        const hung = lowDword(submenu);
+        return !holds(hung, new Set()) && depthOf(hung) < MAX_MENU_DEPTH;
     };
 
-    /** ModifyMenuA or ModifyMenuW. @param {boolean} wide */
-    const modifyMenu = wide=>({
-        argBytes: 20,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, position, flags, id, newItem])=>{
-            const menu = menuOf(handle);
-            const found = menu ? findItem(menu, position, flags) : null;
-            if (!found)
-            {
-                return 0;
-            }
-            if ((flags & MF_POPUP) !== 0 && !mayHang(found.menu.handle, id))
-            {
-                return 0;
-            }
-            const held = found.menu.items[found.at];
-            found.menu.items[found.at] = { ...flaggedItem(flags, id, newItem, wide),
-                checked: held.checked ?? 0, unchecked: held.unchecked ?? 0 };
-            return 1;
-        },
-    });
+    /** ModifyMenuA or ModifyMenuW. @type {PairedHandler} */
+    const modifyMenu = ([handle, position, flags, id, newItem], text)=>{
+        const menu = menuOf(handle);
+        const found = menu ? findItem(menu, position, flags) : null;
+        if (!found)
+        {
+            return 0;
+        }
+        if ((flags & MF_POPUP) !== 0 && !mayHang(found.menu.handle, id))
+        {
+            return 0;
+        }
+        const held = found.menu.items[found.at];
+        found.menu.items[found.at] = { ...flaggedItem(flags, id, newItem, text),
+            checked: held.checked ?? 0, unchecked: held.unchecked ?? 0 };
+        return 1;
+    };
 
-    /** InsertMenuA or InsertMenuW. @param {boolean} wide */
-    const insertMenu = wide=>({
-        argBytes: 20,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, position, flags, id, newItem])=>{
-            const menu = menuOf(handle);
-            if (!menu)
-            {
-                return 0;
-            }
-            const found = findItem(menu, position, flags);
-            const into = found?.menu ?? menu;
-            if ((flags & MF_POPUP) !== 0 && !mayHang(into.handle, id))
-            {
-                return 0;
-            }
-            into.items.splice(found ? found.at : endOf(into), 0,
-                flaggedItem(flags, id, newItem, wide));
-            return 1;
-        },
-    });
+    /** InsertMenuA or InsertMenuW. @type {PairedHandler} */
+    const insertMenu = ([handle, position, flags, id, newItem], text)=>{
+        const menu = menuOf(handle);
+        if (!menu)
+        {
+            return 0;
+        }
+        const found = findItem(menu, position, flags);
+        const into = found?.menu ?? menu;
+        if ((flags & MF_POPUP) !== 0 && !mayHang(into.handle, id))
+        {
+            return 0;
+        }
+        into.items.splice(found ? found.at : endOf(into), 0,
+            flaggedItem(flags, id, newItem, text));
+        return 1;
+    };
 
     /**
      * InsertMenuItemA or InsertMenuItemW. fByPosition is an argument here
@@ -1516,53 +1458,49 @@ export function createObjectFunctions(options){
      * makes this call differ from SetMenuItemInfo in shape as well as in
      * effect.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const insertMenuItem = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, position, byPosition, info])=>{
-            const menu = menuOf(handle);
-            if ((info >>> 0) === 0)
-            {
-                host.setLastError?.(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            const described = readItemInfo(info, wide);
-            if (!described)
-            {
-                host.setLastError?.(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            if (!menu || ((described.mask & MIIM_SUBMENU) !== 0 && described.submenu !== 0
-                && !menuOf(described.submenu)))
-            {
-                return 0;
-            }
-            // A position past the last item, -1 among them, is the end.
-            const at = (byPosition >>> 0) !== 0
-                ? ((position >>> 0) < menu.items.length ? position >>> 0 : endOf(menu))
-                : menu.items.findIndex((/** @type {any} */ item)=>item.id === (position >>> 0));
-            // A member the mask does not name was not given: what the
-            // structure holds there is whatever the caller left in it.
-            const given = (/** @type {number} */ bit, /** @type {number} */ value)=>
-                ((described.mask & bit) !== 0 ? value : 0);
-            menu.items.splice(at < 0 ? menu.items.length : at, 0, {
-                id: given(MIIM_ID, described.id),
-                type: given(MIIM_TYPE | MIIM_FTYPE, described.type),
-                state: given(MIIM_STATE, described.state),
-                submenu: given(MIIM_SUBMENU, described.submenu),
-                data: given(MIIM_DATA, described.data),
-                text: described.text ?? '',
-                noText: described.text === null || described.noText,
-                typeData: given(MIIM_TYPE, described.typeData),
-                bitmap: given(MIIM_BITMAP, described.bitmap),
-                checked: given(MIIM_CHECKMARKS, described.checked),
-                unchecked: given(MIIM_CHECKMARKS, described.unchecked),
-            });
-            return 1;
-        },
-    });
+    const insertMenuItem = ([handle, position, byPosition, info], text)=>{
+        const menu = menuOf(handle);
+        if ((info >>> 0) === 0)
+        {
+            host.setLastError?.(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        const described = readItemInfo(info, text);
+        if (!described)
+        {
+            host.setLastError?.(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        if (!menu || ((described.mask & MIIM_SUBMENU) !== 0 && described.submenu !== 0
+            && !menuOf(described.submenu)))
+        {
+            return 0;
+        }
+        // A position past the last item, -1 among them, is the end.
+        const at = (byPosition >>> 0) !== 0
+            ? ((position >>> 0) < menu.items.length ? position >>> 0 : endOf(menu))
+            : menu.items.findIndex((/** @type {any} */ item)=>item.id === (position >>> 0));
+        // A member the mask does not name was not given: what the
+        // structure holds there is whatever the caller left in it.
+        const given = (/** @type {number} */ bit, /** @type {number} */ value)=>
+            ((described.mask & bit) !== 0 ? value : 0);
+        menu.items.splice(at < 0 ? menu.items.length : at, 0, {
+            id: given(MIIM_ID, described.id),
+            type: given(MIIM_TYPE | MIIM_FTYPE, described.type),
+            state: given(MIIM_STATE, described.state),
+            submenu: given(MIIM_SUBMENU, described.submenu),
+            data: given(MIIM_DATA, described.data),
+            text: described.text ?? '',
+            noText: described.text === null || described.noText,
+            typeData: given(MIIM_TYPE, described.typeData),
+            bitmap: given(MIIM_BITMAP, described.bitmap),
+            checked: given(MIIM_CHECKMARKS, described.checked),
+            unchecked: given(MIIM_CHECKMARKS, described.unchecked),
+        });
+        return 1;
+    };
 
     /**
      * The item GetMenuItemInfo or SetMenuItemInfo names, by place or by
@@ -1581,136 +1519,128 @@ export function createObjectFunctions(options){
      * GetMenuItemInfoA or GetMenuItemInfoW: the two write the same structure,
      * and the text in the caller's encoding with cch counting its characters.
      *
-     * @param {boolean} wide
+     * @type {PairedHandler}
      */
-    const getMenuItemInfo = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, item, byPosition, info])=>{
-            const found = itemNamed(handle, item, byPosition);
-            if (!found || (info >>> 0) === 0)
+    const getMenuItemInfo = ([handle, item, byPosition, info], form)=>{
+        const found = itemNamed(handle, item, byPosition);
+        if (!found || (info >>> 0) === 0)
+        {
+            return 0;
+        }
+        const declared = ITEM.get(info, 'cbSize');
+        if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
+        {
+            return 0;
+        }
+        const mask = ITEM.get(info, 'fMask');
+        if ((mask & MIIM_TYPE) !== 0
+            && (mask & (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP)) !== 0)
+        {
+            host.setLastError?.(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        const held = found.menu.items[found.at];
+        // MIIM_TYPE predates hbmpItem and reports an item's bitmap as a
+        // bitmap item, its handle in dwTypeData; a magic HBMMENU value is
+        // no bitmap of the program's and is not reported so.
+        const bitmapped = (mask & MIIM_TYPE) !== 0 && (held.bitmap ?? 0) > HBMMENU_LAST;
+        const type = (isStringType(held.type) && held.noText === true
+            ? held.type | MFT_SEPARATOR : held.type) | (bitmapped ? MF_BITMAP : 0);
+        /** @type {[number, string, number][]} */
+        const members = [
+            [MIIM_TYPE | MIIM_FTYPE, 'fType', type],
+            [MIIM_STATE, 'fState', held.state],
+            [MIIM_ID, 'wID', held.id],
+            [MIIM_SUBMENU, 'hSubMenu', held.submenu],
+            [MIIM_DATA, 'dwItemData', held.data],
+            [MIIM_CHECKMARKS, 'hbmpChecked', held.checked ?? 0],
+            [MIIM_CHECKMARKS, 'hbmpUnchecked', held.unchecked ?? 0],
+        ];
+        if (declared === ITEM.SIZE)
+        {
+            members.push([MIIM_BITMAP, 'hbmpItem', held.bitmap ?? 0]);
+        }
+        for (const [bit, name, value] of members)
+        {
+            if ((mask & bit) !== 0)
             {
-                return 0;
+                ITEM.put(info, { [name]: value });
             }
-            const declared = ITEM.get(info, 'cbSize');
-            if (declared !== ITEM.SIZE && declared !== ITEM.at.hbmpItem)
-            {
-                return 0;
-            }
-            const mask = ITEM.get(info, 'fMask');
-            if ((mask & MIIM_TYPE) !== 0
-                && (mask & (MIIM_STRING | MIIM_FTYPE | MIIM_BITMAP)) !== 0)
-            {
-                host.setLastError?.(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            const held = found.menu.items[found.at];
-            // MIIM_TYPE predates hbmpItem and reports an item's bitmap as a
-            // bitmap item, its handle in dwTypeData; a magic HBMMENU value is
-            // no bitmap of the program's and is not reported so.
-            const bitmapped = (mask & MIIM_TYPE) !== 0 && (held.bitmap ?? 0) > HBMMENU_LAST;
-            const type = (isStringType(held.type) && held.noText === true
-                ? held.type | MFT_SEPARATOR : held.type) | (bitmapped ? MF_BITMAP : 0);
-            /** @type {[number, string, number][]} */
-            const members = [
-                [MIIM_TYPE | MIIM_FTYPE, 'fType', type],
-                [MIIM_STATE, 'fState', held.state],
-                [MIIM_ID, 'wID', held.id],
-                [MIIM_SUBMENU, 'hSubMenu', held.submenu],
-                [MIIM_DATA, 'dwItemData', held.data],
-                [MIIM_CHECKMARKS, 'hbmpChecked', held.checked ?? 0],
-                [MIIM_CHECKMARKS, 'hbmpUnchecked', held.unchecked ?? 0],
-            ];
-            if (declared === ITEM.SIZE)
-            {
-                members.push([MIIM_BITMAP, 'hbmpItem', held.bitmap ?? 0]);
-            }
-            for (const [bit, name, value] of members)
-            {
-                if ((mask & bit) !== 0)
-                {
-                    ITEM.put(info, { [name]: value });
-                }
-            }
-            const length = held.noText === true ? 0 : held.text.length;
-            if ((mask & MIIM_TYPE) !== 0 && !isStringType(type))
-            {
-                // dwTypeData is not a buffer for an item that is no string:
-                // a bitmap item's is its handle, any other's nothing, and
-                // cch is the length of what text the item has.
-                ITEM.put(info, { dwTypeData: bitmapped ? held.bitmap : held.typeData ?? 0,
-                    cch: length });
-            }
-            else if ((mask & (MIIM_STRING | MIIM_TYPE)) !== 0)
-            {
-                // cch is the buffer's size going in and the length coming
-                // out, and dwTypeData being null means the caller is asking
-                // for that length rather than for the text.
-                const buffer = ITEM.get(info, 'dwTypeData');
-                const room = ITEM.get(info, 'cch');
-                const text = held.noText === true ? '' : held.text;
-                const written = buffer === 0
-                    ? text.length
-                    : writeText(host, buffer, text, room, wide);
-                ITEM.put(info, { cch: written });
-            }
-            return 1;
-        },
-    });
+        }
+        const length = held.noText === true ? 0 : form.length(held.text);
+        if ((mask & MIIM_TYPE) !== 0 && !isStringType(type))
+        {
+            // dwTypeData is not a buffer for an item that is no string:
+            // a bitmap item's is its handle, any other's nothing, and
+            // cch is the length of what text the item has.
+            ITEM.put(info, { dwTypeData: bitmapped ? held.bitmap : held.typeData ?? 0,
+                cch: length });
+        }
+        else if ((mask & (MIIM_STRING | MIIM_TYPE)) !== 0)
+        {
+            // cch is the buffer's size going in and the length coming
+            // out, and dwTypeData being null means the caller is asking
+            // for that length rather than for the text.
+            const buffer = ITEM.get(info, 'dwTypeData');
+            const room = ITEM.get(info, 'cch');
+            const text = held.noText === true ? '' : held.text;
+            const written = buffer === 0
+                ? form.length(text)
+                : form.write(wholeAddress(buffer), text, room);
+            ITEM.put(info, { cch: written });
+        }
+        return 1;
+    };
 
-    /** SetMenuItemInfoA or SetMenuItemInfoW. @param {boolean} wide */
-    const setMenuItemInfo = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [handle, item, byPosition, info])=>{
-            if ((info >>> 0) === 0)
+    /** SetMenuItemInfoA or SetMenuItemInfoW. @type {PairedHandler} */
+    const setMenuItemInfo = ([handle, item, byPosition, info], text)=>{
+        if ((info >>> 0) === 0)
+        {
+            host.setLastError?.(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        const found = itemNamed(handle, item, byPosition);
+        const described = readItemInfo(info, text);
+        if (!described)
+        {
+            host.setLastError?.(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        if (!found)
+        {
+            return 0;
+        }
+        const held = found.menu.items[found.at];
+        // Only what the mask names is changed. Copying the whole
+        // structure would blank every member the caller left alone.
+        /** @type {[number, string][]} */
+        const members = [
+            [MIIM_TYPE | MIIM_FTYPE, 'type'], [MIIM_STATE, 'state'], [MIIM_ID, 'id'],
+            [MIIM_SUBMENU, 'submenu'], [MIIM_DATA, 'data'], [MIIM_BITMAP, 'bitmap'],
+            [MIIM_CHECKMARKS, 'checked'], [MIIM_CHECKMARKS, 'unchecked'],
+        ];
+        for (const [bit, name] of members)
+        {
+            if ((described.mask & bit) !== 0)
             {
-                host.setLastError?.(ERROR_INVALID_PARAMETER);
-                return 0;
+                held[name] = described[name];
             }
-            const found = itemNamed(handle, item, byPosition);
-            const described = readItemInfo(info, wide);
-            if (!described)
-            {
-                host.setLastError?.(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            if (!found)
-            {
-                return 0;
-            }
-            const held = found.menu.items[found.at];
-            // Only what the mask names is changed. Copying the whole
-            // structure would blank every member the caller left alone.
-            /** @type {[number, string][]} */
-            const members = [
-                [MIIM_TYPE | MIIM_FTYPE, 'type'], [MIIM_STATE, 'state'], [MIIM_ID, 'id'],
-                [MIIM_SUBMENU, 'submenu'], [MIIM_DATA, 'data'], [MIIM_BITMAP, 'bitmap'],
-                [MIIM_CHECKMARKS, 'checked'], [MIIM_CHECKMARKS, 'unchecked'],
-            ];
-            for (const [bit, name] of members)
-            {
-                if ((described.mask & bit) !== 0)
-                {
-                    held[name] = described[name];
-                }
-            }
-            if ((described.mask & MIIM_SUBMENU) !== 0)
-            {
-                held.held = null;
-            }
-            if (described.text !== null)
-            {
-                held.text = described.text;
-                held.noText = described.noText;
-            }
-            if ((described.mask & MIIM_TYPE) !== 0)
-            {
-                held.typeData = described.typeData;
-            }
-            return 1;
-        },
-    });
+        }
+        if ((described.mask & MIIM_SUBMENU) !== 0)
+        {
+            held.held = null;
+        }
+        if (described.text !== null)
+        {
+            held.text = described.text;
+            held.noText = described.noText;
+        }
+        if ((described.mask & MIIM_TYPE) !== 0)
+        {
+            held.typeData = described.typeData;
+        }
+        return 1;
+    };
 
     /**
      * A table made out of its entries and given a handle.
@@ -1726,55 +1656,51 @@ export function createObjectFunctions(options){
         return record;
     };
 
-    /** LoadAcceleratorsA or LoadAcceleratorsW. @param {boolean} wide */
-    const loadAccelerators = wide=>({
-        argBytes: 8,
-        /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [instance, name])=>{
-            const module = wholeAddress(instance);
-            const raw = wholeAddress(name);
-            const key = raw < MAX_INTEGER_RESOURCE
-                ? raw
-                : readText(host, raw, wide, MAX_RESOURCE_NAME);
-            // A resource name compares without regard to case.
-            const loadedAs = `${module}:${typeof key === 'number' ? `#${key}` : key.toUpperCase()}`;
-            const held = loadedAccelerators.get(loadedAs);
-            if (held !== undefined)
+    /** LoadAcceleratorsA or LoadAcceleratorsW. @type {PairedHandler} */
+    const loadAccelerators = ([instance, name], text)=>{
+        const module = wholeAddress(instance);
+        const raw = wholeAddress(name);
+        const key = raw < MAX_INTEGER_RESOURCE
+            ? raw
+            : text.read(raw, MAX_RESOURCE_NAME);
+        // A resource name compares without regard to case.
+        const loadedAs = `${module}:${typeof key === 'number' ? `#${key}` : key.toUpperCase()}`;
+        const held = loadedAccelerators.get(loadedAs);
+        if (held !== undefined)
+        {
+            return held;
+        }
+        const found = /** @type {{ rva: number, size: number } | null} */ (
+            host.findResource?.(module, RT_ACCELERATOR, key) ?? null);
+        const base = host.moduleBase?.(module) ?? 0;
+        if (found === null || base === 0)
+        {
+            return 0;
+        }
+        const bytes = guestFields(guest, (base + found.rva) >>> 0, found.size);
+        /** @type {AcceleratorEntry[]} */
+        const entries = [];
+        for (let at = 0; at + ACCEL_RESOURCE_SIZE <= found.size; at += ACCEL_RESOURCE_SIZE)
+        {
+            const flags = bytes.getUint8(at);
+            entries.push({
+                flags: flags & ACCEL_FLAGS,
+                key: bytes.getUint16(at + 2, true),
+                command: bytes.getUint16(at + 4, true),
+            });
+            if ((flags & ACCEL_LAST) !== 0)
             {
-                return held;
+                break;
             }
-            const found = /** @type {{ rva: number, size: number } | null} */ (
-                host.findResource?.(module, RT_ACCELERATOR, key) ?? null);
-            const base = host.moduleBase?.(module) ?? 0;
-            if (found === null || base === 0)
-            {
-                return 0;
-            }
-            const bytes = guestFields(guest, (base + found.rva) >>> 0, found.size);
-            /** @type {AcceleratorEntry[]} */
-            const entries = [];
-            for (let at = 0; at + ACCEL_RESOURCE_SIZE <= found.size; at += ACCEL_RESOURCE_SIZE)
-            {
-                const flags = bytes.getUint8(at);
-                entries.push({
-                    flags: flags & ACCEL_FLAGS,
-                    key: bytes.getUint16(at + 2, true),
-                    command: bytes.getUint16(at + 4, true),
-                });
-                if ((flags & ACCEL_LAST) !== 0)
-                {
-                    break;
-                }
-            }
-            if (entries.length === 0)
-            {
-                return 0;
-            }
-            const record = openAccelerators(entries, loadedAs);
-            loadedAccelerators.set(loadedAs, record.handle);
-            return record.handle;
-        },
-    });
+        }
+        if (entries.length === 0)
+        {
+            return 0;
+        }
+        const record = openAccelerators(entries, loadedAs);
+        loadedAccelerators.set(loadedAs, record.handle);
+        return record.handle;
+    };
 
     /** CopyAcceleratorTable, either spelling. @param {number[]} args */
     const copyAccelerators = ([handle, out, room])=>{
@@ -1804,7 +1730,70 @@ export function createObjectFunctions(options){
         return count;
     };
 
-    /** @param {number[]} args */
+    /** Whether a key is down as the thread's messages have it (GetKeyState). @param {number} key */
+    const keyDown = key=>((host.queue?.syncedKeyState?.(key) ?? host.keyState?.(key) ?? 0)
+        & 0x8000) !== 0;
+
+    /**
+     * Whether an entry is what the message says was pressed: a virtual key with the modifiers
+     * held that the entry names and no others, or a character, whose entry names Alt alone.
+     *
+     * @param {AcceleratorEntry} entry @param {number} message @param {number} key
+     * @param {number} held  the modifiers down, as an entry's flags
+     */
+    const accelerates = (entry, message, key, held)=>{
+        const typed = message === WM_CHAR || message === WM_SYSCHAR;
+        const asked = typed ? FALT : FSHIFT | FCONTROL | FALT;
+        return entry.key === key && typed === ((entry.flags & FVIRTKEY) === 0)
+            && (entry.flags & asked) === (held & asked);
+    };
+
+    /**
+     * What an accelerator's command does to the window: nothing where the window is disabled or
+     * the mouse is captured, else its menu is asked to bring itself up to date, and the command
+     * is sent, not posted, unless its item is grayed. One of the system menu's is WM_SYSCOMMAND.
+     *
+     * @param {any} target @param {number} command
+     */
+    const runAccelerator = async(target, command)=>{
+        const thread = host.callerThread?.();
+        const tell = (/** @type {number} */ message, /** @type {number} */ wParam,
+            /** @type {number} */ lParam)=>send?.(target.hwnd, message, wParam, lParam, thread);
+        if ((target.style & WS_DISABLED) !== 0 || (capture?.() ?? 0) !== 0)
+        {
+            return 1;
+        }
+        const grayed = (/** @type {{ menu: any, at: number }} */ found)=>
+            (found.menu.items[found.at].state & (MF_GRAYED | MF_DISABLED)) !== 0;
+        const system = menuOf(target.systemMenu ?? 0);
+        const inSystem = system && findItem(system, command, 0);
+        if (inSystem || (target.style & WS_SYSMENU) !== 0
+            && SYSTEM_MENU_ITEMS.some(item=>item.id !== 0 && item.id === command))
+        {
+            await (inSystem && grayed(inSystem) ? 0
+                : tell(WM_SYSCOMMAND, command, FROM_ACCELERATOR));
+            return 1;
+        }
+        const bar = (target.style & WS_CHILD) === 0 ? menuOf(target.menu) : null;
+        if (bar && findItem(bar, command, 0))
+        {
+            await tell(WM_INITMENU, bar.handle, 0);
+            const at = bar.items.findIndex((/** @type {any} */ item)=>
+                menuOf(item.submenu) && findItem(menuOf(item.submenu), command, 0));
+            await (at < 0 ? 0 : tell(WM_INITMENUPOPUP, bar.items[at].submenu, at));
+            // Told that its menu is about to be used, the program may have changed it.
+            const found = live(target.hwnd) ? findItem(bar, command, 0) : null;
+            if (!live(target.hwnd) || (target.style & WS_MINIMIZE) !== 0
+                || found && grayed(found))
+            {
+                return 1;
+            }
+        }
+        await tell(WM_COMMAND, FROM_ACCELERATOR | command, 0);
+        return 1;
+    };
+
+    /** @param {number[]} args @returns {number | Promise<number>} */
     const translateAccelerator = ([hwnd, handle, msg])=>{
         const record = accelerators.get(handle >>> 0);
         const target = live(hwnd);
@@ -1814,28 +1803,17 @@ export function createObjectFunctions(options){
         }
         const { MSG } = userLayouts(guest.pointerSize);
         const message = guest.u32(wholeAddress(msg) + MSG.message);
-        if (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN)
+        if (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN
+            && message !== WM_CHAR && message !== WM_SYSCHAR)
         {
             return 0;
         }
         const key = guest.u32(wholeAddress(msg) + MSG.wParam) & 0xffff;
-        const match = record.entries.find((/** @type {any} */ entry)=>
-            entry.key === key
-            && (entry.flags & FVIRTKEY) !== 0
-            && (entry.flags & (FSHIFT | FCONTROL | FALT)) === 0);
-        if (!match)
-        {
-            return 0;
-        }
-        host.queue.post({
-            hwnd: target.hwnd,
-            message: WM_COMMAND,
-            // The high word says an accelerator produced this, not a
-            // menu, which is how a handler tells the two apart.
-            wParam: (1 << 16 | match.command) >>> 0,
-            lParam: 0,
-        });
-        return 1;
+        const held = (keyDown(VK_SHIFT) ? FSHIFT : 0) | (keyDown(VK_CONTROL) ? FCONTROL : 0)
+            | (keyDown(VK_MENU) ? FALT : 0);
+        const match = record.entries.find((/** @type {AcceleratorEntry} */ entry)=>
+            accelerates(entry, message, key, held));
+        return match ? runAccelerator(target, match.command) : 0;
     };
 
     /** @param {any} record @param {number} bar */
@@ -1919,23 +1897,27 @@ export function createObjectFunctions(options){
         return openAccelerators(read).handle;
     };
 
-    return {
-        SetPropA: {
-            sig: 'BOOL SetPropA/W(HWND hWnd, LPCSTR lpString, HANDLE hData)',
-            handler: ansiProperties.set,
-        },
-        SetPropW: {
-            sig: 'BOOL SetPropA/W(HWND hWnd, LPCSTR lpString, HANDLE hData)',
-            handler: wideProperties.set,
+    return paired(guest, {
+        SetProp: {
+            text: true,
+            sig: 'BOOL SetProp(HWND hWnd, LPCTSTR lpString, HANDLE hData)',
+            handler: ([hwnd, name, data], text)=>{
+                const record = live(hwnd);
+                if (record)
+                {
+                    propertiesOf(record).set(propertyKey(name, text), data >>> 0);
+                }
+                return record ? 1 : 0;
+            },
         },
 
-        GetPropA: {
-            sig: 'HANDLE GetPropA/W(HWND hWnd, LPCSTR lpString)',
-            handler: ansiProperties.get,
-        },
-        GetPropW: {
-            sig: 'HANDLE GetPropA/W(HWND hWnd, LPCSTR lpString)',
-            handler: wideProperties.get,
+        GetProp: {
+            text: true,
+            sig: 'HANDLE GetProp(HWND hWnd, LPCTSTR lpString)',
+            handler: ([hwnd, name], text)=>{
+                const record = live(hwnd);
+                return record ? propertiesOf(record).get(propertyKey(name, text)) ?? 0 : 0;
+            },
         },
 
         /**
@@ -1943,13 +1925,20 @@ export function createObjectFunctions(options){
          * the program now has to free -- and a program that gets zero back has
          * nothing to free.
          */
-        RemovePropA: {
-            sig: 'HANDLE RemovePropA(HWND hWnd, LPCSTR lpString)',
-            handler: ansiProperties.remove,
-        },
-        RemovePropW: {
-            sig: 'HANDLE RemovePropW(HWND hWnd, LPCSTR lpString)',
-            handler: wideProperties.remove,
+        RemoveProp: {
+            text: true,
+            sig: 'HANDLE RemoveProp(HWND hWnd, LPCTSTR lpString)',
+            handler: ([hwnd, name], text)=>{
+                const record = live(hwnd);
+                if (!record)
+                {
+                    return 0;
+                }
+                const key = propertyKey(name, text);
+                const held = propertiesOf(record).get(key) ?? 0;
+                propertiesOf(record).delete(key);
+                return held;
+            },
         },
 
         /**
@@ -2001,17 +1990,10 @@ export function createObjectFunctions(options){
          * menu calls above already read. Zero when there is no such resource,
          * which is what a program checks before it puts the menu on a window.
          */
-        LoadMenuA: {
-            sig: 'HMENU LoadMenuA(HINSTANCE hInstance, LPCSTR lpMenuName)',
-            /** @param {number[]} args */
-            handler: ([instance, name])=>loadMenu(instance, resourceKey(host, name, false)),
-        },
-
-        /** The same menu, named in wide text. */
-        LoadMenuW: {
-            sig: 'HMENU LoadMenuW(HINSTANCE, LPCWSTR)',
-            /** @param {number[]} args */
-            handler: ([instance, name])=>loadMenu(instance, resourceKey(host, name, true)),
+        LoadMenu: {
+            text: true,
+            sig: 'HMENU LoadMenu(HINSTANCE hInstance, LPCTSTR lpMenuName)',
+            handler: ([instance, name], text)=>loadMenu(instance, resourceKey(name, text)),
         },
 
         /**
@@ -2092,16 +2074,12 @@ export function createObjectFunctions(options){
          * count of characters copied; a null buffer asks for the length.
          * An item that is not there answers 0, as a separator does.
          */
-        GetMenuStringA: signed(
-            'int GetMenuStringA(HMENU hMenu, UINT uIDItem, '
-                + 'LPSTR lpString, int cchMax, UINT flags)',
-            menuString(false)),
-
-        /** int GetMenuStringW: the same, in UTF-16 and counted in characters. */
-        GetMenuStringW: signed(
-            'int GetMenuStringW(HMENU hMenu, UINT uIDItem, '
-                + 'LPSTR lpString, int cchMax, UINT flags)',
-            menuString(true)),
+        GetMenuString: {
+            text: true,
+            sig: 'int GetMenuString(HMENU hMenu, UINT uIDItem, LPTSTR lpString, int cchMax, UINT '
+                + 'flags)',
+            handler: menuString,
+        },
 
         /**
          * -1 for an item that opens a submenu, as documented: a submenu has no
@@ -2124,8 +2102,8 @@ export function createObjectFunctions(options){
 
         /**
          * The item's state and type flags together, which is the shape of the
-         * old MF_ bits; for a submenu the low byte is the number of items in
-         * it. -1 when there is no such item.
+         * old MF_ bits; for a submenu the low byte alone, MF_POPUP in it, under
+         * the number of its items. -1 when there is no such item.
          */
         GetMenuState: {
             sig: 'UINT GetMenuState(HMENU hMenu, UINT uId, UINT uFlags)',
@@ -2140,7 +2118,7 @@ export function createObjectFunctions(options){
                 const item = found.menu.items[found.at];
                 const child = menuOf(item.submenu);
                 const bits = (item.state | item.type) >>> 0;
-                return child ? (bits & 0xffffff00) | (child.items.length & 0xff) : bits;
+                return child ? (child.items.length & 0xff) << 8 | MF_POPUP | bits & 0xff : bits;
             },
         },
 
@@ -2190,14 +2168,12 @@ export function createObjectFunctions(options){
          * would describe it, its check-mark pictures kept; no such item is
          * FALSE (Wine's menu test_system_menu).
          */
-        ModifyMenuA: signed(
-            'BOOL ModifyMenuA(HMENU, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            modifyMenu(false)),
-        ModifyMenuW: signed(
-            'BOOL ModifyMenuW(HMENU, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            modifyMenu(true)),
+        ModifyMenu: {
+            text: true,
+            sig: 'BOOL ModifyMenu(HMENU, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem, LPCTSTR '
+                + 'lpNewItem)',
+            handler: modifyMenu,
+        },
 
         /**
          * The pictures an item shows unchecked and checked, which
@@ -2323,27 +2299,23 @@ export function createObjectFunctions(options){
             handler: ([handle])=>menuOf(handle)?.items.length ?? -1,
         },
 
-        InsertMenuItemA: signed(
-            'BOOL InsertMenuItemA(HMENU hmenu, UINT item, '
-                + 'BOOL fByPosition, LPCMENUITEMINFOA lpmi)',
-            insertMenuItem(false)),
-        InsertMenuItemW: signed(
-            'BOOL InsertMenuItemW(HMENU hmenu, UINT item, '
-                + 'BOOL fByPosition, LPCMENUITEMINFOW lpmi)',
-            insertMenuItem(true)),
+        InsertMenuItem: {
+            text: true,
+            sig: 'BOOL InsertMenuItem(HMENU hmenu, UINT item, BOOL fByPosition, '
+                + 'LPCMENUITEMINFOA/W lpmi)',
+            handler: insertMenuItem,
+        },
 
         /**
          * The older spelling of an insertion at the end, the item described
          * by flags rather than by a MENUITEMINFO (`flaggedItem`).
          */
-        AppendMenuA: signed(
-            'BOOL AppendMenuA(HMENU hMenu, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            appendMenu(false)),
-        AppendMenuW: signed(
-            'BOOL AppendMenuW(HMENU hMenu, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCWSTR lpNewItem)',
-            appendMenu(true)),
+        AppendMenu: {
+            text: true,
+            sig: 'BOOL AppendMenu(HMENU hMenu, UINT uFlags, UINT_PTR uIDNewItem, LPCTSTR '
+                + 'lpNewItem)',
+            handler: appendMenu,
+        },
 
         /**
          * The new item goes before the one uPosition names. MF_BYPOSITION
@@ -2353,28 +2325,24 @@ export function createObjectFunctions(options){
          * holds it. A command no item has puts the new one at the end of the
          * menu named, as a position past the last does.
          */
-        InsertMenuA: signed(
-            'BOOL InsertMenuA(HMENU hMenu, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCSTR lpNewItem)',
-            insertMenu(false)),
-        InsertMenuW: signed(
-            'BOOL InsertMenuW(HMENU hMenu, UINT uPosition, UINT uFlags, '
-                + 'UINT_PTR uIDNewItem, LPCWSTR lpNewItem)',
-            insertMenu(true)),
+        InsertMenu: {
+            text: true,
+            sig: 'BOOL InsertMenu(HMENU hMenu, UINT uPosition, UINT uFlags, UINT_PTR uIDNewItem, '
+                + 'LPCTSTR lpNewItem)',
+            handler: insertMenu,
+        },
 
-        GetMenuItemInfoA: signed(
-            'BOOL GetMenuItemInfoA(HMENU, UINT, BOOL, LPMENUITEMINFOA)',
-            getMenuItemInfo(false)),
-        GetMenuItemInfoW: signed(
-            'BOOL GetMenuItemInfoW(HMENU, UINT, BOOL, LPMENUITEMINFOW)',
-            getMenuItemInfo(true)),
+        GetMenuItemInfo: {
+            text: true,
+            sig: 'BOOL GetMenuItemInfo(HMENU, UINT, BOOL, LPMENUITEMINFOA/W)',
+            handler: getMenuItemInfo,
+        },
 
-        SetMenuItemInfoA: signed(
-            'BOOL SetMenuItemInfoA(HMENU, UINT, BOOL, LPCMENUITEMINFOA)',
-            setMenuItemInfo(false)),
-        SetMenuItemInfoW: signed(
-            'BOOL SetMenuItemInfoW(HMENU, UINT, BOOL, LPCMENUITEMINFOW)',
-            setMenuItemInfo(true)),
+        SetMenuItemInfo: {
+            text: true,
+            sig: 'BOOL SetMenuItemInfo(HMENU, UINT, BOOL, LPCMENUITEMINFOA/W)',
+            handler: setMenuItemInfo,
+        },
 
         GetMenu: {
             sig: 'HMENU GetMenu(HWND hWnd)',
@@ -2417,7 +2385,8 @@ export function createObjectFunctions(options){
          * Where an item is on the screen. An item of the window's menu bar is
          * laid out now, the bar recomputed for what it holds; an item of a
          * popup open now is where its window shows it, whichever window is
-         * named; of one not open, an empty rectangle at the client area.
+         * named; of one not open, where its last showing laid it out, from the
+         * client area - an empty rectangle there for one never shown.
          */
         GetMenuItemRect: {
             sig: 'BOOL GetMenuItemRect(HWND hWnd, HMENU hMenu, UINT uItem, LPRECT lprcItem)',
@@ -2438,10 +2407,11 @@ export function createObjectFunctions(options){
                 }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
-                const layout = record && (record.menu >>> 0) === (handle >>> 0)
+                const bar = record && (record.menu >>> 0) === (handle >>> 0)
                     ? layOutBar(record, menu) : null;
-                const rect = layout?.rects[item >>> 0] ?? { left: 0, top: 0, right: 0, bottom: 0 };
-                const top = origin.y - (layout?.height ?? 0);
+                const rect = (bar ?? standing(menu, menu.popupLayout))?.rects[item >>> 0]
+                    ?? { left: 0, top: 0, right: 0, bottom: 0 };
+                const top = origin.y - (bar?.height ?? 0);
                 guest.set32s(out, [rect.left + origin.x, rect.top + top,
                     rect.right + origin.x, rect.bottom + top]);
                 return 1;
@@ -2505,7 +2475,14 @@ export function createObjectFunctions(options){
                     ? [rect.left + origin.x, rect.top + top, rect.right + origin.x,
                         rect.bottom + top]
                     : [0, 0, 0, 0]);
-                BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
+                // The bar has the focus from WM_ENTERMENULOOP to WM_EXITMENULOOP, and of its
+                // items the one chosen, whose popup is named while it is open.
+                const tracked = record.barTracked;
+                const chosen = tracked && (item | 0) === tracked.selected() + 1;
+                BAR.put(wholeAddress(out), { hMenu: record.menu,
+                    hwndMenu: chosen && (item | 0) > 0 ? tracked.popup() : 0,
+                    focused: tracked ? BAR_FOCUSED | (chosen || (item | 0) === 0 ? FOCUSED : 0)
+                        : 0 });
                 return 1;
             },
         },
@@ -2734,14 +2711,9 @@ export function createObjectFunctions(options){
          * resources, either version of the template; the text in a template
          * is UTF-16 either way, so the two spellings are one call.
          */
-        LoadMenuIndirectA: {
-            sig: 'HMENU LoadMenuIndirectA(const MENUTEMPLATE *lpMenuTemplate)',
-            /** @param {number[]} args */
-            handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
-        },
-        LoadMenuIndirectW: {
-            sig: 'HMENU LoadMenuIndirectW(const MENUTEMPLATE *lpMenuTemplate)',
-            /** @param {number[]} args */
+        LoadMenuIndirect: {
+            text: true,
+            sig: 'HMENU LoadMenuIndirect(const MENUTEMPLATE *lpMenuTemplate)',
             handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
         },
 
@@ -2751,19 +2723,9 @@ export function createObjectFunctions(options){
          * which produces a table of plausible-looking rubbish rather than an
          * error.
          */
-        CreateAcceleratorTableA: {
-            sig: 'HACCEL CreateAcceleratorTableA(LPACCEL paccel, int cAccel)',
-            /** @param {number[]} args */
-            handler: args=>createAccelerators(args),
-        },
-
-        /**
-         * The same six-byte entries; a character key is a UTF-16 unit rather
-         * than an ANSI byte, which the WORD holds either way.
-         */
-        CreateAcceleratorTableW: {
-            sig: 'HACCEL CreateAcceleratorTableW(LPACCEL paccel, int cAccel)',
-            /** @param {number[]} args */
+        CreateAcceleratorTable: {
+            text: true,
+            sig: 'HACCEL CreateAcceleratorTable(LPACCEL paccel, int cAccel)',
             handler: args=>createAccelerators(args),
         },
 
@@ -2777,14 +2739,11 @@ export function createObjectFunctions(options){
          * why a program never destroys what it loaded. Null for a module
          * that does not carry the resource.
          */
-        LoadAcceleratorsA: signed(
-            'HACCEL LoadAcceleratorsA(HINSTANCE hInstance, '
-                + 'LPCSTR lpTableName)',
-            loadAccelerators(false)),
-        LoadAcceleratorsW: signed(
-            'HACCEL LoadAcceleratorsW(HINSTANCE hInstance, '
-                + 'LPCWSTR lpTableName)',
-            loadAccelerators(true)),
+        LoadAccelerators: {
+            text: true,
+            sig: 'HACCEL LoadAccelerators(HINSTANCE hInstance, LPCTSTR lpTableName)',
+            handler: loadAccelerators,
+        },
 
         /**
          * A null destination asks how many entries there are, whatever the
@@ -2793,14 +2752,10 @@ export function createObjectFunctions(options){
          * spelling, and the flags without their top bit -- user32's
          * resource tests read back 0x7f for a table made with 0xff.
          */
-        CopyAcceleratorTableA: {
-            sig: 'int CopyAcceleratorTableA(HACCEL hAccelSrc, '
-                + 'LPACCEL lpAccelDst, int cAccelEntries)',
-            handler: copyAccelerators,
-        },
-        CopyAcceleratorTableW: {
-            sig: 'int CopyAcceleratorTableW(HACCEL hAccelSrc, '
-                + 'LPACCEL lpAccelDst, int cAccelEntries)',
+        CopyAcceleratorTable: {
+            text: true,
+            sig: 'int CopyAcceleratorTable(HACCEL hAccelSrc, LPACCEL lpAccelDst, int '
+                + 'cAccelEntries)',
             handler: copyAccelerators,
         },
 
@@ -2824,27 +2779,13 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * A match turns the key message into WM_COMMAND, and the caller must
-         * then *not* translate or dispatch it -- which is what the return value
-         * says. Reporting a match without producing the command would swallow
-         * the keystroke; producing it without reporting would deliver both.
-         *
-         * The modifier flags are compared against no keyboard state, because
-         * there is none: an accelerator that requires a modifier cannot be
-         * matched here, and saying so is better than firing a command on the
-         * unmodified key.
-         *
-         * The two spellings differ only in how a WM_CHAR's character is read,
-         * and only virtual-key entries are matched here, so they are one.
+         * A match sends the window WM_COMMAND before it returns, and the caller must then
+         * *not* translate or dispatch the key message, which is what the return value says.
+         * A match answers 1 where no command is sent too: its item grayed, the window disabled.
          */
-        TranslateAcceleratorA: {
-            sig: 'int TranslateAcceleratorA(HWND hWnd, HACCEL hAccTable, '
-                + 'LPMSG lpMsg)',
-            handler: translateAccelerator,
-        },
-        TranslateAcceleratorW: {
-            sig: 'int TranslateAcceleratorW(HWND hWnd, HACCEL hAccTable, '
-                + 'LPMSG lpMsg)',
+        TranslateAccelerator: {
+            text: true,
+            sig: 'int TranslateAccelerator(HWND hWnd, HACCEL hAccTable, LPMSG lpMsg)',
             handler: translateAccelerator,
         },
 
@@ -3377,18 +3318,11 @@ export function createObjectFunctions(options){
             handler: ([handle])=>(destroyObjectHandle(host, handle >>> 0) ? 1 : 0),
         },
 
-        LoadIconA: {
-            sig: 'HICON LoadIconA(HINSTANCE hInstance, LPCSTR lpIconName)',
-            /** @param {number[]} args */
-            handler: ([instance, name])=>
-                loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name),
-        },
-
-        LoadIconW: {
-            sig: 'HICON LoadIconW(HINSTANCE hInstance, LPCWSTR lpIconName)',
-            /** @param {number[]} args */
-            handler: ([instance, name])=>
-                loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, true),
+        LoadIcon: {
+            text: true,
+            sig: 'HICON LoadIcon(HINSTANCE hInstance, LPCTSTR lpIconName)',
+            handler: ([instance, name], text)=>
+                loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, text),
         },
 
         GetScrollInfo: {
@@ -3566,7 +3500,7 @@ export function createObjectFunctions(options){
                 return changed;
             },
         },
-    };
+    });
 }
 
 /** The layouts a test asserts against, so a change to one is visible. */

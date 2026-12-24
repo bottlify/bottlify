@@ -25,10 +25,11 @@ export const WS_THICKFRAME = 0x00040000;
 export const WS_CAPTION = WS_BORDER | WS_DLGFRAME;
 const WS_VSCROLL = 0x00200000;
 const WS_HSCROLL = 0x00100000;
+export const WS_SYSMENU = 0x00080000;
 export const WS_CHILD = 0x40000000;
 export const WS_VISIBLE = 0x10000000;
 export const WS_DISABLED = 0x08000000;
-const WS_MINIMIZE = 0x20000000;
+export const WS_MINIMIZE = 0x20000000;
 /** What decides whether a window is top-level, and what every top-level window has. */
 const WS_POPUP = 0x80000000;
 export const WS_CLIPSIBLINGS = 0x04000000;

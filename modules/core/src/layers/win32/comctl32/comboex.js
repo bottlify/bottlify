@@ -35,7 +35,8 @@
 
 import { measureAtLeast, readDrawItem } from '../user32/owner-draw.js';
 import { after } from '../common/after.js';
-import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT }
+import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT,
+    WM_GETTEXTLENGTH }
     from '../user32/controls.js';
 import { notifyWindow, sendNotify } from './notify.js';
 import {
@@ -906,6 +907,12 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
                     ()=>after(tk.common(record, message, thread), ()=>after(fitHeight(record),
                         ()=>0)));
             }
+            case WM_SETTEXT:
+            case WM_GETTEXT:
+            case WM_GETTEXTLENGTH:
+                // The box's text is its edit's, as its combo box's is.
+                return held.edit !== 0 ? host.send(held.edit, id, wParam, lParam, thread)
+                    : tk.common(record, message, thread);
             case WM_ENABLE:
                 return after(held.combo !== 0 ? host.send(held.combo, WM_ENABLE, wParam, 0,
                     thread) : 0, ()=>tk.common(record, message, thread));

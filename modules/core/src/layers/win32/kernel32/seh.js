@@ -40,7 +40,7 @@
 import { guestFields } from '../../../system/port.js';
 import { DBG_CONTINUE, DEBUG_EVENT } from './debug-events.js';
 import { privilegedAt, storeMachineStatus } from './machine-status.js';
-import { TEB } from './teb.js';
+import { createStackGuard } from './stack-guard.js';
 import {
     CONTEXT_EXTENDED_REGISTERS, CONTEXT_FLOATING_POINT, floatGroupsOf, writeFloatGroups,
 } from './fpu-context.js';
@@ -206,7 +206,6 @@ const SILENT_SERVICES = new Set([1, 3, 4]);
  */
 const SCRATCH = RECORD.SIZE + CONTEXT.SIZE + 0x20;
 
-const PAGE_SIZE = 0x1000;
 
 /** How much of the stack above esp the last-chance trace shows, in bytes. */
 const STACK_TRACED = 0x1000;
@@ -288,37 +287,8 @@ export function createSeh(host){
     /** The last top-level filter a program installed. */
     let topLevelFilter = 0;
 
-    /**
-     * A refused touch of a guard page, as Windows answers it before any
-     * handler sees it: the page loses its guard; one inside the running
-     * thread's stack reservation (DeallocationStack to StackBase) becomes the
-     * stack's committed limit and the page below it the next guard page, and
-     * the touch runs again ('grown'), unless no page would be left between
-     * that guard and the reservation's bottom ('overflow',
-     * STATUS_STACK_OVERFLOW); anywhere else the touch is
-     * STATUS_GUARD_PAGE_VIOLATION ('guard'). Null for a page with no guard.
-     *
-     * @param {number} address
-     * @returns {'grown' | 'overflow' | 'guard' | null}
-     */
-    const guardTouched = address=>{
-        if (!host.guardPages?.touch(address))
-        {
-            return null;
-        }
-        const teb = host.teb() >>> 0;
-        const top = teb === 0 ? 0 : guest.u32(teb + TEB.STACK_BASE);
-        const bottom = teb === 0 ? 0 : guest.u32(teb + TEB.DEALLOCATION_STACK);
-        if (address < bottom || address >= top)
-        {
-            return 'guard';
-        }
-        const page = (address & ~(PAGE_SIZE - 1)) >>> 0;
-        guest.set32(teb + TEB.STACK_LIMIT, page);
-        const next = page - PAGE_SIZE;
-        return next >= bottom + PAGE_SIZE && host.guardPages.commitGuard(next)
-            ? 'grown' : 'overflow';
-    };
+    const stackGuard = createStackGuard({ guest, teb: ()=>host.teb() >>> 0,
+        guardPages: host.guardPages });
 
     /**
      * Writes an exception record where a handler will look for it.
@@ -765,7 +735,8 @@ export function createSeh(host){
         // No memory under the stack pointer for the record and the context: the thread
         // ran off its stack, and nothing can be dispatched - the overflow, as Windows
         // ends a process whose exception has no stack left.
-        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1))
+        if (!host.isMapped(at.record) || !host.isMapped(at.context + CONTEXT.SIZE - 1)
+            || !stackGuard.roomFor(at.record, registers.esp >>> 0))
         {
             host.stackOverflowed?.(registers.esp >>> 0);
             return { handled: false };
@@ -1232,7 +1203,7 @@ export function createSeh(host){
                 return { handled: true, registers: { ...registers, eip: registers.eip + 1 >>> 0 } };
             }
             const guarded = fault.vector === 14 && fault.address !== undefined
-                ? guardTouched(fault.address >>> 0) : null;
+                ? stackGuard.touched(fault.address >>> 0) : null;
             if (guarded === 'grown')
             {
                 return { handled: true, registers };
