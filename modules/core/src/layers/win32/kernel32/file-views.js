@@ -29,12 +29,13 @@ const PIECE = 65536;
 
 /**
  * `node` is the file, open until `release`; `length` what of it the file backs from
- * `offset`; `process` whose turns the view agrees at.
+ * `offset`; `process` whose turns the view agrees at; `letGo` ends what its frames are
+ * filled from.
  *
  * @typedef {{ node: any, offset: number, length: number, address: number, process: number,
  *     guest: import('../common/guest.js').Guest, region: import('./heap.js').ViewRegion,
  *     whenHere: <T>(action: (files: FilesHere) => T) => T | Promise<T>, writes?: Writes,
- *     release: () => void, lost: (detail: string) => void }} FileView
+ *     release: () => void, letGo?: () => void, lost: (detail: string) => void }} FileView
  */
 
 /** @typedef {import('./vfs.js').FilesHere} FilesHere */
@@ -384,7 +385,11 @@ export function createFileViews(){
             {
                 const writing = view.writes === undefined ? undefined : flushed(view);
                 views.delete(view);
-                void (writing ? writing.finally(view.release) : view.release());
+                const gone = ()=>{
+                    view.release();
+                    view.letGo?.();
+                };
+                void (writing ? writing.finally(gone) : gone());
             }
         },
     };

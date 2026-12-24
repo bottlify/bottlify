@@ -4319,6 +4319,8 @@ export function createWin32Module(){
                             section: (node, kind)=>volume.section(node, kind),
                             /** @param {any} node */
                             placeOf: node=>volume.placeOf(node),
+                            /** @param {any} node */
+                            placeNow: node=>volume.placeNow(node),
                             whenHere: action=>volume.whenHere(action),
                         },
                         currentThread: ()=>kernel.currentThread(),
