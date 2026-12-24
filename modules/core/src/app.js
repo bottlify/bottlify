@@ -63,6 +63,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
+import { runsJavaScriptCore } from './layers/cpu/internal/gc-nudge.js';
 import { bufferReaching, createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -3739,15 +3740,23 @@ const GUEST_SPACE = 2 ** 31;
  * keeps it for what never moves, as the translator's tables. */
 const HOMES_AT = 128 << 20;
 
+/** The least bottle whose memory is made whole for speed where its length costs the tab: 545 MB
+ * more in Safari with Doom 3 in 512 MiB (`roadmap/decisions.md` A340). */
+const LENGTH_FROM = 640 << 20;
+
 /**
  * How many bytes of a 32-bit process's memory a bottle of `hot` bytes is asked to give each a
  * place of its own, so code finds it by a constant (`flatSpace`): all a program addresses, or
- * none. The places are the bottle's own RAM, and a program's allocations begin at `HEAP_FLOOR`:
- * a bottle with places for fewer of them than half its RAM would have too much of a program lie
- * where such code does not find it.
- * @param {number} hot
+ * none. The places are the bottle's RAM, allocations begin at `HEAP_FLOOR`, and places for a part
+ * of a program are worth nothing: a region whose accesses go both ways reads the table for all.
+ *
+ * @param {number} hot @param {boolean} [byLength]  the engine pays for a memory's length
  */
-export function flatBytesOf(hot){
+export function flatBytesOf(hot, byLength = runsJavaScriptCore()){
+    if (byLength && hot < LENGTH_FROM)
+    {
+        return 0;
+    }
     const homes = Math.min(GUEST_SPACE, hot - Math.min(HOMES_AT, hot / 4));
     // Past 4 GiB every address would be a memory64's.
     return hot <= 2 ** 32 && (homes === GUEST_SPACE || homes - HEAP_FLOOR >= hot / 2)

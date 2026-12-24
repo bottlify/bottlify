@@ -2683,6 +2683,13 @@ test('the bottles whose places reach all a program addresses are flat up to 4 Gi
         [2 ** 31, 2 ** 31, 2 ** 31, 0]);
 });
 
+test('an engine that pays for a memory\'s length has no small bottle\'s made whole for speed', ()=>{
+    const MIB = 2 ** 20;
+    assert.deepEqual([512 * MIB, 639 * MIB, 640 * MIB].map(hot=>flatBytesOf(hot, true)),
+        [0, 0, 2 ** 31]);
+    assert.equal(flatBytesOf(512 * MIB, false), 2 ** 31);
+});
+
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
     const memory = await trackedRun();
     let room = 5;
