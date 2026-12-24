@@ -148,6 +148,8 @@
  *           a buffer object deleted, for the renderer to let its copy go
  * @property {() => boolean} gpuBacked   whether the framebuffer's pixels live on
  *           a device rather than in `framebuffer()`, which then holds nothing
+ * @property {() => boolean} twinDraws  whether a twin elsewhere draws what is drawn here, and
+ *           a draw is made at once: no list compiled, no primitive open, no core profile
  * @property {boolean} keepTexels  whether texture levels keep their texels and
  *           blocks (`GlContextOptions.keepTexels`)
  * @property {import('./processor-levels.js').ProcessorLevels | null} levels  where the

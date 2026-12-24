@@ -346,6 +346,7 @@ export function createGlContext(options = {}){
     const extensions = [...(options.extensions ?? [])];
     const memory = options.memory ?? null;
     const gpu = options.gpu ?? null;
+    const drawsElsewhere = /** @type {any} */ (gpu)?.drawsElsewhere === true;
     const raster = options.raster !== false;
 
     let attached = false;
@@ -904,6 +905,7 @@ export function createGlContext(options = {}){
             : null,
         bufferDeleted: gpu ? buffer=>gpu.releaseBuffer(buffer) : null,
         gpuBacked: ()=>gpu !== null && attached,
+        twinDraws: ()=>drawsElsewhere && attached && plain(),
         keepTexels: options.keepTexels !== false,
         levels: gpu ? null : options.levels ?? null,
         holdTexels: holding('gl/rgba'),

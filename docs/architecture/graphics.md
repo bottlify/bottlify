@@ -339,7 +339,9 @@ flowchart TB
   written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The
   routines that bind buffers, set pointers and enable arrays keep what the draw's routine
   checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
-  entries (`drawSources`); a draw played under another state is said. A draw whose copied
+  entries (`drawSources`); a draw played under another state is said. With a graphics worker the
+  engine's own context makes no draw of the ring that could leave nothing there but an error it
+  can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
   them by their address instead (`playRing`, `kept-ranges.js` `stillAt`): the renderer keeps
   that range, so a graphics worker is sent the copy once and the address after, until the

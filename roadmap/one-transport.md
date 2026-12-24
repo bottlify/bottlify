@@ -89,17 +89,17 @@ One context, in the worker, and one ring from the guest to it.
   enum in a set, a size not negative, no begin open. A call it cannot prove marks the block, and
   `glGetError` then asks the worker. A bind of a texture name to another target than its own is one
   it cannot prove without the table of names.
-- **What keeps the engine's copy.** A display list being compiled, selection and feedback, a buffer
-  mapped persistently (its bytes are read at each draw), and a run with no worker: played as today.
+- **What keeps the engine's copy.** A display list being compiled, a buffer mapped persistently
+  (its bytes are read at each draw), and a run with no worker: played as today.
 - **64 bits.** A 64-bit program has no OpenGL ring: a function's routine is i386 code only, so each
   call crosses. The shape does not change for it; the routines in long mode are a step of their own,
   and worth more there than here.
 
 ## The steps
 
-1. **A draw is not made on the engine's copy.** Where a draw of the ring can neither fail nor read
-   the program's memory, the engine passes it on and makes nothing of it. A third of the playing by
-   the samples. The mark is the one frame-played wants for Direct3D's setters. Small, and the
+1. **A draw is not made on the engine's copy** (done, `passedOn`; its time not measured yet). Where
+   a draw of the ring can neither fail nor read the program's memory, the engine passes it on and
+   makes nothing of it. A third of the playing by the samples; 73 `Map.get` a draw became 46. The mark is the one frame-played wants for Direct3D's setters. Small, and the
    shape needs it whatever comes after.
 2. **No store on the engine's side** (item 45): two of a vertex buffer's three copies go, the
    engine's own and, as the lend is then read sooner, most of those stashed.
