@@ -2977,10 +2977,9 @@ export function createScheduler(options){
             addHostTime(current, ms);
         }
     };
-    // Calls are timed only while the process has other executors, for the
-    // report's time each thread's calls took this one (`hostTotal`): the three
-    // clock reads a call cost were a sixth of a single executor's time in a
-    // program that calls the host in a loop.
+    // Calls are timed for a report alone (`hostTotal`), in a build with its diagnostics and
+    // while the process has other executors: the clock reads were a sixth of a single
+    // executor's time in a program that calls the host in a loop, and each makes a number.
     let callsTimed = false;
     /** @param {boolean} on */
     const timeCalls = on=>{
@@ -3364,7 +3363,7 @@ export function createScheduler(options){
          */
         runOnce(){
             const remotes = cpu.executors();
-            timeCalls(remotes.length > 0);
+            timeCalls(import.meta.BOTTLIFY_DIAGNOSTICS !== false && remotes.length > 0);
             if (remotes.length > 0)
             {
                 return runShared(remotes);
@@ -4041,13 +4040,15 @@ export function createScheduler(options){
                 // readings to get a window: [instructions, ms in its slices
                 // (here or on another executor, answers waited for included),
                 // ms ready and waiting for an executor, ms its slices elsewhere
-                // waited for this executor's answers, its host calls' ms here,
+                // waited for this executor's answers, its host calls' ms here (null where
+                // this build times none),
                 // its crossings, its priority now, the times it was raised for having
                 // starved]. Ready time is counted when the thread starts.
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
                         Math.round(thread.readyMs ?? 0), Math.round(thread.waitedMs ?? 0),
-                        Math.round(thread.hostTotal), thread.crossings ?? 0,
+                        import.meta.BOTTLIFY_DIAGNOSTICS !== false
+                            ? Math.round(thread.hostTotal) : null, thread.crossings ?? 0,
                         absolutePriority(thread.priority), thread.boosts]]))),
                 current: current ? current.name : null,
                 // Where each thread that is not running stopped, as its saved
