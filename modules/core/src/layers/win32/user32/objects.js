@@ -123,6 +123,8 @@ const MF_BYPOSITION = 0x0400;
 const MF_GRAYED = 0x0001;
 const MF_DISABLED = 0x0002;
 const MF_CHECKED = 0x0008;
+/** MENUBARINFO's fBarFocused and fFocused. */
+const [BAR_FOCUSED, FOCUSED] = [1, 2];
 const MF_HILITE = 0x0080;
 const MFT_SEPARATOR = 0x0800;
 const MF_BITMAP = 0x0004;
@@ -1398,10 +1400,7 @@ export function createObjectFunctions(options){
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE, color),
             bitmap: (bitmap, rect)=>draw.bitmap(hdc, rect.left, rect.top, bitmap,
                 rect.right - rect.left, rect.bottom - rect.top),
-        }, menu.items.map((/** @type {any} */ item, /** @type {number} */ index)=>(
-            index === record.barSelected ? { ...item, state: (item.state ?? 0) | MF_HILITE }
-                : item)),
-        layOutBar(record, menu), at);
+        }, menu.items, layOutBar(record, menu), at);
     };
 
     options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar,
@@ -2513,7 +2512,14 @@ export function createObjectFunctions(options){
                     ? [rect.left + origin.x, rect.top + top, rect.right + origin.x,
                         rect.bottom + top]
                     : [0, 0, 0, 0]);
-                BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
+                // The bar has the focus from WM_ENTERMENULOOP to WM_EXITMENULOOP, and of its
+                // items the one chosen, whose popup is named while it is open.
+                const tracked = record.barTracked;
+                const chosen = tracked && (item | 0) === tracked.selected() + 1;
+                BAR.put(wholeAddress(out), { hMenu: record.menu,
+                    hwndMenu: chosen && (item | 0) > 0 ? tracked.popup() : 0,
+                    focused: tracked ? BAR_FOCUSED | (chosen || (item | 0) === 0 ? FOCUSED : 0)
+                        : 0 });
                 return 1;
             },
         },

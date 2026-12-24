@@ -101,7 +101,8 @@ export const POPUP_CLASS = '#32768';
  * A menu open: its window, or the owner's bar; `rects` on the screen's axes from `x`, `y`.
  *
  * @typedef {{ menu: any, hwnd: number, bar: boolean, x: number, y: number,
- *     layout: { rects: Rect[], width: number, height: number }, selected: number }} Level
+ *     layout: { rects: Rect[], width: number, height: number }, selected: number,
+ *     lit?: any }} Level  `lit`, the item hilited
  */
 
 /** @typedef {{ rects: Rect[], width: number, height: number }} Layout */
@@ -164,7 +165,6 @@ export function createMenuTracking(given){
         const redraw = async level=>{
             if (level.bar)
             {
-                owner.barSelected = level.selected;
                 await given.repaintBar(owner);
                 return;
             }
@@ -175,17 +175,38 @@ export function createMenuTracking(given){
             }
         };
 
+        /**
+         * The level's chosen item hilited, as GetMenuState says of it, and the one before no
+         * more.
+         *
+         * @param {Level} level @param {any} item
+         */
+        const light = (level, item)=>{
+            if (level.lit)
+            {
+                level.lit.state &= ~MF_HILITE;
+            }
+            level.lit = item;
+            if (item)
+            {
+                item.state = (item.state ?? 0) | MF_HILITE;
+            }
+        };
+
         /** Closes the levels past the first `count`. @param {number} count */
         const closeTo = async count=>{
             while (levels.length > count)
             {
-                const level = /** @type {Level} */ (levels.pop());
+                const level = levels[levels.length - 1];
+                light(level, null);
                 if (level.hwnd !== 0)
                 {
                     open.delete(level.hwnd);
                     await controls.destroy(level.hwnd);
+                    // Its window is still named as it is told (GetMenuBarInfo), though gone.
                     await say(WM_UNINITMENUPOPUP, level.menu.handle, 0);
                 }
+                levels.pop();
             }
         };
 
@@ -202,8 +223,9 @@ export function createMenuTracking(given){
             }
             await closeTo(depth + 1);
             level.selected = index;
-            await redraw(level);
             const item = level.menu.items[index];
+            light(level, item);
+            await redraw(level);
             if (item)
             {
                 const submenu = item.submenu !== 0;
@@ -490,6 +512,11 @@ export function createMenuTracking(given){
             }
         };
 
+        if (bar)
+        {
+            owner.barTracked = { popup: ()=>levels[1]?.hwnd ?? 0,
+                selected: ()=>levels[0]?.selected ?? -1 };
+        }
         await say(WM_ENTERMENULOOP, bar ? 0 : 1, 0);
         // From here to its release the mouse is the menu's: the program cannot take it.
         tracked.holding = true;
@@ -580,11 +607,14 @@ export function createMenuTracking(given){
             active = null;
             if (bar)
             {
-                owner.barSelected = -1;
                 await (live(owner.hwnd) ? given.repaintBar(owner) : 0);
             }
             await (empty ? 0 : say(WM_MENUSELECT, 0xffff0000, 0));
             await say(WM_EXITMENULOOP, bar ? 0 : 1, 0);
+            if (bar)
+            {
+                owner.barTracked = null;
+            }
         }
         if (!chosen)
         {
