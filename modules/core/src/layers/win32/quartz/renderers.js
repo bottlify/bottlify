@@ -10,10 +10,10 @@
  */
 
 import {
-    FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
+    FORMAT_VIDEO_INFO, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO, mediaType,
     serialReceiver, waitForFilter, wakeFilter,
 } from './filter.js';
-import { audioControls, basicAudio, playSample } from './controls.js';
+import { audioControls, audioFormat, basicAudio, playSample } from './controls.js';
 import { describe, passedOn } from '../common/com-interface.js';
 import { partsOf } from '../../../system/signature.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
@@ -46,31 +46,31 @@ export const CLSID_DSOUND_RENDER = '{79376820-07D0-11CF-A24D-0020AFD79767}';
 const CLSID_AUDIO_RENDER = '{E30629D1-27E5-11CE-875D-00608CB78066}';
 export const CLSID_NULL_RENDERER = '{C1F400A4-3F08-11D3-9F0B-006008039E37}';
 
-const MEDIASUBTYPE_PCM = '{00000001-0000-0010-8000-00AA00389B71}';
-const MEDIASUBTYPE_IEEE_FLOAT = '{00000003-0000-0010-8000-00AA00389B71}';
+const AUDIO_OFFER = mediaType({ major: MEDIATYPE_AUDIO, sub: GUID_NULL });
 
 /**
  * @typedef {Object} RendererSpec
  * @property {string} clsid
  * @property {string} pin       The input pin's name, as Windows names it.
  * @property {string} [id]      Its id, where it is not the name.
- * @property {(type: import('./filter.js').MediaType) => boolean} accepts
+ * @property {(type: import('./filter.js').MediaType,
+ *     host: import('./filter.js').FilterHost) => boolean} accepts
  * @property {boolean} [video]  Counts its frames (IQualProp), as a video renderer.
  * @property {boolean} [audio]  Provides volume, balance and a reference clock.
- * @property {boolean} [quality]  Answers IQualityControl, as quartz's renderers do.
  */
+
+/** @type {RendererSpec['accepts']} */
+const audioAccepted = (type, host)=>audioFormat(host, type) === S_OK;
 
 /** @type {RendererSpec[]} */
 const RENDERERS = [
     {
-        clsid: CLSID_VIDEO_RENDERER, pin: 'Input', id: 'In', video: true, quality: true,
+        clsid: CLSID_VIDEO_RENDERER, pin: 'Input', id: 'In', video: true,
         accepts: type=>type.major === MEDIATYPE_VIDEO && type.formatType === FORMAT_VIDEO_INFO,
     },
     ...[CLSID_DSOUND_RENDER, CLSID_AUDIO_RENDER].map(clsid=>({
-        clsid, pin: 'Audio Input pin (rendered)', audio: true, quality: true,
-        accepts: (/** @type {import('./filter.js').MediaType} */ type)=>
-            type.major === MEDIATYPE_AUDIO && type.formatType === FORMAT_WAVE_FORMAT_EX
-            && (type.sub === MEDIASUBTYPE_PCM || type.sub === MEDIASUBTYPE_IEEE_FLOAT),
+        clsid, pin: 'Audio Input pin (rendered)', audio: true,
+        accepts: audioAccepted,
     })),
     // qedit's: anything at all, nothing kept.
     { clsid: CLSID_NULL_RENDERER, pin: 'In', accepts: ()=>true },
@@ -211,7 +211,7 @@ export function createRenderers(base, host, passThru){
      * @param {RendererSpec} spec @param {import('./filter.js').Filter} filter
      */
     const faces = (spec, filter)=>[
-        ...spec.quality ? [base.qualityControl] : [],
+        ...spec.audio || spec.video ? [base.qualityControl] : [],
         ...passThru.seekingFaces(()=>filter.pins[0]?.peer ?? 0),
         ...spec.video ? [describe(IID_IQUAL_PROP, IQUAL_PROP_SLOTS, {
             // Every sample is drawn as it comes, so none is dropped and none
@@ -260,8 +260,8 @@ export function createRenderers(base, host, passThru){
             name: spec.pin,
             id: spec.id,
             direction: 'input',
-            types: ()=>[],
-            accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type),
+            types: ()=>spec.audio ? [AUDIO_OFFER] : [],
+            accepts: (_pin, type)=>type.major !== GUID_NULL && spec.accepts(type, host),
             disconnected: pin=>{
                 const state = stateOf(pin.filter);
                 state.generation++;

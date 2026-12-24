@@ -199,7 +199,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
  * @property {AcmHost} [acm]  The audio compression manager, for the ACM Wrapper.
  */
 
-/** @typedef {import('../common/guest.js').Guest['snapshot']} CopyInto */
+/** @typedef {(from: number, bytes: number, into: Uint8Array, at: number) => void} CopyInto */
 
 /**
  * @typedef {Object} AudioTrack
