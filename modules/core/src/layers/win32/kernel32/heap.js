@@ -604,6 +604,9 @@ export function createAddressIndex(){
     return index;
 }
 
+/** Why a block no arena could hold is refused: nothing that comes back makes room for it. */
+const LARGER = 'larger than the arena';
+
 /**
  * An allocator over one byte range.
  *
@@ -622,7 +625,8 @@ export function createAddressIndex(){
  *
  * @param {{ base: number, size: number, alignment?: number,
  *     back?: (from: number, to: number, caller?: string) => boolean,
- *     unback?: (from: number, to: number, caller?: string) => void, dirtyTo?: number,
+ *     unback?: (from: number, to: number, caller?: string) => void,
+ *     returning?: () => boolean, dirtyTo?: number,
  *     clean?: (address: number, length: number) => boolean, split?: number,
  *     keep?: number }} arena
  *        Memory nothing has
@@ -640,6 +644,8 @@ export function createAddressIndex(){
  *        page of it resident at the start -- and answers false where it cannot yet
  *        (the memory not made): the block is then not fresh, and zeroed by whoever
  *        promises zeroes. A reservation's part is left for its commits.
+ *        `returning`: asked before a block is refused, it waits for blocks let go of and not back
+ *        yet, and says whether any came: the block is then looked for again.
  *        `split`: where a 64-bit space's heap ends, its reservations past 4 GiB beyond.
  *        No free span crosses it, and a block goes past it only where asked (`allocate`'s
  *        `past`): a block the host reads by a dword stays below.
@@ -648,7 +654,7 @@ export function createAddressIndex(){
  *        block of frames of its own placed on them has them zeroed by `clean`.
  */
 export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, back, unback,
-    dirtyTo = base, clean, split = base + size, keep = KEPT_FRAMES_LEAST })
+    returning = ()=>false, dirtyTo = base, clean, split = base + size, keep = KEPT_FRAMES_LEAST })
 {
     /** The size classes below the split and past it. @type {FreeSpan[][][]} */
     const parts = [0, 1].map(()=>Array.from({ length: BINS }, ()=>[]));
@@ -707,7 +713,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
      * @param {number} address @param {number} bytes @param {number} capacity
      * @param {any} owner @param {boolean} reserving
      */
-    const place = (address, bytes, capacity, owner, reserving)=>{
+    const occupy = (address, bytes, capacity, owner, reserving)=>{
         const block = spareBlocks.pop() ?? { address: 0, size: 0, capacity: 0, owner: null,
             fresh: false, recycledTo: 0, stale: undefined, gap: null, placing: 0 };
         block.address = address;
@@ -885,7 +891,7 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         const spanEnd = spanBase + span.size;
         remove(span);
         holdGap(spanEnd, null);
-        place(start, bytes, end - start, owner, reserving);
+        occupy(start, bytes, end - start, owner, reserving);
         if (start > spanBase)
         {
             insert(spanBase, start - spanBase);
@@ -1097,6 +1103,66 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         insert(base, size);
     }
 
+    /** `allocate`'s work, once. @param {number} bytes
+     * @param {number | { alignment?: number, owner?: any, reserving?: boolean, past?: boolean,
+     *     whole?: boolean }} [options] @returns {number} */
+    const place = (bytes, options)=>{
+        const {
+            alignment: asked = least, owner = typeof options === 'number' ? options : null,
+            reserving = false, past = false, whole: surface = false,
+        } = typeof options === 'object' ? options : NOTHING_SAID;
+        const whole = surface && least === ALIGNMENT_64;
+        let alignment = asked;
+        // A zero-byte request still yields a distinct pointer, because a
+        // program compares it against NULL to decide whether it failed.
+        const own = !reserving && bytes >= OWN_FRAMES_FROM;
+        const capacity = own ? roundUp(bytes, FRAME)
+            : Math.max(least, roundUp(bytes, least));
+        // What has to be free for it: a whole block past a frame begins on frames nobody
+        // has anything in, so they are backed in one call; the rest of its last is given on.
+        const room = whole && capacity > FRAME ? roundUp(capacity, FRAME) : capacity;
+        if (own || whole)
+        {
+            // Within a frame, a multiple of a power of two at least its size crosses no edge.
+            alignment = Math.max(alignment, Math.min(FRAME,
+                2 ** Math.ceil(Math.log2(capacity))));
+        }
+        if (capacity > size)
+        {
+            return refuse(LARGER, bytes);
+        }
+        // Room for the padding a coarser alignment may need in front: a
+        // span begins on the least alignment, so at most this much.
+        // Else a span of the size alone whose start the alignment already falls on.
+        const part = past ? 1 : 0;
+        const exact = alignment > least ? fit(room, part) : null;
+        const span = fit(room + (alignment > least ? alignment - least : 0), part)
+            ?? (exact !== null && roundUp(exact.base, alignment) + room
+                <= exact.base + exact.size ? exact : null);
+        if (span === null)
+        {
+            return refuse('no free span', bytes);
+        }
+        const start = roundUp(span.base, alignment);
+        const end = start + capacity;
+        const reuse = !reserving && ofHeap(owner);
+        if (kept.size > 0 && !reuse)
+        {
+            takeKept(start, end, false, false);
+        }
+        if (!reserving && !backed(start, end, callerOf(owner, own)))
+        {
+            return refuse('the memory could not hold it', bytes, start);
+        }
+        if (kept.size > 0 && reuse)
+        {
+            takeKept(start, end, true, own);
+        }
+        takeOf(span, start, end, bytes, owner, reserving);
+        handedTo = Math.max(handedTo, end);
+        return start;
+    };
+
     return {
         /**
          * `reserving`: address space, its pages held as committed; `past`: past the arena's split
@@ -1109,60 +1175,15 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
          * @returns {number} the address, or 0 when nothing fits
          */
         allocate(bytes, options){
-            const {
-                alignment: asked = least, owner = typeof options === 'number' ? options : null,
-                reserving = false, past = false, whole: surface = false,
-            } = typeof options === 'object' ? options : NOTHING_SAID;
-            const whole = surface && least === ALIGNMENT_64;
-            let alignment = asked;
-            // A zero-byte request still yields a distinct pointer, because a
-            // program compares it against NULL to decide whether it failed.
-            const own = !reserving && bytes >= OWN_FRAMES_FROM;
-            const capacity = own ? roundUp(bytes, FRAME)
-                : Math.max(least, roundUp(bytes, least));
-            // What has to be free for it: a whole block past a frame begins on frames nobody
-            // has anything in, so they are backed in one call; the rest of its last is given on.
-            const room = whole && capacity > FRAME ? roundUp(capacity, FRAME) : capacity;
-            if (own || whole)
+            let address = place(bytes, options);
+            while (address === 0 && refused.last?.why !== LARGER && returning())
             {
-                // Within a frame, a multiple of a power of two at least its size crosses no edge.
-                alignment = Math.max(alignment, Math.min(FRAME,
-                    2 ** Math.ceil(Math.log2(capacity))));
+                // Not refused yet: what came back may do.
+                refused.count--;
+                refused.byReason[/** @type {any} */ (refused.last).why]--;
+                address = place(bytes, options);
             }
-            if (capacity > size)
-            {
-                return refuse('larger than the arena', bytes);
-            }
-            // Room for the padding a coarser alignment may need in front: a
-            // span begins on the least alignment, so at most this much.
-            // Else a span of the size alone whose start the alignment already falls on.
-            const part = past ? 1 : 0;
-            const exact = alignment > least ? fit(room, part) : null;
-            const span = fit(room + (alignment > least ? alignment - least : 0), part)
-                ?? (exact !== null && roundUp(exact.base, alignment) + room
-                    <= exact.base + exact.size ? exact : null);
-            if (span === null)
-            {
-                return refuse('no free span', bytes);
-            }
-            const start = roundUp(span.base, alignment);
-            const end = start + capacity;
-            const reuse = !reserving && ofHeap(owner);
-            if (kept.size > 0 && !reuse)
-            {
-                takeKept(start, end, false, false);
-            }
-            if (!reserving && !backed(start, end, callerOf(owner, own)))
-            {
-                return refuse('the memory could not hold it', bytes, start);
-            }
-            if (kept.size > 0 && reuse)
-            {
-                takeKept(start, end, true, own);
-            }
-            takeOf(span, start, end, bytes, owner, reserving);
-            handedTo = Math.max(handedTo, end);
-            return start;
+            return address;
         },
 
         /**

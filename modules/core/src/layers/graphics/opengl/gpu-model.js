@@ -84,6 +84,13 @@ export function createModelRenderer(){
             {
                 return false;
             }
+            // Kept indices are taken before any refusal, where `gpu.js` takes them: the same
+            // ranges in the same order on both sides (`kept-ranges.js`).
+            const indices = request.indices;
+            const entry = indices && !indices.bytes
+                ? /** @type {NonNullable<typeof request.keep>} */ (request.keep)(
+                    indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring)
+                : null;
             // The slots alone: what the twin reads is theirs, and this runs every draw.
             if (!planSlots(request.arrays, plan))
             {
@@ -103,13 +110,6 @@ export function createModelRenderer(){
                 }
                 client ||= buffer === 0;
             }
-            // Kept indices are taken here, where `gpu.js` takes them: the same ranges
-            // in the same order on both sides (`kept-ranges.js`).
-            const indices = request.indices;
-            const entry = indices && !indices.bytes
-                ? /** @type {NonNullable<typeof request.keep>} */ (request.keep)(
-                    indexKind(indices.type), indices.offset, indices.length ?? 0, indices.ring)
-                : null;
             const bytes = indices && (indices.bytes ?? entry?.bytes);
             const start = entry ? entry.at : indices?.from ?? 0;
             if (!client || (request.instances ?? 1) === 0)

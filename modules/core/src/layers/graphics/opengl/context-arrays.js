@@ -27,11 +27,12 @@ import { EMPTY_STORE, createBufferObject, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
-import { GL_ARRAY_BIT } from '../seam/block.js';
+import { GL_ARRAY_BIT, GL_BLOCK, GL_POINTERS } from '../seam/block.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
 import { markRing } from './commands.js';
+import { indexKind } from './kept-ranges.js';
 import { canonicalAttribName } from './arb-program.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
@@ -222,6 +223,10 @@ export const READS_STORES = new RegExp(`${OF_ONE_BUFFER.source}|${OF_PIXELS.sour
 
 /** What `storesAsked` answers. @type {number[]} */
 const STORES = [];
+
+/** The indices `keepRing` names, filled again by each. */
+const RING_KEPT = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
+    copy: undefined, from: 0 });
 
 /** Zeros, for a map of a store nothing was written into. */
 const ZEROS = new Uint8Array(4096);
@@ -569,16 +574,32 @@ export function installArrayCalls(context, kernel){
             setError(GL.INVALID_OPERATION);
             return;
         }
-        const pointer = pointerOf(name);
+        keepPointer(name, clientActive, size, type, stride, address,
+            record(GL.ARRAY_BUFFER_BINDING).values[0]);
+    }
+
+    /**
+     * An array's pointer as it is, with nothing refused.
+     *
+     * @param {string} name @param {number} unit  a coordinate array's @param {number} size
+     * @param {number} type @param {number} stride @param {number} address
+     * @param {number} buffer  the buffer object it is an offset into, 0 for none
+     */
+    function keepPointer(name, unit, size, type, stride, address, buffer){
+        const spec = ARRAYS[name];
+        const pointer = name === 'texCoord' ? texCoordPointers[unit] : pointers[name];
         pointer.size = spec.sizes ? size : pointer.size;
         pointer.type = type;
         pointer.stride = stride;
         pointer.pointer = address;
-        pointer.buffer = record(GL.ARRAY_BUFFER_BINDING).values[0];
+        pointer.buffer = buffer;
         pointer.normalised = spec.normalised ? 1 : 0;
-        mirror(name);
+        if (name !== 'texCoord' || unit === clientActive)
+        {
+            mirror(name);
+        }
         // The generic attribute this array is: its binding point follows (4.3).
-        const generic = GENERIC_OF[name] ?? (name === 'texCoord' ? 8 + clientActive : null);
+        const generic = GENERIC_OF[name] ?? (name === 'texCoord' ? 8 + unit : null);
         if (generic !== null)
         {
             kernel.side.attribBinding?.fromPointer(generic);
@@ -2002,6 +2023,81 @@ export function installArrayCalls(context, kernel){
     }
     Object.defineProperty(context, 'drawSources', { get: drawSources });
 
+    /** The conventional array of a pointer call's kind. */
+    const POINTER_NAMES = /** @type {Record<number, string>} */ ({
+        [GL_POINTERS.KIND.VERTEX]: 'vertex', [GL_POINTERS.KIND.NORMAL]: 'normal',
+        [GL_POINTERS.KIND.COLOR]: 'color', [GL_POINTERS.KIND.TEXTURE]: 'texCoord' });
+    /** @param {number} bit  of `GL_ARRAY_BIT` @param {number} on */
+    const enableArray = (bit, on)=>{
+        if (bit >= GL_ARRAY_BIT.GENERICS)
+        {
+            setValue(bit === GL_ARRAY_BIT.INDEX ? GL.INDEX_ARRAY : GL.EDGE_FLAG_ARRAY, on);
+        }
+        else if (aliasRecord(bit))
+        {
+            aliasSetEnable(bit, on);
+        }
+        else
+        {
+            kernel.side.programs.attribArrays[bit].enabled = on;
+        }
+    };
+    /**
+     * The buffer bindings, the client unit and the arrays as a block has them (`takeBound`).
+     *
+     * @param {Int32Array} words  from `GL_BLOCK.ARRAY_BUFFER` @param {Int32Array} taken
+     */
+    kernel.side.takeArrays = (words, taken)=>{
+        const enabledNow = drawSources()[3];
+        const differ = enabledNow ^ words[3];
+        setValue(GL.ARRAY_BUFFER_BINDING, words[0] >>> 0);
+        setValue(GL.ELEMENT_ARRAY_BUFFER_BINDING, words[1] >>> 0);
+        if (clientActive !== words[2])
+        {
+            clientActive = words[2];
+            setValue(GL.CLIENT_ACTIVE_TEXTURE, GL.TEXTURE0 + clientActive);
+            mirror('texCoord');
+        }
+        const from = (GL_POINTERS.AT - GL_BLOCK.ARRAY_BUFFER) / 4;
+        for (let bit = 0; bit < GL_POINTERS.COUNT; bit++)
+        {
+            if (((differ >>> bit) & 1) !== 0)
+            {
+                enableArray(bit, (words[3] >>> bit) & 1);
+            }
+            const at = from + bit * GL_POINTERS.WORDS;
+            let same = true;
+            for (let k = 0; k < GL_POINTERS.WORDS; k++)
+            {
+                const word = words[at + k];
+                same &&= taken[bit * GL_POINTERS.WORDS + k] === word;
+                taken[bit * GL_POINTERS.WORDS + k] = word;
+            }
+            if (!same && words[at] !== 0)
+            {
+                takePointer(bit, words, at);
+            }
+        }
+    };
+    /** @param {number} bit @param {Int32Array} words @param {number} at  its words */
+    const takePointer = (bit, words, at)=>{
+        const kind = words[at];
+        const args = at + GL_POINTERS.ARGUMENTS;
+        const buffer = words[at + GL_POINTERS.BUFFER] >>> 0;
+        if (kind === GL_POINTERS.KIND.GENERIC)
+        {
+            kernel.side.programs.putAttribPointer(bit, words[args + 1], words[args + 2] >>> 0,
+                (words[args + 3] & 0xff) !== 0 ? 1 : 0, words[args + 4], words[args + 5] >>> 0,
+                buffer);
+            return;
+        }
+        // glNormalPointer alone takes no size.
+        const sized = kind === GL_POINTERS.KIND.NORMAL ? 0 : 1;
+        keepPointer(POINTER_NAMES[kind], bit - GL_ARRAY_BIT.TEXTURE, sized ? words[args] : 3,
+            words[args + sized] >>> 0, words[args + sized + 1], words[args + sized + 2] >>> 0,
+            buffer);
+    };
+
     Object.assign(context, {
         storesAsked,
 
@@ -2360,6 +2456,24 @@ export function installArrayCalls(context, kernel){
         },
 
         /**
+         * Keeps the indices of a ring's draw made by the twin alone, as the twin does.
+         *
+         * @param {number} count @param {number} type @param {number} address
+         * @param {ByteSource | undefined} copy  the run, where the draw hands its copy, and
+         *     where in it @param {number} from
+         */
+        keepRing(count, type, address, copy, from){
+            if (kernel.keep && kernel.twinDraws())
+            {
+                RING_KEPT.at = address;
+                RING_KEPT.copy = copy;
+                RING_KEPT.from = from;
+                kernel.keep(indexKind(type), address, count * componentBytes(type), RING_KEPT);
+                RING_KEPT.copy = undefined;
+            }
+        },
+
+        /**
          * Whether a ring's elements draw marked by `markRing` names its indices by the
          * program's address at its turn in the run: it reads no client array, no element
          * buffer is bound, and its indices go to the device as they lie under this state.
@@ -2367,9 +2481,10 @@ export function installArrayCalls(context, kernel){
          * @param {number} mode @param {number} type @param {number} address
          */
         ringByAddress(mode, type, address){
-            const words = drawSources();
-            return (words[3] & words[4]) === 0
-                && record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] === 0
+            // What its routine took it for: no client array, no element buffer. A list with
+            // restarts is drawn in parts.
+            return record(GL.PRIMITIVE_RESTART).values[0] === 0
+                && record(GL.PRIMITIVE_RESTART_FIXED_INDEX).values[0] === 0
                 && indicesAsTheyLie(mode, type, address,
                     record(GL.SHADE_MODEL).values[0] === GL.FLAT,
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
