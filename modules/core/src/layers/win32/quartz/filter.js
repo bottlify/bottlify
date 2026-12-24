@@ -186,9 +186,17 @@ const EMPTY_FORMAT = new Uint8Array(0);
  */
 
 /**
+ * @typedef {{SysAllocStringLen: {handler: (args: number[]) => number},
+ *     SysFreeString: {handler: (args: number[]) => void}}} Strings
+ */
+
+/**
  * @typedef {Object} Windows
  * @property {Pick<import('../user32/controls.js').ControlHost,
- *     'popup' | 'show' | 'destroy' | 'defWindowProc'>} controls
+ *     'popup' | 'show' | 'destroy' | 'defWindowProc'> & Partial<Pick<
+ *     import('../user32/controls.js').ControlHost, 'move' | 'place' | 'live' | 'send' | 'post'
+ *     | 'shown'>>} controls
+ * @property {(name: string, args: number[]) => number | Promise<number>} [user]
  * @property {(definition: { name: string,
  *     procedure: import('../user32/controls.js').ControlProcedure }) => void} register
  */
@@ -196,6 +204,7 @@ const EMPTY_FORMAT = new Uint8Array(0);
 /**
  * @typedef {Object} FilterHost
  * @property {() => Windows | null} [windows]
+ * @property {() => Strings | Promise<Strings>} [strings]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.
  * @property {(address: number) => void} free

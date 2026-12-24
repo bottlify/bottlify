@@ -12,6 +12,7 @@ import { CLSID_DSOUND_RENDER } from './renderers.js';
 import { registerQuartzClasses } from './graph.js';
 import {
     CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO, IID_IMEDIA_EVENT, IID_IMEDIA_EVENT_EX,
+    IID_IVIDEO_WINDOW,
 } from './interfaces.js';
 
 /**
@@ -56,7 +57,10 @@ function automation(width, iid){
     return { host, guest, call, objects, blocks, types, object };
 }
 
-for (const [iid, property] of [[IID_IBASIC_AUDIO, 'bALance'], [IID_IBASIC_VIDEO, 'videoWidth']])
+for (const [iid, property] of [
+    [IID_IBASIC_AUDIO, 'bALance'], [IID_IBASIC_VIDEO, 'videoWidth'],
+    [IID_IVIDEO_WINDOW, 'WindowStyle'],
+])
 {
     testAtWidths('type information resolves and invokes ' + property, async width=>{
         const { host, guest, call, objects, blocks, types, object } = automation(width, iid);
@@ -66,6 +70,18 @@ for (const [iid, property] of [[IID_IBASIC_AUDIO, 'bALance'], [IID_IBASIC_VIDEO,
         assert.equal(guest.ptr(40), 0);
         assert.equal(await call('GetTypeInfo', [0, 0, 40]), 0);
         const address = guest.ptr(40);
+        if (iid === IID_IVIDEO_WINDOW)
+        {
+            const members = types.typeInfoAt(address)?.description.functions;
+            assert.ok(members);
+            assert.equal(members[0].parameters[0].type.vt, 8);
+            assert.equal(members[1].parameters[0].type.element?.vt, 8);
+            const owner = members.find(member=>member.name === 'Owner');
+            assert.equal(owner?.parameters[0].type.vt, width === 8 ? 20 : 3);
+            const border = members.filter(member=>member.name === 'BorderColor');
+            assert.equal(border.length, 2);
+            assert.equal(border[0].memberId, border[1].memberId);
+        }
         if (iid === IID_IBASIC_VIDEO)
         {
             const members = types.typeInfoAt(address)?.description.functions;

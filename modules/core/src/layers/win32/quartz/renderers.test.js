@@ -24,7 +24,7 @@ const renderersOver = host=>{
 import { BITMAPINFOHEADER as B } from '../gdi32/structs.js';
 import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
 import { CLSID_FILTER_GRAPH, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO, IID_IBASIC_VIDEO2,
-    IID_IFILTER_GRAPH } from './interfaces.js';
+    IID_IFILTER_GRAPH, IID_IVIDEO_WINDOW } from './interfaces.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
@@ -679,4 +679,79 @@ testAtWidths('the overlay window belongs to the pin and closing it aborts playba
     input.peer = 0;
     video.release();
     assert.equal(closed, 1);
+});
+
+testAtWidths('IVideoWindow moves and shows the same window that IOverlay lends', async width=>{
+    const m = machine(width);
+    const { guest } = m.host;
+    const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+    const hwnd = 0x8102;
+    const record = { x: 0, y: 0, width: 0, height: 0, style: 0, title: 'Film' };
+    /** @type {import('./filter.js').Windows} */
+    const windows = {
+        register: ()=>{},
+        controls: {
+            popup: ()=>hwnd,
+            live: handle=>handle === hwnd ? record : null,
+            show: (handle, command)=>{
+                assert.equal(handle, hwnd);
+                record.style = command !== 0 ? 0x10000000 : 0;
+                return 0;
+            },
+            move: (handle, x, y, w, h)=>{
+                assert.equal(handle, hwnd);
+                Object.assign(record, { x, y, width: w, height: h });
+                return 1;
+            },
+            defWindowProc: ()=>0,
+        },
+    };
+    /** @type {import('./filter.js').Strings} */
+    const strings = {
+        SysAllocStringLen: { handler: ([, length])=>m.allocate((length + 1) * 2) },
+        SysFreeString: { handler: ()=>{} },
+    };
+    const make = renderersOver({ ...m.host, windows: ()=>windows, strings: ()=>strings })
+        .get(clsid);
+    assert.ok(make);
+    const video = createComObject(clsid, make());
+    const input = video.state.pins[0];
+    const out = m.allocate(16);
+    const call = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+        m.invoke(video, IID_IVIDEO_WINDOW, name, args);
+    assert.ok(video.interfaceFor(IID_IVIDEO_WINDOW));
+    assert.equal(await call('get_Visible', 0) >>> 0, 0x80004003);
+    assert.equal(await call('put_Visible', -1) >>> 0, 0x80040209);
+    const type = m.mediaType(MEDIATYPE_VIDEO, RGB24, FORMAT_VIDEO_INFO);
+    const header = m.allocate(VIDEOINFOHEADER.SIZE);
+    const bitmap = header + VIDEOINFOHEADER.bmiHeader;
+    guest.set32(bitmap + B.biSize, B.SIZE);
+    guest.set32(bitmap + B.biWidth, 32);
+    guest.set32(bitmap + B.biHeight, 24);
+    guest.set16(bitmap + B.biPlanes, 1);
+    guest.set16(bitmap + B.biBitCount, 24);
+    const media = AM_MEDIA_TYPE.at(width);
+    guest.setPtr(type + media.pbFormat, header);
+    guest.set32(type + media.cbFormat, VIDEOINFOHEADER.SIZE);
+    const upstream = m.guestObject({ 9: ([, at])=>{ guest.set32(at, 1); return 0; } });
+    assert.equal(await m.invoke(input.object, IID_IPIN, 'ReceiveConnection', [upstream, type]), 0);
+    assert.equal(await call('GetMinIdealImageSize', out, out + 4), 0);
+    assert.deepEqual([guest.i32(out), guest.i32(out + 4)], [32, 24]);
+    assert.equal(await call('SetWindowPosition', -3, 5, 65, 48), 0);
+    assert.deepEqual([record.x, record.y, record.width, record.height], [-3, 5, 65, 48]);
+    assert.equal(await call('get_Caption', out), 0);
+    assert.equal(guest.wstr(guest.ptr(out)), 'Film');
+    assert.equal(await call('put_AutoShow', 0), 0);
+    await m.invoke(video, IID_IBASE_FILTER, 'Pause');
+    assert.equal(record.style, 0);
+    assert.equal(await call('put_Visible', -1), 0);
+    assert.equal(record.style, 0x10000000);
+    assert.equal(await call('get_Visible', out), 0);
+    assert.equal(guest.i32(out), -1);
+    assert.equal(await call('put_Visible', 0), 0);
+    assert.equal(record.style, 0);
+    assert.equal(await call('put_AutoShow', -1), 0);
+    await m.invoke(video, IID_IBASE_FILTER, 'Run', [0, 0]);
+    assert.equal(record.style, 0x10000000);
+    video.release();
 });

@@ -2059,6 +2059,7 @@ export function createWin32Module(){
                         openOutput: config?.openOutput,
                         output: config?.output,
                         divergence: config?.divergence,
+                        strings: ()=>arrived('OLEAUT32.dll', ole=>ole),
                         automation: ()=>arrived('OLEAUT32.dll', ole=>ole[TYPE_LIBRARIES]),
                         clearVariant: (/** @type {number} */ at)=>arrived('OLEAUT32.dll',
                             ole=>ole.VariantClear.handler([at])),
@@ -6588,7 +6589,10 @@ export function createWin32Module(){
                     // own system classes use: comctl32 owns their behaviour, not
                     // their registration.
                     registerControls: (controlHost, toolkit, register)=>{
-                        videoWindows = { controls: controlHost, register };
+                        videoWindows = {
+                            controls: controlHost, register,
+                            user: (name, args)=>libraries['USER32.dll'][name].handler(args),
+                        };
                         controlKit = { controlHost, toolkit };
                         /**
                          * @param {string} name @param {any} record @param {any} message

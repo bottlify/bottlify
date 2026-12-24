@@ -8,7 +8,7 @@ import { parametersOf, partsOf } from '../../../system/signature.js';
 import { GUID_NULL } from './filter.js';
 import {
     IBASIC_AUDIO_SLOTS, IBASIC_VIDEO_SLOTS, IID_IBASIC_AUDIO, IID_IBASIC_VIDEO,
-    IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS,
+    IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS, IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS,
 } from './interfaces.js';
 
 const S_OK = 0;
@@ -21,6 +21,7 @@ const VT_HRESULT = 25;
 const VT_I4 = 3;
 const VT_I8 = 20;
 const VT_R8 = 5;
+const VT_BSTR = 8;
 const VT_PTR = 26;
 const METHOD = 1;
 const PROPERTYGET = 2;
@@ -66,16 +67,19 @@ function dual(index, name, guid, slots, wordType = VT_I4){
             const get = method.name.startsWith('get_');
             const put = method.name.startsWith('put_');
             const member = get || put ? method.name.slice(4) : method.name;
-            const paired = get && slot > 0 && partsOf(members[slot - 1]).name === 'put_' + member;
+            const paired = (get || put) && slot > 0 && partsOf(members[slot - 1]).name
+                === (get ? 'put_' : 'get_') + member;
             return {
                 name: member, memberId: 0x60020000 + slot - Number(paired), funcKind: 1,
                 invokeKind: get ? PROPERTYGET : put ? PROPERTYPUT : METHOD,
                 callingConvention: CC_STDCALL, vtableOffset: (IDISPATCH_SLOTS + slot) * WORD,
                 flags: 0, helpString: null, returns: scalar(VT_HRESULT), optionalParameters: 0,
                 parameters: parametersOf(method.params).map(({ written })=>{
-                    const word = written.startsWith('LONG_PTR ') || written.startsWith('OAEVENT ');
+                    const word = written.startsWith('LONG_PTR ') || written.startsWith('OAEVENT ')
+                        || written.startsWith('OAHWND ');
                     const value = scalar(word ? wordType
-                        : written.startsWith('REFTIME ') ? VT_R8 : VT_I4);
+                        : written.startsWith('BSTR ') ? VT_BSTR
+                            : written.startsWith('REFTIME ') ? VT_R8 : VT_I4);
                     const pointer = written.includes('*');
                     const size = member === 'GetCurrentImage' && written.endsWith('pBufferSize');
                     return {
@@ -101,6 +105,7 @@ const library = wordType=>({
         dual(0, 'IBasicAudio', IID_IBASIC_AUDIO, IBASIC_AUDIO_SLOTS),
         dual(1, 'IBasicVideo', IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS),
         dual(2, 'IMediaEvent', IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS, wordType),
+        dual(3, 'IVideoWindow', IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, wordType),
     ],
     imports: [{ hreftype: 1, kind: 3, guid: IID_IDISPATCH, typeIndex: -1,
         library: { name: 'stdole2.tlb', guid: '{00020430-0000-0000-C000-000000000046}',

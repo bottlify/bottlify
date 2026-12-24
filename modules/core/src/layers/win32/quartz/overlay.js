@@ -5,6 +5,7 @@
  */
 
 import { describe } from '../common/com-interface.js';
+import { frameOf } from '../user32/frame.js';
 import { side } from './video.js';
 import { RECT } from '../../../system/layout.js';
 
@@ -28,7 +29,16 @@ const VFW_E_NOT_CONNECTED = 0x80040209;
 const WM_CLOSE = 0x10;
 const WM_NCDESTROY = 0x82;
 const CLASS = 'ActiveMovie Window';
-const WS_OVERLAPPEDWINDOW = 0x00cf0000;
+const WM_SETCURSOR = 0x20;
+const WM_MOUSEACTIVATE = 0x21;
+const WM_NCLBUTTONDOWN = 0xa1;
+const WM_NCMBUTTONDBLCLK = 0xa9;
+const WM_KEYDOWN = 0x100;
+const WM_KEYUP = 0x101;
+const WM_MOUSEMOVE = 0x200;
+const WM_MBUTTONDBLCLK = 0x209;
+const HTCLIENT = 1;
+const NO_CURSOR = [0];
 
 /** @typedef {import('./filter.js').Windows} Windows */
 /** @typedef {import('./filter.js').Filter} Filter */
@@ -46,14 +56,29 @@ export function rendererWindows(host, closed){
     /** @type {Windows | null} */
     let windows = null;
     /** @type {import('../user32/controls.js').ControlProcedure} */
-    const procedure = async(record, message, thread)=>{
+    const procedure = (record, message, thread)=>{
         const hwnd = record.hwnd;
         const filter = owners.get(hwnd);
+        const drain = filter?.state2.window.MessageDrain;
+        const code = message.message;
+        if (drain && drain !== hwnd && (code === WM_MOUSEACTIVATE
+            || (code >= WM_NCLBUTTONDOWN && code <= WM_NCMBUTTONDBLCLK)
+            || code === WM_KEYDOWN || code === WM_KEYUP
+            || (code >= WM_MOUSEMOVE && code <= WM_MBUTTONDBLCLK)))
+        {
+            windows?.controls.post?.({ hwnd: drain, message: code,
+                wParam: message.wParam, lParam: message.lParam });
+            return 0;
+        }
+        if (filter && message.message === WM_SETCURSOR && (message.lParam & 0xffff) === HTCLIENT
+            && filter.state2.window.hiddenCursor)
+        {
+            windows?.user?.('SetCursor', NO_CURSOR);
+            return 1;
+        }
         if (filter && message.message === WM_CLOSE)
         {
-            await windows?.controls.show?.(hwnd, 0);
-            await closed(filter);
-            return 0;
+            return close(hwnd, filter);
         }
         if (filter && message.message === WM_NCDESTROY)
         {
@@ -63,6 +88,13 @@ export function rendererWindows(host, closed){
         return windows?.controls.defWindowProc(record, message, thread) ?? 0;
     };
 
+    /** @param {number} hwnd @param {Filter} filter */
+    const close = async(hwnd, filter)=>{
+        await windows?.controls.show?.(hwnd, 0);
+        await closed(filter);
+        return 0;
+    };
+
     /** @param {Filter} filter */
     const open = async filter=>{
         if (!windows)
@@ -70,10 +102,11 @@ export function rendererWindows(host, closed){
             windows = host.windows?.() ?? null;
             windows?.register({ name: CLASS, procedure });
         }
-        const { video } = filter.state2;
+        const thread = host.currentThread();
+        const w = filter.state2.window;
         const hwnd = await windows?.controls.popup?.(CLASS, {
-            x: 0, y: 0, width: video.width || 320, height: video.height || 240,
-        }, 0, 0, WS_OVERLAPPEDWINDOW, host.currentThread());
+            x: w.Left, y: w.Top, width: w.Width || 320, height: w.Height || 240,
+        }, w.Owner, w.WindowStyleEx, w.WindowStyle, thread);
         if (hwnd)
         {
             if (filter.state2.destroyed)
@@ -81,16 +114,29 @@ export function rendererWindows(host, closed){
                 await windows?.controls.destroy?.(hwnd);
                 return;
             }
+            const controls = windows?.controls;
+            if (controls?.send)
+            {
+                const text = host.allocate((CLASS.length + 1) * 2);
+                if (text)
+                {
+                    try
+                    {
+                        guest.writeWide(text, CLASS);
+                        await controls.send(hwnd, 0x0c, 0, text, thread, true);
+                    }
+                    finally
+                    {
+                        host.free(text);
+                    }
+                }
+            }
             owners.set(hwnd, filter);
             filter.state2.hwnd = hwnd;
         }
     };
-    /** @param {Filter} filter @param {number} out */
-    const handle = async(filter, out)=>{
-        if (!out)
-        {
-            return E_POINTER;
-        }
+    /** @param {Filter} filter */
+    const ensure = async filter=>{
         const state = filter.state2;
         if (!state.hwnd)
         {
@@ -104,8 +150,17 @@ export function rendererWindows(host, closed){
                 state.opening = null;
             }
         }
-        guest.setPtr(out, state.hwnd);
         return state.hwnd ? S_OK : E_FAIL;
+    };
+    /** @param {Filter} filter @param {number} out */
+    const handle = async(filter, out)=>{
+        if (!out)
+        {
+            return E_POINTER;
+        }
+        const hr = await ensure(filter);
+        guest.setPtr(out, filter.state2.hwnd);
+        return hr;
     };
     /** @param {Filter} filter */
     const destroy = filter=>{
@@ -145,5 +200,28 @@ export function rendererWindows(host, closed){
             return S_OK;
         },
     });
-    return { overlay, destroy };
+    /** @param {Filter} filter */
+    const show = async filter=>{
+        const state = filter.state2;
+        if (state.hwnd && state.window.AutoShow && !state.aborted)
+        {
+            await windows?.controls.show?.(state.hwnd, 1);
+        }
+    };
+    /** @param {Filter} filter */
+    const connect = async filter=>{
+        const hr = await ensure(filter);
+        const { hwnd, video } = filter.state2;
+        const controls = windows?.controls;
+        const record = controls?.live?.(hwnd);
+        if (hr === S_OK && record && controls?.move)
+        {
+            // The window can predate the connection, through IOverlay.
+            const frame = frameOf(record.style, record.exStyle);
+            await controls.move(hwnd, record.x, record.y, video.width + frame.edge * 2,
+                video.height + frame.edge * 2 + frame.caption);
+        }
+        return hr;
+    };
+    return { overlay, destroy, connect, show };
 }
