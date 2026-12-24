@@ -15,6 +15,7 @@
 
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
+import { createHolders } from './holders.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 
@@ -68,19 +69,17 @@ export function createRegions(state){
         counts.heldEntries++;
     };
     /** By the start of a block inside a structured region's loop that has no entry, the
-     * regions holding it so. @type {Map<number, Set<RegionRecord>>} */
-    const closedIn = new Map();
+     * regions holding it so. */
+    const closedIn = /** @type {ReturnType<typeof createHolders<RegionRecord>>} */ (
+        createHolders());
     /** By page, the closed starts on it: those pages carry `PageFlag.CLOSED`, and the
      * interpreter tier in wasm runs no miss of the hash there, which the host must count
      * (`missAt`) for the copies. @type {Map<number, number>} */
     const closedPages = new Map();
     /** @param {number} start @param {RegionRecord} record */
     const forgetClosed = (start, record)=>{
-        const holders = closedIn.get(start);
-        holders?.delete(record);
-        if (holders?.size === 0)
+        if (closedIn.delete(start, record))
         {
-            closedIn.delete(start);
             const page = start >>> 12;
             const left = (closedPages.get(page) ?? 1) - 1;
             if (left > 0)
