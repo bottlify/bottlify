@@ -15,6 +15,7 @@
  */
 
 import { copiesOf } from './copies.js';
+import { heldDigests, heldRows } from './held-rows.js';
 import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
@@ -673,8 +674,9 @@ export function createDiagnostics(state){
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
-            ...settings.heldDigests ? { heldDigests: heldDigests(rt.heldModules.values(),
-                rt.keyOfInstance, record=>rt.facts.spans(record.facts)) } : {},
+            ...settings.heldDigests || settings.regionRows ? { heldDigests: heldDigests(
+                rt.heldModules.values(), rt.keyOfInstance,
+                ({ facts })=>rt.facts.spans(facts)) } : {},
             ...spanned ? heldWeight(rt.heldModules.values(),
                 record=>rt.facts.spans(record.facts)) : {},
             entered: rt.entered.report(),
@@ -865,6 +867,8 @@ export function createDiagnostics(state){
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
+                ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
                 : {},
@@ -987,40 +991,6 @@ export function heldKinds(held){
         kind.regions += records.size;
     }
     return kinds;
-}
-
-/**
- * The held modules by their bytes' digest and the regions by entry, guest bytes' hash and x87
- * top, each with its wasm bytes (`heldDigests`): a region's share of its module's is by guest
- * code.
- *
- * @param {Iterable<import('./state.js').Held>} held
- * @param {(instance: WebAssembly.Instance) => string | undefined} keyOfInstance
- * @param {(record: RegionRecord) => Iterable<[number, number]>} spansOf
- * @returns {{ modules: [string, number][], regions: [string, number][] }}
- */
-export function heldDigests(held, keyOfInstance, spansOf){
-    /** @type {[string, number][]} */
-    const modules = [];
-    /** @type {[string, number][]} */
-    const regions = [];
-    for (const { instance, bytes, functions, records } of held)
-    {
-        modules.push([keyOfInstance(instance) ?? '', bytes]);
-        const sizes = [...records].map(record=>{
-            let size = 0;
-            for (const [start, end] of spansOf(record))
-            {
-                size += end - start;
-            }
-            return size;
-        });
-        const live = functions > 0 ? bytes * Math.min(1, records.size / functions) : bytes;
-        const total = sizes.reduce((sum, size)=>sum + size, 0) || 1;
-        [...records].forEach(({ entry, hash, entryTop }, i)=>regions.push([
-            `${entry.toString(16)}/${hash}/${entryTop}`, Math.round(live * sizes[i] / total)]));
-    }
-    return { modules, regions };
 }
 
 /**
