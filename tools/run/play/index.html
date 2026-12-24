@@ -59,6 +59,9 @@ const corkConfig = query.has('cork')
 // (`driveGuestCalls`, on by default): a debugging switch, for an A/B of the
 // same run.
 const drive = query.get('drive') !== '0';
+// `graphics=canvas`, `pixels` or `off`: where frames are drawn and shown (`device.graphicsWorker`),
+// for a comparison of the ways.
+const graphics = query.get('graphics');
 
 /**
  * Reloads the page in mode `name`, the bottle kept and any override dropped;
@@ -132,6 +135,7 @@ async function play(){
         ...cores ? { cpu: { cores } } : {},
         ...corkConfig ? { cork: { config: corkConfig } } : {},
         ...drive ? {} : { driveGuestCalls: false },
+        ...graphics ? { device: { graphicsWorker: graphics === 'off' ? false : graphics } } : {},
         audio: { drained: true, sampleRate: audio.sampleRate },
     });
     const { channels } = app.audio.format();

@@ -944,6 +944,15 @@
    ]
   },
   {
+   "path": "tools/gates/player-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does the player page show the same picture with the canvas in the graphics worker as with the frames sent back to the engine's thread, by the browser's own screenshot? (CI)",
+   "command": "npm run cdp:player",
+   "tests": []
+  },
+  {
    "path": "tools/gates/high-address-gate.mjs",
    "category": "gates",
    "kind": "gate",
@@ -2243,6 +2252,15 @@
    "kind": "fixture",
    "browser": false,
    "question": "Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/still-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs that show a few frames and leave the last standing, each with the pixels it has: Direct3D 8, OpenGL, a GDI window over a device's picture, one that ends",
    "command": "",
    "tests": []
   },

@@ -423,6 +423,9 @@
   "src/layers/graphics/remote/ring.js": {
    "block into block (.set)": 1
   },
+  "src/layers/graphics/remote/screen-there.js": {
+   "cloned to another thread (postMessage)": 2
+  },
   "src/layers/graphics/remote/wire.js": {
    "block copied (.slice)": 1,
    "block into block (.set)": 1

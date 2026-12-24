@@ -71,7 +71,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas reuses the worker. |
+| `canvas` | `HTMLCanvasElement` | none | The viewport. Its control is transferred once; a second program in the same canvas reuses the workers, and needs the graphics worker if the first had it. |
 | `container` | `Element` | none | Instead of `canvas`: a canvas is made inside it. With neither, the run has no display. |
 | `host` | `'worker'` \| `'thread'` | `'worker'` where `Worker` exists | Where the engine runs. `thread` runs it on the calling thread over the same protocol. |
 | `workerUrl` | string \| `URL` | beside the module | Where `engine.worker.js` is loaded from, for a bundler that moves it; its `core-*.js` chunks go with it. |
@@ -81,7 +81,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `desktop` | `{ picture? }` | none | What the desktop shows where no window is: `picture` is `{ width, height, bits }`, 32 bits a pixel (B, G, R, unused), top row first, scaled to the screen. Absent: the desktop colour. |
 | `maxFps` | number | 60 | The display's refresh rate the program is told, which its vertical sync keeps to; 0 for none. |
 | `graphics` | `{ compressedTextures?, maxFrameLatency?, videoMemory?, driverRules? }` | `false`, 3, the `graphicsApi` preset's, `'legacy'` | The device's settings ([configuration.md](configuration.md#graphics)). |
-| `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that sends each frame back as an `ImageBitmap` (as bytes on SwiftShader, which makes no picture of a worker's canvas); `'pixels'` sends the frame's bytes instead; `false` draws on the engine thread. |
+| `device.graphicsWorker` | `true` \| `'pixels'` \| `false` | `true` | Draw Direct3D 7–11 and OpenGL in a graphics worker that shows each frame on the canvas itself; on SwiftShader, and with `'pixels'`, it sends the frame's bytes back to the engine thread, which shows them; `false` draws on the engine thread. |
 | `audio` | `{ drained?, sampleRate?, port? }` | `false`, none, none | The sound output, as `openSpeaker().audioOptions()` gives it ([configuration.md](configuration.md#audio)). |
 
 ### Storage, bundles and discs
@@ -223,7 +223,7 @@ counts the frames that went so.
 | `audio.memory()`, `audio.format()` | The output's shared table and `{ sampleRate, channels }`, for the `AudioWorkletNode`; the table is null until the program opens its first sound device, and comes then as `sound-table` with `id: 'run'`. `readSoundTable(table)` from `@bottlify/core/sound-meter` reads the speaker off it without asking the engine: `{ rate, blocks, starvedBlocks, starvedFrames }`, the device's rate and, since the table was made, the output blocks asked for, those found short and the frames they lacked - the gaps heard as a crackle. A sound meter's source. |
 | `adapter` | `{ vendor, architecture, description }` of the GPU the engine opened. |
 | `canvas`, `host` | The viewport and where the engine runs. |
-| `frames()`, `presented()` | Frames shown so far; the history of presents. |
+| `frames()`, `presented()` | Frames shown so far; the history of presents: `{ count, history }`, with `history` null and `notRecorded` saying why where the graphics worker shows the frames. |
 | `frameClock()` | A promise of the run's frame clock: a `Uint8Array` over its range of the run's memory, which the engine writes each frame's time into as it reaches the canvas, every API and path alike; `null` before a program starts, and a new one each run. Open it once with `openFrameClock(memory)` from `@bottlify/core/frame-clock` and `read(since, times)` it on the page's own animation frames, without asking the engine again: it answers the frames shown so far and fills the caller's `times` with the newest 1023 times after the `since`-th frame, milliseconds of the engine's clock - only their gaps mean anything. An fps meter's source. |
 | `files.list(path)`, `files.read(path)` | The volume as the program sees it; `read` is a promise of the whole file (a lazily read bundle's blocks fetched first), null for no file. |
 | `session.export()`, `registry().toJSON()` | After the exit: the files the program wrote (with `collectOnExit`) and its registry. A file with more than one name (a hard link) is in the list under each of its names, with the same bytes. A file of an `opfs` session the program did not write is `{ path, size, read(offset?, length?) }`, its bytes read when asked. On the engine's own thread, one of the bundle's it wrote only a part of has `size` and `read` beside its `bytes`, which throw while some of the bundle's part is not here. Where the bundle cannot be fetched that `read` rejects with an error naming the file; an exit that carries the files (`collectOnExit`) fails whole then, as an installation short of a file is none. |
