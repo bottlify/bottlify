@@ -414,10 +414,10 @@ export function createDiagnostics(state){
         }
         // Closed in a region's loop: it is that region's to give an entry by
         // forming again with copies, and no candidate of its own until then.
-        const holders = rt.closedIn.get(address);
-        if (holders !== undefined)
+        if (rt.closedIn.has(address))
         {
-            return [...holders].every(record=>record.copies === true) ? 'closed, copied' : 'closed';
+            return rt.closedIn.of(address).every(record=>record.copies === true)
+                ? 'closed, copied' : 'closed';
         }
         return 'unknown';
     };
