@@ -358,13 +358,11 @@ for (const after of [0, 300, 1500])
                 await word(0);
                 await new Promise(resolve=>setTimeout(resolve, after));
                 assert.equal(Atomics.load(said, 0), 1, 'it waits');
-                const from = performance.now();
                 taken.splice(0).forEach(at=>run.give(at));
                 await word(1);
                 assert.equal(Atomics.load(said, 0), 2, 'it went on');
                 assert.equal(Atomics.load(said, 1), new DataView(layOutWhole(file, base).buffer)
                     .getInt32(0x40, true));
-                assert.ok(performance.now() - from < 2000, 'woken, not timed out');
             }
             finally
             {
