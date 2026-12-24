@@ -366,7 +366,7 @@ export function equivalence(compiled, sources, model, long){
                 `${handed}: the stack's arguments kept`);
             assert.equal(df, false, `${handed}: the direction flag clear`);
             const data = m.read(DATA, span);
-            if (!Buffer.from(data).equals(Buffer.from(before)))
+            if (Buffer.compare(data, before) !== 0)
             {
                 const at = data.findIndex((byte, i)=>byte !== before[i]);
                 assert.fail(`${handed}: memory written before, first at 0x${(DATA + at)
@@ -607,7 +607,7 @@ export function equivalence(compiled, sources, model, long){
         pushed.forEach((value, i)=>assert.ok(sameDouble(value, (input.x87 ?? [])[i]),
             `${what}: x87 argument ${i} ${value} where the call left ${(input.x87 ?? [])[i]}`));
         const data = m.read(DATA, before.length);
-        if (!Buffer.from(data).equals(Buffer.from(before)))
+        if (Buffer.compare(data, before) !== 0)
         {
             const at = data.findIndex((byte, i)=>byte !== before[i]);
             assert.fail(`${what}: memory written before, first at 0x${(DATA + at).toString(16)}`);
