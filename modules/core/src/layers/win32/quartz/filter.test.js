@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { IID_IPIN } from './interfaces.js';
-import { createFilterBase, FORMAT_NONE, MEDIATYPE_STREAM } from './filter.js';
+import { createFilterBase, FORMAT_NONE, GUID_NULL, MEDIATYPE_STREAM } from './filter.js';
 
 const NEW_SEGMENT = 17;
 
@@ -202,4 +202,23 @@ testAtWidths('Stop decommits on its caller after the streaming thread finishes',
     filter.pins[0].allocator = allocator;
     assert.equal(await base.changeState(filter, base.STATE_STOPPED), 0);
     assert.equal(calls, 1);
+});
+
+testAtWidths('a null subtype with a major type and format is a specific request', async width=>{
+    const guest = guestOver(new Uint8Array(0x1000), width);
+    const base = createFilterBase({
+        guest, currentThread: ()=>null, publish: ()=>0, createInstance: ()=>0,
+        allocate: ()=>0x800, free: ()=>{},
+        callGuest: async()=>assert.fail('an unsupported complete type never reaches the peer'),
+    });
+    const pin = base.makePin(/** @type {any} */ ({ state: 0 }), {
+        direction: 'output', name: 'Video', accepts: ()=>false,
+    });
+    const object = /** @type {any} */ (pin.object);
+    const connect = object.interfaceFor(IID_IPIN).methods
+        .find((/** @type {any} */ entry)=>entry.name === 'Connect');
+    const given = 0x300;
+    base.writeMediaType(given, base.mediaType({ major: MEDIATYPE_STREAM,
+        sub: GUID_NULL, formatType: FORMAT_NONE }));
+    assert.equal(await connect.invoke(object, [0x100, given]) >>> 0, 0x8004022a);
 });

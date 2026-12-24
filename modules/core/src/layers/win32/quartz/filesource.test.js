@@ -10,7 +10,8 @@ import { createFilterBase, GUID_NULL, MEDIATYPE_STREAM } from './filter.js';
 import { IID_IASYNC_READER, IID_IFILE_SOURCE_FILTER, MEDIASUBTYPE, createFileSource,
     streamSubtype } from './filesource.js';
 import { createComObject } from '../ole32/objects.js';
-import { formatGuid, parseGuid } from '../../../system/guid.js';
+import { AM_MEDIA_TYPE } from '../common/media-type.js';
+import { formatGuid } from '../../../system/guid.js';
 import { guestOver } from '../common/guest.fixture.js';
 
 const IID_IBASE_FILTER = '{56A86895-0AD4-11CE-B03A-0020AF0BA770}';
@@ -116,11 +117,16 @@ test('File Source has its pin once a file is loaded, offering the stream\'s type
         assert.deepEqual(seen, [`${MEDIATYPE_STREAM} ${MEDIASUBTYPE.AVI}`,
             `${MEDIATYPE_STREAM} ${GUID_NULL}`]);
 
-        const type = m.host.allocate(0x48);
-        m.memory.set(/** @type {Uint8Array} */ (parseGuid(MEDIATYPE_STREAM)), type);
-        m.memory.set(/** @type {Uint8Array} */ (parseGuid(MEDIASUBTYPE.WAVE)), type + 16);
-        assert.equal(await m.invoke(pin, IID_IPIN, 'QueryAccept', [type]), 1, 'another subtype');
-        m.memory.set(/** @type {Uint8Array} */ (parseGuid(MEDIASUBTYPE.AVI)), type + 16);
+        const { guest } = m.host;
+        const layout = AM_MEDIA_TYPE.at(guest.pointerSize);
+        const type = m.host.allocate(layout.SIZE);
+        guest.setGuid(type + layout.majortype, MEDIATYPE_STREAM);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'QueryAccept', [type]), 1,
+            'the generic stream offer still needs a concrete subtype');
+        guest.setGuid(type + layout.subtype, MEDIASUBTYPE.WAVE);
+        assert.equal(await m.invoke(pin, IID_IPIN, 'QueryAccept', [type]), 0,
+            'a parser can supply another stream subtype');
+        guest.setGuid(type + layout.subtype, MEDIASUBTYPE.AVI);
         assert.equal(await m.invoke(pin, IID_IPIN, 'QueryAccept', [type]), 0);
 
         const buffer = m.host.allocate(64);
