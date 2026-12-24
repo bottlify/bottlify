@@ -461,11 +461,12 @@ export function createKernelModule(){
             const live = ()=>!state.disposed;
             /**
              * Whether a call of `thread`'s may begin a wait or take what it asks for: not one of a
-             * thread that has ended, whose last call another executor may still be answering.
+             * thread that has ended, whose last call another executor may still be answering. None
+             * is a poll of the host's own, of handles that answer any thread alike.
              *
              * @param {any} thread
              */
-            const waits = thread=>live() && thread.state !== ThreadState.TERMINATED;
+            const waits = thread=>live() && thread?.state !== ThreadState.TERMINATED;
             // Per-consumer notifications, not a new waiter for each thread.
             /** @type {((thread: any) => void)[]} */
             const endListeners = [];

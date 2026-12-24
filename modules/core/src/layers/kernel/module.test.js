@@ -1299,6 +1299,9 @@ test('a thread that has ended begins no wait: it takes nothing, queues nowhere, 
             assert.deepEqual([event, other, mutex].flatMap(one=>one.waiters), [],
                 `${what}: queued nowhere`);
         }
+        const ready = kernel.createEvent({ signalled: true });
+        assert.equal(kernel.waitAny([event, ready], null).index, 1,
+            'the host polls for a window\'s thread and names none (MsgWaitForMultipleObjects)');
         const alive = kernel.createThread({ entry: 0x00402000 });
         assert.equal(kernel.wait(event, alive), null, 'one that lives waits');
         kernel.setEvent(event);
