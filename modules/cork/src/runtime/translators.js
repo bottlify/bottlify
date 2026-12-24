@@ -38,6 +38,9 @@ export function translatorWorkerUrl(){
     }
 }
 
+/** How often in a row a region that did not come of its batch is asked for again. */
+const AGAIN_MOST = 4;
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -72,6 +75,18 @@ export function createTranslators(state){
     const translatorLoading = ()=>translators.some(one=>!one.ready)
         || (awaitingLend && translators.length === 0);
     const batchesOut = ()=>translators.some(one=>one.pending !== null);
+    /** Whether work that can wait has a translator to wait for: one here, or a pool's, which
+     * takes an idle one back and lends it again. */
+    const translatorComes = ()=>workerUrl !== null && !workerClosed
+        && (translators.length > 0 || settings.translators === 0);
+    /** How often work that waits for a translator was passed over for want of one. */
+    let wanted = 0;
+    const wantTranslator = ()=>{
+        wanted++;
+    };
+    /** What a host's pool lends by, as it rises: the milliseconds emitted here, and the times
+     * work waited - it emits nothing, and the pool took the last one back as idle. */
+    const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /**
      * Count entries covered through publication. A loop met while its module
      * compiles would otherwise be formed again by the next free worker.
@@ -116,6 +131,45 @@ export function createTranslators(state){
             {
                 coveredOut.set(key, held);
             }
+        }
+        noteAgain();
+    };
+    /** Notes what is asked for again, but what a batch out covers: noted, it is passed over. */
+    const noteAgain = ()=>{
+        for (const one of again.splice(0))
+        {
+            const { region: { entry }, entryTop } = one;
+            if (coveredIn(coveredOut, entry, entryTop))
+            {
+                again.push(one);
+                continue;
+            }
+            rt.runtimeApi?.noteHot(entry, entryTop, 256);
+        }
+    };
+    /** @type {{ region: { entry: number }, entryTop: number }[]} */
+    const again = [];
+    /** How often in a row by key: code written all the while is left to the host's counts.
+     * @type {Map<number, number>} */
+    const timesAgain = new Map();
+    /** The region at a key is published. @param {number} key */
+    const cameOf = key=>timesAgain.delete(key);
+    /**
+     * A region taken into a batch did not come of it - its code written since or made
+     * otherwise by now, the translator lost - and is asked for again, now or once no batch
+     * covers it: its start has been counted hot already, and the host tells of that once.
+     *
+     * @param {{ region: { entry: number }, entryTop: number }} one
+     */
+    const askAgain = one=>{
+        const key = keyOf(one.region.entry, one.entryTop);
+        inFlight.delete(key);
+        const times = (timesAgain.get(key) ?? 0) + 1;
+        if (times <= AGAIN_MOST)
+        {
+            timesAgain.set(key, times);
+            again.push(one);
+            noteAgain();
         }
     };
     /** Whether a region formed and not published will have an entry at an address and top.
@@ -241,10 +295,7 @@ export function createTranslators(state){
         }
         if (!data.batch)
         {
-            for (const one of pending.metas ?? [])
-            {
-                inFlight.delete(keyOf(one.region.entry, one.entryTop));
-            }
+            (pending.metas ?? []).forEach(askAgain);
             uncoverKeys(covers);
             refused[`emit: ${data.message ?? 'the worker failed'}`] = 1;
             return;
@@ -314,10 +365,7 @@ export function createTranslators(state){
         if (pending)
         {
             translator.pending = null;
-            for (const one of pending.metas ?? [])
-            {
-                inFlight.delete(keyOf(one.region.entry, one.entryTop));
-            }
+            (pending.metas ?? []).forEach(askAgain);
             uncoverKeys(pending.covers);
             if (pending.first !== undefined)
             {
@@ -538,11 +586,16 @@ export function createTranslators(state){
         freeTranslator,
         translatorReady,
         translatorLoading,
+        translatorComes,
+        wantTranslator,
+        translatorDemand,
         batchesOut,
         coveredOut,
         coverKeys,
         cover,
         uncoverKeys,
+        askAgain,
+        cameOf,
         coveredIn,
         batchRooms,
         emitOptions,

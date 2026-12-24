@@ -1436,7 +1436,8 @@ export function createCpuModule(){
 
                 /**
                  * The milliseconds this machine's translator emitted on its own
-                 * thread, ever (`translatedHere` of the engine): a pool reads a
+                 * thread, ever, and the times its work waited for a worker
+                 * (`translatedHere` of the engine): a pool reads a
                  * rise as a process that wants a worker. Zero before the
                  * translator is up, or where it cannot say.
                  *
