@@ -495,9 +495,6 @@ export function createKernelModule(){
                  * @param {number} [options.stackLimit]
                  *   The low end of that stack. Only meaningful beside `stackTop`;
                  *   a stack from the pool knows its own.
-                 * @param {number} [options.stackBase]
-                 *   Its high end, where the thread begins below it; `stackTop` by
-                 *   default.
                  * @param {number} [options.stackSize]
                  *   The commit a caller asked for, which moves the reserve only
                  *   when it is as large as the default reserve.
@@ -529,8 +526,8 @@ export function createKernelModule(){
                  *     rather than a machine that has to stop.
                  */
                 createThread({
-                    entry, parameter = 0, stackTop, stackBase, stackLimit, stackSize,
-                    stackReserve, tebAddress, name, returnTo, id, start, first,
+                    entry, parameter = 0, stackTop, stackLimit, stackSize, stackReserve,
+                    tebAddress, name, returnTo, id, start, first,
                 })
                 {
                     if (!live())
@@ -575,9 +572,8 @@ export function createKernelModule(){
                     // reserve a thread gets by default.
                     const base = low ?? Math.max(0, top - 0x100000);
                     // The stack's own top, which the thread block names as its
-                    // base: the frame below starts a little under it, or where
-                    // the caller has it begin.
-                    const region = stackBase ?? top;
+                    // base: the frame below starts a little under it.
+                    const region = top;
                     cpu.noteStack(base, region - base);
                     // Sixteen rather than the eight the frame needs: a thread that
                     // returns pops its return address and then the stub it returns
