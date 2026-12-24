@@ -975,25 +975,25 @@ const characterBefore = (memory, { unit, lead }, start, current)=>{
     }
 };
 
+/** @param {number} byte */
+const chineseOrKorean = byte=>byte >= 0x81 && byte <= 0xfe;
 /**
- * Whether a byte begins a two-byte character in a double-byte code page:
- * Japanese (932), and simplified Chinese, Korean and traditional Chinese
- * (936, 949, 950), whose lead bytes are the ranges their tables give.
+ * Whether a byte begins a two-byte character, by double-byte code page: Japanese (932), and
+ * simplified Chinese, Korean and traditional Chinese (936, 949, 950), as their tables say.
  *
- * @param {number} codePage @returns {{ unit: 1, lead: (byte: number) => boolean }}
+ * @type {Record<number, (byte: number) => boolean>}
  */
-const inPage = codePage=>({ unit: 1, lead: byte=>{
-    switch (codePage){
-        case 932:
-            return (byte >= 0x81 && byte <= 0x9f) || (byte >= 0xe0 && byte <= 0xfc);
-        case 936:
-        case 949:
-        case 950:
-            return byte >= 0x81 && byte <= 0xfe;
-        default:
-            return false;
-    }
-} });
+const LEAD_BYTES = {
+    932: byte=>(byte >= 0x81 && byte <= 0x9f) || (byte >= 0xe0 && byte <= 0xfc),
+    936: chineseOrKorean, 949: chineseOrKorean, 950: chineseOrKorean,
+};
+
+/**
+ * The text of a page the caller names; no `lead` in a single-byte one.
+ *
+ * @param {number} codePage @returns {{ unit: 1, lead?: (byte: number) => boolean }}
+ */
+const inPage = codePage=>({ unit: 1, lead: LEAD_BYTES[codePage] });
 
 /** The units CharUpperBuff changes at a time. */
 const CASE_PIECE = 4096;
