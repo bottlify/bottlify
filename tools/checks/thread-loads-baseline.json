@@ -357,6 +357,7 @@
   "cork/src/ir-x87.js",
   "cork/src/region-switch64.js",
   "cork/src/region.js",
+  "cork/src/runtime/address-set.js",
   "cork/src/runtime/batch-record.js",
   "cork/src/runtime/batch-rooms.js",
   "cork/src/runtime/cache.js",

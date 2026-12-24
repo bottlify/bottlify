@@ -677,34 +677,33 @@ export function createGraphicsModule(){
              * @param {string} library @returns {Promise<void> | null}
              */
             state.bring = library=>{
-                const { code, played } = DRAWING_LIBRARIES[library] ?? {};
-                if (!code || (stack && !stack.libraries.includes(library)))
+                const drawn = DRAWING_LIBRARIES[library];
+                if (drawn === undefined || (stack && !stack.libraries.includes(library)))
                 {
                     return null;
                 }
-                const awaited = workerLink !== null && played !== undefined
-                    && !inWorker.has(played);
                 // Asked at every SwapBuffers, so nothing is made where all is here.
-                if (here.has(code) && !awaited)
-                {
-                    return null;
-                }
-                const coming = [];
-                if (!here.has(code))
-                {
-                    coming.push(apiCode.load(code)
+                return here.has(drawn.code) && (workerLink === null || drawn.played === undefined
+                    || inWorker.has(drawn.played)) ? null : broughtNow(drawn);
+            };
+            /**
+             * What a library lacks here and in the graphics worker, on its way. Apart from the
+             * question, which would make these functions' scope each time it is asked.
+             *
+             * @param {import('./api-code.js').Drawn} drawn @returns {Promise<void>}
+             */
+            const broughtNow = async({ code, played })=>{
+                await Promise.all([
+                    here.has(code) ? null : apiCode.load(code)
                         .then(()=>loadGuestCode(config?.pointerSize === 8 ? 64 : 32))
                         .then(()=>{
                             here.add(code);
-                        }));
-                }
-                if (awaited)
-                {
-                    coming.push(workerLink.call('graphics', 'bring', [played]).then(()=>{
-                        inWorker.add(played);
-                    }));
-                }
-                return Promise.all(coming).then(()=>{});
+                        }),
+                    workerLink === null || played === undefined || inWorker.has(played) ? null
+                        : workerLink.call('graphics', 'bring', [played]).then(()=>{
+                            inWorker.add(played);
+                        }),
+                ]);
             };
             /**
              * What a root's DXT blocks become, for a factory's own ask or the

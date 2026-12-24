@@ -473,9 +473,6 @@
   "src/layers/graphics/seam/d3d9.js": {
    "host -> guest (writeMemory)": 7
   },
-  "src/layers/graphics/seam/direct3d-libraries.js": {
-   "host -> guest (writeMemory)": 1
-  },
   "src/layers/graphics/seam/d3dcompiler.js": {
    "host -> guest (writeMemory)": 2
   },
@@ -485,13 +482,16 @@
   "src/layers/graphics/seam/ddraw.js": {
    "host -> guest (writeMemory)": 6
   },
+  "src/layers/graphics/seam/direct3d-libraries.js": {
+   "host -> guest (writeMemory)": 1
+  },
   "src/layers/graphics/seam/privatedata.js": {
    "guest -> host (readMemory)": 1,
    "guest read use": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/seam/routines/assemble.js": {
-   "block into a JS array ([...])": 1
+   "block into block (.set)": 1
   },
   "src/layers/graphics/seam/shader-validator.js": {
    "host -> guest (writeMemory)": 1

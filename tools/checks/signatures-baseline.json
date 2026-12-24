@@ -13,7 +13,8 @@
         "ntdll.dll": 1,
         "shdocvw.dll": 1,
         "steamclient64.dll": 5,
-        "ucrtbase.dll": 42
+        "ucrtbase.dll": 42,
+        "mscoree.dll": 121
     },
     "untyped": {
         "MSVCP71.dll": 2,
