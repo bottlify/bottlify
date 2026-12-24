@@ -43,15 +43,14 @@ function touchedIn(buffer, at, bytes){
 
 /**
  * The run's pages by who holds them, and the ranges of those `taken` or `placed`, the longest
- * first: `touched` its bytes in 4 KiB parts not all zero, a floor, a long one's by MiB. A process's
- * tables are in `cache`, as Cellar tells them apart by no mark. Reads every byte placed.
+ * first: `touched` its bytes in 4 KiB parts not all zero, a long one's by MiB. A process's tables
+ * are in `cache`. `runs`: the places made of whole pages. Reads every byte placed.
  *
- * @param {{ memory: WebAssembly.Memory, pages: Pick<import('@bottlify/cellar').Pages,
- *     'first' | 'count' | 'holderOf'> }} run
+ * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'pages' | 'figures'>} run
  * @returns {{ free: number, frames: number, cache: number, taken: number, placed: number,
- *     touched: number, ranges: PlacedRange[] }}
+ *     touched: number, runs: number, ranges: PlacedRange[] }}
  */
-export function runPlaces({ memory, pages }){
+export function runPlaces({ memory, pages, figures }){
     const held = { free: 0, frames: 0, cache: 0, taken: 0, placed: 0 };
     /** @type {{ at: number, bytes: number, by: string, id: number }[]} */
     const ranges = [];
@@ -82,5 +81,6 @@ export function runPlaces({ memory, pages }){
             : byMib.reduce((sum, one)=>sum + one, 0), ...byMib === null ? {} : { byMib } };
     });
     return { ...held, touched: placed.reduce((sum, one)=>sum + one.touched, 0),
+        runs: figures().places.runs,
         ranges: placed.sort((a, b)=>b.bytes - a.bytes) };
 }

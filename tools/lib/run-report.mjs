@@ -370,6 +370,22 @@ export function describeFootprint(looks){
         + ` the GPU process ${mb(last.gpu)}; the whole browser ${mb(last.all)}`;
 }
 
+/**
+ * What the run's memory holds beside the cache and the programs' frames (`runPlaces`).
+ *
+ * @param {any} places
+ */
+export function describeRunPlaces(places){
+    if (!places)
+    {
+        return 'placed in the run\'s memory: not measured';
+    }
+    const mb = (/** @type {number} */ bytes)=>`${(bytes / 2 ** 20).toFixed(1)} MB`;
+    return `placed in the run's memory: ${mb(places.placed)}, ${mb(places.touched)} of it touched,`
+        + ` in ${places.runs} places of whole pages; the longest ${places.ranges.slice(0, 8)
+            .map((/** @type {any} */ one)=>`${mb(one.bytes)} (${mb(one.touched)})`).join(', ')}`;
+}
+
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');
