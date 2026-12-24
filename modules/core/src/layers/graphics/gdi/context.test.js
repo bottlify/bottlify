@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { CLR_INVALID, createGdiDrawing } from './context.js';
 import { COLORONCOLOR, HALFTONE } from './blit.js';
 import {
@@ -2354,6 +2355,36 @@ test('SetPixel goes through the raster operation and answers the colour asked fo
         assert.equal(drawing.setPixel(HDC, 1, 1, RED_COLOR), RED_COLOR);
         assert.equal(surface.read(1, 1) & 0xffffff, expected & 0xffffff, `operation ${rop2}`);
     }
+});
+
+test('SetPixel draws its pixel once under a clip of several pieces, and widens the bounds by it',
+    ()=>{
+        const { drawing, surface, context } = fixture();
+        context.state.rop2 = R2_NOT;
+        for (const count of [1, 2, 3])
+        {
+            drawing.setClipRegion(HDC, [0, 4, 8].slice(0, count).map(left=>(
+                { left, top: 0, right: left + 3, bottom: 16 })));
+            surface.write(1, 1, BACKGROUND);
+            context.state.boundsState = 4;
+            context.state.boundingRect = null;
+            assert.equal(drawing.setPixel(HDC, 1, 1, RED_COLOR), RED_COLOR);
+            assert.equal(surface.read(1, 1) & 0xffffff, ~BACKGROUND & 0xffffff, `${count} pieces`);
+            assert.deepEqual(context.state.boundingRect, { left: 1, top: 1, right: 2, bottom: 2 });
+            assert.equal(drawing.setPixel(HDC, 3, 1, RED_COLOR), CLR_INVALID, 'between them');
+        }
+    });
+
+test('SetPixel makes nothing', async()=>{
+    const PIXELS = 16_000;
+    const { drawing } = fixture();
+    const made = await bytesMadeIn('gdi/context.js', ()=>{
+        for (let i = 0; i < PIXELS; i++)
+        {
+            drawing.setPixel(HDC, i & 15, i >> 4 & 15, i & 0xff);
+        }
+    }) / PIXELS;
+    assert.ok(made < 8, `${made} bytes a pixel`);
 });
 
 test('a colour with the low bit of its top byte is a palette index, whatever the others', ()=>{

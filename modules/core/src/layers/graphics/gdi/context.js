@@ -37,7 +37,7 @@ import {
     stretchBlt, transparentBlt,
 } from './blit.js';
 import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN, rop2Table } from './rop.js';
-import { drawPixel } from './words.js';
+import { NOTHING, drawPixel } from './words.js';
 import {
     PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, polyPolygon,
     polygon, polyline, rectangle,
@@ -112,6 +112,9 @@ function defaultState(){
  *           Where glyphs come from. Without one, or with one that has no
  *           canvas, text is drawn from the built-in pixel face.
  */
+
+/** @param {import("./contract.js").Rect} rect @param {number} x @param {number} y */
+const holds = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 
 /**
  * @param {DrawingOptions} [options]
@@ -242,6 +245,22 @@ export function createGdiDrawing(options = {}){
         {
             context.surface = surface;
         }
+    };
+
+    /** Whether a clip lets a pixel through. @param {any} context @param {number} x @param {number} y */
+    const paints = ({ clip, clipRects }, x, y)=>{
+        if (clipRects === null)
+        {
+            return holds(clip, x, y);
+        }
+        for (let at = 0; at < clipRects.length; at++)
+        {
+            if (holds(clipRects[at], x, y))
+            {
+                return true;
+            }
+        }
+        return false;
     };
 
     /**
@@ -644,9 +663,9 @@ export function createGdiDrawing(options = {}){
          */
         setPixel(hdc, x, y, color){
             const context = contextOf(hdc);
-            const point = { left: x | 0, top: y | 0, right: (x | 0) + 1, bottom: (y | 0) + 1 };
-            if (!context || (context.clipRects ?? [context.clip])
-                .every((/** @type {any} */ piece)=>isEmptyRect(intersectRect(piece, point))))
+            const left = x | 0;
+            const top = y | 0;
+            if (!context || !paints(context, left, top))
             {
                 return CLR_INVALID;
             }
@@ -654,16 +673,23 @@ export function createGdiDrawing(options = {}){
             // The answer is the colour asked for as the surface has it, on a palette or a
             // monochrome bitmap the nearest; the pixel is that colour through the pen's
             // raster operation (Wine's dib.c "SetPixel").
-            clipped(context, ()=>{
-                const { surface, state } = context;
-                if (state.rop2 === R2_COPYPEN)
-                {
-                    surface.write(x | 0, y | 0, pixel);
-                    return;
-                }
-                drawPixel(surface, surface.toWord, rop2Table(state.rop2), x | 0, y | 0, pixel, 0);
-            });
-            return pixelToColor(context.surface.nearest?.(pixel) ?? pixel);
+            const { surface, state } = context;
+            const table = rop2Table(state.rop2);
+            // Once, whichever piece of the clip it is in: an operation done again for each
+            // piece undid itself. By the hundred thousand, so with no closure and no rectangle.
+            if (state.rop2 === R2_COPYPEN)
+            {
+                surface.write(left, top, pixel);
+            }
+            else
+            {
+                drawPixel(surface, surface.toWord, table, left, top, pixel, 0);
+            }
+            if (state.boundsState === DCB_ENABLE && table !== NOTHING)
+            {
+                widenBounds(context, { left, top, right: left + 1, bottom: top + 1 });
+            }
+            return pixelToColor(surface.nearest?.(pixel) ?? pixel);
         },
 
         /**
