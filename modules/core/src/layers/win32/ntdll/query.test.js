@@ -421,7 +421,8 @@ test('ProcessImageInformation is the program image\'s SECTION_IMAGE_INFORMATION'
         const size = width === 4 ? 48 : 64;
         host.bytes.fill(0xcc, BUFFER, BUFFER + 65);
         host.bytes.fill(0xcc, RETURN_LENGTH, RETURN_LENGTH + 8);
-        assert.equal(query([SELF, 37, BUFFER, size - 1, RETURN_LENGTH]), STATUS.INFO_LENGTH_MISMATCH);
+        assert.equal(query([SELF, 37, BUFFER, size - 1, RETURN_LENGTH]),
+            STATUS.INFO_LENGTH_MISMATCH);
         assert.equal(query([SELF, 37, 0, size, RETURN_LENGTH]), STATUS.ACCESS_VIOLATION);
         guest.assertRange = (at, length)=>{
             if (at === RETURN_LENGTH && length === 4)

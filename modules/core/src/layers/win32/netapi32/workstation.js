@@ -70,7 +70,7 @@ export function createWorkstationFunctions(host){
      * @param {number} pointer
      */
     const serverName = pointer=>(pointer === 0 ? ''
-        : guest.wstr(pointer, 512).replace(/^\\\\/, ''));
+        : guest.wstr(pointer, 256 * 2).replace(/^\\\\/, ''));
 
     return {
         NetApiBufferAllocate: {

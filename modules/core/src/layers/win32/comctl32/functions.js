@@ -327,7 +327,7 @@ function registerClassName(host, classes){
             {
                 return 0;
             }
-            const text = guest.wstr(name, 512);
+            const text = guest.wstr(name, 256 * 2);
             if (!classes.has(text.toLowerCase()) || !host.allocate || !host.user32)
             {
                 return 0;

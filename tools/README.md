@@ -1193,7 +1193,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-module-registries.mjs`](checks/check-module-registries.mjs) - No FinalizationRegistry at a module's top level, holding runs past their end (`npm run check:boundaries`)
 - [`checks/check-volume-spread.mjs`](checks/check-volume-spread.mjs) - No volume is copied by object spread (`npm run check:boundaries`)
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
-- [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
+- [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 string read with the width named is given its limit in bytes, by the guest's present readers (`npm run check:boundaries`)
 - [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
 - [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)

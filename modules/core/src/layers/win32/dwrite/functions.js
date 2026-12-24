@@ -552,7 +552,7 @@ export function createDwriteFunctions(host){
                 o.state.entries.length },
         { sig: 'HRESULT FindLocaleName(WCHAR const*, UINT32 *index, BOOL *exists)',
             name: 'FindLocaleName', invoke: (o, [name, indexAt, existsAt])=>{
-                const wanted = name === 0 ? '' : guest.wstr(name, 170).toLowerCase();
+                const wanted = name === 0 ? '' : guest.wstr(name, 85 * 2).toLowerCase();
                 const index = o.state.entries.findIndex((/** @type {[string, string]} */ [locale])=>
                     locale === wanted);
                 guest.set32s(indexAt, [index < 0 ? 0xffffffff : index]);
@@ -1382,7 +1382,7 @@ export function createDwriteFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const index = familyIndex(o.state.families, guest.wstr(name, 512));
+                const index = familyIndex(o.state.families, guest.wstr(name, 256 * 2));
                 guest.set32s(indexAt, [index < 0 ? 0xffffffff : index]);
                 guest.set32s(existsAt, [index < 0 ? 0 : 1]);
                 return S_OK;
@@ -1482,7 +1482,7 @@ export function createDwriteFunctions(host){
             }
             const asked = readLogFont(cell);
             const length = call('GetTextFaceW', [hdc, 32, cell + 92]);
-            const name = length > 0 ? guest.wstr(cell + 92, 64) : asked.name;
+            const name = length > 0 ? guest.wstr(cell + 92, 32 * 2) : asked.name;
             return { ...asked, name };
         }
         finally
@@ -1797,7 +1797,7 @@ export function createDwriteFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const path = guest.wstr(pathAt, 520);
+            const path = guest.wstr(pathAt, 260 * 2);
             // A file named with its last write need not exist yet.
             // A file there has a last write; one not there, none.
             if ((timeAt >>> 0) === 0 && !systemFace(path)
@@ -1983,7 +1983,7 @@ export function createDwriteFunctions(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            const name = (locale >>> 0) === 0 ? null : guest.wstr(locale, 170);
+            const name = (locale >>> 0) === 0 ? null : guest.wstr(locale, 85 * 2);
             // DWRITE_NUMBER_SUBSTITUTION_METHOD_NONE is the one that reads no locale.
             if ((kind >>> 0) > 4 || (kind >>> 0) !== 2 && (name === null
                 || !/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(name)))

@@ -1685,7 +1685,7 @@ export function createOle2Functions(env){
                 /** @type {CompObjFormat} */
                 const format = id === 0 ? null : name !== null ? { name } : { id };
                 return writeCompObj(storage, format,
-                    userType === 0 ? null : guest.wstr(userType, 2048),
+                    userType === 0 ? null : guest.wstr(userType, 1024 * 2),
                     thread);
             },
         },

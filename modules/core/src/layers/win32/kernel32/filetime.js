@@ -434,7 +434,7 @@ export function createFileTimeFunctions(host){
     };
 
     /** A DYNAMIC_TIME_ZONE_INFORMATION's key. @param {number} address */
-    const zoneKeyOf = address=>guest.text(address + DYNAMIC_TIME_ZONE.KeyName, true, 256);
+    const zoneKeyOf = address=>guest.text(address + DYNAMIC_TIME_ZONE.KeyName, true, 128 * 2);
 
     /**
      * A zone's TIME_ZONE_INFORMATION for a year, by its key; the machine's

@@ -210,8 +210,8 @@ export function createDefaultHandlers(context){
             } },
         oleMethod('HRESULT SetHostNames(LPCOLESTR szContainerApp, LPCOLESTR szContainerObj)',
             SLOT.SET_HOST_NAMES, ()=>S_OK, (state, [app, object])=>{
-                state.hostNames = { app: app === 0 ? null : guest.wstr(app, 2048),
-                    object: object === 0 ? null : guest.wstr(object, 2048) };
+                state.hostNames = { app: app === 0 ? null : guest.wstr(app, 1024 * 2),
+                    object: object === 0 ? null : guest.wstr(object, 1024 * 2) };
             }),
         { sig: 'HRESULT Close(DWORD dwSaveOption)',
             name: 'Close', invoke: async(object, [option])=>{

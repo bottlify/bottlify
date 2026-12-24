@@ -1480,7 +1480,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "A UTF-16 read's limit is in bytes",
+   "question": "A UTF-16 string read with the width named is given its limit in bytes, by the guest's present readers",
    "command": "npm run check:boundaries",
    "tests": [
     "tools/checks/check-wide-limits.test.js"
