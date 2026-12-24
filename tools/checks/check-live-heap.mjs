@@ -33,7 +33,7 @@ const LIMITS = {
     'locked texture': { engine: 8000, graphics: 6500 },
     // The worker's own heap moves by more than a megabyte between two runs.
     shader: { engine: 5000, graphics: 5000 },
-    'drawn shader': { engine: 5500, graphics: 20000 },
+    'drawn shader': { engine: 5500, graphics: 13000 },
 };
 /** Heap bytes a character of its text that a Direct3D 10 shader's translation may take. */
 const TRANSLATION_LIMIT = 2;
@@ -116,9 +116,7 @@ async function translationHeld(){
         kept.push(make());
     }
     const each = (live() - from) / 200;
-    const text = kept[0].body.map((/** @type {any} */ part)=>(typeof part === 'string' ? part
-        : '')).join('\n');
-    console.log(JSON.stringify({ each, characters: text.length }));
+    console.log(JSON.stringify({ each, characters: kept[0].body.length }));
 }
 
 /** @type {(...counts: number[]) => any}  as `held` */

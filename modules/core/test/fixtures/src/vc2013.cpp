@@ -56,6 +56,13 @@ __declspec(dllimport) int __cdecl swprintf_s(wchar_t *, size, const wchar_t *, .
 __declspec(dllimport) void *__cdecl _calloc_crt(size, size);
 __declspec(dllimport) void __cdecl free(void *);
 __declspec(dllimport) double __cdecl rint(double);
+/* What 2013's isless, isgreater, fpclassify and signbit call: each type's own. */
+__declspec(dllimport) int __cdecl _dpcomp(double, double);
+__declspec(dllimport) int __cdecl _fdpcomp(float, float);
+__declspec(dllimport) int __cdecl _ldpcomp(long double, long double);
+__declspec(dllimport) short __cdecl _ldclass(long double);
+__declspec(dllimport) int __cdecl _ldsign(long double);
+__declspec(dllimport) short __cdecl _ldtest(long double *);
 #ifdef _WIN64
 __declspec(dllimport) void __cdecl __crtCapturePreviousContext(void *);
 /* What support.c gives a 32-bit fixture. */
@@ -159,6 +166,17 @@ extern "C" void __cdecl mainCRTStartup()
     check("_calloc_crt answers zeroed bytes", zeroed && zeroed[0] == 0 && zeroed[15] == 0);
     free(zeroed);
     check("rint rounds a half to even", rint(2.5) == 2 && rint(3.5) == 4 && rint(-0.5) == 0);
+    volatile double zero = 0;
+    double nan = zero / zero;
+    long double tiny = 4.9e-324;
+    check("numbers compare, less 1, equal 2 and greater 4", _dpcomp(1, 2) == 1
+        && _dpcomp(-1, -1) == 2 && _dpcomp(2, -1) == 4 && _fdpcomp(1, 2) == 1
+        && _fdpcomp(3, 3) == 2 && _fdpcomp(2, 1) == 4 && _ldpcomp(1, 2) == 1
+        && _ldpcomp(2, 2) == 2 && _ldpcomp(2, 1) == 4);
+    check("and a NaN with nothing", _dpcomp(nan, 1) == 0 && _dpcomp(1, nan) == 0
+        && _fdpcomp((float)nan, 1) == 0 && _ldpcomp(nan, nan) == 0);
+    check("a long double has its class and sign", _ldclass(nan) == 2 && _ldclass(1) == -1
+        && _ldtest(&tiny) == -2 && _ldsign(-1) == 0x8000 && _ldsign(1) == 0);
 #ifdef _WIN64
     check("the context captured is the caller's", capturesCaller());
 #endif

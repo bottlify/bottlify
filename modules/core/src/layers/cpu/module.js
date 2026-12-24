@@ -202,8 +202,8 @@ const NOT_MEASURED = 'not measured';
 
 /**
  * The bytes a translator's runtime holds of its modules, as its diagnostics
- * say them (`heldBytes`, kept under `EngineConfig.cacheBytes`). A runtime that
- * does not say is not measured, not zero.
+ * say them (`heldBytes`: one that several executors run is counted by one of them).
+ * A runtime that does not say is not measured, not zero.
  *
  * @param {any} figures  the runtime's diagnostics, or null
  * @returns {number | string}
@@ -917,6 +917,7 @@ export function createCpuModule(){
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
                         state.unopened.add(index);
+                        state.host?.executorGone?.(index);
                         state.closedRows.set(index, closedRow(state, remote,
                             `its worker went (${reason})`));
                         state.executorsLost.push(`executor ${index}: ${reason}`);
@@ -975,6 +976,7 @@ export function createCpuModule(){
                 state.remoteUnanswered.delete(index);
                 state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
+                    state.host?.executorGone?.(index);
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
                 }, (/** @type {any} */ error)=>{
@@ -2183,6 +2185,22 @@ export function createCpuModule(){
                         state.host.useGuestClock(readMs, state.creditGuest);
                     }
                     whenMoved?.(times=>state.host?.publishGuestClock?.(times));
+                },
+
+                /**
+                 * The guest's clock as the time-stamp counter has it, in milliseconds: never
+                 * behind a count the program was told, as the clock last credited may be. For
+                 * what the program reads both by a call and by `rdtsc`.
+                 *
+                 * @param {Float64Array} into @param {number} at  where it is put
+                 */
+                readTimeStamp(into, at){
+                    if (state.host?.readTimeStamp)
+                    {
+                        state.host.readTimeStamp(into, at);
+                        return;
+                    }
+                    into[at] = state.guestClock?.() ?? 0;
                 },
 
                 /**

@@ -11,17 +11,18 @@
  * in doubt and by which call, and what programs ask the context and how long they wait.
  */
 
-import { GL_PROOFS } from '../seam/block.js';
+import { GL_DOUBT } from '../seam/block.js';
 import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
-import { ASKS, ASKS_BY_ENUM, HARMLESS, PROOF_BYTES } from './proofs.js';
+import { ASKS, ASKS_BY_ENUM, HARMLESS } from './proofs.js';
 
 /**
- * A context's ring as this needs it. `proved`: its table may hold something; `unsure`: a run
- * since the last glGetError was in doubt or raised an error.
+ * A context's ring as this needs it. `epoch`: `GL_DOUBT.EPOCH` as last written; `proved`: keys
+ * may have been kept under it; `unsure`: a run since the last glGetError was in doubt or
+ * raised an error; `wrong`: the block's words may not be the context's (`wordsSettled`).
  *
- * @typedef {{ block: number, reader: { raised: () => number }, proved: boolean,
- *     unsure: boolean }} Doubted
+ * @typedef {{ block: number, reader: { raised: () => number }, epoch: number, wrong: boolean,
+ *     proved: boolean, unsure: boolean }} Doubted
  */
 
 /** The calls' names by their records' slot. */
@@ -33,6 +34,10 @@ function nameSlots(){
     }
 }
 nameSlots();
+
+/** The calls whose routines keep words of the block. */
+const KEPT = new Set(Object.entries(GL_COMMANDS.COMMANDS)
+    .filter(([, entry])=>entry.mirror || entry.proof?.stack).map(([name])=>name));
 
 /** @param {Record<string, number>} counts @param {string} name */
 const count = (counts, name)=>{
@@ -57,7 +62,7 @@ export function createDoubts({ guest, divergence }){
     const empty = (ring, why)=>{
         if (ring.proved)
         {
-            guest.fill(ring.block + GL_PROOFS, 0, PROOF_BYTES);
+            guest.set32(ring.block + GL_DOUBT.EPOCH, ++ring.epoch);
             ring.proved = false;
             count(emptied, why);
         }
@@ -85,6 +90,8 @@ export function createDoubts({ guest, divergence }){
             {
                 return;
             }
+            // A refused call is kept in the block's words, which the context left as they were.
+            ring.wrong = true;
             // The first error is kept: with one there, a run's own cannot be told.
             empty(ring, 'an error');
             ring.unsure = true;
@@ -119,6 +126,14 @@ export function createDoubts({ guest, divergence }){
                 asked.set(key, { count: 1, ms });
             }
         },
+
+        /**
+         * Whether a call of the host's leaves the words of `GL_BOUND` as the routines kept
+         * them. One that is a routine's left to it does not.
+         *
+         * @param {string} name
+         */
+        wordsStand: name=>(HARMLESS.has(name) || ASKS.test(name)) && !KEPT.has(name),
 
         /** glGetError is asked. @param {Doubted} ring */
         errorAsked(ring){

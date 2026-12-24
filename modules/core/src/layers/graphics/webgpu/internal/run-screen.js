@@ -6,6 +6,9 @@
 
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
 
+/** Milliseconds on the clock every thread of the run reads alike. */
+const sharedNow = ()=>performance.timeOrigin + performance.now();
+
 /**
  * The run's screen: each process's newest picture, the windows over it, the display's gamma
  * and the canvas. One a run, on the thread that has the canvas; what each process shows on it
@@ -343,11 +346,15 @@ export function createRunScreen(options){
         }
     };
 
+    /** When the program presented each process's picture shown, on the clock its threads share.
+     * @type {Map<number, number>} */
+    const shownFrom = new Map();
     /**
      * Each process's newest picture, by process, kept in a texture of its own:
      * what it drew into is drawn over again by its next frame.
      *
-     * @type {Map<number, { texture: any, width: number, height: number, format: string }>}
+     * @type {Map<number, { texture: any, width: number, height: number, format: string,
+     *     label?: string }>}
      */
     const layers = new Map();
     let disposed = false;
@@ -565,6 +572,11 @@ export function createRunScreen(options){
             return;
         }
         const source = frame.source >>> 0;
+        // One uploaded by `uploadLayer` said when it was presented; any other is presented now.
+        if (layers.get(source) !== frame.surface)
+        {
+            shownFrom.set(source, sharedNow());
+        }
         keep(source, frame.surface);
         counters.layered++;
         const windows = options.windows();
@@ -589,6 +601,29 @@ export function createRunScreen(options){
     return {
         /** Whether pictures are kept here to lay windows over: there is a GPU. */
         keeps: Boolean(gpu && queue),
+
+        /**
+         * A finished frame that `show` puts on the canvas later: copied now, since what it was
+         * drawn into is its program's to draw over from here on.
+         *
+         * @param {any} frame  its surface the copy from here on
+         */
+        take(frame){
+            if (frame.source === undefined || !frame.surface || !options.windows || !gpu || !queue)
+            {
+                return;
+            }
+            const source = frame.source >>> 0;
+            if (layers.get(source) === frame.surface)
+            {
+                return;
+            }
+            shownFrom.set(source, sharedNow());
+            keep(source, frame.surface);
+            const layer = /** @type {any} */ (layers.get(source));
+            layer.label = labelOf(frame.surface);
+            frame.surface = layer;
+        },
 
         show,
 
@@ -664,6 +699,14 @@ export function createRunScreen(options){
                 return undefined;
             }
             const id = source >>> 0;
+            // Its way here may be longer than that of what the process showed after it.
+            const at = frame.at || sharedNow();
+            if (at < (shownFrom.get(id) ?? 0))
+            {
+                counters.unshown++;
+                return null;
+            }
+            shownFrom.set(id, at);
             const previous = layers.get(id);
             // A layer copied from the local backend need not have the
             // render attachment usage an external image requires.
@@ -692,6 +735,7 @@ export function createRunScreen(options){
             }
             layer.texture.destroy?.();
             layers.delete(source >>> 0);
+            shownFrom.delete(source >>> 0);
             reshow();
         },
 

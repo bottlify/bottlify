@@ -147,6 +147,7 @@ if (inWorker)
         callLog.slice(from, from + count).join(NEWLINE);
     namespace.logLines = ()=>callLog.length;
     namespace.frameReport = ()=>ask('frameReport');
+    namespace.tabHeld = ()=>ask('tabHeld');
     namespace.frameShot = ()=>ask('frameShot');
     namespace.frameSeries = (/** @type {number} */ count)=>ask('frameSeries', { count });
     namespace.takeFrames = (/** @type {number} */ most)=>ask('takeFrames', { most });
@@ -177,6 +178,7 @@ else
     namespace.drainLog = harness.drainLog;
     namespace.logLines = harness.logLines;
     namespace.frameReport = harness.frameReport;
+    namespace.tabHeld = harness.tabHeld;
     namespace.frameShot = harness.frameShot;
     namespace.frameSeries = harness.frameSeries;
     namespace.takeFrames = harness.takeFrames;

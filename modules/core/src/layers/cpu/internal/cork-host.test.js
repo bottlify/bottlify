@@ -3181,6 +3181,38 @@ test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never 
     assert.equal(read(), third + 1n, 'an earlier sample cannot take back a tick past 32 bits');
 });
 
+test('the engine reads the time-stamp counter in the guest\'s milliseconds, past what the program'
+    + ' was last told and before what it is told next', t=>{
+    t.mock.method(performance, 'now', ()=>1000);
+    const h = host();
+    let ms = 5000;
+    h.useGuestClock(()=>ms);
+    const read = ()=>{
+        load(h, 0x11000, [0x0f, 0x31, 0xf4]);
+        h.writeReg32('eip', 0x11000);
+        h.wake?.();
+        h.runSlice(10);
+        return (h.readReg32('edx') >>> 0) * 2 ** 32 + (h.readReg32('eax') >>> 0);
+    };
+    const cell = new Float64Array(2);
+    const counts = ()=>{
+        h.readTimeStamp(cell, 1);
+        return Math.round(cell[1] * CORK_TSC_MHZ * 1000);
+    };
+    let last = read();
+    for (let round = 0; round < 20; round++)
+    {
+        // The clock stands, as within a slice, then moves, then is found behind the counter.
+        ms += [0, 0, 7, -3][round % 4];
+        h.publishGuestClock();
+        for (const next of [counts(), counts(), read(), read()])
+        {
+            assert.ok(next > last, `round ${round}: ${next} after ${last}`);
+            last = next;
+        }
+    }
+});
+
 test('rdtsc goes on with the host from the moment the guest\'s clock was moved, to a credit\'s cap',
     t=>{
         let at = 1000;
@@ -4601,4 +4633,23 @@ test('aligned and block writes keep their byte count past four gigabytes', async
     assert.equal(cpu.readU32(0x20004), 1234);
     assert.equal(cpu.readU32(0x20008), 0x04030201);
     assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
+});
+
+test('the translator is told whether the browser keeps one code for a module\'s bytes', t=>{
+    const told = (/** @type {string} */ agent)=>{
+        t.mock.getter(globalThis, 'navigator', ()=>({ userAgent: agent }));
+        /** @type {any} */
+        let config;
+        host({ engine: { ...engine, createEngine(/** @type {any} */ env){
+            config = env.config;
+            return engine.createEngine(env);
+        } } });
+        t.mock.restoreAll();
+        return config.codeByBytes;
+    };
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko)'
+        + ' Chrome/140.0.0.0 Safari/537.36'), true);
+    assert.equal(told('Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15'
+        + ' (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1'), false);
+    assert.equal(told('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), false);
 });

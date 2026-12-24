@@ -70,6 +70,10 @@ const TARGETS = new Map([
         start: GL.ATOMIC_COUNTER_BUFFER_START, size: GL.ATOMIC_COUNTER_BUFFER_SIZE }],
 ]);
 
+/** The targets a shader or transform feedback writes a buffer through. */
+const DEVICE_WRITES = new Set(/** @type {number[]} */ ([GL.TRANSFORM_FEEDBACK_BUFFER, GL.SHADER_STORAGE_BUFFER,
+    GL.ATOMIC_COUNTER_BUFFER]));
+
 /**
  * @typedef {{ name: number, buffer: import('./objects.js').BufferObject, offset: number,
  *     size: number }} BufferBinding  `size` 0 for a whole buffer (glBindBufferBase)
@@ -180,6 +184,10 @@ export function installUniformBufferCalls(context, kernel){
             buffer = createBufferObject(name);
             group.buffers.define(name, buffer);
             group.used = true;
+        }
+        if (buffer && DEVICE_WRITES.has(target))
+        {
+            buffer.device = true;
         }
         points[index] = buffer ? { name, buffer, offset: size === null ? 0 : offset,
             size: size ?? 0 } : null;

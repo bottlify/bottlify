@@ -11,6 +11,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
 import { QUERY } from '../opengl/context-queries.js';
 import { GL } from '../opengl/constants.js';
@@ -80,6 +82,14 @@ function drawn(gpu = createFakeDevice({
 }
 const createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
 
+/**
+ * The contexts in use, held as `wgl.js` holds the one current on each thread: the recording
+ * knows what counts by a weak reference, and a program that only waits holds nothing itself.
+ *
+ * @type {Set<any>}
+ */
+const CURRENT = new Set();
+
 /** @param {boolean} remote @param {any} [gpu] */
 async function glRoot(remote, gpu){
     const backend = drawn(gpu);
@@ -91,7 +101,11 @@ async function glRoot(remote, gpu){
             sender: null, close: ()=>{} };
     const gl = made.root.CreateContext({});
     gl.attach({ width: 8, height: 4, doubleBuffered: true, depthBits: 24 });
-    return { ...made, gl };
+    CURRENT.add(gl);
+    return { ...made, gl, close: ()=>{
+        CURRENT.delete(gl);
+        made.close();
+    } };
 }
 
 /** @param {any} gl @param {number} count */
@@ -298,6 +312,35 @@ for (const remote of [false, true])
         assert.equal(inBuffer(gl, 8), 5 + 6 + 7);
     });
 }
+
+test('a program that waits for a count in a query buffer is told of it whatever is collected'
+    + ' meanwhile', { timeout: 30_000 }, async()=>{
+    v8.setFlagsFromString('--expose-gc');
+    const collect = /** @type {() => void} */ (vm.runInNewContext('gc'));
+    const gpu = createFakeDevice({ occlusionSamples: ()=>7 });
+    const reads = holdReads(gpu);
+    // Nothing here holds the program but its own wait, as a call that blocks its thread.
+    const over = (async()=>{
+        const { gl, close } = await glRoot(true, gpu);
+        queryBuffer(gl, 4);
+        const [q] = gl.glGenQueries(1);
+        counted(gl, q, 1);
+        await gl.queryIntoBuffer(q, QUERY.QUERY_RESULT, 0, false, false, null);
+        const told = inBuffer(gl, 0);
+        close();
+        return told;
+    })();
+    for (let n = 0; n < 40; n++)
+    {
+        await turn();
+    }
+    collect();
+    await turn();
+    collect();
+    reads.all();
+    const late = new Promise(resolve=>setTimeout(resolve, 5000, 'never told').unref());
+    assert.equal(await Promise.race([over, late]), 7);
+});
 
 for (const remote of [false, true])
 {

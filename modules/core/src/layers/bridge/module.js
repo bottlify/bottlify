@@ -261,6 +261,11 @@ export function createBridgeModule(){
                 const { name } = entry;
                 answer.then(
                     value=>{
+                        // The process ended meanwhile, its threads' records given back.
+                        if (state.disposed)
+                        {
+                            return;
+                        }
                         if (isDriven(value))
                         {
                             // Raised once the handler had waited: the thread is off the
@@ -290,8 +295,11 @@ export function createBridgeModule(){
                     (/** @type {Error} */ error)=>{
                         if (roomDenied(error))
                         {
-                            state.callbacks.finish(thread, lateAnswer(
-                                state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                            if (!state.disposed)
+                            {
+                                state.callbacks.finish(thread, lateAnswer(
+                                    state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                            }
                             return;
                         }
                         state.failure ??= named(error, name);
