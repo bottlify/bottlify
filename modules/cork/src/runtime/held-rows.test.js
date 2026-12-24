@@ -30,11 +30,12 @@ test('a live region\'s row says what it holds, its share of its module and what 
         assert.deepEqual(heldRows([one, other, cut], record=>spans.get(record) ?? [], keyOf), [
             // Two of the module's four functions have no region: half its bytes, by 48 to 16.
             { entry: 0x1000, hash: 'a', top: 3, form: 'narrow floats', wasm: 1500, module: 'm',
-                cut: false, spans: [0x1000, 0x1010, 0x1020, 0x1040], targets: [[0x1008, [0x3000]]],
+                cutFrom: null, spans: [0x1000, 0x1010, 0x1020, 0x1040],
+                targets: [[0x1008, [0x3000]]],
                 stops: [0x2000], bases: [[0x1010, 7]] },
-            { entry: 0x1100, hash: 'b', top: -1, form: '', wasm: 500, module: 'm', cut: false,
+            { entry: 0x1100, hash: 'b', top: -1, form: '', wasm: 500, module: 'm', cutFrom: null,
                 spans: [0x1100, 0x1110], targets: [], stops: [], bases: [] },
-            { entry: 0x1200, hash: 'c', top: -1, form: '', wasm: 90, module: null, cut: true,
-                spans: [0x1200, 0x1210], targets: [], stops: [], bases: [] },
+            { entry: 0x1200, hash: 'c', top: -1, form: '', wasm: 90, module: null,
+                cutFrom: 'm', spans: [0x1200, 0x1210], targets: [], stops: [], bases: [] },
         ]);
     });

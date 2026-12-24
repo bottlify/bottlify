@@ -70,6 +70,7 @@ test('an executor\'s report its link refused is said in its row and counted, and
     const instance = { figures: { add: (/** @type {number} */ _, /** @type {number} */ at)=>{
         counted.push(at);
     } }, remoteFigures: new Map(), remoteUnanswered: new Map(),
+    remoteAnswered: new Map(),
     remoteAsked: new Map() };
     const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
     const asked = CPU_COUNTERS.indexOf('executorReports');
@@ -87,8 +88,10 @@ test('an executor\'s report its link refused is said in its row and counted, and
     assert.equal(answered.regions, 3);
     assert.equal(answered.unanswered, null);
     await settled();
+    await new Promise(resolve=>setTimeout(resolve, 30));
     const after = executorRow(instance, remote);
     assert.equal(after.regions, 3, 'the answer before stays');
+    assert.ok(Number(after.agedMs) >= Number(answered.agedMs) + 20, 'and says its age');
     assert.match(String(after.unanswered), /^not answered: LinkRecordRefused: link: a record/);
     assert.deepEqual(counted, [asked, refused, asked, asked, refused, asked]);
 });
@@ -96,6 +99,7 @@ test('an executor\'s report its link refused is said in its row and counted, and
 test('an executor that does not answer says since when and what it does, and one closed leaves its'
     + ' row', async()=>{
     const instance = { figures: null, remoteFigures: new Map(), remoteUnanswered: new Map(),
+        remoteAnswered: new Map(),
         remoteAsked: new Map() };
     /** @type {((value: any) => void)[]} */
     const answers = [];

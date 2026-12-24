@@ -124,7 +124,7 @@ export function compareRows(first, later){
         /** @param {Row} one */
         const shared = one=>sizeOf(blocksOf(one).filter(([start])=>starts.has(start)));
         const kind = same.some(one=>one.module !== null && one.module === row.module) ? 'shared'
-            : same.length > 0 ? (row.cut || same.some(one=>one.cut) ? 'cut' : 'twin')
+            : same.length > 0 ? ([row, ...same].some(one=>one.cutFrom !== null) ? 'cut' : 'twin')
                 : rivals.length > 0 ? 'entry'
                     : holders.has(row.entry) ? 'inside'
                         : common === 0 ? 'alone'
@@ -140,4 +140,42 @@ export function compareRows(first, later){
         }
     }
     return { total, kinds, why, copied: Math.round(copied) };
+}
+
+/**
+ * By executor, its regions cut out of stored modules (`all`), and those of them whose module
+ * another executor runs whole as the rows were read (`live`), or it itself (`twice`): code held
+ * twice. `modules` and `whole`: the modules another runs that they were cut out of, and the wasm
+ * of that one's regions there - what it could have shared by taking them whole, functions no
+ * region runs left out.
+ *
+ * @param {Map<number, Row[]>} rows  each executor's, by its index
+ */
+export function cutsOf(rows){
+    /** By executor and stored module, the wasm of the regions that run in it, whole. */
+    const whole = new Map([...rows].map(([index, own])=>{
+        /** @type {Map<string, number>} */
+        const by = new Map();
+        for (const { module, wasm } of own)
+        {
+            if (module !== null)
+            {
+                by.set(module, (by.get(module) ?? 0) + wasm);
+            }
+        }
+        return [index, by];
+    }));
+    /** @param {Row[]} some */
+    const sum = some=>({ regions: some.length, wasm: some.reduce((all, { wasm })=>all + wasm, 0) });
+    return [...rows].map(([index, own])=>{
+        const others = [...whole].filter(([other])=>other !== index).map(([, by])=>by);
+        const from = (/** @type {Row} */ { cutFrom })=>/** @type {string} */ (cutFrom);
+        const cuts = own.filter(({ cutFrom })=>cutFrom !== null);
+        const live = cuts.filter(row=>others.some(by=>by.has(from(row))));
+        const modules = [...new Set(live.map(from))];
+        return { index, own: sum(own), all: sum(cuts), live: sum(live),
+            twice: sum(cuts.filter(row=>whole.get(index)?.has(from(row)))), modules: modules.length,
+            whole: modules.reduce((all, key)=>
+                all + Math.max(...others.map(by=>by.get(key) ?? 0)), 0) };
+    });
 }

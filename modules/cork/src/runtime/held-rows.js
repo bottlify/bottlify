@@ -16,13 +16,13 @@
 /**
  * `top`: the x87 top it was formed for, -1 where any does. `form`: what else its code was
  * compiled for. `wasm`: its share of its module's bytes, by its guest code's (a module keeps no
- * function's own size). `module`: the stored module it runs in, whole; `cut`: it runs in a module
- * of its own instead, cut out of a stored one (`cut-module.js`). `spans`: each block's
- * start and end, one after another.
+ * function's own size). `module`: the stored module it runs in, whole; `cutFrom`: the stored
+ * module it was cut out of, into one of its own that it runs in (`cut-module.js`). `spans`:
+ * each block's start and end, one after another.
  *
  * @typedef {{ entry: number, hash: string, top: number, form: string, wasm: number,
- *     module: string | null, cut: boolean, spans: number[], targets: [number, number[]][],
- *     stops: number[], bases: [number, number][] }} HeldRow
+ *     module: string | null, cutFrom: string | null, spans: number[],
+ *     targets: [number, number[]][], stops: number[], bases: [number, number][] }} HeldRow
  */
 
 /** The ways a region is compiled that its record names (`RegionRecord`). */
@@ -62,7 +62,7 @@ export function heldRows(regions, spansOf, keyOf){
             form: FORMS.filter(name=>record[name] === true).join(' '),
             wasm: held ? Math.round(bytes * guest(spans) / Math.max(1, live.get(held) ?? 1)) : 0,
             module: module ?? null,
-            cut: module === undefined && record.moduleKey !== undefined,
+            cutFrom: module === undefined ? record.moduleKey ?? null : null,
             spans: spans.flat(),
             targets: record.targets ?? [],
             stops: record.stops ?? [],

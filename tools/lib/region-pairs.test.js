@@ -6,13 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KINDS, causesOf, compareRows } from './region-pairs.mjs';
+import { KINDS, causesOf, compareRows, cutsOf } from './region-pairs.mjs';
 
 /** @typedef {import('./region-pairs.mjs').Row} Row */
 
 /** Blocks of 16 bytes at each address. @param {number[]} blocks @param {Partial<Row>} [more] */
 const row = (blocks, more = {})=>/** @type {Row} */ ({ entry: blocks[0], hash: blocks.join(),
-    top: -1, form: '', wasm: 100, module: null, cut: false,
+    top: -1, form: '', wasm: 100, module: null, cutFrom: null,
     spans: blocks.flatMap(at=>[at, at + 16]), targets: [], stops: [], bases: [], ...more });
 
 test('each of the later\'s regions is of one kind, by the first\'s regions nearest it', ()=>{
@@ -20,7 +20,7 @@ test('each of the later\'s regions is of one kind, by the first\'s regions neare
         row([0x300, 0x310, 0x320]), row([0x400]), row([0x500, 0x510]), row([0x600])];
     const later = {
         shared: row([0x100, 0x110], { module: 'm' }),
-        cut: row([0x600], { cut: true }),
+        cut: row([0x600], { cutFrom: 'm' }),
         twin: row([0x200, 0x210]),
         entry: row([0x300, 0x310], { stops: [0x320] }),
         inside: row([0x310, 0x320]),
@@ -73,4 +73,26 @@ test('another form of the same entry is no twin, and the nearest of several is c
     const { kinds, why } = compareRows(first, later);
     assert.equal(kinds.entry.regions, 1);
     assert.deepEqual(Object.keys(why), ['form']);
+});
+
+test('what each executor cut out is told by who else runs the module it came from, whole', ()=>{
+    const cuts = cutsOf(new Map([
+        [0, [row([0x100], { module: 'a' }), row([0x200], { module: 'a' }),
+            row([0x300], { module: 'b' }), row([0x400], { cutFrom: 'c' })]],
+        [1, [row([0x100], { cutFrom: 'a' }), row([0x200], { module: 'a' }),
+            row([0x300], { cutFrom: 'b', wasm: 30 }), row([0x400], { cutFrom: 'd', wasm: 7 }),
+            row([0x500])]],
+        [2, [row([0x400], { module: 'c', wasm: 40 }), row([0x100], { module: 'a', wasm: 250 })]],
+    ]));
+    assert.deepEqual(cuts, [
+        { index: 0, own: { regions: 4, wasm: 400 }, all: { regions: 1, wasm: 100 },
+            live: { regions: 1, wasm: 100 }, twice: { regions: 0, wasm: 0 }, modules: 1,
+            whole: 40 },
+        // Of a the most another runs is counted; d nobody runs any more.
+        { index: 1, own: { regions: 5, wasm: 337 }, all: { regions: 3, wasm: 137 },
+            live: { regions: 2, wasm: 130 }, twice: { regions: 1, wasm: 100 }, modules: 2,
+            whole: 350 },
+        { index: 2, own: { regions: 2, wasm: 290 }, all: { regions: 0, wasm: 0 },
+            live: { regions: 0, wasm: 0 }, twice: { regions: 0, wasm: 0 }, modules: 0, whole: 0 },
+    ]);
 });

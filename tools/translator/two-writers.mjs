@@ -22,7 +22,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { parseArgs } from 'node:util';
-import { KINDS, compareRows } from '../lib/region-pairs.mjs';
+import { KINDS, compareRows, cutsOf } from '../lib/region-pairs.mjs';
 import { isMain } from '../lib/common.mjs';
 
 /** @typedef {import('../lib/region-pairs.mjs').Row} Row */
@@ -59,6 +59,12 @@ export function rowsOf(report){
     return found;
 }
 
+/** How long before the report each executor's rows were asked for, by its index.
+ * @param {any} report @returns {[number, number][]} */
+const agesOf = report=>(Array.isArray(report) ? report : report.executors ?? [])
+    .filter((/** @type {any} */ one)=>one.agedMs !== undefined)
+    .map((/** @type {any} */ one)=>[one.index, one.agedMs]);
+
 /** @param {number} first @param {number} later @param {Row[]} one @param {Row[]} other */
 export function tell(first, later, one, other){
     const { total, kinds, why, copied } = compareRows(one, other);
@@ -79,6 +85,20 @@ export function tell(first, later, one, other){
         line('all', total.later),
         `  for guest code executor ${first} holds:${kb(copied)} KB, ${share(copied).trim()}`,
     ].join('\n');
+}
+
+/** What each executor holds cut out of stored modules. @param {Map<number, Row[]>} rows */
+export function tellCuts(rows){
+    const kb = (/** @type {number} */ bytes)=>`${(bytes / 1024).toFixed(0)} KB`;
+    return ['cut out of stored modules into modules of their own:', ...cutsOf(rows).flatMap(
+        ({ index, own, all, live, twice, modules, whole })=>[
+            `  executor ${index}: ${kb(all.wasm)} of its ${kb(own.wasm)}, ${all.regions} regions`,
+            ...all.regions === 0 ? [] : [
+                `    of modules another executor runs whole: ${kb(live.wasm)}, ${
+                    live.regions} regions; the modules: ${modules}, ${kb(whole)} there`,
+                `    of modules it runs whole itself: ${kb(twice.wasm)}, ${
+                    twice.regions} regions`]])]
+        .join('\n');
 }
 
 /**
@@ -133,6 +153,13 @@ if (isMain(import.meta.url))
     }
     const rows = rowsOf(report);
     const all = [...rows.keys()].sort((a, b)=>a - b);
+    // Of a report that kept an old answer the later's code would look like the first's alone.
+    const old = agesOf(report).filter(([, ms])=>ms > 10_000);
+    if (old.length > 0)
+    {
+        throw new Error('not measured: rows asked for long before the report, of executors '
+            + old.map(([index, ms])=>`${index} (${(ms / 1000).toFixed(0)} s)`).join(', '));
+    }
     const pairs = values.pair ? [values.pair.split(',').map(Number)]
         : all.slice(1).map(later=>[all[0], later]);
     if (pairs.length === 0 || pairs.some(pair=>!pair.every(index=>rows.has(index))))
@@ -142,5 +169,6 @@ if (isMain(import.meta.url))
     }
     pairs.forEach(([first, later])=>console.log(tell(first, later,
         /** @type {Row[]} */ (rows.get(first)), /** @type {Row[]} */ (rows.get(later)))));
+    console.log(tellCuts(rows));
     process.exit(0);
 }
