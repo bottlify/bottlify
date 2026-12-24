@@ -55,6 +55,8 @@ const NOT_ANSWERED = new Map(/** @type {[string, string[]][]} */ ([
         'ParseDisplayName']],
     ['INetFwMgr', ['IsIcmpTypeAllowed']],
     ['INetFwProfile', ['get_RemoteAdminSettings', 'get_IcmpSettings', 'get_Services']],
+    ['IOverlay', ['GetPalette', 'SetPalette', 'GetDefaultColorKey', 'GetColorKey', 'SetColorKey',
+        'GetClipList', 'Advise', 'Unadvise']],
     ['IVideoWindow', [...DISPATCH, 'get_Caption']],
 ]));
 

@@ -186,7 +186,16 @@ const EMPTY_FORMAT = new Uint8Array(0);
  */
 
 /**
+ * @typedef {Object} Windows
+ * @property {Pick<import('../user32/controls.js').ControlHost,
+ *     'popup' | 'show' | 'destroy' | 'defWindowProc'>} controls
+ * @property {(definition: { name: string,
+ *     procedure: import('../user32/controls.js').ControlProcedure }) => void} register
+ */
+
+/**
  * @typedef {Object} FilterHost
+ * @property {() => Windows | null} [windows]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.
  * @property {(address: number) => void} free

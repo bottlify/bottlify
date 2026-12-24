@@ -193,6 +193,7 @@
 "{56A8689C-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IMemAllocator","methods":["SetProperties:pp GetProperties:p Commit: Decommit: GetBuffer:pppw ReleaseBuffer:p"]},
 "{56A8689D-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IMemInputPin","methods":["GetAllocator:p NotifyAllocator:pw GetAllocatorRequirements:p Receive:p ReceiveMultiple:pwp ReceiveCanBlock:"]},
 "{56A8689F-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IFilterGraph","methods":["AddFilter:pp RemoveFilter:p EnumFilters:p FindFilterByName:pp ConnectDirect:ppp Reconnect:p Disconnect:p SetDefaultSyncSource:"]},
+"{56A868A1-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IOverlay","methods":["GetPalette:pp SetPalette:wp GetDefaultColorKey:p GetColorKey:p SetColorKey:p GetWindowHandle:p GetClipList:ppp GetVideoPosition:pp Advise:pw Unadvise:"]},
 "{56A868A2-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IMediaEventSink","methods":["Notify:wnn"]},
 "{56A868A3-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IFilterMapper","methods":["RegisterFilter:s4pw RegisterFilterInstance:s4pp RegisterPin:s4pwwwws4p RegisterPinType:s4ps4s4 UnregisterFilter:s4 UnregisterFilterInstance:s4 UnregisterPin:s4p EnumMatchingFilters:pwws4s4wws4s4"]},
 "{56A868A4-0AD4-11CE-B03A-0020AF0BA770}": {"name":"IEnumRegFilters","methods":["Next:wpp Skip:w Reset: Clone:p"]},

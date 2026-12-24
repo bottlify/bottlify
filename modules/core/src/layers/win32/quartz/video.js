@@ -125,7 +125,7 @@ function place(v, rect, left, top, width, height){
 }
 
 /** @param {Video} v @param {number[]} rect @param {number} index */
-const side = (v, rect, index)=>rect[2] ? rect[index] : index < 2 ? 0
+export const side = (v, rect, index)=>rect[2] ? rect[index] : index < 2 ? 0
     : index === 2 ? v.width : v.height;
 
 /**

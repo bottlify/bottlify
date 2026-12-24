@@ -1957,6 +1957,8 @@ export function createWin32Module(){
             // machine.
             /** The filter graphs, made when a program first asks for one. @type {any} */
             let quartz = null;
+            /** @type {import('./quartz/filter.js').Windows | null} */
+            let videoWindows = null;
             lazyLibraries.serve('quartz.dll', ({
                 createFilterStore, listDmos, registerQuartzClasses,
             })=>{
@@ -2050,6 +2052,10 @@ export function createWin32Module(){
                     // quartz's own filters: File Source reads the volume's files.
                     filters: {
                         guest,
+                        windows: ()=>{
+                            void libraries['USER32.dll'];
+                            return videoWindows;
+                        },
                         openOutput: config?.openOutput,
                         output: config?.output,
                         divergence: config?.divergence,
@@ -6582,6 +6588,7 @@ export function createWin32Module(){
                     // own system classes use: comctl32 owns their behaviour, not
                     // their registration.
                     registerControls: (controlHost, toolkit, register)=>{
+                        videoWindows = { controls: controlHost, register };
                         controlKit = { controlHost, toolkit };
                         /**
                          * @param {string} name @param {any} record @param {any} message

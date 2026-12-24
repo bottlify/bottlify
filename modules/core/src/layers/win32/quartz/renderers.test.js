@@ -606,4 +606,77 @@ testAtWidths('the renderer sizes a planar I420 frame with both chroma planes', a
     assert.equal(await m.invoke(input.object, IID_IPIN, 'ReceiveConnection', [upstream, type]), 0);
     assert.equal(await m.invoke(video, IID_IBASIC_VIDEO, 'GetCurrentImage', [out, 0]), 0);
     assert.equal(guest.u32(out), B.SIZE + 32 * 24 + 2 * 16 * 12);
+    const rects = m.allocate(32);
+    assert.equal(await m.invoke(video, IID_IBASIC_VIDEO, 'SetDestinationPosition',
+        [-1, 2, 64, 48]), 0);
+    assert.equal(await m.invoke(input.object, '{56A868A1-0AD4-11CE-B03A-0020AF0BA770}',
+        'GetVideoPosition', [rects, rects + 16]), 0);
+    assert.deepEqual(Array.from({ length: 8 }, (_, i)=>guest.i32(rects + i * 4)),
+        [0, 0, 32, 24, -1, 2, 63, 50]);
+});
+
+testAtWidths('the overlay window belongs to the pin and closing it aborts playback', async width=>{
+    const m = machine(width);
+    const { guest } = m.host;
+    const clsid = '{70E102B0-5556-11CE-97C0-00AA0055595A}';
+    const overlay = '{56A868A1-0AD4-11CE-B03A-0020AF0BA770}';
+    const hwnd = width === 8 ? 0x100008010 : 0x8010;
+    let made = 0;
+    let closed = 0;
+    let hidden = 0;
+    /** @type {any} */
+    let proc;
+    /** @type {import('./filter.js').Windows} */
+    const windows = {
+        register: definition=>{ proc = definition.procedure; },
+        controls: {
+            popup: ()=>{
+                made++;
+                return hwnd;
+            },
+            show: (handle, command)=>{
+                assert.equal(handle, hwnd);
+                if (command === 0)
+                {
+                    hidden++;
+                }
+                return 1;
+            },
+            destroy: handle=>{
+                assert.equal(handle, hwnd);
+                closed++;
+                return 1;
+            },
+            defWindowProc: ()=>0,
+        },
+    };
+    const make = renderersOver({ ...m.host, windows: ()=>windows }).get(clsid);
+    assert.ok(make);
+    const video = createComObject(clsid, make());
+    const input = video.state.pins[0];
+    const out = m.allocate(width);
+    const window = ()=>m.invoke(input.object, overlay, 'GetWindowHandle', [out]);
+    assert.ok(input.object.interfaceFor(overlay));
+    assert.equal(await m.invoke(input.object, overlay, 'GetWindowHandle', [0]) >>> 0, 0x80004003);
+    assert.deepEqual(await Promise.all([window(), window()]), [0, 0]);
+    assert.equal(guest.ptr(out), hwnd);
+    assert.equal(await window(), 0);
+    assert.equal(made, 1);
+    /** @type {number[]} */
+    const events = [];
+    const sink = m.guestObject({ 3: ([, code])=>{ events.push(code); return 0; } });
+    const graph = m.guestObject({ 0: ([, , at])=>{ guest.setPtr(at, sink); return 0; } });
+    await m.invoke(video, IID_IBASE_FILTER, 'JoinFilterGraph', [graph, 0]);
+    input.peer = 1;
+    await m.invoke(video, IID_IBASE_FILTER, 'Pause');
+    await proc({ hwnd }, { message: 0x10 });
+    assert.deepEqual(events, [2]);
+    assert.equal(hidden, 1);
+    assert.equal(closed, 0);
+    assert.equal(await m.invoke(input.object, IID_IMEM_INPUT_PIN, 'Receive', [1]) >>> 0,
+        0x8000ffff);
+    assert.equal(await m.invoke(video, IID_IBASE_FILTER, 'Stop'), 0);
+    input.peer = 0;
+    video.release();
+    assert.equal(closed, 1);
 });
