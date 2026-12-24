@@ -18,7 +18,7 @@ import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { formBatch } from './first-batch.js';
-import { compileFunctions } from './compiled-ahead.js';
+import { FIRST_CALL_BYTES, compileFunctions, firstCallsOf } from './compiled-ahead.js';
 import { cutWorth } from './cut-module.js';
 
 /**
@@ -247,6 +247,10 @@ function connection(send, loan = null){
             const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
                 ? aheadHere(compiled, workspace.memory, layout, features,
                     data.ahead.slice(0, batch.results.length)) : {};
+            // Those of its functions a first call would be felt of: the engine's thread asks for
+            // each apart (`publishCompiled`), so what is small does not wait for them here.
+            const waits = firstCallsOf(batch.bodies ?? [], ahead.compiledAhead === undefined
+                ? [] : data.ahead ?? [], options.firstCallBytes ?? FIRST_CALL_BYTES);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -268,8 +272,8 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
-                ...formed === null ? {}
+            send({ id, record, compiled, compileError, ...ahead, ...waits, busyMs, compileMs,
+                packMs, ...formed === null ? {}
                     : { formed: { firsts: formed.firsts, stops: formed.stops } },
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)

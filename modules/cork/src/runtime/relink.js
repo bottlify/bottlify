@@ -162,8 +162,8 @@ export function createRelink(state){
             return;
         }
         const out = rt.translators.some(one=>one.pending?.relink !== undefined)
-            || rt.toPublish.some(batch=>batch.waiting.some(one=>(one.relink?.store ?? null)
-                !== null));
+            || [...rt.toPublish.flatMap(batch=>batch.waiting), ...rt.uncompiled]
+                .some(one=>(one.relink?.store ?? null) !== null);
         if (relinkQueue === null && adopting === null && !out)
         {
             claimed = false;

@@ -1004,6 +1004,14 @@ function describeCork(cork, say){
             + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
                 `${n} ${why}`).join(', ')}`);
     }
+    if (cork.firstCalls)
+    {
+        const { functions, bytes, largest, left } = cork.firstCalls;
+        say(`    left to a first call on the engine's thread, whether it comes or not: ${functions}`
+            + ` functions of ${(bytes / 1024).toFixed(0)} KB, the largest ${
+                (largest / 1024).toFixed(1)} KB, and ${left} no translator was there for; ahead`
+            + ` on a translator: ${cork.compiledAhead}, ${cork.waitedCompiled} regions waiting`);
+    }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
