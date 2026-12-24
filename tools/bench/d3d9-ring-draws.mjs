@@ -397,6 +397,7 @@ async function run(profiler = null, capture = null){
         D3DPOOL.DEFAULT, dynamicMade), 'CreateVertexBuffer');
     const dynamic = dynamicMade.buffer;
     const dynamicPointer = pointerOf(dynamic);
+    /** @type {number[]} */
     const textures = [];
     const textureObjects = [];
     for (let t = 0; t < TEXTURES; t++)
@@ -778,7 +779,7 @@ for (let r = 0; r < runs; r++)
         console.log(`  ring: ${(told.runs / (frames - warm)).toFixed(0)} runs a frame,`
             + ` ${(whole / (frames - warm)).toFixed(2)} ms: objects ${share(told.objectsMs)},`
             + ` calls ${share(told.playMs)}, recording ${share(told.recordMs)}`);
-        played.slice(1).forEach(line=>console.log(line));
+        played.slice(1).forEach((/** @type {string} */ line)=>console.log(line));
     }
 }
 const profiler = new Session();
