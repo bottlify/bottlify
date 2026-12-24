@@ -651,6 +651,53 @@ test('a write whose file is still being fetched parks, then reports its count', 
     assert.equal(memory.dword(OUT_COUNT), 2);
 });
 
+test('reads and writes made while others are parked keep to their own files and buffers', async()=>{
+    // What a call goes by is kept for the next one, but not while a parked one still needs it.
+    const { memory, files, fns, open } = setup({}, 0x4000);
+    const texts = ['first of all', 'the second one', 'a third'];
+    const handles = texts.map((text, k)=>{
+        files.put(`C:\\${k}.DAT`, text);
+        files.put(`C:\\${k}.OUT`, '');
+        return [open(`C:\\${k}.DAT`, OPEN_EXISTING), open(`C:\\${k}.OUT`, OPEN_EXISTING)];
+    });
+    /** @type {(() => void)[]} */
+    const waiting = [];
+    /** What parks: the calls for the first two files. @param {any} node @param {() => any} work */
+    const slow = (node, work)=>(/[01]\.(?:DAT|OUT)$/.test(node.path)
+        ? new Promise(done=>waiting.push(()=>done(work()))) : work());
+    const { readInto, write } = files;
+    files.readInto = (node, at, length, put)=>
+        slow(node, ()=>readInto.call(files, node, at, length, put));
+    /** @type {any} */ (files).writeOrFetch = (/** @type {any} */ node,
+        /** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
+    {
+        const held = bytes.slice();
+        return slow(node, ()=>write.call(files, node, at, held));
+    };
+    const buffer = (/** @type {number} */ k)=>0x1000 + k * 0x100;
+    const count = (/** @type {number} */ k)=>0x2000 + k * 8;
+    /** @param {(k: number) => any} call */
+    const each = async call=>{
+        const answers = texts.map((_, k)=>call(k));
+        assert.deepEqual(answers.map(answer=>typeof answer), ['object', 'object', 'number']);
+        // The last parked goes first, another whole call between.
+        waiting.pop()?.();
+        assert.equal(call(2), 1);
+        waiting.pop()?.();
+        assert.deepEqual(await Promise.all(answers), [1, 1, 1]);
+    };
+    await each(k=>fns.ReadFile.handler([handles[k][0], buffer(k), 0x80, count(k), 0]));
+    texts.slice(0, 2).forEach((text, k)=>{
+        assert.equal(memory.dword(count(k)), text.length);
+        assert.equal(String.fromCharCode(...memory.bytes.subarray(buffer(k),
+            buffer(k) + text.length)), text);
+    });
+    assert.equal(memory.dword(count(2)), 0, 'the third read twice: at its end');
+    await each(k=>fns.WriteFile.handler([handles[k][1], buffer(k), texts[k].length, count(k), 0]));
+    assert.deepEqual(texts.map((_, k)=>files.text(`C:\\${k}.OUT`)),
+        [texts[0], texts[1], texts[2].repeat(2)]);
+});
+
 test('setting the end of a file still being fetched parks, then answers', async()=>{
     // As a write: a bundled file's end set before its blocks are here waits
     // for them rather than ending the process.

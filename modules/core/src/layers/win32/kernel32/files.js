@@ -28,7 +28,8 @@
  * no way to notice.
  */
 
-import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, lengthSet } from './vfs.js';
+import { ERROR_DISK_FULL, ERROR_IO_DEVICE, diskFull, guestPut, guestTarget,
+    lengthSet } from './vfs.js';
 import { guestFields } from '../../../system/port.js';
 import { HANDLE_STDIN, HANDLE_STDOUT, HANDLE_STDERR } from './console.js';
 import { FILE_OBJECT_KINDS } from './handle-tags.js';
@@ -973,6 +974,19 @@ export function withSystemLibraries(real, libraries, where = {}){
         const made = ()=>use(/** @type {LibraryBytes} */ (held.image ?? new Uint8Array(0)));
         return held.image || !held.coming ? made() : held.coming.then(made);
     };
+    /**
+     * @param {OpenImage} held @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     */
+    const readHeld = (held, offset, length, put)=>whenMade(held, image=>{
+        if (!(image instanceof Uint8Array))
+        {
+            return image.readInto(offset, length, put);
+        }
+        const bytes = image.subarray(offset, offset + length);
+        put(bytes, 0);
+        return bytes.length;
+    });
     return Object.assign(Object.create(real), {
         ...where.borrow ? { borrowLibrary: where.borrow } : {},
         /** @param {string} path */
@@ -1038,15 +1052,8 @@ export function withSystemLibraries(real, libraries, where = {}){
          */
         readInto: (node, offset, length, put)=>{
             const held = opened.get(node);
-            return held ? whenMade(held, image=>{
-                if (!(image instanceof Uint8Array))
-                {
-                    return image.readInto(offset, length, put);
-                }
-                const bytes = image.subarray(offset, offset + length);
-                put(bytes, 0);
-                return bytes.length;
-            }) : real.readInto(node, offset, length, put);
+            return held ? readHeld(held, offset, length, put)
+                : real.readInto(node, offset, length, put);
         },
         /** @param {any} node */
         retain: node=>{
@@ -1215,6 +1222,97 @@ export function createFileFunctions(host){
     };
 
     /**
+     * A write of the program's bytes under way (`storeFrom`): how much is `done`, and the
+     * `piece` of it being stored. `put` takes the piece where it lies.
+     */
+    const newStoring = ()=>{
+        const to = {
+            /** @type {any} */
+            node: null,
+            at: 0, address: 0, count: 0, done: 0, piece: 0, parks: true,
+            /**
+             * A parked write consumes the current range before returning. Resume
+             * at the next byte once it settles, borrowing fresh ranges then.
+             *
+             * @param {ReturnType<typeof store>} stored @param {number} offset
+             * @param {Uint8Array} bytes @returns {ReturnType<typeof store>}
+             */
+            put(stored, offset, bytes){
+                if (stored !== offset)
+                {
+                    return stored;
+                }
+                const result = store(to.node, to.at + to.done + offset, bytes, to.parks);
+                if (typeof result === 'number')
+                {
+                    return offset + result;
+                }
+                to.done += offset;
+                to.piece = bytes.length;
+                return result;
+            },
+        };
+        return to;
+    };
+    /** The one no write is under way in, kept for the next. @type {ReturnType<typeof newStoring> | null} */
+    let idleStoring = null;
+
+    /**
+     * What is left of a write, a frame of the program's memory at a time.
+     *
+     * @param {ReturnType<typeof newStoring>} to
+     * @returns {number | Promise<number> | typeof DISK_FULL}
+     */
+    const storeOn = to=>{
+        /** Whether room was made for the piece at `done` already: once each. */
+        let asked = false;
+        while (to.done < to.count)
+        {
+            const from = to.address + to.done;
+            to.piece = Math.min(to.count - to.done, GUEST_FRAME - from % GUEST_FRAME);
+            const stored = guest.foldBytes(from, to.piece, to.put,
+                /** @type {ReturnType<typeof store>} */ (0));
+            if (stored === DISK_FULL)
+            {
+                // Room is made with the program's bytes let go of: made while they are
+                // borrowed, their own frame can be given away under the write.
+                asked = !asked && files.makeRoom?.(to.node) === true;
+                if (!asked)
+                {
+                    files.sayFull?.(to.node);
+                    return DISK_FULL;
+                }
+                continue;
+            }
+            asked = false;
+            if (typeof stored !== 'number')
+            {
+                return storeParked(to, /** @type {Promise<number>} */ (stored));
+            }
+            to.done += stored;
+            if (stored < to.piece)
+            {
+                break;
+            }
+        }
+        return to.done;
+    };
+
+    /**
+     * @param {ReturnType<typeof newStoring>} to @param {Promise<number>} stored
+     * @returns {Promise<number>}
+     */
+    const storeParked = (to, stored)=>stored.then(wrote=>{
+        to.done += wrote;
+        const rest = wrote < to.piece ? to.done : storeOn(to);
+        if (rest === DISK_FULL)
+        {
+            throw Object.assign(new Error('the volume is full'), { code: 'DISK_FULL' });
+        }
+        return /** @type {number | Promise<number>} */ (rest);
+    });
+
+    /**
      * `store` of `count` bytes of the program's memory from `address`, read
      * where they lie: a view of each piece within one 64 KiB frame, since two
      * frames of the RAM need not be next to each other and a view over both
@@ -1230,72 +1328,22 @@ export function createFileFunctions(host){
         {
             return store(node, at, EMPTY_WRITE, parks);
         }
-        let done = 0;
-        let piece = 0;
-        /** Whether room was made for the piece at `done` already: once each. */
-        let asked = false;
-        /**
-         * A parked write consumes the current range before returning. Resume
-         * at the next byte once it settles, borrowing fresh ranges then.
-         * @param {ReturnType<typeof store>} stored @param {number} offset
-         * @param {Uint8Array} bytes @returns {ReturnType<typeof store>}
-         */
-        const put = (stored, offset, bytes)=>{
-            if (stored !== offset)
-            {
-                return stored;
-            }
-            const result = store(node, at + done + offset, bytes, parks);
-            if (typeof result === 'number')
-            {
-                return offset + result;
-            }
-            done += offset;
-            piece = bytes.length;
-            return result;
-        };
-        /** @returns {number | Promise<number> | typeof DISK_FULL} */
-        const next = ()=>{
-            while (done < count)
-            {
-                piece = Math.min(count - done, GUEST_FRAME - (address + done) % GUEST_FRAME);
-                const stored = guest.foldBytes(address + done, piece, put,
-                    /** @type {ReturnType<typeof store>} */ (0));
-                if (stored === DISK_FULL)
-                {
-                    // Room is made with the program's bytes let go of: made while they are
-                    // borrowed, their own frame can be given away under the write.
-                    asked = !asked && files.makeRoom?.(node) === true;
-                    if (!asked)
-                    {
-                        files.sayFull?.(node);
-                        return DISK_FULL;
-                    }
-                    continue;
-                }
-                asked = false;
-                if (typeof stored !== 'number')
-                {
-                    return /** @type {Promise<number>} */ (stored).then(wrote=>{
-                        done += wrote;
-                        const rest = wrote < piece ? done : next();
-                        if (rest === DISK_FULL)
-                        {
-                            throw Object.assign(new Error('the volume is full'),
-                                { code: 'DISK_FULL' });
-                        }
-                        return /** @type {number | Promise<number>} */ (rest);
-                    });
-                }
-                done += stored;
-                if (stored < piece)
-                {
-                    break;
-                }
-            }
-            return done;
-        };
-        return next();
+        // One that throws or parks is not handed back: the next write makes its own.
+        const to = idleStoring ?? newStoring();
+        idleStoring = null;
+        to.node = node;
+        to.at = at;
+        to.address = address;
+        to.count = count;
+        to.done = 0;
+        to.parks = parks;
+        const stored = storeOn(to);
+        if (typeof stored === 'number' || stored === DISK_FULL)
+        {
+            to.node = null;
+            idleStoring = to;
+        }
+        return stored;
     };
 
     /** Most out-parameters here are optional, and a NULL one is not an error. */
@@ -3972,6 +4020,80 @@ export function createFileFunctions(host){
     };
 
     /**
+     * What a ReadFile or a WriteFile of a file answers once `count` bytes went at `at`.
+     *
+     * @param {number} handle @param {any} file @param {number} at @param {number} count
+     * @param {number} moved  where the count is wanted, or 0
+     * @param {number} pointer  the OVERLAPPED, or 0
+     * @param {boolean} [pastEnd]  a read that found nothing past the end
+     * @returns {number}
+     */
+    const transferred = (handle, file, at, count, moved, pointer, pastEnd = false)=>{
+        // A synchronous handle's pointer moves past what went, even when an
+        // OVERLAPPED said where; an overlapped one's does not.
+        if (pointer === 0 || !file.overlapped)
+        {
+            file.position = at + count;
+        }
+        // Written even when nothing went: a program that checks it is exactly the
+        // one that has reached the end of a file, or asks whether the handle works.
+        writeDwordIf(moved, count);
+        // The debt of an overlapped one: a program that waits on a pool hangs if the
+        // packet its worker waits on never arrives.
+        return pointer !== 0 ? finishOverlapped(handle, file, count, pointer, pastEnd) : 1;
+    };
+
+    /**
+     * A read that failed, at once or once parked - a volume across a link that
+     * could not answer: the program gets no bytes and goes on, a loss said.
+     *
+     * @param {any} owner  whose call it is
+     * @param {any} file @param {number} at @param {number} length @param {any} e
+     */
+    const unread = (owner, file, at, length, e)=>{
+        host.divergence?.('ReadFile', `${length} bytes of ${file.path} at ${at}`
+            + ` not read: ${e?.message ?? e}`, 'loss');
+        // A read that fails once the thread is parked answers FALSE
+        // long after the error slot was last written, and whatever
+        // is in it belongs to some other call. A caller reading a
+        // stale code acts on a failure that did not happen -- and
+        // no completion is posted either, because none was accepted.
+        host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
+        return 0;
+    };
+
+    /**
+     * A ReadFile whose bytes are not here yet: the guest cannot wait, so the bridge parks
+     * it, as any call that has no answer at the moment it is asked.
+     *
+     * @param {Promise<number>} reading @param {number} handle @param {any} file
+     * @param {number} at @param {number} length @param {number} moved @param {number} pointer
+     */
+    const readParked = (reading, handle, file, at, length, moved, pointer)=>{
+        const owner = host.currentThread?.() ?? null;
+        return reading.then(count=>transferred(handle, file, at, count, moved, pointer,
+            count === 0 && length !== 0), e=>unread(owner, file, at, length, e));
+    };
+
+    /**
+     * A WriteFile parked while the bundle's blocks arrive.
+     *
+     * @param {Promise<number>} stored @param {number} handle @param {any} file
+     * @param {number} at @param {number} moved @param {number} pointer
+     */
+    const writeParked = (stored, handle, file, at, moved, pointer)=>{
+        const owner = host.currentThread?.() ?? null;
+        return stored.then(count=>transferred(handle, file, at, count, moved, pointer), e=>{
+            host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
+            return 0;
+        });
+    };
+
+    /** Where a ReadFile's bytes go, none being read: kept for the next.
+     * @type {ReturnType<typeof guestTarget> | null} */
+    let idleTarget = null;
+
+    /**
      * Closes a handle of any kind, and whatever it held here with it: the
      * volume's node, its locks, a file it was to delete. NtClose's, which
      * CloseHandle answers from; the process's end closes every handle
@@ -6023,66 +6145,33 @@ export function createFileFunctions(host){
                 const at = pointer !== 0 && host.ports
                     ? host.ports.offsetOf(pointer)
                     : file.position;
-                /** @param {number} count */
-                const deliver = count=>{
-                    // A synchronous handle's pointer moves past what was read,
-                    // even when an OVERLAPPED said where; an overlapped one's
-                    // does not.
-                    if (pointer === 0 || !file.overlapped)
-                    {
-                        file.position = at + count;
-                    }
-                    // Written even when nothing was read: a program that checks
-                    // it is exactly the one that has reached the end of a file.
-                    writeDwordIf(wholeAddress(read), count);
-                    return pointer !== 0 ? finishOverlapped(handle, file, count, pointer,
-                        count === 0 && (length >>> 0) !== 0) : 1;
-                };
-
-                const owner = host.currentThread?.() ?? null;
-                /**
-                 * A read that failed, at once or once parked - a volume across a link that
-                 * could not answer: the program gets no bytes and goes on, a loss said.
-                 *
-                 * @param {any} e
-                 */
-                const unread = e=>{
-                    host.divergence?.('ReadFile', `${length >>> 0} bytes of ${file.path} at ${at}`
-                        + ` not read: ${e?.message ?? e}`, 'loss');
-                    // A read that fails once the thread is parked answers FALSE
-                    // long after the error slot was last written, and whatever
-                    // is in it belongs to some other call. A caller reading a
-                    // stale code acts on a failure that did not happen -- and
-                    // no completion is posted either, because none was accepted.
-                    host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
-                    return 0;
-                };
-                // What a write into the program's buffer throws is the program's, raised as it is.
-                let intoGuest = false;
+                const count = length >>> 0;
+                // One a parked read still fills is not handed back: the next makes its own.
+                const to = idleTarget ?? guestTarget(guest);
+                idleTarget = null;
+                to.aim(wholeAddress(buffer));
                 let reading;
                 try
                 {
-                    reading = files.readInto(file.node, at, length >>> 0,
-                        guestPut(guest, wholeAddress(buffer), active=>{
-                            intoGuest = active;
-                        }));
+                    reading = files.readInto(file.node, at, count, to.put);
                 }
                 catch (e){
-                    if (intoGuest)
+                    // What a write into the program's buffer throws is the program's,
+                    // raised as it is.
+                    if (to.inGuest)
                     {
                         throw e;
                     }
-                    return unread(e);
+                    return unread(host.currentThread?.() ?? null, file, at, count, e);
                 }
-                // A volume backed by a bundle answers with a promise when the
-                // bytes are not here yet. The guest cannot wait, so the bridge
-                // parks it -- the same way it does for any call that has no
-                // answer at the moment it is asked.
-                if (typeof (/** @type {any} */ (reading))?.then !== 'function')
+                if (typeof reading !== 'number')
                 {
-                    return deliver(/** @type {any} */ (reading));
+                    return readParked(reading, handle, file, at, count, wholeAddress(read),
+                        pointer);
                 }
-                return /** @type {any} */ (reading).then(deliver, unread);
+                idleTarget = to;
+                return transferred(handle, file, at, reading, wholeAddress(read), pointer,
+                    reading === 0 && count !== 0);
             },
         },
 
@@ -6131,37 +6220,15 @@ export function createFileFunctions(host){
                 const at = appendsOnly(handle) ? sizeOf(file)
                     : pointer !== 0 && host.ports ? host.ports.offsetOf(pointer)
                         : file.position;
-                /** @param {number} stored */
-                const deliver = stored=>{
-                    // An overlapped write on a handle opened for it leaves the
-                    // file pointer where it was; the OVERLAPPED says where.
-                    if (pointer === 0 || !file.overlapped)
-                    {
-                        file.position = at + stored;
-                    }
-                    // Written even for a zero-length write, which is how a program
-                    // asks whether the handle still works.
-                    writeDwordIf(wholeAddress(written), stored);
-                    // The same debt an overlapped read owes: a save written through
-                    // a pool hangs if the packet its worker waits on never arrives.
-                    return pointer !== 0 ? finishOverlapped(handle, file, stored, pointer) : 1;
-                };
                 const stored = storeFrom(file.node, at, wholeAddress(buffer), count);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL);
                 }
-                if (typeof stored === 'number')
-                {
-                    return deliver(stored);
-                }
-                // Parked like ReadFile while the bundle's blocks arrive.
-                const owner = host.currentThread?.() ?? null;
-                const parked = /** @type {Promise<number>} */ (stored);
-                return /** @type {any} */ (parked.then(deliver, e=>{
-                    host.setLastErrorFor?.(owner, diskFull(e) ? ERROR_DISK_FULL : ERROR_IO_DEVICE);
-                    return 0;
-                }));
+                return typeof stored === 'number'
+                    ? transferred(handle, file, at, stored, wholeAddress(written), pointer)
+                    : writeParked(/** @type {Promise<number>} */ (stored), handle, file, at,
+                        wholeAddress(written), pointer);
             },
         },
 
