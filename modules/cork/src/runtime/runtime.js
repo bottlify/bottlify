@@ -48,7 +48,6 @@ import { createTranslators } from './translators.js';
 import { createStore } from './store.js';
 import { createPublish } from './publish.js';
 import { createRelink } from './relink.js';
-import { createColdRegions } from './cold-regions.js';
 import { createFirstAsked } from './first-asked.js';
 import { createForming } from './forming.js';
 
@@ -111,22 +110,17 @@ export function createCorkRuntime(env){
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
     let windowBegan = rt.nowMs();
-    let ranBefore = 0;
     join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
         everyMs: settings.enteredMs, heldModules: rt.heldModules,
-        spansOf: record=>rt.facts.spans(record.facts), shared: codeShared,
+        spansOf: record=>rt.facts.spans(record.facts),
         due: ()=>{
-            const now = rt.nowMs();
-            if (now - windowBegan < settings.enteredMs)
+            if (codeShared !== null)
             {
-                return false;
+                return codeShared.endWindow(settings.enteredMs);
             }
-            // A window nothing ran in ages nothing: an executor back from a sleep finds the
-            // code it left.
-            const ran = rt.corkRetired !== ranBefore;
-            windowBegan = now;
-            ranBefore = rt.corkRetired;
-            return ran;
+            const over = rt.nowMs() - windowBegan >= settings.enteredMs;
+            windowBegan = over ? rt.nowMs() : windowBegan;
+            return over;
         } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
@@ -141,7 +135,6 @@ export function createCorkRuntime(env){
     const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt, env.onPublished));
     join(rt, createRelink(rt));
-    join(rt, createColdRegions(rt));
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
@@ -608,11 +601,8 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
-                if (rt.entered.step())
-                {
-                    rt.endQuietWindow();
-                }
-                rt.coldWork();
+                rt.entered.step();
+                rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);
             }

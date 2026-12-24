@@ -258,17 +258,16 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 
 /**
  * A module some running region's function is in (`cacheBytes`): its wasm
- * bytes, those regions, the translated instructions (`corkRetired`) when one
- * of its functions was last seen entered (its
+ * bytes, those regions, the translated instructions (`corkRetired`) and the
+ * time (`ranAt`) when one of its functions was last seen entered (its
  * `entered`, read by `readMarks`), and until when one brought back after an
  * eviction is kept whatever that says; `charged`, its bytes taken from the
  * host's bound (`charge`); `functions`, the region functions it exports; `taken`, whether
- * it was read from the store or another runtime (`noteTaken`); `emptied`, whether what it
- * held was moved out of it (`cold-regions.js`).
+ * it was read from the store or another runtime (`noteTaken`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number, functions: number,
- *     records: Set<RegionRecord>, ran: number,
- *     keepUntil: number, charged: number, sharedKey?: string, taken: boolean, emptied?: boolean,
+ *     records: Set<RegionRecord>, ran: number, ranAt: number,
+ *     keepUntil: number, charged: number, sharedKey?: string, taken: boolean,
  *     entered: WebAssembly.Global }} Held
  */
 
@@ -303,8 +302,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {Placed} [module]  the placed module its table index is in (`placeModule`)
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
  * @property {number} [heat]  entries and sampled crossings in the last sweep interval
- * @property {number} [size]  the bytes of the guest's code it holds, once counted
- * @property {number} [quiet]  windows in a row it was not entered in (`cold-regions.js`)
  * @property {number} [crossed]  crossings into it read since the last reading
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
@@ -443,7 +440,6 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
  *     & ReturnType<typeof import('./relink.js').createRelink>
- *     & ReturnType<typeof import('./cold-regions.js').createColdRegions>
  *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State

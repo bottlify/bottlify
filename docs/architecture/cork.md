@@ -120,21 +120,16 @@ for the access keeps testing one window for several (`closedReached`).
   The others stay so: half of what a game holds is not entered again. A stored
   batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
   (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
-  Which regions were entered lately is a byte each marks as it is entered, in its executor's own
-  table, moved a bit up every `enteredMs` the executor ran in
-  ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
+  Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
+  `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
-  They count over the last completed sweep interval and the current one. With nothing let go
-  (`quietWindows = 0`), they accumulate until relink.
-- **When code leaves.** A region its executor has not entered for `quietWindows` windows of
-  `enteredMs` is [quiet](../../modules/cork/src/runtime/cold-regions.js); every region marks its
-  entry, even by a tail call the host never sees. A module all of whose regions are quiet is let go
-  to the store as a window ends. One that also holds regions that run gives up its quiet ones once
-  they are at least half of it, and a translator builds one new module of what is left of such
-  modules, one relink at a time; the regions kept run where they are until they move between
-  slices. A region asked for again stays twice as long the next time, and time an executor slept
-  counts for nothing. Where the pool has no translator out, one is asked for once a megabyte would
-  come back (`worthTranslator`).
+  They count over the last completed sweep interval and the current one. With sweeps off
+  (`coldMs = 0`), they accumulate until relink.
+- **When code leaves.** The [runtime](../../modules/cork/src/runtime/modules.js) sweeps
+  between slices every quarter of `coldMs`, counting a million translated instructions per
+  millisecond. It releases a whole module after `coldMs` without an observed entry.
+  Every function sets the same Wasm mark, even on a tail call the host never sees. One
+  active function therefore keeps its neighbours, including any that went idle after relink.
   When the last region leaves a batch, the runtime removes the instance from its
   lookup table immediately. Eviction and replacement by a different stored module
   also retire the compiled code here and at the store. A paid shared module stays
@@ -179,7 +174,8 @@ for the access keeps testing one window for several (`closedReached`).
 - **A new region is formed where it is emitted.** One no store holds is formed by the translator
   ([`first-batch.js`](../../modules/cork/src/runtime/first-batch.js)), its callees with it, and the
   engine's thread takes it by its summary as it takes a stored one, only where the bytes there
-  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). What decides
+  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). One formed
+  again for its calls' callees goes the same way, and is not made where none of them fits. What decides
   its extent the translator reads in the run's memory with nothing locked, while the program runs:
   the page flags, the marks of code that ran, the pages of the stacks, and the engine's tables of
   entries and of what each region holds
@@ -237,7 +233,7 @@ for the access keeps testing one window for several (`closedReached`).
   alive where V8 runs). That code is one whatever processes run it, so the tab's account is
   charged for it once, by the run as it keeps it (`sharedCharge`), not by each process running
   it. The keeping is a cache inside that account: a module it has no room for lets the oldest go
-  (`shrink`), and one no runtime took for as long as a quiet region stays goes as modules come. A process or an executor in a worker of its own is
+  (`shrink`), and one no runtime took for `coldMs` goes as modules come. A process or an executor in a worker of its own is
   handed a store made for it (`alone`), and keeps none beside it: no other runtime of its
   thread would take them, unless the run, with no room for another worker, starts a child beside
   the process, from which runtime on they are kept. A bundle may bring

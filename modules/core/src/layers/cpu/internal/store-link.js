@@ -120,7 +120,7 @@ function keepsCodeByBytes(agent = globalThis.navigator?.userAgent ?? ''){
  * in, paid from the tab's account by `charge` (`runSharedCharge`) - one
  * holder and one budget, not a second LRU beside cork's that no account saw.
  * Up to `cap` bytes of wasm: those used longest ago go first, a module held
- * again counts as used, one no runtime took for as long as a quiet region stays goes as its
+ * again counts as used, one no runtime took for cork's `coldMs` goes as its
  * own do. The store as it is where the engine hands no code by bytes
  * (`keepsCodeByBytes`), or with a cap of 0.
  *

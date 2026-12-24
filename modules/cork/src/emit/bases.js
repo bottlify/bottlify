@@ -124,6 +124,9 @@ export const fixedAt = (b, address)=>{
     return address.place;
 };
 
+/** The entered bytes (`usedAt`). @param {StateLayout} layout */
+export const usedAt = layout=>inRange(layout, at.usedAt(layout));
+
 /** The process's lock word, where it has several executors. @param {StateLayout} layout */
 export const lockWordAt = layout=>(layout.lockWord === undefined ? undefined
     : inRange(layout, layout.lockWord));

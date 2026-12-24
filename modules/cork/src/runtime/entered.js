@@ -7,9 +7,8 @@
 /**
  * When the held regions were last entered. A region marks its byte as it is entered
  * (`usedAt`), and once a window (`enteredMs`) every byte moves its marks a bit up: a byte
- * says in which of the last windows its region ran, and that it ran at all. The bytes and the
- * windows are an executor's own, so code it no longer runs is told whatever the others run;
- * that a region ran at all is told the others as a window ends (`shared`), for the store.
+ * says in which of the last windows its region ran, and that it ran at all. The bytes are the
+ * process's, so one of its executors moves them (`due`) and each reads them.
  */
 
 import { ENTERED_EVER, ENTERED_NOW, Tables, usedAt, usedSlot } from './layout.js';
@@ -24,10 +23,6 @@ const EVER_SHIFT = Math.log2(ENTERED_EVER / ENTERED_NOW);
 const perAge = ()=>Object.fromEntries([...Array(WINDOWS).keys(), 'older', 'never']
     .map(age=>[age, 0]));
 
-/** The windows over a region was entered in lately for its function to be compiled ahead: at the
- * most half a minute, what a relink moves being compiled anew. */
-export const AHEAD_WINDOWS = 2;
-
 /** How many windows ago a byte's region was last entered. @param {number} marks */
 const ageOf = marks=>{
     const recent = marks & ~ENTERED_EVER;
@@ -39,14 +34,11 @@ const ageOf = marks=>{
  * @param {{ layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     buffer: () => ArrayBufferLike, everyMs: number, due: () => boolean,
  *     heldModules: Map<unknown, import('./state.js').Held>,
- *     spansOf: (record: import('./state.js').RegionRecord) => Iterable<[number, number]>,
- *     shared?: ReturnType<typeof import('./shared-code.js').createSharedCode> | null }} env
- *     buffer: the memory the bytes lie in; due: whether a window is over;
- *     shared: what the process's executors know together, where there are several
+ *     spansOf: (record: import('./state.js').RegionRecord) => Iterable<[number, number]> }} env
+ *     buffer: the memory the bytes lie in; due: whether a window is over, and this executor's
+ *     to end
  */
-export function createEntered({ layout, buffer, everyMs, due, heldModules, spansOf,
-    shared = null })
-{
+export function createEntered({ layout, buffer, everyMs, due, heldModules, spansOf }){
     const at = usedAt(layout);
     /** Entries that came back, by the windows without one before them. */
     const returned = perAge();
@@ -68,12 +60,8 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
             {
                 marks = seen;
             }
-            for (let bucket = k * 4; marks !== 0; marks >>>= 8, bucket++)
+            for (; marks !== 0; marks >>>= 8)
             {
-                if ((marks & (ENTERED_NOW | ENTERED_EVER)) === ENTERED_NOW)
-                {
-                    shared?.noteEntered(bucket);
-                }
                 const before = marks & 0xff & ~ENTERED_NOW;
                 if ((marks & ENTERED_NOW) !== 0 && before !== 0 && (before & 2) === 0)
                 {
@@ -86,25 +74,21 @@ export function createEntered({ layout, buffer, everyMs, due, heldModules, spans
     /** @param {number} entry */
     const marksOf = entry=>new Uint8Array(buffer(), at + usedSlot(entry), 1)[0];
     return {
-        /** Ends the window that is over, where one is, and says so: between slices. */
+        /** Ends the window that is over, where one is: between slices. */
         step(){
-            const over = everyMs > 0 && due();
-            if (over)
+            if (everyMs > 0 && due())
             {
                 endWindow();
             }
-            return over;
         },
-        /** Whether the region at `entry` was ever entered, by any executor of the process as
-         * far as its last window over. @param {number} entry */
-        ever: entry=>marksOf(entry) !== 0 || shared?.everEntered(usedSlot(entry)) === true,
+        /** Whether the region at `entry` was ever entered. @param {number} entry */
+        ever: entry=>marksOf(entry) !== 0,
         /**
-         * Whether it was entered in this window, just begun as a rule, or in the last few over.
-         * With no windows, whether it ever was.
-         * @param {number} entry @param {number} [over]  how many of those over
+         * Whether it was entered in this window or the one before it: one just begun says
+         * nothing yet. With no windows, whether it ever was.
+         * @param {number} entry
          */
-        lately: (entry, over = 1)=>(marksOf(entry)
-            & (everyMs > 0 ? (2 << over) - 1 : 0xff)) !== 0,
+        lately: entry=>(marksOf(entry) & (everyMs > 0 ? 3 : 0xff)) !== 0,
         /**
          * The held regions and their wasm bytes by the windows since they were last entered,
          * each module's bytes shared out by the guest code its regions hold, what no region

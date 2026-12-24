@@ -194,11 +194,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         test(`a relink separates load code from loops (load entries = ${visits}), ${bits}-bit`,
             async()=>{
                 // A short quiet period catches a single visit. A long one outlasts the load.
-                // A window is four frames long.
-                let clock = 0;
                 const m = machine({ batchRegions: 2, maxBatchRegions: 2, relinkAfter: 2,
-                    relinkQuiet: visits === 1 ? 200_000 : 1_500_000, enteredMs: 4 },
-                ()=>clock, bits);
+                    relinkQuiet: visits === 1 ? 200_000 : 1_500_000, coldMs: 1 }, undefined, bits);
                 const loops = [0x2000, 0x3000];
                 const load = [0x4000, 0x5000];
                 for (const [i, loop] of loops.entries())
@@ -221,14 +218,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     {
                         assert.equal(m.runtime.run(m.runtime.entryOf(at), 100_000).kind, 'halt');
                     }
-                    clock++;
                     await m.runtime.translatePending();
                 }
                 assert.equal(m.reg(0), 1_200_000);
                 assert.equal(diagnostics(m).relinks, 1);
                 assert.equal(diagnostics(m).heldModules, 1, 'both loops together');
                 assert.ok(load.every(at=>m.runtime.entryOf(at) < 0), 'load code let go');
-                assert.equal(diagnostics(m).evictions, 1);
+                assert.equal(diagnostics(m).evictedCold, 1);
             });
     }
 }
@@ -544,7 +540,7 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
  * A program that calls a few functions once, as a load does, then runs a loop
  * over another, the loop run again and again for `frames` as a level's frames
  * are, each 120 000 instructions (0.12 ms of the runtime's work) and 10 ms of the
- * clock: past `quietWindows` the modules the loop never enters are let go, those it
+ * clock: under `coldMs` the modules the loop never enters are let go, those it
  * enters stay, and the program leaves what it leaves without.
  *
  * @param {Record<string, unknown>} config @param {number} frames
@@ -619,17 +615,18 @@ async function loadThenLoop(config, frames, budget = 200, idleMs = 0){
     }
 }
 
-/** A window a frame long, and a dozen of them. */
-const QUIET = { enteredMs: 10, quietWindows: 12 };
-
-test('the modules of code the engine has not entered for `quietWindows` are let go, those it'
+test('the modules of code the engine has not entered for `coldMs` are let go, those it'
     + ' enters stay, and the program runs as it does without', async()=>{
-    const swept = await loadThenLoop(QUIET, 60);
-    const kept = await loadThenLoop({ ...QUIET, quietWindows: 0 }, 60);
+    // 60 frames of 0.12 ms of work past an age of 3 ms: what the loop never runs is let
+    // go once the runtime has worked 3 ms without entering it, seen at a sweep a quarter
+    // of that apart.
+    const swept = await loadThenLoop({ coldMs: 3 }, 60);
+    const kept = await loadThenLoop({ coldMs: 0 }, 60);
     assert.deepEqual(swept.state, kept.state);
-    assert.equal(kept.d.evictions, 0, 'no age: none let go for it');
+    assert.equal(kept.d.evictedCold, 0);
+    assert.equal(kept.d.coldMs, 0, 'no age: none let go for it');
     assert.equal(kept.loaded, 4);
-    assert.equal(swept.d.evictions, 5, 'the four called once and the code that called them');
+    assert.equal(swept.d.evictedCold, 5, 'the four called once and the code that called them');
     assert.equal(swept.loaded, 0, 'the functions called once no longer have an entry');
     assert.equal(swept.d.heldModules, 2, 'the loop and its callee held');
     assert.ok(swept.d.sharedHeld, 'the store keeps compiled modules for other runtimes');
@@ -637,16 +634,16 @@ test('the modules of code the engine has not entered for `quietWindows` are let 
         `kept for other runtimes: ${swept.d.sharedHeld.held}, without the age`
         + ` ${kept.d.sharedHeld.held}`);
     // 10 frames in, nothing has gone a whole age without an entry.
-    const early = await loadThenLoop(QUIET, 10);
-    assert.equal(early.d.evictions, 0);
+    const early = await loadThenLoop({ coldMs: 3 }, 10);
+    assert.equal(early.d.evictedCold, 0);
 });
 
-test('a runtime left idle far past the windows lets nothing go for it: its code ages while it'
-    + ' runs alone, and the frame after runs on what it held', async()=>{
-    const idle = await loadThenLoop(QUIET, 2, 200, 60_000);
-    const kept = await loadThenLoop({ ...QUIET, quietWindows: 0 }, 2, 200, 60_000);
+test('a runtime left idle far past `coldMs` of the clock lets nothing go for it: its code ages'
+    + ' by its own work, and the frame after runs on what it held', async()=>{
+    const idle = await loadThenLoop({ coldMs: 3 }, 2, 200, 60_000);
+    const kept = await loadThenLoop({ coldMs: 0 }, 2, 200, 60_000);
     assert.deepEqual(idle.state, kept.state);
-    assert.equal(idle.d.evictions, 0, 'nothing let go while the runtime waited');
+    assert.equal(idle.d.evictedCold, 0, 'nothing let go while the runtime waited');
     assert.equal(idle.d.broughtBack, 0, 'nothing brought back');
     assert.equal(idle.loaded, 4);
 });
@@ -665,8 +662,8 @@ async()=>{
             taken -= bytes;
         },
     };
-    const swept = await loadThenLoop({ ...QUIET, charge }, 60, 1_000_000);
-    const kept = await loadThenLoop({ ...QUIET, quietWindows: 0 }, 60, 1_000_000);
+    const swept = await loadThenLoop({ coldMs: 3, charge }, 60, 1_000_000);
+    const kept = await loadThenLoop({ coldMs: 0 }, 60, 1_000_000);
     assert.deepEqual(swept.state, kept.state);
     assert.equal(swept.d.evictions, 5, 'the load\'s code alone let go');
     assert.equal(swept.d.broughtBack, 0, 'nothing let go was asked for again');

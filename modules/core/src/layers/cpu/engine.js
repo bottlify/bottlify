@@ -115,6 +115,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [pageFlags]  Cork's own: where the page flags lie when not in `tables` --
  *     another executor of a process reads and writes the first's (`executorLayout`).
  * @property {number} [codeRanges] Cork's own: the same for the pages' code granules.
+ * @property {number} [used] Cork's own: the same for the bytes its regions set when entered.
  * @property {number} [processors] Cork's own: how many processors `cpuid` says the machine has
  *     -- the process's executors -- where more than one; absent, one.
  * @property {number} [processor]  Cork's own: which of them this layout's executor is, the
@@ -243,14 +244,7 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
- *     was entered is known (`entered` in the figures). Default 10000.
- * @property {number} [quietWindows]  Those windows in a row a region is not entered in before it
- *     is let go to the store, once half of its module is so and a translator can build the rest
- *     anew (0: never). Default 3.
- * @property {number} [leastGiven]  Wasm bytes a relink for those is to give back at least.
- *     Default 131072.
- * @property {number} [worthTranslator]  Wasm bytes quiet regions are to give back for a
- *     translator to be asked for where none is here. Default 1048576.
+ *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
  *     phases and the host's slices, for the milliseconds of `EngineDiagnostics` and the record of
  *     long holds. Default false -- a shipped build reads no clock for its own account, and those
@@ -408,6 +402,11 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
+ * @property {number} [coldMs]  Milliseconds of the runtime's own work (its translated
+ *     instructions, a million a millisecond) with none of a module's functions entered, by
+ *     the host's loop or a tail call from another module, before it is let go and brought
+ *     back from the store when asked for (0: never); an idle runtime ages nothing. Default
+ *     10000.
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
@@ -841,12 +840,11 @@ export function engineContractProblem(engineModule, url){
  * @property {Record<'batch' | 'relinked' | 'adopted', { modules: number, regions: number }>}
  *     [heldKinds]  The held modules by what made them, and the regions running in each kind:
  *     a batch's, a relink of its own, another executor's relink taken from the store.
- * @property {number} [evictions]  Modules let go: past `cacheBytes`, or quiet whole
- *     (`quietWindows`).
+ * @property {number} [evictions]  Modules let go: past `cacheBytes`, or not entered for `coldMs`.
+ * @property {number} [coldMs]  The age a module not entered is let go at (0: never).
+ * @property {number} [evictedCold]  Modules let go for not being entered for `coldMs`.
+ * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
- * @property {number} [coldRegions]  Regions let go for not being entered for `quietWindows`.
- * @property {number} [coldRelinks]  The relinks that moved the rest of their modules.
- * @property {number} [coldGivenBytes]  The wasm bytes those gave back.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
  * @property {{ regions: number, afterSeconds: Record<string, number>,
  *     byTime: Record<string, number> }} [returns]  Those by the seconds they were gone, up to

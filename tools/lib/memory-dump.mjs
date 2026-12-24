@@ -16,8 +16,7 @@
  * on macOS the same moment's `footprint -v` of each large process says where that is, by
  * the tag Chromium's page allocators give their pages and by the largest spans of one
  * tag's adjacent regions (one wasm memory is several regions of 128 MB side by side),
- * and the regions' protections (`vmmap`) let `account` give every byte an owner; on Linux
- * its map (`/proc/PID/smaps`) does, whose regions have no tags. Given the
+ * and the regions' protections (`vmmap`) let `account` give every byte an owner. Given the
  * page's session, each of its isolates is measured too, in play and once collected, and a
  * second dump then says what each owner held of garbage. With `pressure`, a third dump
  * follows a critical memory-pressure signal to every process (what the browser does when
@@ -289,19 +288,9 @@ export function systemView(pid){
  * @returns {any | string}
  */
 function regionsOf(pid){
-    if (process.platform === 'linux')
-    {
-        try
-        {
-            return smapsRegions(readFileSync(`/proc/${pid}/smaps`, 'utf8'));
-        }
-        catch (e){
-            return `not measured: smaps ${/** @type {Error} */ (e).message}`;
-        }
-    }
     if (process.platform !== 'darwin')
     {
-        return 'not measured: a process\'s regions are read on macOS and Linux';
+        return 'not measured: footprint is macOS\'s';
     }
     const dir = mkdtempSync(join(tmpdir(), 'footprint-'));
     try
@@ -329,41 +318,6 @@ function regionsOf(pid){
     {
         rmSync(dir, { recursive: true, force: true });
     }
-}
-
-const ANONYMOUS = 'anonymous memory';
-
-/**
- * A process's map on Linux (`/proc/PID/smaps`) in the shape `footprint -v` gives: a region
- * holds its anonymous pages and those on the swap, which are what Chrome counts as the
- * private footprint. The kernel names no owner: every anonymous region is of one name.
- *
- * @param {string} text
- * @returns {{ footprint: number, regions: { addr: number, vsize: number, dirty: number,
- *     swapped: number, name: string, prot: string }[] }}
- */
-export function smapsRegions(text){
-    /** @type {ReturnType<typeof smapsRegions>['regions']} */
-    const regions = [];
-    for (const line of text.split('\n'))
-    {
-        const head = /^([0-9a-f]+)-([0-9a-f]+) ([r-][w-][x-])\S \S+ \S+ \d+\s*(.*)$/.exec(line);
-        const last = regions.at(-1);
-        if (head)
-        {
-            const addr = parseInt(head[1], 16);
-            regions.push({ addr, vsize: parseInt(head[2], 16) - addr, dirty: 0, swapped: 0,
-                name: head[4].startsWith('/') ? 'files\' private pages' : ANONYMOUS,
-                prot: head[3] });
-        }
-        else if (last)
-        {
-            const [, field, kb] = /^(Anonymous|Swap): +(\d+) kB$/.exec(line) ?? [];
-            last.dirty += field === 'Anonymous' ? Number(kb) * 1024 : 0;
-            last.swapped += field === 'Swap' ? Number(kb) * 1024 : 0;
-        }
-    }
-    return { footprint: regions.reduce((sum, one)=>sum + one.dirty + one.swapped, 0), regions };
 }
 
 /**
@@ -607,9 +561,7 @@ const WASM_CODE = 'wasm code (executable pages past JS code)';
  * reservation accessible from its start for the memory's length, the rest is V8's and
  * Oilpan's heaps as
  * their dumps say; PartitionAlloc's pages are malloc's and Blink's partitions, live and
- * allocator overhead; any other tag is its own row. Linux's anonymous regions tell only code
- * from data: the data less every dump's figure is the rest. What no owner takes is "not
- * accounted".
+ * allocator overhead; any other tag is its own row. What no owner takes is "not accounted".
  *
  * @param {Regions} regions
  * @param {AllocatorMemory[]} allocators
@@ -642,19 +594,17 @@ export function account(regions, allocators, isolates, collected, memories = [])
         const name = regions.names[row[3]];
         byTag.set(name, [...byTag.get(name) ?? [], row]);
     }
-    /** Executable pages: V8's code space as its dump says, the rest wasm's.
-     * @param {Regions['rows']} code @returns {number} JS code's */
-    const addCode = code=>{
-        const jsCode = Math.min(sum(code),
-            effective(/^v8\/[^/]+\/heap\/code_(?:large_object_)?space$/));
+    const v8 = byTag.get(V8_TAG) ?? [];
+    if (v8.length > 0)
+    {
+        const code = v8.filter(r=>r[4].includes('x'));
+        const data = v8.filter(r=>!r[4].includes('x'));
+        const jsCode = Math.min(sum(code), effective(/^v8\/[^/]+\/heap\/code_(?:large_object_)?space$/));
         add('JS code (V8 code space)', jsCode, 'from the dump');
         add(WASM_CODE, sum(code) - jsCode, 'derived');
-        return jsCode;
-    };
-    /** The wasm memories the caller names, each accessible from its reservation's start, as
-     * long as it is. @param {ReturnType<typeof piecesOf>} pieces @returns {number} theirs */
-    const addMemories = pieces=>{
-        let held = 0;
+        let rest = sum(data);
+        const pieces = piecesOf(data);
+        // A wasm memory is accessible from its reservation's start, as long as it is.
         for (const memory of memories)
         {
             const piece = pieces.find(p=>!p.taken && p.accessible === memory.bytes);
@@ -662,7 +612,7 @@ export function account(regions, allocators, isolates, collected, memories = [])
             {
                 piece.taken = true;
                 add(`wasm memory: ${memory.name}`, piece.held, 'measured');
-                held += piece.held;
+                rest -= piece.held;
             }
             else
             {
@@ -670,46 +620,11 @@ export function account(regions, allocators, isolates, collected, memories = [])
                     bytes: 0, how: 'measured' });
             }
         }
-        return held;
-    };
-    /** Only V8's heaps are V8's pages: its malloc and handles are malloc's.
-     * @param {number} jsCode @returns {number} the heaps' and Oilpan's */
-    const addHeaps = jsCode=>{
+        // Only V8's heaps lie on its tag: its malloc and handles are malloc's pages.
         const heaps = effective(/^v8\/[^/]+\/heap$|^v8\/shared$/) - jsCode;
         const oilpan = effective(/^blink_gc$/);
         add('V8 heaps but code (old, new, large, trusted)', heaps, 'from the dump');
         add('Oilpan (Blink GC)', oilpan, 'from the dump');
-        return heaps + oilpan;
-    };
-    /** Malloc's pages and Blink's partitions. @returns {number} */
-    const addPartitions = ()=>{
-        const [malloc, partitions] = [size(/^malloc$/), size(/^partition_alloc$/)];
-        const mallocLive = size(/^malloc\/allocated_objects$/);
-        const paLive = size(/^partition_alloc\/allocated_objects$/);
-        add('malloc, live', mallocLive, 'from the dump');
-        add('malloc, allocator overhead (free slots, metadata)', malloc - mallocLive,
-            'from the dump');
-        add('Blink partitions (buffers, array buffers, strings), live', paLive, 'from the dump');
-        add('Blink partitions, allocator overhead', partitions - paLive, 'from the dump');
-        return malloc + partitions;
-    };
-    const untold = byTag.get(ANONYMOUS);
-    if (untold)
-    {
-        const data = untold.filter(r=>!r[4].includes('x'));
-        const jsCode = addCode(untold.filter(r=>r[4].includes('x')));
-        add('anonymous memory, rest (no heap, memory or allocator counts it)', sum(data)
-            - addMemories(piecesOf(data)) - addHeaps(jsCode) - addPartitions(),
-        'not accounted');
-        byTag.delete(ANONYMOUS);
-    }
-    const v8 = byTag.get(V8_TAG) ?? [];
-    if (v8.length > 0)
-    {
-        const data = v8.filter(r=>!r[4].includes('x'));
-        const jsCode = addCode(v8.filter(r=>r[4].includes('x')));
-        const pieces = piecesOf(data);
-        const rest = sum(data) - addMemories(pieces) - addHeaps(jsCode);
         // Pages a heap let go and made inaccessible, which the system still counts: those
         // the system had compressed before (macOS's MADV_FREE_REUSABLE drops a resident
         // page from the footprint, not its compressed copy), and any still resident.
@@ -725,15 +640,23 @@ export function account(regions, allocators, isolates, collected, memories = [])
         {
             add('V8 pages made inaccessible, still held', sum(shut), 'measured');
         }
-        add('V8 tag, rest (no heap or memory counts it)', rest - sum(shut),
+        add('V8 tag, rest (no heap or memory counts it)', rest - heaps - oilpan - sum(shut),
             'not accounted');
         byTag.delete(V8_TAG);
     }
     const pa = byTag.get(PA_TAG);
     if (pa)
     {
-        add('PartitionAlloc tag, rest (no allocator counts it)', sum(pa) - addPartitions(),
-            'not accounted');
+        const mallocLive = size(/^malloc\/allocated_objects$/);
+        const paLive = size(/^partition_alloc\/allocated_objects$/);
+        add('malloc, live', mallocLive, 'from the dump');
+        add('malloc, allocator overhead (free slots, metadata)',
+            size(/^malloc$/) - mallocLive, 'from the dump');
+        add('Blink partitions (buffers, array buffers, strings), live', paLive, 'from the dump');
+        add('Blink partitions, allocator overhead', size(/^partition_alloc$/) - paLive,
+            'from the dump');
+        add('PartitionAlloc tag, rest (no allocator counts it)', sum(pa) - size(/^malloc$/)
+            - size(/^partition_alloc$/), 'not accounted');
         byTag.delete(PA_TAG);
     }
     let small = 0;

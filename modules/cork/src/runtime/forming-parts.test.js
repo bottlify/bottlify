@@ -745,7 +745,7 @@ test('an idle feed checks the workers and hot buckets in place', async()=>{
         translators: [translator], freeTranslator: ()=>translator, batchesOut: ()=>false,
         toPublish: [], leaveOut: new Set(), copiesWanted: new Set(), queue: new Map(),
         buckets: Array.from({ length: 16 }, ()=>new Map()), HOT_BUCKET: 10,
-        reformStep: ()=>false, relinkStep: ()=>false, coldStep: ()=>false,
+        reformStep: ()=>false, relinkStep: ()=>false,
     });
     const bytes = await bytesPerCall(translateNow);
     assert.equal(translateNow(), 0);

@@ -32,6 +32,7 @@ page or the core's `EngineConfig` parts from it.
 | `cacheVersion` | the translator's | A version above the translator's own: every record of another version misses. |
 | `feed` | `'frame'` | When candidates are formed: once a frame, and at a slice's end once the program has run a frame's worth with none presented, or after every slice (`'slice'`; `createMachine`'s). |
 | `cacheBytes` | 256 MiB | The wasm bytes of the modules running regions are in, past which those gone longest without running are let go (0: no ceiling); the core sets a ceiling only where `crossTailCalls` is off, the iOS path below. |
+| `coldMs` | 10000 | Milliseconds of the runtime's own work (its translated instructions, a million a millisecond) with none of a module's functions entered (by the host's loop or a tail call from another module) before it is let go to the store, brought back from it if asked for again (0: never). A runtime left idle ages nothing. |
 | `charge` | none | Where a host bounds what its runtimes hold together: `{ take(bytes), overdraw(bytes), give(bytes) }`. Each module held is taken by its wasm bytes and given back as it is let go; one it has no room for lets those gone longest without running go until there is, and where none is left it is taken past the bound (`overdraw`, which the host counts and says; `overdrawnBytes` in the diagnostics). |
 | `sharedCharge` | none | What the modules kept for the runtimes sharing a store (`sharedModuleBytes`) are taken from, by the first runtime of the thread to keep one: `{ take(bytes), give(bytes) }`, as `charge`. A kept module is paid for there and by no runtime running it; one it has no room for lets the kept used longest ago go until it fits, and is not kept where none is left. |
 | `onLoss` | none | Told once of hot code the runtime leaves to the interpreter for a fault of its own: the copy the host hands of its bytes is not the code there. |
@@ -40,8 +41,6 @@ page or the core's `EngineConfig` parts from it.
 | `crossTailCalls` | `true` | HACK until iOS ships [WebKit PR #76671](https://github.com/WebKit/WebKit/pull/76671): `false` keeps every tail call inside its own instance, as iOS 27, which kills the page on a tail call into another instance ([WebKit bug 325447](https://bugs.webkit.org/show_bug.cgi?id=325447)), is given it. |
 | `dispatch` | `false` | Each module placed in a range of the table, a transfer inside it a direct tail call: `withoutFaultingTailCalls` in the core gives it, with `crossTailCalls: false`, where it is asked for. |
 | `callDepth` | 256 | With `callReturn`, the calls made as wasm calls that may wait at once. Unset, the engine measures its own thread's native stack at start (a probe recursion shaped like a region's call, once per thread) and takes what it holds with a margin, 256 at most; a depth named here is used as given. A call past it goes through the dispatcher. Translated code reads it from the thread's state, so a translation is the same on every thread. (`withoutFaultingTailCalls` names 64 where it is asked for.) |
-| `enteredMs` | 10000 | Milliseconds a window of an executor, one it ran nothing in not counted: in which of its last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
-| `quietWindows` | 3 | Windows (`enteredMs`) in a row a region is not entered in before it is let go to the store, once half of its module is so and a translator can build the rest anew (0: never); twice as many each time it was asked for again. |
 <!-- /settings -->
 
 The core also takes `cork.pool`, `cork.poolPerProcess`, `cork.poolCapacity`, `cork.poolWindowMs` and `cork.poolDriver`
@@ -80,6 +79,7 @@ the reference arm of a differential gate.
 | `floatSingles` | `true` | `false` rounds every single-precision x87 result from a double. |
 | `x87Shapes` | `true` | `false` checks every x87 register access rather than the stack's shape once at an entry. |
 | `blockProfile` | `false` | Execution counts per block, with `mechanisms` (how calls, returns and jumps went) and `forms` (each instruction form's executions and wasm bytes); a run with it keeps no translation store. |
+| `enteredMs` | 20000 | Milliseconds a window: in which of the last seven a held region was entered is known, so a relink has the functions of those that run compiled ahead, and `entered` in the diagnostics says what of the held code was last entered how many windows ago, and how many entries came back after how many without one (0: only whether a region ever was). |
 | `copyCauses` | `false` | `copies` in the diagnostics: the guest code live regions hold more than once, by what brought each copy. Every region is formed again for it, seconds of a game's run each time the diagnostics are asked. |
 | `heldDigests` | `false` | `heldDigests` in the diagnostics: every held module and region by a digest, with its wasm bytes, by which a run's report says what several executors hold. |
 | `blockProfileFrom` | 0 | With `blockProfile`: seconds after the runtime is made at which the counts start over. |
@@ -99,8 +99,6 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
-| `leastGiven` | 2^17 | Wasm bytes a relink for quiet regions is to give back at least: the wasm engine compiles and optimises again what it moves. |
-| `worthTranslator` | 1 MiB | Wasm bytes quiet regions are to give back for a pool's translator to be asked for where none is here, as when a level has settled: a worker holds some 15 MB while it stays, and a megabyte of wasm costs the tab three. |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
 | `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |

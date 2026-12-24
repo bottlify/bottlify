@@ -991,13 +991,14 @@ function describeCork(cork, say){
     say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
-    // What the translated code holds, and what of it the engine stopped entering (`quietWindows`).
+    // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
     const mib = (/** @type {number} */ n)=>(n / 1048576).toFixed(1);
     say(`    held: ${cork.heldModules ?? 0} modules, ${mib(cork.heldBytes ?? 0)} MB of`
         + ` ${mib(cork.moduleBytes ?? 0)} MB made (${cork.adoptedBytes === undefined
             ? 'taken: not measured' : `${mib(cork.adoptedBytes)} MB of it taken from the store`})`
-        + `; quiet regions ${cork.coldRegions ?? 0} let go, the rest of their modules built anew`
-        + ` ${cork.coldRelinks ?? 0} times (${mib(cork.coldGivenBytes ?? 0)} MB given back)`
+        + `; not entered for coldMs: ${cork.coldMs > 0
+            ? `${cork.evictedCold} let go (${mib(cork.evictedColdBytes ?? 0)} MB)`
+            : 'none let go (no coldMs)'}`
         + `; brought back ${describeReturns(cork.returns)}; kept for other runtimes`
         + ` ${cork.sharedHeld ? `${cork.sharedHeld.held} modules, ${mib(cork.sharedHeld.bytes)} MB`
             // Run here too, so held above as well; taken by a runtime from the keeping.

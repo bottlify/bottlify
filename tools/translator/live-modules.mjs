@@ -26,7 +26,7 @@
  *         [--executors 1|2|both] [--scale X] [--json] [--set key=value ...]
  *
  *   --scale  each phase's guest work times X, and with it the settings that count guest
- *            work (`enteredMs`, `relinkQuiet`), so the program has the same shape against them
+ *            work (`coldMs`, `relinkQuiet`), so the program has the same shape against them
  *            (default 0.25: 12 virtual seconds a run; at 1 every figure lay within 1.5 % of
  *            it, and a run took four times as long)
  *   --share  the executors share their compiled modules, as a store relay posting a module
@@ -274,7 +274,7 @@ async function measure(bits, executors, options, compiles){
     }
     const gc = /** @type {() => void} */ (globalThis.gc);
     // The settings counted in guest work, scaled with the phases.
-    const scaled = { enteredMs: Number(SETTINGS.enteredMs.value) * scale,
+    const scaled = { coldMs: Number(SETTINGS.coldMs.value) * scale,
         relinkQuiet: Math.round(Number(SETTINGS.relinkQuiet.value) * scale) };
     const { image, tables, phases, second } = program(bits);
     const run = await createMemory({ memory: { hot: 2 ** 28 } });
@@ -404,7 +404,7 @@ async function measure(bits, executors, options, compiles){
                 made: d.moduleLives.functions, madeBytes: d.moduleLives.bytes,
                 modules: d.moduleLives.compiled, relinks: d.relinks, adoptions: d.adoptions,
                 inBatches: d.heldKinds.batch.regions, relinkHow: d.relinkHow,
-                coldRegions: d.coldRegions };
+                evictedCold: d.evictedCold };
         }) });
     }
     const seconds = (performance.now() - startedAt) / 1000;
@@ -480,7 +480,7 @@ async function command(){
                 + ` ${total(last, 'made')} for ${published} published at most`
                 + ` (${(total(last, 'made') / published).toFixed(2)}x); relinks`
                 + ` ${total(last, 'relinks')}, adoptions ${total(last, 'adoptions')}, let go cold`
-                + ` ${total(last, 'coldRegions')}; compiled in the process`
+                + ` ${total(last, 'evictedCold')}; compiled in the process`
                 + ` ${result.compiled.functions} functions in ${result.compiled.modules} modules;`
                 + ` ${result.seconds.toFixed(1)} s of this machine`);
         }

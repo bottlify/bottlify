@@ -141,9 +141,8 @@ program never maps:
 0x05000   the program's memory from here on (1 GiB in Bottlify)
   end     cork's tables: one byte of flags for every 4 KiB page (closed, holds translated code,
           watched for writes, ...), where code lies in each page, the entry hash
-  past    with several executors, each other executor's state, undo ring, marks of the
-          regions it entered and entry hash; the page flags and the other tables stay the
-          first's, one for all of them
+  past    with several executors, each other executor's state, undo ring and entry hash; the
+          page flags and the other tables stay the first's, one for all of them
 ```
 
 Memory addressed from its start is shorter machine code: on ARM a load of the program's memory

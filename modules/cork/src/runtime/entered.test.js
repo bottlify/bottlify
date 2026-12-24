@@ -7,9 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEntered } from './entered.js';
-import { ENTERED_NOW, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize, usedAt,
-    usedSlot } from './layout.js';
-import { createSharedCode, sharedCodeBytes } from './shared-code.js';
+import { ownLayout, pagesFor, tablesSize, usedAt, usedSlot, ENTERED_NOW } from './layout.js';
 import { createMachine } from '../machine.js';
 
 test('the held code is told by the windows since it was last entered, and what came back', ()=>{
@@ -47,10 +45,7 @@ test('the held code is told by the windows since it was last entered, and what c
     assert.equal(dead, 2000);
     assert.deepEqual(returned, { ...none, 2: 1 });
     assert.deepEqual(modules.map(one=>one.bytes), [4000, 600]);
-    assert.deepEqual([hot, back, gone, unmet].map(entry=>entered.lately(entry)),
-        [true, false, false, false]);
-    assert.deepEqual([hot, back, gone, unmet].map(entry=>entered.lately(entry, 2)),
-        [true, true, false, false], 'of two windows over');
+    assert.deepEqual([hot, back, gone, unmet].map(entered.lately), [true, false, false, false]);
     window();
     window(gone);
     window();
@@ -63,37 +58,6 @@ test('the held code is told by the windows since it was last entered, and what c
     assert.deepEqual(entered.report().regions, { ...none, 1: 1, older: 2, never: 1 });
     assert.deepEqual(entered.report().returned, { ...none, 2: 1, 5: 1, older: 1 });
     assert.deepEqual([hot, back, gone, unmet].map(entered.ever), [true, true, true, false]);
-});
-
-test('an executor\'s windows are its own, that one entered a region at all the process\'s', ()=>{
-    const own = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 10, processors: 2 });
-    const base = pagesFor(own, tablesSize(own)) * 65536;
-    const at = base + executorBytes(own);
-    const pages = Math.ceil((at + sharedCodeBytes(2)) / 65536);
-    const memory = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true });
-    const [first, second] = [own, executorLayout(own, base)].map((layout, index)=>{
-        let over = false;
-        const entered = createEntered({ layout, buffer: ()=>memory.buffer, everyMs: 30,
-            due: ()=>over, heldModules: new Map(), spansOf: ()=>[],
-            shared: createSharedCode(memory, at, index) });
-        return { entered, window(/** @type {number[]} */ ...entries){
-            const bytes = new Uint8Array(memory.buffer, usedAt(layout));
-            entries.forEach(entry=>{ bytes[usedSlot(entry)] |= ENTERED_NOW; });
-            over = true;
-            entered.step();
-            over = false;
-        } };
-    });
-    second.window(0x1000);
-    assert.equal(second.entered.lately(0x1000), true);
-    assert.equal(first.entered.lately(0x1000), false, 'not by this one');
-    assert.equal(first.entered.ever(0x1000), true, 'but by one of the process');
-    assert.equal(first.entered.ever(0x2000), false);
-    for (let k = 0; k < 9; k++)
-    {
-        first.window(0x1000);
-    }
-    assert.equal(second.entered.lately(0x1000), true, 'the windows of another age nothing here');
 });
 
 test('a runtime asked tells the loop that runs from one that ran', async()=>{
@@ -117,13 +81,8 @@ test('a runtime asked tells the loop that runs from one that ran', async()=>{
         await run(0x3000);
         await run(0x3000);
         await run(0x3000);
-        for (let idle = 0; idle < 9; idle++)
-        {
-            now += 1000;
-            await machine.runtime.translatePending();
-        }
         const { entered, heldBytes } = /** @type {any} */ (machine.runtime.diagnostics());
-        assert.ok(entered.regions[1] >= 1, 'the loop that ran last: time it slept ages nothing');
+        assert.ok(entered.regions[1] >= 1, 'the loop that runs');
         assert.ok(entered.regions[4] >= 1, 'the one that ran three windows ago');
         assert.equal(entered.regions.never, 0);
         const told = Object.values(entered.bytes).reduce((sum, one)=>sum + one, entered.dead);

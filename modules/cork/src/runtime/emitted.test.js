@@ -297,8 +297,6 @@ const EMITTED = {
     252: 'cebaf8027ae84ae1',
     // A copy that overlaps itself is told by its places in memory where the frame table is read.
     253: '48c171526a267de9',
-    // A region entered marks its executor's own table.
-    256: 'c938815cea899c5f',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

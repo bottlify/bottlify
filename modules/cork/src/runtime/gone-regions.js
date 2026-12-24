@@ -6,7 +6,7 @@
 
 /**
  * The regions let go to the store and those that came back: how often each was let go, by
- * which one asked for again is kept longer (`cold-regions.js`, `EVICT_HOLD`), and after how
+ * which one asked for again is kept longer (`EVICT_HOLD`), and after how
  * long they were asked for, which says whether they were let go too soon.
  */
 

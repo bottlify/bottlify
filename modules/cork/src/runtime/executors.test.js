@@ -23,7 +23,7 @@ import { LOCKED_POOL } from '../testing/locked-sequences.js';
 import { bodyOf, namesOf, preambleOf, random } from '../testing/sequences.js';
 import {
     LOW_STATE, PAGE, Tables, blockFields, codeRangesAt, executorBytes, executorLayout, mmuAt,
-    ownLayout, pageFlagsAt, sharedLayout, statePageOf, tablesSize,
+    ownLayout, pageFlagsAt, sharedLayout, statePageOf, tablesSize, usedAt,
 } from './layout.js';
 
 const COUNT = Number(process.env.EXECUTOR_SEQUENCES ?? 2000);
@@ -83,15 +83,14 @@ test('an executor past the first has room for its own tables and none for the pr
     const moved = executorLayout(own, base);
     const hash = (1 << 16) * Tables.HASH_SLOT;
     const undo = 16 + Tables.UNDO_ENTRIES * Tables.UNDO_ENTRY;
-    assert.equal(executorBytes(own),
-        PAGE + Math.ceil((undo + Tables.USED_SIZE + hash) / PAGE) * PAGE);
-    for (const [name, at] of Object.entries({ flags: pageFlagsAt(moved),
+    assert.equal(executorBytes(own), PAGE + Math.ceil((undo + hash) / PAGE) * PAGE);
+    for (const [name, at] of Object.entries({ flags: pageFlagsAt(moved), used: usedAt(moved),
         granules: codeRangesAt(moved), frames: mmuAt(moved) }))
     {
         assert.ok(at >= own.tables && at < own.tables + Tables.OWN, `${name}: the first's`);
     }
     for (const at of [Tables.STALE_LOW, Tables.STALE_END, Tables.UNDO_HEAD, Tables.UNDO_RING,
-        Tables.TRANSFERS, Tables.USED, Tables.HASH])
+        Tables.TRANSFERS, Tables.HASH])
     {
         assert.ok(moved.tables + at >= base + PAGE
             && moved.tables + at < base + executorBytes(own), `${at}: its own`);

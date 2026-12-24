@@ -19,7 +19,6 @@
 import { Cut } from './cut-module.js';
 import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
 import { emitBatch, relinkJob } from './emit-built.js';
-import { AHEAD_WINDOWS } from './entered.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { packRegion } from './cache.js';
@@ -745,7 +744,7 @@ export function createPublish(state, onPublished){
                 }
             }
             // One the program asked for, or one it runs that another executor relinked.
-            if (relink === undefined || rt.entered.lately(one.entry, AHEAD_WINDOWS))
+            if (relink === undefined || rt.entered.lately(one.entry))
             {
                 ahead.push(built.exportName ?? 'r0');
             }
@@ -995,8 +994,8 @@ export function createPublish(state, onPublished){
         const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
         if (firsts.length > 0 && translator?.words === undefined)
         {
-            // The one they were kept for has gone.
-            firsts.splice(0).forEach(askAgain);
+            // The one they were kept for has gone. A region to form again runs on as it is.
+            firsts.splice(0).filter(one=>one.replaces === undefined).forEach(askAgain);
             return finishBatch(unbuilt, store) + published;
         }
         if (translator !== null)
@@ -1008,7 +1007,8 @@ export function createPublish(state, onPublished){
                 ...firsts.length > 0 ? { first: rt.askOf(firsts) } : {},
                 alone: rt.postingAlone,
                 // Made anew while the program runs it.
-                ...rt.postingAlone ? { ahead: unbuilt.map((_, at)=>`r${at}`) } : {},
+                ...rt.postingAlone
+                    ? { ahead: [...unbuilt, ...firsts].map((_, at)=>`r${at}`) } : {},
                 covers: cover([...unbuilt, ...firsts].flatMap(coverKeys)) };
             for (const one of unbuilt)
             {

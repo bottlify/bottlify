@@ -706,24 +706,7 @@ export async function openImageFile(filesystem, blocks, path, refused){
         }
     };
     /** @param {number} offset @param {Uint8Array} out */
-    const readInto = (offset, out)=>{
-        for (let tries = 0; ; tries++)
-        {
-            try
-            {
-                return readAt(offset, out);
-            }
-            catch (e){
-                const miss = /** @type {any} */ (e);
-                if (miss?.code !== 'BLOCK_MISS' || typeof blocks?.fetchNow !== 'function'
-                    || tries === PRESENT_TRIES)
-                {
-                    throw miss;
-                }
-                blocks.fetchNow(miss.blocks);
-            }
-        }
-    };
+    const readInto = (offset, out)=>readPresent(blocks, ()=>readAt(offset, out));
     return { lies, bytes: { length: size, readInto, at(offset, length){
         const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
         readInto(offset, out);
@@ -733,6 +716,85 @@ export async function openImageFile(filesystem, blocks, path, refused){
 
 /** How many times an image's blocks are fetched before it is mapped by writing it instead. */
 const PRESENT_TRIES = 4;
+
+/**
+ * `read`, the blocks it lacks fetched as it stands where the bundle's fetch runs on
+ * another thread (`fetchNow`); else its miss is thrown.
+ *
+ * @template T
+ * @param {any} blocks @param {() => T} read @returns {T}
+ */
+function readPresent(blocks, read){
+    for (let tries = 0; ; tries++)
+    {
+        try
+        {
+            return read();
+        }
+        catch (e){
+            const miss = /** @type {any} */ (e);
+            if (miss?.code !== 'BLOCK_MISS' || typeof blocks?.fetchNow !== 'function'
+                || tries === PRESENT_TRIES)
+            {
+                throw miss;
+            }
+            blocks.fetchNow(miss.blocks);
+        }
+    }
+}
+
+/**
+ * A film's file for the decoder, held open while its clip is, as a filter graph holds
+ * it. Null for a name that opens nothing.
+ *
+ * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
+ * @param {string} path @param {(error: unknown) => void} lost
+ * @returns {import('../layers/media/internal/film-reading.js').FilmFile | null}
+ */
+export function openFilm(filesystem, blocks, path, lost){
+    let handle;
+    try
+    {
+        handle = filesystem.open(path, { shareDelete: true });
+    }
+    catch {
+        return null;
+    }
+    let size;
+    try
+    {
+        size = filesystem.size(handle);
+    }
+    catch (e){
+        filesystem.close(handle);
+        throw e;
+    }
+    const waits = blocks && typeof blocks.fetchNow !== 'function';
+    return {
+        size,
+        read: (offset, into)=>readPresent(blocks, ()=>{
+            filesystem.seek(handle, offset);
+            return fillFileRange(filesystem, handle, into);
+        }),
+        ...(waits ? {
+            missing(offset, length){
+                try
+                {
+                    filesystem.seek(handle, offset);
+                    filesystem.readInto(handle, length, ()=>{});
+                    return null;
+                }
+                catch (e){
+                    return /** @type {any} */ (e)?.code === 'BLOCK_MISS'
+                        ? /** @type {any} */ (e).blocks : null;
+                }
+            },
+            fetch: needed=>blocks.fetch(needed),
+        } : {}),
+        lost,
+        close: ()=>filesystem.close(handle),
+    };
+}
 
 /**
  * Where an image's file lies in the run's cache, its frames read from there as they
