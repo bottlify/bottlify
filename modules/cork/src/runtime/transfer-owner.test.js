@@ -276,7 +276,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         requiresTable, async()=>{
             const { runtime, translate, set, view, layout } = machines(bits,
                 { ...placed, relinkAfter: 2, store: memoryTranslationStore(),
-                    bundleId: 'test' })[0];
+                    // The second top asked for at its first arrival.
+                    bundleId: 'test', missThreshold: 1 })[0];
             // The out block has no entry. The runtime keys this integer code by top.
             const code = [0x85, 0xc0, 0x74, 1, 0xf4, 0xe6, 0x10, 0xc3];
             await translate(TARGET, code);
