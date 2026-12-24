@@ -22,7 +22,7 @@ import {
 import { RoomRefused } from '@bottlify/cellar';
 import { GL, PFD, WGL } from './constants.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { NAN_BITS, portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
@@ -722,14 +722,14 @@ test('a vector argument is decoded where it lies in guest memory, not from a cop
                 copies++;
                 return box.bytes.slice(at, at + length);
             },
-            // The memory layer's floats, read where they lie.
-            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                /** @type {Float32Array | number[]} */ into)=>
+            // The memory layer's words, read where they lie.
+            readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Int32Array | number[]} */ into)=>
             {
                 windows++;
                 for (let i = 0; i < count; i++)
                 {
-                    into[i] = view.getFloat32(at + i * 4, true);
+                    into[i] = view.getInt32(at + i * 4, true);
                 }
             },
         }),
@@ -813,6 +813,25 @@ test('list names in byte runs, an edge flag and glDrawPixels\' image are read th
         assert.deepEqual(matrix.map((_, i)=>view.getFloat32(0x5200 + i * 4, true)), matrix);
     });
 
+test('a program parameter set and read back keeps a NaN\'s bits', ()=>{
+    const box = machine();
+    const view = new DataView(box.bytes.buffer);
+    const table = /** @type {Table} */ (createOpengl({ run: glRun, guest: portOver(box.bytes),
+        screen: ()=>({ width: 4, height: 4 }), scratch: box.scratch }).table);
+    startDrawing(table);
+    NAN_BITS.forEach((bits, i)=>view.setUint32(0x3000 + i * 4, bits, true));
+    for (const [set, get] of [
+        ['glProgramEnvParameter4fvARB', 'glGetProgramEnvParameterfvARB'],
+        ['glProgramLocalParameter4fvARB', 'glGetProgramLocalParameterfvARB']])
+    {
+        box.bytes.fill(0, 0x4000, 0x4010);
+        table[set].handler([GL.VERTEX_PROGRAM_ARB, 1, 0x3000]);
+        table[get].handler([GL.VERTEX_PROGRAM_ARB, 1, 0x4000]);
+        assert.equal(table.glGetError.handler([]), GL.NO_ERROR);
+        assert.deepEqual(NAN_BITS.map((_, i)=>view.getUint32(0x4000 + i * 4, true)), NAN_BITS, set);
+    }
+});
+
 test('two consecutive glProgramEnvParameter4fvARB calls hand the context the same array '
     + 'object, with the second call\'s values, and construct zero DataViews', ()=>{
     // The env-parameter and matrix readers decode into one reused Float32Array
@@ -827,12 +846,12 @@ test('two consecutive glProgramEnvParameter4fvARB calls hand the context the sam
         // view above: no window, no per-call `DataView`, the shape the real
         // accessor takes.
         guest: portOver(box.bytes, {
-            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                /** @type {Float32Array | number[]} */ into)=>
+            readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Int32Array | number[]} */ into)=>
             {
                 for (let i = 0; i < count; i++)
                 {
-                    into[i] = view.getFloat32(at + i * 4, true);
+                    into[i] = view.getInt32(at + i * 4, true);
                 }
             },
         }),
@@ -999,9 +1018,9 @@ test('raster: false reaches the library\'s contexts: a triangle over a clear pai
 test('every typed form hands the context what its type decodes to, through the memory layer\'s '
     + 'scalar or float readers without an intermediate window', ()=>{
     // The immediate and `*v` forms of each family decode their components in
-    // a handler bound once per name; the float vectors go through the port's
-    // `f32s` (the memory layer's reader where there is one) and every other
-    // vector through scalar reads. Each form is checked against the specification's
+    // a handler bound once per name; the float vectors are read as words (by
+    // the memory layer's reader where there is one) and every other vector
+    // through scalar reads. Each form is checked against the specification's
     // decoding -- the integer types normalised where the family is a colour
     // or a normal, a form short of four components filled with (0, 0, 1) --
     // in a library with the reader and in one without.
@@ -1049,12 +1068,12 @@ test('every typed form hands the context what its type decodes to, through the m
                     return box.bytes.subarray(at, at + length);
                 },
                 ...(withReader ? {
-                    readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                        /** @type {Float32Array | number[]} */ into)=>
+                    readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                        /** @type {Int32Array | number[]} */ into)=>
                     {
                         for (let i = 0; i < count; i++)
                         {
-                            into[i] = view.getFloat32(at + i * 4, true);
+                            into[i] = view.getInt32(at + i * 4, true);
                         }
                     },
                 } : {}),
@@ -1180,12 +1199,12 @@ test('a typed vector form makes no DataView of its own on a call', ()=>{
     const { table } = createOpengl({
         run: glRun,
         guest: portOver(box.bytes, {
-            readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
-                /** @type {Float32Array | number[]} */ into)=>
+            readU32sInto: (/** @type {number} */ at, /** @type {number} */ count,
+                /** @type {Int32Array | number[]} */ into)=>
             {
                 for (let i = 0; i < count; i++)
                 {
-                    into[i] = view.getFloat32(at + i * 4, true);
+                    into[i] = view.getInt32(at + i * 4, true);
                 }
             },
         }),
