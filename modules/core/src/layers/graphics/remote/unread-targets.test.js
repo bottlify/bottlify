@@ -49,7 +49,7 @@ for (const [version, create] of /** @type {const} */ ([[8, createDirect3D8],
                 }
                 return at;
             },
-            free: ()=>{}, holdPages: shared.holdPages },
+            free: ()=>{}, holdPages: shared.holdPages, watchWrites: null },
         playedAtOnce(playedDirect3D(create, { ...deviceRooms(), guest: shared.guest,
             createSampler: ()=>({ kind: 'sampler' }), borrower: shared.borrower,
             backend: createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,

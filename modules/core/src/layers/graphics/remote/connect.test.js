@@ -64,12 +64,13 @@ function testConnection(options){
     const { dispose, root: make } = end;
     /** The roots made through this end, of a worker others may share. @type {any[]} */
     const made = [];
-    end.root = (...asked)=>{
+    end.root = (api, factory, services, ...rest)=>{
         const { posted } = /** @type {any} */ (options.worker);
         const before = posted.length;
         try
         {
-            return make(...asked);
+            // An engine that keeps no watch.
+            return make(api, factory, { watchWrites: ()=>null, ...services }, ...rest);
         }
         finally
         {
