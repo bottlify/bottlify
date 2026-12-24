@@ -3321,3 +3321,11 @@ so each answers zero with ERROR_NOT_SUPPORTED, the documented answer of a machin
 Windows 11's to every call, and says so. The names cannot be left out: Visual C++ 2013's
 Concurrency Runtime looks one up on Windows 7 and later and throws when it is missing, though it
 schedules on ordinary threads. A 32-bit kernel32 has none of them. *2026-12-24.*
+
+**A330. A bottle's own Visual C++ 2013 runtime serves the whole process, or the engine's does.**
+On Windows the installed files answer. Ours answer where there are none, and the pair is one
+choice, made by the C runtime's file as the process starts: a C++ library allocates and throws
+through the C runtime under it, so one of each would be two heaps in a process. `MSVCR120.dll`
+without `MSVCP120.dll` therefore leaves the second missing, as on Windows; `MSVCP120.dll` without
+the first, which on Windows would not load, is passed over for the engine's two. A file put in
+place while a process runs counts from the next one. *2026-12-24.*

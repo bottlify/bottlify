@@ -318,10 +318,17 @@ flowchart TD
   runtimes the engine stands in for whoever's copy it is (`DSETUP.dll`, `MSVCR80.dll`,
   `Mp3dec.asi` for sound and `ijl15.dll` for media), and the C runtime's API sets
   (`api-ms-win-crt-*`), which are `ucrtbase.dll` under the names they are imported by.
-- **Ours when the bottle has no copy:** the other runtimes the engine has a table for - Visual
-  C++ 2013's `MSVCR120.dll` and `MSVCP120.dll`, 2008's `MSVCR90.dll` and `MSVCP90.dll`, 2003's
-  `MSVCR71.dll` and `MSVCP71.dll` (the registry names no redistributable, so a setup still puts
-  its own) - and the libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
+- **The bottle's pair or ours:** Visual C++ 2013's `MSVCR120.dll` and `MSVCP120.dll`. Where a
+  file of the C runtime is found as a process starts (the `.exe` folder, `system32` - `SysWOW64`
+  for a 32-bit program on a 64-bit Windows - the current folder, PATH), both names are files for
+  the whole process, and one that is not there is missing; where none is, both are ours, a lone
+  `msvcp120.dll` ignored. The program's imports and those of a library loaded later get the same
+  (`runtimesOf`, decision A330).
+- **Ours when the bottle has no copy:** the older runtimes the engine has a table for - 2008's
+  `MSVCR90.dll` and `MSVCP90.dll`, 2003's `MSVCR71.dll` and `MSVCP71.dll` (the registry names no
+  redistributable, so a setup still puts its own). A copy in the bottle answers the program's own
+  imports; a library loaded at run time that imports one is bound to ours all the same - and
+  the libraries Windows ships that a setup never installs, among them `OLEDLG.dll`, which every MFC
   program imports: its dialogs are not shown and answer Cancel, each said as a loss; and Visual
   C++ 6's `MSVCP60.dll`, whose `std::string` and `std::wstring` keep that compiler's layout and
   share their text by count, as its headers inline; a position past the end or a string too long
