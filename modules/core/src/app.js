@@ -1336,7 +1336,8 @@ async function storeRootOf(options){
 function openRunPageFile(events, reader){
     return createPageFile(cacheSpace(reader, 'pages', { onlyCopy: true, disk: 'run' }), {
         onFailure: (error, severity)=>events.emit(severity ?? 'divergence',
-            { api: 'filesystem', detail: error.message }),
+            { api: 'filesystem', detail: error.message,
+                code: /** @type {{ code?: string }} */ (error).code }),
     });
 }
 
