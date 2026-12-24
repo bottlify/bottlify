@@ -128,6 +128,9 @@ async()=>{
     assert.equal(run.reader.look('texels/1'), 'cold');
     assert.equal(run.reader.with('texels/1', (/** @type {Uint8Array} */ body)=>
         body.every((byte, i)=>byte === texels[i]), { wait: true }), true, 'back as it was');
+    const { spacesBack } = run.figures();
+    assert.deepEqual([spacesBack.texels?.times, spacesBack.texels?.first,
+        spacesBack.texels?.bytes, spacesBack.reads?.times], [1, 1, 4 * MIB, 0]);
     const [name] = opfs.names('bottlify-runs');
     assert.ok(opfs.names(`bottlify-runs/${name}/cache`).some(file=>file.startsWith('pack')));
     run.close();
