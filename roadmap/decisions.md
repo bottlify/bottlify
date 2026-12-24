@@ -2997,6 +2997,8 @@ throws on a view of one.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
 the adapter.
+Firefox and Safari are not measured: whether their queues take a view of shared WebAssembly
+memory is not known here.
 *2026-12-14; the staging buffer went 2026-12-23.*
 
 **A300. The translation store requires Cellar's countNames.**
