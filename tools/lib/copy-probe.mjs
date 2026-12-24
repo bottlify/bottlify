@@ -10,11 +10,15 @@
  * and constructors and `SharedArrayBuffer.prototype.slice` are wrapped, and a
  * call whose source lies in shared memory - the guest's, the one shared memory
  * a run has - is counted with its bytes under its caller. `set-in` is the other
- * way: bytes a buffer of our own held, written into shared memory. On only for
- * a run under observation (`game.mjs --copies`); the program sees nothing.
+ * way: bytes a buffer of our own held, written into shared memory; `set-within` and
+ * `within` (`copyWithin`) lie on both sides in it. Not seen: a copy by a loop of single
+ * values, by the program's own code, or by the GPU's queue. On only for a run under
+ * observation (`game.mjs --copies`); the program sees nothing.
  * `posted` is what a `postMessage` hands the browser to clone, by the message's `type` and
  * its sender: the bytes of its values, not of what it transfers or shares, estimated by a
  * walk of the message.
+ * `restart` forgets what was counted, so that a window of play is counted without its load
+ * (`--copies-from`); divided by the frames presented in it, it is a frame's.
  *
  * With `allocations` (`game.mjs --allocations`) every buffer made is counted
  * too, wherever its bytes come from: an ArrayBuffer or a typed array of its
@@ -34,7 +38,7 @@ const probe = allocations=>`(()=>{
     // goes in all the same and names it at each use.
     const Shared = ()=>globalThis.SharedArrayBuffer ?? function NoShared(){};
     const made = ${allocations ? 'true' : 'false'};
-    Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 8);
+    Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 16);
     const sites = new Map();
     const origins = new WeakMap();
     const platform = { count: 0, bytes: 0, largest: 0, sampledPeak: 0 };
@@ -51,13 +55,16 @@ const probe = allocations=>`(()=>{
     };
     const seen = new WeakSet();
     const shared = buffer=>buffer instanceof Shared();
-    // The copying line and the two that called it: the probe's own frames are this
-    // script's, which has no URL.
+    // The copying line and the five that asked for it, past the port's and the memory's own
+    // hands, which every copy goes through. The probe's own frames have no URL.
+    const HANDS = new RegExp('^(?:Object[.])?(?:guarded|readInto|writeInto|snapshot|readBytes'
+        + '|writeBytes|writeRange|putBytes|copyWithinRun)[ ]');
     const caller = ()=>{
         const lines = String(new Error().stack).split('\\n').slice(1)
             .filter(line=>!line.includes('<anonymous>'))
             .map(line=>line.trim().replace(/^at /, ''));
-        return lines.length === 0 ? 'unknown' : lines.slice(0, 3).join(' <- ');
+        return lines.length === 0 ? 'unknown' : lines.filter((line, index)=>index === 0
+            || !HANDS.test(line)).slice(0, 6).join(' <- ');
     };
     const note = (kind, bytes, buffer, at)=>{
         if (made && buffer && origins.has(buffer) && kind.startsWith('made ')) return;
@@ -88,7 +95,19 @@ const probe = allocations=>`(()=>{
         {
             note(shared(from) ? 'set-out' : 'set-in', source.byteLength ?? 0);
         }
+        else if (from !== undefined && shared(from)) note('set-within', source.byteLength ?? 0);
         return set.call(this, source, offset);
+    };
+    const copyWithin = typed.prototype.copyWithin;
+    typed.prototype.copyWithin = function copyProbeWithin(target, start, end = this.length){
+        if (shared(this.buffer))
+        {
+            const at = value=>value < 0 ? Math.max(this.length + value, 0)
+                : Math.min(value, this.length);
+            const length = Math.min(at(end) - at(start), this.length - at(target));
+            if (length > 0) note('within', length * this.BYTES_PER_ELEMENT);
+        }
+        return copyWithin.call(this, target, start, end);
     };
     const from = typed.from;
     typed.from = function copyProbeFrom(source, ...rest){
@@ -214,7 +233,14 @@ const probe = allocations=>`(()=>{
         });
     }
     const timer = made ? setInterval(sample, 500) : null;
-    globalThis.__bottlifyCopies = { sites, origins, sample, timer, since: performance.now() };
+    const restart = ()=>{
+        sites.clear();
+        pending.clear();
+        Object.assign(platform, { count: 0, bytes: 0, largest: 0, sampledPeak: 0 });
+        globalThis.__bottlifyCopies.since = performance.now();
+    };
+    globalThis.__bottlifyCopies = { sites, origins, sample, timer, restart,
+        since: performance.now() };
 })()`;
 
 /**
@@ -230,7 +256,8 @@ const probe = allocations=>`(()=>{
  *
  * @param {import('./cdp.mjs').CdpEndpoint} cdp @param {string} pageSessionId
  * @param {{ allocations?: boolean }} [options]  `allocations`: every buffer made, too
- * @returns {Promise<{ collect: () => Promise<WorkerCopies[]>, walk: () => Promise<any[]> }>}
+ * @returns {Promise<{ collect: () => Promise<WorkerCopies[]>, walk: () => Promise<any[]>,
+ *     restart: () => Promise<void> }>}
  */
 export async function watchCopies(cdp, pageSessionId, { allocations = false } = {}){
     const PROBE = probe(allocations);
@@ -344,6 +371,13 @@ export async function watchCopies(cdp, pageSessionId, { allocations = false } = 
     }, 10_000);
     timer.unref?.();
     return {
+        /** Counts anew from here, in every worker there is; one that ended is left out. */
+        async restart(){
+            last.clear();
+            await Promise.all([...workers.keys()].map(session=>cdp.send('Runtime.evaluate',
+                { expression: 'globalThis.__bottlifyCopies?.restart()' }, session)
+                .catch(()=>null)));
+        },
         async walk(){
             const rows = [];
             for (const [session, url] of [...workers])
@@ -373,8 +407,11 @@ export async function watchCopies(cdp, pageSessionId, { allocations = false } = 
  * The report's lines: by worker, the sites that copied most, bytes first.
  *
  * @param {WorkerCopies[]} copies @param {number} [top]
+ * @param {number} [frames]  presented while they were counted: each site's bytes a frame, too
  */
-export function copyLines(copies, top = 25){
+export function copyLines(copies, top = 25, frames = 0){
+    const each = (/** @type {number} */ bytes)=>frames > 0
+        ? ` ${(bytes / frames / 1024).toFixed(1).padStart(8)} KiB a frame` : '';
     const lines = [];
     for (const one of copies)
     {
@@ -387,7 +424,7 @@ export function copyLines(copies, top = 25){
         const count = one.sites.reduce((sum, site)=>sum + site.count, 0);
         lines.push(`${one.worker}: ${count} copies and buffers made,`
             + ` ${(bytes / 1048576).toFixed(1)} MB in ${one.seconds.toFixed(0)} s,`
-            + ` ${one.sites.length} sites`);
+            + ` ${one.sites.length} sites${frames > 0 ? `, ${frames} frames,${each(bytes)}` : ''}`);
         if (one.platform)
         {
             const { bytes: total, largest, count: delivered, sampledPeak } = one.platform;
@@ -396,7 +433,7 @@ export function copyLines(copies, top = 25){
         }
         for (const site of [...one.sites].sort((a, b)=>b.bytes - a.bytes).slice(0, top))
         {
-            lines.push(`  ${(site.bytes / 1048576).toFixed(2).padStart(9)} MB`
+            lines.push(`  ${(site.bytes / 1048576).toFixed(2).padStart(9)} MB${each(site.bytes)}`
                 + ` ${String(site.count).padStart(8)} x  ${site.kind.padEnd(24)} ${site.at}`
                 + (site.largest === undefined ? '' : ` (largest ${site.largest})`));
         }

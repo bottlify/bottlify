@@ -135,3 +135,29 @@ test('a message cloned is counted by its sender, what it hands over is not', asy
     assert.ok(posted[1].bytes >= 3000 && posted[1].bytes < 3200, `${posted[1].bytes}`);
     assert.equal(runInContext('sent.length', realm), 2, 'and went on as it was');
 });
+
+test('a copy within shared memory is counted, a window without what came before it, by the frame',
+    async()=>{
+        const realm = createContext({ performance, setInterval, clearInterval });
+        runInContext(`globalThis.TextEncoder = class TextEncoder {
+            encode() { return new Uint8Array(0); } };`, realm);
+        const probe = await watchCopies(/** @type {any} */ ({ on(){},
+            send: async(/** @type {string} */ method, /** @type {any} */ params)=>(
+                method === 'Runtime.evaluate' ? { result: {
+                    value: runInContext(params.expression, realm) } } : {}) }), 'page');
+        runInContext(`const run = new Uint8Array(new SharedArrayBuffer(65536));
+            const own = new Uint8Array(4096);
+            function loads(){ run.set(own); }
+            function moves(){ run.set(run.subarray(0, 2048), 8192); }
+            function shifts(){ new Uint32Array(run.buffer).copyWithin(1, 0, 256); }
+            function apart(){ own.set(new Uint8Array(100)); own.copyWithin(0, 8); }
+            loads();`, realm, 'copier.js');
+        await probe.restart();
+        runInContext('moves(); moves(); shifts(); apart();', realm);
+        const copies = await probe.collect();
+        const sites = copies[0].sites.map(({ kind, count, bytes })=>({ kind, count, bytes }));
+        assert.deepEqual(sites, [{ kind: 'set-within', count: 2, bytes: 4096 },
+            { kind: 'within', count: 1, bytes: 1024 }]);
+        assert.match(copyLines(copies, 25, 4).join('\n'), /1\.0 KiB a frame +2 x +set-within +moves/);
+        assert.equal(runInContext('run[8192] === run[0]', realm), true, 'and copied');
+    });
