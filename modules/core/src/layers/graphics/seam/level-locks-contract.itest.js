@@ -797,43 +797,75 @@ for (const version of VERSIONS)
         const shadow = createShadow({ allocate: m.allocate, guest: port, device: m.device,
             commands: { take: ()=>0 } });
         const levelLocks = createLevelLocks({ shadowOf: ()=>shadow });
-        const level = m.levelOf(m.textures.system, 0);
         shadow.address();
-        const block = shadow.attachSurface(level, ()=>{});
-        for (let time = 0; time < 2; time++)
+        const [level, beside] = [0, 1].map(index=>m.levelOf(m.textures.system, index));
+        const blocks = [level, beside].map(one=>shadow.attachSurface(one, ()=>{}));
+        for (const one of [level, beside, level, beside])
         {
-            for (const [locked, hr] of [[true, level.LockRect({}, null, 0)],
-                [false, level.UnlockRect()]])
+            for (const [locked, hr] of [[true, one.LockRect({}, null, 0)],
+                [false, one.UnlockRect()]])
             {
                 assert.equal(hr, D3D_OK);
-                levelLocks.locked(m.device, level, null, locked);
+                levelLocks.locked(m.device, one, null, locked);
             }
         }
-        const slow = ()=>port.u32(port.u32(block + SURFACE.LEVEL) + LEVEL.FLAGS) & FLAG_SLOW_PATH;
-        assert.notEqual(port.u32(block + SURFACE.LEVEL), 0, 'the guest locks it');
+        /** Whose the locks of the two levels are, one kind of lock for the texture's every level. */
+        const slow = ()=>{
+            const [one, other] = blocks.map(block=>{
+                const at = port.u32(block + SURFACE.LEVEL);
+                assert.notEqual(at, 0, 'the guest locks it');
+                return port.u32(at + LEVEL.FLAGS) & FLAG_SLOW_PATH;
+            });
+            assert.equal(one, other);
+            return one;
+        };
         assert.equal(slow(), 0);
         levelLocks.filling(m.device, level);
         assert.equal(slow(), 0, 'nothing is coming');
-        /** @type {(() => void)[]} */
-        const come = [];
-        /** As a recording fills it (`fillLater`), a later copy in place of the one before. */
-        const fill = ()=>{
-            const filled = new Promise(resolve=>come.push(()=>resolve(undefined)));
-            level.filling = filled;
-            filled.then(()=>{
-                level.filling = level.filling === filled ? null : level.filling;
-            });
-            levelLocks.filling(m.device, level);
-        };
         const turn = ()=>new Promise(resolve=>setImmediate(resolve));
-        fill();
-        assert.notEqual(slow(), 0, 'the host waits for the pixels');
-        fill();
-        come[0]();
-        await turn();
-        assert.notEqual(slow(), 0, 'the second is on its way');
-        come[1]();
-        await turn();
-        assert.equal(slow(), 0, 'the guest\'s again');
+        /**
+         * As a recording fills a surface (`fillLater`), a later copy in place of the one before:
+         * has its pixels come.
+         *
+         * @param {any} into
+         */
+        const fill = into=>{
+            let come = ()=>{};
+            const filled = new Promise(resolve=>{
+                come = ()=>resolve(undefined);
+            });
+            into.filling = filled;
+            filled.then(()=>{
+                into.filling = into.filling === filled ? null : into.filling;
+            });
+            levelLocks.filling(m.device, into);
+            return ()=>{
+                come();
+                return turn();
+            };
+        };
+        const context = (/** @type {boolean} */ held)=>shadow.familyBusy(m.textures.system, held);
+        // Two copies into one level; one into each of two; one beside a device context that is
+        // given back first, or last.
+        for (const [first, second] of [[level, level], [level, beside]])
+        {
+            const come = [fill(first), fill(second)];
+            assert.notEqual(slow(), 0, 'the host waits for the pixels');
+            await come[0]();
+            assert.notEqual(slow(), 0, 'the second is on its way');
+            await come[1]();
+            assert.equal(slow(), 0, 'the guest\'s again');
+        }
+        for (const contextFirst of [true, false])
+        {
+            context(true);
+            const come = fill(level);
+            const ends = [()=>context(false), come];
+            for (const [at, end] of (contextFirst ? ends : ends.reverse()).entries())
+            {
+                await end();
+                assert.equal(slow() === 0, at === 1);
+            }
+        }
     });
 }
