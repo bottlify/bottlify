@@ -2039,7 +2039,12 @@ export function createRecording(options){
             {
                 shipPending(target, name, args, source);
             }
-            const number = /** @type {number} */ (numbers.get(target));
+            const number = numbers.get(target);
+            if (number === undefined)
+            {
+                throw new Error(`remote: ${name} called on ${kindOf(target)} handed out where`
+                    + ' neither side numbers what it finds (`bindAll`)');
+            }
             if (target.type !== sitesType)
             {
                 sitesType = target.type;
