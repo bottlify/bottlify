@@ -1173,7 +1173,8 @@ export function createWin32Module(){
             const floatResults = config?.fpu && pointerSize === 8 && cpuRegisters.writeXmm
                 ? { ...config.fpu, ...longFloatResults(cpuRegisters.writeXmm) }
                 : config?.fpu && { setResult: config.fpu.setResult, get: config.fpu.get,
-                    pop: config.fpu.pop };
+                    pop: config.fpu.pop, setWords: config.fpu.setWords,
+                    getWords: config.fpu.getWords };
 
             /**
              * Writes back a set of registers, for the entry points whose answer is

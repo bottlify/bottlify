@@ -233,27 +233,25 @@ test('errno as msvcrt sets it: EDOM for a NaN of arguments that were none, ERANG
     }
 });
 
-test('atan, tanh and exp hand a NaN back as it came, payload and all', ()=>{
+test('the maths keeps a NaN\'s bits, and a signalling one goes out quiet', ()=>{
+    // Wine's msvcrt test_math_functions, and the x87's rule for an operand that is a NaN: by
+    // the words given and left, as a number is no place for them.
     const { fpu, table } = build();
-    const nan = new Float64Array(new BigUint64Array([0xfff8000123456780n]).buffer)[0];
-    for (const name of ['atan', 'tanh', 'exp'])
+    const QUIET = [0x23456780, 0xfff80001];
+    for (const name of ['atan', 'tanh', 'exp', 'cosh', 'sinh', 'sqrt', 'sin', 'log'])
     {
-        table[name].handler(doubleSlots(nan));
-        const bits = new BigUint64Array(new Float64Array([fpu.result]).buffer)[0];
-        assert.equal(bits, 0xfff8000123456780n, name);
+        for (const given of [QUIET, [0x23456780, 0xfff00001]])
+        {
+            table[name].handler(given);
+            assert.deepEqual(fpu.words, QUIET, name);
+        }
     }
-});
-
-test('a signalling NaN goes out quiet, its payload kept, as the x87 answers an operand NaN', ()=>{
-    // Wine's msvcrt test_math_functions: cosh, sinh and tanh of 0xfff0000123456780.
-    const { fpu, table } = build();
-    const nan = new Float64Array(new BigUint64Array([0xfff0000123456780n]).buffer)[0];
-    for (const name of ['cosh', 'sinh', 'tanh', 'exp', 'sqrt'])
-    {
-        table[name].handler(doubleSlots(nan));
-        const bits = new BigUint64Array(new Float64Array([fpu.result]).buffer)[0];
-        assert.equal(bits, 0xfff8000123456780n, name);
-    }
+    table.pow.handler([...QUIET, ...doubleSlots(2)]);
+    assert.deepEqual(fpu.words, QUIET, 'pow, its first');
+    table.fmod.handler([...doubleSlots(2), ...QUIET]);
+    assert.deepEqual(fpu.words, QUIET, 'fmod, its second');
+    table.pow.handler([...QUIET, ...doubleSlots(0)]);
+    assert.equal(fpu.result, 1, 'a power of zero is 1 of anything');
 });
 
 test('ldexp reaches what a double holds from a power of two a double does not', ()=>{

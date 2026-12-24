@@ -156,7 +156,7 @@ const near = (/** @type {bigint} */ left, /** @type {string} */ right)=>{
     return apart >= -2n && apart <= 2n;
 };
 
-test('the library\'s numbers are Microsoft\'s, to the last bits', ()=>{
+test('the library\'s numbers are Microsoft\'s to the last units, and it keeps a NaN\'s bits', ()=>{
     const bytes = new Uint8Array(0x40);
     const guest = guestOver(bytes);
     let result = 0;
@@ -178,7 +178,9 @@ test('the library\'s numbers are Microsoft\'s, to the last bits', ()=>{
             continue;
         }
         const scale = name.endsWith('Dscale');
-        const start = scale && single ? [Number(`0x${x}`)] : wordsOf(double(x), single);
+        // A double by its words, never a number: JavaScriptCore keeps no NaN's bits in one.
+        const start = scale && single ? [Number(`0x${x}`)] : single ? wordsOf(double(x), true)
+            : [Number(BigInt.asUintN(32, BigInt(`0x${x}`))), Number(BigInt(`0x${x}`) >> 32n)];
         start.forEach((word, i)=>guest.set32(AT + 4 * i, word));
         const answer = table[name].handler(scale ? [AT, Number(rest[0])]
             : [AT, ...wordsOf(double(rest[0]), single), Number(rest[1])]);
