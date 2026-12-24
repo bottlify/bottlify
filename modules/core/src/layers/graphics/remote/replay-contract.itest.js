@@ -3028,7 +3028,7 @@ test('Direct3D 8: a target copied out of again undrawn is read back once, and wh
 });
 test('Direct3D 8: a target copied into two surfaces with nothing waited on in between leaves its'
     + ' pixels in both', async()=>{
-    for (const way of WAYS)
+    for (const way of ['direct', ...WAYS])
     {
         const { d3d, memory, release, settle, close, losses } = await rig(8, way);
         try
@@ -3047,14 +3047,17 @@ test('Direct3D 8: a target copied into two surfaces with nothing waited on in be
                 assert.equal(device.CreateImageSurface(16, 16, D3DFMT.X8R8G8B8, out), D3D_OK);
                 return out.surface;
             });
-            for (const image of images)
-            {
+            // As two threads of the program would: the second before the first is answered.
+            const copies = images.map(image=>{
                 /** @type {{ moves?: any[] }} */
                 const held = {};
-                assert.equal(await device.CopyRects(target.surface, null, 0, image, null, held),
-                    D3D_OK);
+                return { held, answer: device.CopyRects(target.surface, null, 0, image, null,
+                    held) };
+            });
+            await Promise.all(copies.map(async({ held, answer })=>{
+                assert.equal(await answer, D3D_OK);
                 applyMoves(/** @type {any} */ ({ on: { memory } }), held);
-            }
+            }));
             const read = await Promise.all(images.map(async image=>{
                 /** @type {{ pBits?: number }} */
                 const pixels = {};
@@ -3192,6 +3195,93 @@ async()=>{
         await run.call('idle', ()=>device.idle());
         await run.look('end');
     });
+});
+
+test('Direct3D 8: of two back buffers a copy after the flip holds what was behind, and one asked'
+    + ' before it the picture presented', async()=>{
+    await same(8, async run=>{
+        const { device } = await device8(run, { backBufferCount: 2,
+            swapEffect: D3DSWAPEFFECT.FLIP });
+        /** @type {{ surface?: any }} */
+        const back = {};
+        await run.call('GetBackBuffer', ()=>device.GetBackBuffer(0, 0, back), [back]);
+        /** @type {any[]} */
+        const images = [];
+        for (let index = 0; index < 4; index++)
+        {
+            /** @type {{ surface?: any }} */
+            const image = {};
+            await run.call('CreateImageSurface', ()=>device.CreateImageSurface(32, 32,
+                D3DFMT.X8R8G8B8, image), [image]);
+            images.push(image.surface);
+        }
+        const copied = async(/** @type {number} */ index)=>{
+            /** @type {{ moves?: any[] }} */
+            const held = {};
+            await run.call(`CopyRects ${index}`, ()=>device.CopyRects(back.surface, null, 0,
+                images[index], null, held));
+            applyMoves(run, held);
+        };
+        // Red, then blue; the copies are not waited for but by the lock that reads them.
+        for (const [frame, colour] of [0xffff0000, 0xff0000ff].entries())
+        {
+            await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET, colour, 1, 0));
+            await copied(frame);
+            await run.call('Present', ()=>device.Present(null, null, 0, null));
+        }
+        await copied(2);
+        await run.call('Present', ()=>device.Present(null, null, 0, null));
+        await copied(3);
+        const colours = [];
+        for (const image of images)
+        {
+            /** @type {{ pBits?: number }} */
+            const pixels = {};
+            await run.call('LockRect', ()=>image.LockRect(pixels, null, D3DLOCK.READONLY),
+                [pixels]);
+            colours.push(run.on.memory.guest.u32(/** @type {number} */ (pixels.pBits)) & 0xffffff);
+            await run.call('UnlockRect', ()=>image.UnlockRect());
+        }
+        assert.deepEqual(colours.map(colour=>colour.toString(16)),
+            ['ff0000', 'ff', 'ff0000', 'ff'], run.on.way);
+        await run.look('end');
+    });
+});
+
+test('Direct3D 8: a read back the GPU fails leaves the target\'s memory no picture: the next copy'
+    + ' asks again', async()=>{
+    const { d3d, gpu, close } = await rig(8, 'direct');
+    try
+    {
+        /** @type {{ device?: any }} */
+        const made = {};
+        assert.equal(await d3d.CreateDevice({ ...PARAMETERS }, made), D3D_OK);
+        const { device } = made;
+        /** @type {{ surface?: any }} */
+        const target = {};
+        assert.equal(device.CreateRenderTarget(16, 16, D3DFMT.X8R8G8B8, 0, target), D3D_OK);
+        /** @type {{ surface?: any }} */
+        const image = {};
+        assert.equal(device.CreateImageSurface(16, 16, D3DFMT.X8R8G8B8, image), D3D_OK);
+        const copied = async()=>{
+            /** @type {{ moves?: any[], readBack?: boolean }} */
+            const held = {};
+            await device.CopyRects(target.surface, null, 0, image.surface, null, held);
+            return held.readBack;
+        };
+        const submit = gpu.queue.submit;
+        gpu.queue.submit = ()=>{
+            throw new Error('the device is gone');
+        };
+        await assert.rejects(copied(), /the device is gone/);
+        gpu.queue.submit = submit;
+        assert.equal(await copied(), true, 'asked again');
+        assert.equal(await copied(), false, 'and held then');
+    }
+    finally
+    {
+        close();
+    }
 });
 
 test('Direct3D 8: a small target read back every frame, drawn into only now and then, leaves'
