@@ -6,11 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync,
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync,
     writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { asksHardware, describeAdapter, findBrowser, firstAdapter, sweepLeftProfiles }
+import { asksHardware, describeAdapter, findBrowser, firstAdapter, launch,
+    sweepLeftProfiles }
     from './browser.mjs';
 
 test('a launch removes the profiles killed runs left, not one just made or another file', ()=>{
@@ -105,3 +106,21 @@ test('a headless shell is taken only where no whole browser is, a link to one to
     assert.match(String(said.mock.calls[2].arguments[0]), /no whole browser is here/);
     assert.throws(()=>find([none], [none]), /No Chromium-based browser found/);
 });
+
+test('a browser that starts and does not answer is ended, and so is its profile',
+    { skip: process.platform === 'win32' && 'a script is no executable there' }, async t=>{
+        const home = mkdtempSync(join(tmpdir(), 'mute-browser-'));
+        t.after(()=>rmSync(home, { recursive: true, force: true }));
+        const mute = join(home, 'chrome');
+        const said = join(home, 'said.json');
+        writeFileSync(mute, `#!${process.execPath}
+            require('fs').writeFileSync(${JSON.stringify(said)}, JSON.stringify([process.pid,
+                process.argv.find(one=>one.startsWith('--user-data-dir='))]));
+            console.error('DevTools listening on ws://127.0.0.1:1/none');
+            setInterval(()=>{}, 1000);`, { mode: 0o755 });
+        t.mock.method(console, 'error', ()=>{});
+        await assert.rejects(launch({ browser: mute }));
+        const [pid, profile] = JSON.parse(readFileSync(said, 'utf8'));
+        assert.throws(()=>process.kill(pid, 0), { code: 'ESRCH' }, 'no process left');
+        assert.equal(existsSync(profile.split('=')[1]), false, 'nor its profile');
+    });

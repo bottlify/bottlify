@@ -497,6 +497,10 @@ function start(browser, flags, headed = false, profileDir){
         handle.browser = `${await productOf(ws)} (${browser})`;
         console.error(`browser: ${handle.browser}`);
         return handle;
+    }).catch(async e=>{
+        // Started, and not to be spoken to: nobody else has it to end.
+        await shutdown(handle);
+        throw e;
     });
 }
 
@@ -507,8 +511,12 @@ function start(browser, flags, headed = false, profileDir){
  * @returns {Promise<void>}
  */
 export async function shutdown(handle){
-    handle.proc.kill();
-    await new Promise(resolve=>handle.proc.once('exit', resolve));
+    if (handle.proc.exitCode === null && handle.proc.signalCode === null)
+    {
+        const gone = new Promise(resolve=>handle.proc.once('exit', resolve));
+        handle.proc.kill();
+        await gone;
+    }
 
     if (!handle.ownProfile)
     {
