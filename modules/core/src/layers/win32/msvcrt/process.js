@@ -21,7 +21,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
-import { cdecl, variadic, VARIADIC_SLOTS } from './cdecl.js';
+import { cdecl } from './cdecl.js';
 import { EBADF, EINVAL, ENOENT } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
 
@@ -330,16 +330,18 @@ export function createProcessFunctions(host){
          * A mode that is none, or no image named, is -1 and EINVAL, as the
          * runtime checks them; an image that is not there is -1 and ENOENT.
          */
-        _spawnl: variadic(
+        _spawnl: cdecl(
             'intptr_t _spawnl(int mode, const char *cmdname, const char *arg0, ...)',
-            ([mode, name, ...rest])=>{
+            ([mode, name, first, list])=>{
                 if ((mode >>> 0) >= SPAWN_MODES || wholeAddress(name) === 0)
                 {
                     host.errno(EINVAL);
                     return 0xffffffff;
                 }
-                return spawn(mode >>> 0, name, untilNull(index=>rest[index] ?? 0, rest.length));
-            }, VARIADIC_SLOTS - 1),
+                const { guest } = host;
+                return spawn(mode >>> 0, name, untilNull(index=>(index === 0 ? first
+                    : guest?.ptr(list + (index - 1) * guest.pointerSize) ?? 0), MOST_ARGUMENTS));
+            }),
 
         /** _spawnl's answers, the arguments in an array rather than on the stack. */
         _spawnv: {

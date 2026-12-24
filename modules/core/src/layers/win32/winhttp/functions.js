@@ -553,14 +553,13 @@ export function createDhcpFunctions(host){
             },
         },
         DhcpCApiCleanup: { sig: 'VOID DhcpCApiCleanup(void)', handler: ()=>0 },
-        /** The two PARAMS_ARRAYs are passed by value, two DWORDs each. */
         DhcpRequestParams: {
             sig: 'DWORD DhcpRequestParams(DWORD Flags, LPVOID Reserved, '
                 + 'LPWSTR AdapterName, LPDHCPCAPI_CLASSID ClassId, '
                 + 'DHCPCAPI_PARAMS_ARRAY SendParams, '
                 + 'DHCPCAPI_PARAMS_ARRAY RecdParams, LPBYTE Buffer, '
                 + 'LPDWORD pSize, LPWSTR RequestIdStr)',
-            argBytes: 44, handler: ()=>ERROR_NOT_FOUND,
+            handler: ()=>ERROR_NOT_FOUND,
         },
     };
 }

@@ -15,7 +15,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
-import { formatToString } from '../msvcrt/format.js';
+import { formatToString, varargsSlots } from '../msvcrt/format.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 import { bothOf, one } from './text.js';
@@ -40,6 +40,7 @@ const STRRET_CSTR_LENGTH = 260;
 /**
  * @typedef {Object} StringHost
  * @property {import('../common/guest.js').Guest} guest
+ * @property {(address: number) => { base: number, size: number } | null} [regionAt]
  * @property {(bytes: number) => number} [allocate]
  *           The process heap, which LocalFree releases a StrDup copy to.
  * @property {(address: number) => void} [free]
@@ -725,10 +726,10 @@ export function createStringFunctions(host, { A, W }){
          */
         wnsprintfA: signed(
             'int wnsprintfA(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)',
-            printer(A)),
+            { ...printer(A), convention: 'cdecl' }),
         wnsprintfW: signed(
             'int wnsprintfW(PSTR pszDest, int cchDest, PCSTR pszFmt, ...)',
-            printer(W)),
+            { ...printer(W), convention: 'cdecl' }),
 
         /**
          * wnsprintf's text with its arguments read from the list the caller
@@ -738,11 +739,11 @@ export function createStringFunctions(host, { A, W }){
         wvnsprintfA: signed(
             'int wvnsprintfA(PSTR pszDest, int cchDest, PCSTR pszFmt, '
                 + 'va_list arglist)',
-            listPrinter(A)),
+            printer(A)),
         wvnsprintfW: signed(
             'int wvnsprintfW(PSTR pszDest, int cchDest, PCSTR pszFmt, '
                 + 'va_list arglist)',
-            listPrinter(W)),
+            printer(W)),
 
         /**
          * The C-locale comparisons: character by character by code, with no
@@ -937,33 +938,15 @@ export function createStringFunctions(host, { A, W }){
         return 0;
     }
 
-    /**
-     * The `va_list` variant: up to 32 argument words from the list.
-     *
-     * @param {import('./text.js').Width} width
-     */
-    function listPrinter(width){
-        const { handler } = printer(width);
-        return {
-            /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [destination, room, format, list])=>{
-                const words = list === 0 ? []
-                    : Array.from({ length: 32 }, (_, at)=>guest.u32(list + at * 4));
-                return handler([destination, room, format, ...words]);
-            },
-        };
-    }
-
     /** @param {import('./text.js').Width} width */
     function printer(width){
         return {
-            convention: /** @type {'cdecl'} */ ('cdecl'),
-            argBytes: 12 + 4 * 32,
             /** @param {number[]} args */
-            handler: (/** @type {number[]} */ [destination, room, format, ...slots])=>{
+            handler: (/** @type {number[]} */ [destination, room, format, list])=>{
                 const ansiArgument = (/** @type {number} */ at)=>A.read(at) ?? '(null)';
                 const wideArgument = (/** @type {number} */ at)=>W.read(at) ?? '(null)';
-                const text = formatToString(width.read(format) ?? '', slots, ansiArgument,
+                const text = formatToString(width.read(format) ?? '',
+                    varargsSlots(guest, at=>host.regionAt?.(at) ?? null, list), ansiArgument,
                     { readWideString: wideArgument, wide: width.wide });
                 if (destination === 0 || room === 0)
                 {

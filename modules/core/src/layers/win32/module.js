@@ -4998,6 +4998,7 @@ export function createWin32Module(){
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
                     ({ ...createShlwapiFunctions({
                         guest,
+                        regionAt: address=>memory.find(address) ?? null,
                         // The COM helpers call methods of the program's own objects.
                         drive: steps=>bridge.drive(steps),
                         // SHCreateStreamOnFile's streams are objects of shlwapi's own.

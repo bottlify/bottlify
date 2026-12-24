@@ -12,6 +12,7 @@ import { createParking, isParkedCall } from './parking.js';
 import { createDispatcher } from './dispatch.js';
 import { longMachine as machine64 } from './long-machine.fixture.js';
 import { WRITER_COLUMNS, WRITER_COUNTS, createWriterAccount } from '../../memory/internal/writers.js';
+import { shapeOf } from '../../../system/signature.js';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 
 /**
@@ -1441,10 +1442,7 @@ test('with call.hook on, a site hook writes the frame before its handler and the
         'loop.faces fellThrough eip=0x900000 esp=0x3000');
 });
 
-test('a variadic call near the top of the stack reads what is there and zero past it', ()=>{
-    // printf reads a fixed number of slots for its variable arguments; a call
-    // from a thread's first frame has fewer words than that above it, and
-    // past the stack is nothing the caller passed.
+test('a call near the top of the stack with fewer arguments than declared reads zero past it', ()=>{
     const top = 0x3010;
     const m = machine({
         esp: 0x3000,
@@ -1458,7 +1456,7 @@ test('a variadic call near the top of the stack reads what is there and zero pas
     /** @type {number[]} */
     let seen = [];
     m.dispatcher.register(1, {
-        name: 'msvcrt.dll!printf',
+        name: 'X.dll!Six',
         convention: Convention.CDECL,
         argBytes: 6 * 4,
         /** @param {number[]} args */
@@ -1471,6 +1469,25 @@ test('a variadic call near the top of the stack reads what is there and zero pas
     m.dispatcher.dispatch(1);
 
     assert.deepEqual(seen, [0x11, 0x22, 0x33, 0, 0, 0]);
+});
+
+test('a variadic function is handed its declared arguments and the address of the rest', ()=>{
+    const m = machine({ esp: 0x3000, args: [0x11, 0x22, 0x33] });
+    /** @type {number[]} */
+    let seen = [];
+    m.dispatcher.register(1, {
+        name: 'msvcrt.dll!printf', convention: Convention.CDECL,
+        ...shapeOf({ sig: 'int printf(const char *format, ...)' }),
+        /** @param {number[]} args */
+        handler: args=>{
+            seen = args.slice();
+            return 0;
+        },
+    });
+
+    m.dispatcher.dispatch(1);
+
+    assert.deepEqual(seen, [0x11, 0x3008]);
 });
 
 test('a read that fails inside no region at all still fails', ()=>{

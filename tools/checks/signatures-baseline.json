@@ -18,8 +18,7 @@
     "untyped": {
         "MSVCP71.dll": 2,
         "MSVCP80.dll": 2,
-        "MSVCP90.dll": 2,
-        "dhcpcsvc.dll": 1
+        "MSVCP90.dll": 2
     },
     "patches": {
         ">>> 0": 28,

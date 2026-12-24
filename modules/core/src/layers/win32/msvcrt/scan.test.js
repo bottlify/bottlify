@@ -8,11 +8,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createScanFunctions, SCAN_EOF, STANDARD_SCAN } from './scan.js';
 import { fakeMemory } from './harness.test.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { shapeOf } from '../../../system/signature.js';
+import { spreadLists } from './variadic.fixture.js';
 
 const build = ()=>{
     const memory = fakeMemory();
-    return { memory, table: createScanFunctions(memory) };
+    return { memory, table: spreadLists(createScanFunctions(memory), memory.guest,
+        memory.allocate(32 * 4)) };
 };
 
 /**
@@ -136,8 +138,8 @@ test('the scanners declare the variadic tail their pointers arrive in', ()=>{
     // The bridge reads exactly argBytes off the stack; declared with the
     // fixed part alone, every conversion is stored through a null pointer.
     const { table } = build();
-    assert.ok(argBytesOf(table.sscanf) >= 8 + 4 * 4);
-    assert.ok(argBytesOf(table._snscanf) >= 12 + 4 * 4);
+    assert.equal(shapeOf(table.sscanf).list, true);
+    assert.equal(shapeOf(table._snscanf).list, true);
     assert.equal(table.sscanf.convention, 'cdecl');
 });
 
@@ -265,7 +267,8 @@ test('sscanf_s takes each string buffer\'s size, and text too long for it ends t
 test('the universal runtime\'s scan reads C99\'s numbers and widths, stops at the unknown', ()=>{
     const fixture = build();
     const { memory } = fixture;
-    const standard = /** @type {any} */ (fixture.table)[STANDARD_SCAN];
+    const standard = /** @type {any} */ (spreadLists(
+        /** @type {any} */ (fixture.table)[STANDARD_SCAN], memory.guest, memory.allocate(32 * 4)));
     /** @param {string} input @param {string} format @param {number[]} pointers */
     const scan = (input, format, pointers)=>
         standard.sscanf.handler([memory.put(input), memory.put(format), ...pointers]);

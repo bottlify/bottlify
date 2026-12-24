@@ -803,6 +803,9 @@ export function byteText(bytes){
     return text;
 }
 
+/** How many argument slots a `va_list` is read for, since it carries no count. */
+const VA_LIST_SLOTS = 64;
+
 /**
  * The argument slots behind a `va_list`, read as one block.
  *
@@ -820,13 +823,16 @@ export function byteText(bytes){
  * @param {(address: number) => { base: number, size: number } | null} locate
  *         The region containing an address; null when nothing does, and then
  *         the whole window is read and a genuinely unmapped list faults there.
- * @param {number} list @param {number} slots
- * @param {number} [slotWords]  Two in a 64-bit process, whose slots are
- *         eight bytes (`wideSlots`).
- * @returns {number[]}
+ * @param {number} list
+ * @returns {number[]}  A 64-bit process's slots two dwords each (`wideSlots`); none of a null list.
  */
-export function varargsSlots(guest, locate, list, slots, slotWords = 1){
-    const words = slots * slotWords;
+export function varargsSlots(guest, locate, list){
+    if (list === 0)
+    {
+        return [];
+    }
+    const wide = guest.pointerSize === 8;
+    const words = VA_LIST_SLOTS * (wide ? 2 : 1);
     const width = words * 4;
     const at = wholeAddress(list);
     const region = locate(at);
@@ -843,7 +849,7 @@ export function varargsSlots(guest, locate, list, slots, slotWords = 1){
         values.fill(0, whole);
         values[whole] = paddedUnsigned(view, whole * 4, 4);
     }
-    return slotWords === 1 ? values : wideSlots(values);
+    return wide ? wideSlots(values) : values;
 }
 
 /**
@@ -861,7 +867,7 @@ export function wideSlots(values){
 }
 
 /** @param {number[]} values @returns {number} the dwords one argument takes, at least */
-const slotWordsOf = values=>(/** @type {{ slotWords?: number }} */ (values).slotWords ?? 1);
+export const slotWordsOf = values=>(/** @type {{ slotWords?: number }} */ (values).slotWords ?? 1);
 
 /**
  * What a printer over guest memory hands the engine: %Z's counted string read

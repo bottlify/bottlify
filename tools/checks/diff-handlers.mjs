@@ -30,6 +30,9 @@ import { DATA, ENDS, LOW, WINDOW, layerAt, outcome } from './check-wide-addresse
 
 /** How long one function's calls may take before the child is stopped. */
 const PATIENCE_MS = 8000;
+/** Where a variadic call's arguments after the declared ones lie, and how many are given. */
+const LIST = LOW + 0x30000;
+const TAIL = 16;
 
 /** @param {number} seed @returns {() => number} */
 const random = seed=>()=>{
@@ -69,7 +72,7 @@ function slotOf(next, kind){
 async function sideOf(root, bits){
     /** @param {string} path */
     const load = path=>import(pathToFileURL(join(root, 'modules/core/src', path)).href);
-    const { shapeOf } = await load('system/signature.js');
+    const { shapeOf, signatureIn } = await load('system/signature.js');
     const decode = await load('layers/bridge/internal/arguments.js');
     const { ORIGINAL_EXPORT } = await load('layers/win32/msvcrt/invalid-parameter.js');
     const make = ()=>layerAt(LOW, { bits, root });
@@ -117,7 +120,7 @@ async function sideOf(root, bits){
                         : at((address - 4) / 8 + 0x1000).high)
                     : address >= LOW && address < LOW + WINDOW - 4
                         ? view.getUint32(address - LOW, true) : 0),
-                }, -0x8000 - 8, args, args.high);
+                writeU32: ()=>{} }, -0x8000 - 8, args, args.high);
             }
             else
             {
@@ -125,6 +128,25 @@ async function sideOf(root, bits){
                     args[i] = low | 0;
                 });
                 decode.typedArguments?.(plan, args);
+            }
+            // A variadic's arguments lie in memory too, for a side that hands their address.
+            const sig = signatureIn(spec, { thiscall, name });
+            if (sig?.includes('...'))
+            {
+                const fixed = (shapeOf({ sig }, { thiscall }).argBytes ?? 0) >>> 2;
+                const view = new DataView(layer.window.buffer);
+                slots.slice(fixed).forEach(({ low, high }, i)=>{
+                    const slot = LIST - LOW + i * (bits >>> 3);
+                    view.setUint32(slot, low, true);
+                    if (bits === 64)
+                    {
+                        view.setUint32(slot + 4, high, true);
+                    }
+                });
+                if (shape.list)
+                {
+                    args[fixed] = LIST;
+                }
             }
             const { answer, threw } = await outcome(spec.handler, args);
             const number = typeof answer === 'number' || typeof answer === 'bigint';
@@ -188,6 +210,8 @@ async function child(){
                     word += bits === 64 && (shape.quadwords?.includes(word)
                         || shape.floats?.[word] === 'f64') ? 1 : 0;
                 }
+                kinds.push(...Array.from({ length: shape.list ? TAIL : 0 },
+                    ()=>pick(next, ['address', 'dword'])));
                 const given = kinds.map(kind=>slotOf(next, kind));
                 /** @type {string[]} */
                 const said = [];

@@ -229,8 +229,7 @@ export async function sweep(libraries, sets, prepare = ()=>{}, growth = GROWTH){
             const key = `${library}!${name}`;
             const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
             const shape = shapeOf(spec, { thiscall: spec.convention === 'thiscall', name });
-            const count = Math.max(1, (shape.argBytes ?? 16) >>> 2);
-            const plan = argumentPlan(count, shape);
+            const plan = argumentPlan(Math.max(1, (shape.argBytes ?? 16) >>> 2), shape);
             for (const [label, value] of sets)
             {
                 calls++;
@@ -240,7 +239,7 @@ export async function sweep(libraries, sets, prepare = ()=>{}, growth = GROWTH){
                     floor = await collected(collect);
                 }
                 const before = process.memoryUsage().external;
-                const args = new Array(count).fill(value | 0);
+                const args = new Array(plan.count).fill(value | 0);
                 typedArguments(plan, args);
                 const error = await outcome(handler, args);
                 const grown = process.memoryUsage().external - before;

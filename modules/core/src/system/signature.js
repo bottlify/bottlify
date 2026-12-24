@@ -34,11 +34,15 @@ const QUAD = new Set([...U64, ...I64, 'FILETIME', 'LUID', 'POINT', 'POINTL', 'SI
 const DOUBLE = new Set(['double', 'DOUBLE', 'DATE', 'GLdouble', 'GLclampd', 'REFTIME']);
 /** Floating types of four bytes. */
 const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclampf']);
-/** Structures wider than eight bytes, by their size in dwords: a pointer to a copy on x86-64. */
+/**
+ * Structures wider than eight bytes on x86-64, by their size in dwords on a 32-bit stack: a
+ * pointer to a copy there.
+ */
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
     ['D3DXVECTOR4', 4], ['D3DXCOLOR', 4], ['D3DCOLORVALUE', 4], ['D2D1_COLOR_F', 4],
-    ['PROPVARIANT', 4], ['_complex', 4], ['MSG', 7], ['Quality', 6]]);
+    ['PROPVARIANT', 4], ['_complex', 4], ['MSG', 7], ['Quality', 6],
+    ['DHCPCAPI_PARAMS_ARRAY', 2]]);
 
 /**
  * @typedef {Object} Layout
@@ -644,12 +648,14 @@ export function resultKindOf(written){
  *     (LONG_PTR, WPARAM), taken whole by its sign.
  * @property {Record<number, DwordKind>} dwords  Each dword that is not a signed one, with the kind
  *     it is taken as.
+ * @property {boolean} [list]  Whether it ends in `...`: the arguments past the declared ones are
+ *     handed as one more, the address of the first, which is a `va_list`.
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
-    'addresses', 'sizes', 'numbers', 'dwords', 'returns']);
+    'addresses', 'sizes', 'numbers', 'dwords', 'list', 'returns']);
 
 /**
  * A signature in its parts: the result's type as written, the name, and the
@@ -805,6 +811,10 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
         numbers: numbersOf(params, shift),
         dwords: dwordsOf(params, shift),
     };
+    if (args.at(-1) === '...')
+    {
+        shape.list = true;
+    }
     if (resultOf(result) === 'address')
     {
         shape.returns = 'pointer';
@@ -847,8 +857,8 @@ export const isDeclared = (spec, form)=>signatureIn(spec, form) !== undefined
 
 /**
  * A spec's call: its `sig`'s declaration, each field a spec names beside it
- * taking that field's place (what a signature cannot say, as a variadic's
- * count). A spec with no `sig` has only what it names.
+ * taking that field's place (what a signature cannot say, as a constructor's
+ * hidden flag). A spec with no `sig` has only what it names.
  *
  * A C++ function's decorated name is a declaration too (`name`, read by
  * `signatureOfName`). A thiscall's `this`, its first dword, is an address.
@@ -871,8 +881,8 @@ export function shapeOf(spec, form){
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
     }
     // A spec that says its own bytes, other than its signature's, has arguments the
-    // signature does not (a variadic's) or lacks some it has (a comment cut short): what the
-    // signature derives past the spec's own dwords is no argument of it.
+    // signature does not say (a constructor's virtual-base flag) or takes them elsewhere (in
+    // registers): what the signature derives past the spec's own dwords is no argument of it.
     if (spec.argBytes !== undefined && derived.argBytes !== undefined
         && spec.argBytes !== derived.argBytes)
     {

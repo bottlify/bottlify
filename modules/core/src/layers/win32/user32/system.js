@@ -20,6 +20,7 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { varargsSlots } from '../msvcrt/format.js';
+import { signed } from '../../../system/signature.js';
 import { formatWsprintf } from './wsprintf.js';
 import {
     ANSI_PAGE, LANGID_EN_US, OEM_PAGE, decodeAnsi, decodeOem, encodeAnsi, encodeAnsiInto,
@@ -75,8 +76,6 @@ import { messageParams } from '../common/message.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 
 /** GetSystemMetrics indices this build has a real answer for. */
-/** How many argument slots a `va_list` is read for, since it carries no count. */
-const VA_LIST_SLOTS = 64;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 
@@ -2079,14 +2078,27 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     };
 
     /** A wsprintf %s of a null pointer prints as `(null)`. @param {number} address */
-    const ansiOrNull = address=>((address >>> 0) === 0 ? '(null)' : guest.cstr(address, 0x10000));
+    const ansiOrNull = address=>(address === 0 ? '(null)' : guest.cstr(address, 0x10000));
 
     /** A wsprintf %S of a null pointer prints as a %s of one. @param {number} address */
-    const wideOrNull = address=>((address >>> 0) === 0 ? '(null)'
+    const wideOrNull = address=>(address === 0 ? '(null)'
         : guest.wstr(wholeAddress(address), 0x20000));
 
     /** A narrow character's byte, as the ANSI page has it. @param {number} byte */
     const byteChar = byte=>decodeAnsi(Uint8Array.of(byte));
+
+    /**
+     * wsprintf's text for a call: its format, and its arguments where `list` points.
+     *
+     * @param {string} format @param {number} list @param {boolean} wide
+     */
+    const printed = (format, list, wide)=>formatWsprintf(format,
+        varargsSlots(guest, address=>host.regionAt?.(address) ?? null, list),
+        { readString: ansiOrNull, readWideString: wideOrNull, byteChar, wide });
+    const printA = (/** @type {number[]} */ [out, format, list])=>
+        guest.writeAnsi(out, printed(ansiOrNull(format), list, false));
+    const printW = (/** @type {number[]} */ [out, format, list])=>
+        guest.writeWide(out, printed(wideOrNull(format), list, true));
 
     /** GetKeyNameTextA/W at one width. @param {boolean} wide */
     const keyNameText = wide=>({
@@ -5106,83 +5118,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             },
         },
 
-        /**
-         * cdecl, which is the part that matters: the caller pops the arguments,
-         * and the count is whatever it pushed. Declaring it stdcall would have
-         * the stub pop a fixed number and leave the guest's stack wrong, with
-         * the failure appearing somewhere else entirely.
-         *
-         * argBytes here says how many stack slots to *read*, not how many to
-         * pop -- a cdecl callee pops none. It has to cover the widest format a
-         * program might use, because a slot not read is a conversion that gets
-         * nothing, and the format string is what decides how many are actually
-         * consumed. Reading past what the caller pushed is safe for the same
-         * reason: those slots are never looked at. The same over-declaration
-         * under stdcall would corrupt the stack, which is why this one is
-         * spelled out rather than left to look like a mistake.
-         */
-        wsprintfA: {
-            sig: 'int wsprintfA(LPSTR lpOut, LPCSTR lpFmt, ...)',
-            convention: 'cdecl',
-            argBytes: 8 + 4 * 32,
-            /** @param {number[]} args */
-            handler: args=>{
-                const text = formatWsprintf(ansiOrNull(args[1]), args.slice(2),
-                    { readString: ansiOrNull, readWideString: wideOrNull, byteChar });
-                return guest.writeAnsi(args[0], text);
-            },
-        },
-
-        /**
-         * The wide form: the format and the output are UTF-16, `%s` takes a
-         * wide string and `%S` a byte one, the reverse of the byte form.
-         */
-        wsprintfW: {
-            sig: 'int wsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, ...)',
-            convention: 'cdecl',
-            argBytes: 8 + 4 * 32,
-            /** @param {number[]} args */
-            handler: args=>{
-                const text = formatWsprintf(wideOrNull(args[1]), args.slice(2),
-                    { readString: ansiOrNull, readWideString: wideOrNull, byteChar, wide: true });
-                return guest.writeWide(args[0], text);
-            },
-        },
-
-        /**
-         * wsprintfA with its arguments already on the caller's stack and a
-         * pointer to them: stdcall, because the count is fixed. The list
-         * carries no length, so a window of it is read and the format decides
-         * how much of that is meaningful -- and the window stops at the end of
-         * its region, as `varargsSlots` explains.
-         */
-        wvsprintfA: {
-            sig: 'int wvsprintfA(LPSTR lpOut, LPCSTR lpFmt, va_list arglist)',
-            /** @param {number[]} args */
-            handler: ([out, format, list])=>{
-                const varargs = varargsSlots(guest,
-                    address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS);
-                const text = formatWsprintf(ansiOrNull(format), varargs,
-                    { readString: ansiOrNull, readWideString: wideOrNull, byteChar });
-                return guest.writeAnsi(out, text);
-            },
-        },
-
-        /**
-         * wvsprintfA's list with wsprintfW's text: the format and the output
-         * are UTF-16, and `%s` takes a wide string.
-         */
-        wvsprintfW: {
-            sig: 'int wvsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, va_list arglist)',
-            /** @param {number[]} args */
-            handler: ([out, format, list])=>{
-                const varargs = varargsSlots(guest,
-                    address=>host.regionAt?.(address) ?? null, list, VA_LIST_SLOTS);
-                const text = formatWsprintf(wideOrNull(format), varargs,
-                    { readString: ansiOrNull, readWideString: wideOrNull, byteChar, wide: true });
-                return guest.writeWide(out, text);
-            },
-        },
+        /** wvsprintf, its list the arguments the caller pushed. */
+        wsprintfA: { sig: 'int wsprintfA(LPSTR lpOut, LPCSTR lpFmt, ...)',
+            convention: 'cdecl', handler: printA },
+        wsprintfW: { sig: 'int wsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, ...)',
+            convention: 'cdecl', handler: printW },
+        wvsprintfA: signed('int wvsprintfA(LPSTR lpOut, LPCSTR lpFmt, va_list arglist)',
+            { handler: printA }),
+        wvsprintfW: signed('int wvsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, va_list arglist)',
+            { handler: printW }),
 
         /**
          * Answers that the process is idle at once. Nothing here can tell

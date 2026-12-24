@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WSPRINTF_LIMIT, formatWsprintf } from './wsprintf.js';
+import { wideSlots } from '../msvcrt/format.js';
 
 const STRING = 0x1000;
 const WIDE = 0x2000;
@@ -89,4 +90,19 @@ test('no more than the buffer wsprintf may assume is written', ()=>{
     assert.equal(text, 'narrownarrow');
     const long = format('x'.repeat(2000));
     assert.equal(long.length, WSPRINTF_LIMIT - 1, 'room is left for the terminator');
+});
+
+test('a 64-bit caller\'s arguments are a slot of eight bytes each, a pointer whole', ()=>{
+    /** @param {(number | bigint)[]} values */
+    const slots = values=>wideSlots(values.flatMap(value=>[Number(BigInt.asIntN(32, BigInt(value))),
+        Number(BigInt.asIntN(32, BigInt(value) >> 32n))]));
+    /** @type {number[]} */
+    const read = [];
+    const options = { readString: (/** @type {number} */ at)=>(read.push(at), 'text'),
+        readWideString: ()=>'', byteChar: String.fromCharCode };
+    assert.equal(formatWsprintf('%d %s %c %u',
+        slots([-7, 0x5_0000_1000, 0x41, 0xffffffff]), options), '-7 text A 4294967295');
+    assert.deepEqual(read, [0x5_0000_1000]);
+    assert.equal(formatWsprintf('%p %Ix %I64d %x', slots([0x5_0000_1000, 0x7_0000_0001, -2n, 3]),
+        options), '0000000500001000 700000001 -2 3');
 });

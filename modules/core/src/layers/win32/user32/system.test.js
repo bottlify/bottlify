@@ -27,7 +27,8 @@ import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
+import { spreadLists } from '../msvcrt/variadic.fixture.js';
 
 const CLASS_NAME = 0x10000;
 const CLASS_STRUCT = 0x10100;
@@ -37,6 +38,8 @@ const RECT_BUFFER = 0x11200;
 const TEXT_BUFFER = 0x11300;
 const FORMAT_BUFFER = 0x11500;
 const OUT_BUFFER = 0x11600;
+/** Where a variadic call's arguments are put. */
+const VARIADIC_LIST = 0x11d00;
 const DEVMODE_BUFFER = 0x11800;
 const INPUT_BUFFER = 0x11a00;
 const KEYBOARD_BUFFER = 0x11c00;
@@ -294,7 +297,8 @@ function setup(
     // a guest call always arrives with the whole argument array.
     const table = /** @type {Record<string, { argBytes?: number, sig?: string, convention?: string,
         handler: (args: number[]) => number }>} */ (/** @type {unknown} */ (fns));
-    return { memory, queue, fns: table, contexts, clock, said, diverged, errors,
+    return { memory, queue, fns: spreadLists(table, memory.guest, VARIADIC_LIST),
+        contexts, clock, said, diverged, errors,
         screen, cursors, placed, sent };
 }
 
@@ -2247,8 +2251,6 @@ test('SPI_GETNONCLIENTMETRICS answers the frame the metrics describe and its fon
 });
 
 test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
-    // cdecl: the caller cleans up, so the count declared here says how many
-    // slots to read. Declaring too few is a conversion that gets nothing.
     const { memory, fns } = setup();
     memory.putString(FORMAT_BUFFER, '%s scored %d of %d');
     memory.putString(TEXT_BUFFER, 'Player');
@@ -2260,8 +2262,7 @@ test('wsprintfA reads its arguments off the stack and pops none of them', ()=>{
     assert.equal(written, 'Player scored 42 of 100'.length);
     assert.equal(fns.wsprintfA.convention, 'cdecl',
         'the caller pops these, and saying otherwise corrupts the guest stack');
-    assert.ok(argBytesOf(fns.wsprintfA) >= 8 + 4 * 4,
-        'and enough slots are read for a format with several conversions');
+    assert.equal(shapeOf(fns.wsprintfA).list, true);
 });
 
 test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16', ()=>{
@@ -2297,7 +2298,7 @@ test('wsprintfW formats wide, takes a wide %s and a narrow %S, and writes UTF-16
     assert.equal(readWide(OUT_BUFFER), 'Wide: narrow #7');
     assert.equal(written, 'Wide: narrow #7'.length);
     assert.equal(fns.wsprintfW.convention, 'cdecl');
-    assert.equal(argBytesOf(fns.wsprintfW), argBytesOf(fns.wsprintfA));
+    assert.equal(shapeOf(fns.wsprintfW).list, true);
 });
 
 test('wsprintf keeps the ANSI page: a byte of the format, a %s or a %c is itself', ()=>{
