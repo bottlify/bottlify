@@ -21,7 +21,7 @@ const MASKS = [undefined, 1, 2, 3, 4, 6];
  * @param {{ executors: number, ends: boolean, timed: boolean, turns?: number }} how  `ends`:
  *     threads end; `timed`: quanta are host time, as in a run, not instructions alone
  * @returns {{ picks: string[], did: Record<string, number>, sched: any }}  whose slice each was,
- *     where, and how many could run at it; and how often each thing was done
+ *     where, how many could run at it, and each stop; and how often each thing was done
  */
 export function runProgram(schedule, draw, { executors, ends, timed, turns = 400 }){
     const below = (/** @type {number} */ n)=>Math.floor(draw() * n);
@@ -118,13 +118,28 @@ export function runProgram(schedule, draw, { executors, ends, timed, turns = 400
             make();
         }
     };
+    /** Told of each call into the host, as the scheduler asked to be (`beforeTrap`). */
+    let crossing = /** @type {(() => void) | null} */ (null);
+    let stopped = false;
     /** @type {any} */
-    const cpu = { ...oneExecutorCpu, captureContext: ()=>({ saved: true }), restoreContext(){},
+    const cpu = { ...oneExecutorCpu, beforeTrap: (/** @type {() => void} */ told)=>{
+        crossing = told;
+    }, stop: ()=>{
+        stopped = true;
+        picks.push('stopped');
+    }, captureContext: ()=>({ saved: true }), restoreContext(){},
         newContext: (/** @type {any} */ { entry, stackTop })=>({ eip: entry, esp: stackTop }),
         processors: ()=>executors,
         runSlice: (/** @type {number} */ asked)=>{
             const self = sched.current();
             picks.push(`e0 ${self.name} of ${sched.readyCount()} ${sched.threadReady()}`);
+            stopped = false;
+            // Calls into the host, some long: the scheduler ends the slice at one of them.
+            for (let calls = below(3) * 200; calls > 0 && !stopped; calls--)
+            {
+                wall += 1 / 512;
+                crossing?.();
+            }
             wall += 0.125 * (1 + below(16));
             for (let acts = below(4); acts > 0 && sched.current() === self; acts--)
             {
