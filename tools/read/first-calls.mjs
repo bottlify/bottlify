@@ -97,7 +97,8 @@ export function densest(calls, span, top){
     const chosen = [];
     for (const one of stretches)
     {
-        if (chosen.length < top && chosen.every(other=>one.to <= other.from || one.from >= other.to))
+        if (chosen.length < top
+            && chosen.every(other=>one.to <= other.from || one.from >= other.to))
         {
             chosen.push(one);
         }
@@ -192,15 +193,16 @@ if (isMain(import.meta.url))
                 fit.of.toFixed(0)} ms in first calls of thread ${fit.thread}, the clocks laid`
                 + ' where that is most');
             const calls = threads.get(fit.thread) ?? [];
-            for (const slice of slices.filter(({ ms })=>ms >= FIT_MS)
-                .sort((one, two)=>two.ms - one.ms).slice(0, 4 * top))
+            for (const { startedAt, ms, thread, instructions } of slices
+                .filter(one=>one.ms >= FIT_MS).sort((one, two)=>two.ms - one.ms).slice(0, 4 * top))
             {
-                const from = slice.startedAt + fit.offset;
-                const inside = calls.filter(one=>one.at + one.ms > from && one.at < from + slice.ms);
-                console.log(`  ${(slice.startedAt / 1000).toFixed(2).padStart(8)} s ${
-                    slice.thread} ${slice.ms.toFixed(0)} ms, ${slice.instructions} instructions:`
-                    + ` ${msWithin(calls, from, from + slice.ms).toFixed(0)} ms in ${
-                        inside.length} first calls${inside.length > 0 ? `: ${largest(inside)}` : ''}`);
+                const from = startedAt + fit.offset;
+                const inside = calls.filter(one=>one.at + one.ms > from && one.at < from + ms);
+                const named = inside.length > 0 ? `: ${largest(inside)}` : '';
+                console.log(`  ${(startedAt / 1000).toFixed(2).padStart(8)} s ${thread} ${
+                    ms.toFixed(0)} ms, ${instructions} instructions: ${
+                    msWithin(calls, from, from + ms).toFixed(0)} ms in ${
+                    inside.length} first calls${named}`);
             }
         }
     }
