@@ -71,8 +71,30 @@ const FIELD_OF = FIELDS.flatMap(([name, bytes])=>new Array(bytes).fill(name));
  * otherwise than the program's own (`helpers.js`), and the address before EIP is the tier's.
  */
 const EXCUSED = new Set(['previousIp', 'xmm']);
+const EMPTY_X87 = 'an empty x87 register';
+
+/**
+ * By what name a byte of a state is excused so, or null: of the two fields, or of an x87
+ * register its tag calls empty, or of the quadword beside one that holds none (`x87Exact`). A
+ * program sees the last through MMX alone, whose registers these are, so they are kept, put
+ * back, and asked for where they tell.
+ *
+ * @param {Uint8Array} state @param {number} k
+ */
+function excuse(state, k){
+    const field = FIELD_OF[k];
+    if (field !== 'x87')
+    {
+        return EXCUSED.has(field) ? field : null;
+    }
+    const at = k - X87_AT;
+    const bit = 1 << (at >> 4);
+    return ((at & 8) !== 0 ? (state[EXACT_AT] & bit) === 0 : (state[EMPTY_AT] & bit) !== 0)
+        ? EMPTY_X87 : null;
+}
+
 /** The state's bytes that are always asked for, as one mark. @param {Uint8Array} state */
-const markOf = state=>String.fromCharCode(...state.filter((_, k)=>!EXCUSED.has(FIELD_OF[k])));
+const markOf = state=>String.fromCharCode(...state.filter((_, k)=>excuse(state, k) === null));
 
 /** Where a field begins in the state's bytes. @param {string} name */
 const fieldAt = name=>{
@@ -135,23 +157,7 @@ function readState(host, into){
         from < 0 ? into.fill(0, at, at + bytes) : into.set(block.subarray(from, from + bytes), at);
         at += bytes;
     }
-    return meant(into);
-}
-
-/**
- * A state without what no program can see in it: the value of an x87 register its tag says is
- * empty, and the quadword beside one that holds none (`x87Exact`). Code translated one way and
- * another leaves other bytes there.
- * @param {Uint8Array} state
- */
-function meant(state){
-    for (let slot = 0; slot < 8; slot++)
-    {
-        const at = X87_AT + slot * 16;
-        (state[EMPTY_AT] & 1 << slot) !== 0 && state.fill(0, at, at + 8);
-        (state[EXACT_AT] & 1 << slot) === 0 && state.fill(0, at + 8, at + 16);
-    }
-    return state;
+    return into;
 }
 
 /** @param {any} host @param {Uint8Array} state */
@@ -491,7 +497,7 @@ export function stretchRecorder(host, engine, config){
             // only where some other turn is the same without it.
             header.cutAt.push({ state: [...before], watched, stores, sum: sumAt(own, stores),
                 tells: own.readReg32('eip') === place && watched > 0
-                    ? [...tells].filter(k=>alike || !EXCUSED.has(FIELD_OF[k]))
+                    ? [...tells].filter(k=>alike || excuse(before, k) === null)
                     : [...before.keys()] });
         }
         if (count >= instructions)
@@ -926,8 +932,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
      * asked for, and of the one with the fewest bytes otherwise what those were. The memory is
      * summed for the first of these alone, and its ranges may be many. */
     const nearest = { arrivals: 0, alike: 0, bytes: Infinity, what: '' };
-    /** The cut's state as it is asked for, made once. */
-    const wanted = { cut: /** @type {any} */ (null), state: new Uint8Array(FIELD_BYTES) };
+    /** The cut's state, and by byte what it is excused as: null where it is asked for. */
+    const wanted = { cut: /** @type {any} */ (null), state: new Uint8Array(FIELD_BYTES),
+        excused: /** @type {(string | null)[]} */ ([]) };
     /** Whether the guest stands at that cut. */
     const atCut = (/** @type {NonNullable<ReturnType<typeof cutNow>>} */ cut)=>{
         if (host.readReg32('eip') >>> 0 !== next.eip)
@@ -937,13 +944,15 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         readState(host, state);
         if (wanted.cut !== cut)
         {
-            Object.assign(wanted, { cut, state: meant(Uint8Array.from(cut.state)) });
+            const { tells } = cut;
+            const own = Uint8Array.from(cut.state);
+            Object.assign(wanted, { cut, state: own, excused: FIELD_OF.map((_, k)=>
+                tells.includes(k) ? null : excuse(own, k)) });
         }
         let told = 0;
         for (let k = 0; k < FIELD_OF.length; k++)
         {
-            told += Number(state[k] !== wanted.state[k]
-                && (!EXCUSED.has(FIELD_OF[k]) || cut.tells.includes(k)));
+            told += Number(state[k] !== wanted.state[k] && wanted.excused[k] === null);
         }
         nearest.arrivals++;
         nearest.alike += Number(told === 0);
@@ -951,16 +960,18 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         {
             nearest.bytes = told;
             nearest.what = `${ahead()} from the count${told === 0 ? ', the loop\'s memory other'
-                : FIELD_OF.map((field, k)=>state[k] === wanted.state[k] ? '' : `, ${field}+${
-                    k - FIELD_OF.indexOf(field)} ${state[k].toString(16)} for ${
-                    wanted.state[k].toString(16)}`).join('')}`;
+                : FIELD_OF.map((field, k)=>state[k] === wanted.state[k]
+                    || wanted.excused[k] !== null ? '' : `, ${field}+${
+                        k - FIELD_OF.indexOf(field)} ${state[k].toString(16)} for ${
+                        wanted.state[k].toString(16)}`).join('')}`;
         }
         if (told > 0 || sumAt(host, cut.stores) !== cut.sum)
         {
             return false;
         }
         Object.assign(nearest, { arrivals: 0, alike: 0, bytes: Infinity });
-        FIELD_OF.forEach((field, k)=>state[k] === wanted.state[k] || excused.add(field));
+        wanted.excused.forEach((name, k)=>state[k] === wanted.state[k]
+            || excused.add(/** @type {string} */ (name)));
         return true;
     };
     /** How many instructions the entry is still away, by its own count. */
