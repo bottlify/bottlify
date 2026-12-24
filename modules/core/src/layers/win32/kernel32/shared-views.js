@@ -77,17 +77,27 @@ const PAGE = 4096;
 const FRAME = 65536;
 
 /**
- * How much of one borrowed physical piece agrees with the sparse page.
- * @param {Uint8Array} source @param {Uint8Array | undefined} page @param {number} start
+ * How many of `count` bytes of `source` from `from` agree with the sparse page from `start`.
+ *
+ * @param {Uint8Array} source @param {number} from @param {number} count
+ * @param {Uint8Array | undefined} page @param {number} start
  */
-function matching(source, page, start){
+function matching(source, from, count, page, start){
     let i = 0;
-    while (i < source.length && source[i] === (page?.[start + i] ?? 0))
+    while (i < count && source[from + i] === (page?.[start + i] ?? 0))
     {
         i++;
     }
     return i;
 }
+
+/**
+ * How many bytes from `done` of a view lie in one page of the section and one of its memory.
+ *
+ * @param {SharedView} view @param {number} done @param {number} most
+ */
+const pieceAt = (view, done, most)=>Math.min(most, PAGE - (view.offset + done) % PAGE,
+    PAGE - (view.address + done) % PAGE);
 
 /** @param {Parameters<typeof createSectionStore>[0]} run */
 export function createSharedViews(run){
@@ -161,95 +171,141 @@ export function createSharedViews(run){
         /** The history it leaves with, null where the view keeps none. @type {PageIndex | null} */
         next: null,
         changed: false,
-        /** Where in the view, for `gather`, the bytes folded began. */
+        /** Where in the view the bytes folded began. */
         done: 0,
-        /** For `compare`: the section's page, and where in it they began. */
-        page: /** @type {Uint8Array | undefined} */ (undefined),
-        start: 0,
-        /** How many of them agree with that page. */
+        /** For `compare`: how many of them agree with the section. */
         same: 0,
+    };
+    /** @param {SharedSection} section @param {SharedView} view */
+    const started = (section, view)=>{
+        if (look.view)
+        {
+            throw new Error('shared views: a look begun inside another');
+        }
+        look.section = section;
+        look.view = view;
     };
     const finished = ()=>{
         look.section = /** @type {any} */ (null);
         look.view = /** @type {any} */ (null);
         look.seen = undefined;
         look.next = null;
-        look.page = undefined;
     };
 
     /**
-     * Takes what differs of one physical piece into the section. A merge can change the page and
-     * its history, so they are looked up for every piece.
+     * Takes what differs of one page's piece of a view into the section. A merge can change
+     * the page and its history, so they are looked up for every piece.
      *
-     * @param {typeof look} at @param {number} offset @param {Uint8Array} source
+     * @param {number} done  Where in the view it lies.
+     * @param {Uint8Array} source @param {number} from @param {number} count
      */
-    const gather = (at, offset, source)=>{
-        const { section, view, seen } = at;
+    const gatherPiece = (done, source, from, count)=>{
+        const { section, view, seen } = look;
         const region = view.cow ? view.region : null;
         const copies = region?.copies;
-        const pos = view.offset + at.done + offset;
-        const key = Math.floor(pos / PAGE);
-        const start = pos % PAGE;
-        const address = view.address + at.done + offset;
+        const key = Math.floor((view.offset + done) / PAGE);
+        const start = (view.offset + done) % PAGE;
+        const address = view.address + done;
         const base = address - address % PAGE;
-        if (offset && copies?.copied?.has(base))
+        if (copies?.copied?.has(base))
         {
-            return at;
+            return;
         }
         const page = section.pages.get(key);
-        const before = seen ? seen.get(key) : page;
-        if (matching(source, before, start) < source.length)
+        if (matching(source, from, count, seen ? seen.get(key) : page, start) < count)
         {
             const protection = region?.pages?.get(base) ?? region?.protect ?? 0;
             if (copies && copyOnWrite(protection))
             {
                 (copies.copied ??= new Set()).add(base);
                 region?.pages?.set(base, writtenCopy(protection));
-                return at;
+                return;
             }
-            if (at.next === emptyPages)
+            if (look.next === emptyPages)
             {
-                view.seen = at.next = store.index();
+                view.seen = look.next = store.index();
             }
             if (!seen)
             {
-                at.next?.observe(key, section.pages);
+                look.next?.observe(key, section.pages);
             }
             if (section.pages === emptyPages)
             {
                 section.pages = store.index();
             }
-            section.pages.merge(key, start, source, at.next ?? undefined);
+            section.pages.merge(key, start, source.subarray(from, from + count),
+                look.next ?? undefined);
             if (!section.pages.size)
             {
                 section.pages = emptyPages;
             }
-            if (!at.changed)
+            if (!look.changed)
             {
                 // A later merge may fail after this page became visible.
                 section.version++;
                 counts.flushed++;
-                at.changed = true;
+                look.changed = true;
             }
         }
-        else if (!seen && page && at.next)
+        else if (!seen && page && look.next)
         {
-            if (at.next === emptyPages)
+            if (look.next === emptyPages)
             {
-                view.seen = at.next = store.index();
+                view.seen = look.next = store.index();
             }
-            at.next.observe(key, section.pages);
+            look.next.observe(key, section.pages);
         }
-        return at;
     };
 
-    /** @param {typeof look} at @param {number} offset @param {Uint8Array} piece */
-    const compare = (at, offset, piece)=>{
-        if (at.same === offset)
+    /** @param {null} seed @param {number} offset @param {Uint8Array} source */
+    const gather = (seed, offset, source)=>{
+        for (let from = 0; from < source.length;)
         {
-            at.same = offset + matching(piece, at.page, at.start + offset);
+            const done = look.done + offset + from;
+            const count = pieceAt(look.view, done, source.length - from);
+            gatherPiece(done, source, from, count);
+            from += count;
         }
-        return at;
+        return seed;
+    };
+
+    /** Up to the first byte that differs. @param {null} seed @param {number} offset
+     * @param {Uint8Array} source */
+    const compare = (seed, offset, source)=>{
+        const { section, view } = look;
+        for (let from = 0; from < source.length && look.same === offset + from;)
+        {
+            const done = look.done + offset + from;
+            const count = pieceAt(view, done, source.length - from);
+            const page = section.pages.get(Math.floor((view.offset + done) / PAGE));
+            // A page nobody wrote is what a new view has already.
+            look.same += !page && view.version === undefined ? count
+                : matching(source, from, count, page, (view.offset + done) % PAGE);
+            from += count;
+        }
+        return seed;
+    };
+
+    /**
+     * A view's history of the pages in [`done`, `end`) of it, which it shows now.
+     *
+     * @param {SharedSection} section @param {SharedView} view
+     * @param {number} done @param {number} end
+     */
+    const observe = (section, view, done, end)=>{
+        for (; done < end; done += pieceAt(view, done, end - done))
+        {
+            const key = Math.floor((view.offset + done) / PAGE);
+            const page = section.pages.get(key);
+            if (page && view.seen === emptyPages)
+            {
+                view.seen = store.index();
+            }
+            if (view.seen && view.seen !== emptyPages && (page || view.version !== undefined))
+            {
+                view.seen.observe(key, section.pages);
+            }
+        }
     };
 
     /**
@@ -279,8 +335,7 @@ export function createSharedViews(run){
         }
         const current = view.version === section.version;
         const length = Math.max(0, Math.min(view.length, section.size - view.offset));
-        look.section = section;
-        look.view = view;
+        started(section, view);
         look.seen = view.seen;
         look.next = view.seen ?? (sharing ? emptyPages : null);
         look.changed = false;
@@ -292,13 +347,13 @@ export function createSharedViews(run){
         {
             for (let done = 0; done < length;)
             {
-                const start = (view.offset + done) % PAGE;
-                const address = view.address + done;
-                const count = Math.min(length - done, PAGE - start, PAGE - address % PAGE);
-                if (!copies?.copied?.has(address - address % PAGE))
+                // At once what lies together: each fold makes a view. A page at a time where
+                // some are the process's own copies, not to be read for nothing.
+                const count = copies ? pieceAt(view, done, length - done) : length - done;
+                if (!copies?.copied?.has(view.address + done - (view.address + done) % PAGE))
                 {
                     look.done = done;
-                    view.foldBytes(address, count, gather, look);
+                    view.foldBytes(view.address + done, count, gather, null);
                 }
                 done += count;
             }
@@ -324,52 +379,50 @@ export function createSharedViews(run){
      * @param {SharedSection} section @param {SharedView} view
      */
     const refresh = (section, view)=>{
-        const end = Math.min(section.size, view.offset + view.length);
-        let seen = view.seen;
+        const length = Math.min(section.size - view.offset, view.length);
+        const copies = view.cow ? view.region?.copies : null;
+        started(section, view);
         try
         {
-            for (let pos = view.offset; pos < end;)
+            for (let done = 0; done < length;)
             {
-                const key = Math.floor(pos / PAGE);
-                const start = pos % PAGE;
-                const address = view.address + pos - view.offset;
-                const count = Math.min(end - pos, PAGE - start, PAGE - address % PAGE);
-                const page = section.pages.get(key);
-                const copies = view.cow ? view.region?.copies : null;
+                const address = view.address + done;
+                const count = copies ? pieceAt(view, done, length - done) : length - done;
+                if (copies?.copied?.has(address - address % PAGE))
+                {
+                    done += count;
+                    continue;
+                }
                 // A stale view is refreshed in full, even if the guest edited
                 // it outside its turn. Compare before issuing an unchanged write.
-                if (!copies?.copied?.has(address - address % PAGE)
-                    && (page || view.version !== undefined))
+                look.done = done;
+                look.same = 0;
+                // End the borrow before the first guest write.
+                view.foldBytes(address, count, compare, null);
+                const { same } = look;
+                if (same < count)
                 {
-                    look.page = page;
-                    look.start = start;
-                    look.same = 0;
-                    // End the borrow before the first guest write.
-                    view.foldBytes(address, count, compare, look);
-                    const { same } = look;
-                    if (same < count)
+                    // The rest of the page that differs, and on from there.
+                    const at = done + same;
+                    const rest = pieceAt(view, at, count - same);
+                    const start = (view.offset + at) % PAGE;
+                    const page = section.pages.get(Math.floor((view.offset + at) / PAGE));
+                    if (page)
                     {
-                        if (page)
-                        {
-                            view.write(address + same, page.subarray(start + same, start + count));
-                        }
-                        else
-                        {
-                            view.zero(address + same, count - same);
-                        }
-                        // Synchronization itself is not a private guest store.
-                        copies?.watch?.take(address, count);
+                        view.write(view.address + at, page.subarray(start, start + rest));
                     }
-                    if (page && seen === emptyPages)
+                    else
                     {
-                        view.seen = seen = store.index();
+                        view.zero(view.address + at, rest);
                     }
-                    if (seen && seen !== emptyPages)
-                    {
-                        seen.observe(key, section.pages);
-                    }
+                    // Synchronization itself is not a private guest store.
+                    copies?.watch?.take(address, same + rest);
+                    observe(section, view, done, at + rest);
+                    done = at + rest;
+                    continue;
                 }
-                pos += count;
+                observe(section, view, done, done + count);
+                done += count;
             }
         }
         finally
@@ -377,7 +430,7 @@ export function createSharedViews(run){
             finished();
         }
         view.version = section.version;
-        if (seen && !seen.size)
+        if (view.seen && !view.seen.size)
         {
             view.seen = emptyPages;
         }
