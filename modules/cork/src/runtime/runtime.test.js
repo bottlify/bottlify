@@ -3387,6 +3387,33 @@ for (const callReturn of [true, false])
     });
 }
 
+test('code run in a trap that goes where no code is, a call waiting, says all it ran', async()=>{
+    // call F; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap: inc esi; inc esi; jmp to the
+    // address nothing lies at, where no call waits.
+    const PORT = 0xb077;
+    /** @type {{ kind: string, retired: number, eip: number }[]} */
+    const inside = [];
+    const m = machine({ trapPort: PORT, leafCalls: false }, undefined, { trap: ()=>{
+        const view = new DataView(m.memory.buffer);
+        const eip = view.getUint32(m.layout.eip, true);
+        const { kind, retired } = m.runtime.run(m.runtime.entryOf(0x1200), 1000);
+        inside.push({ kind, retired, eip: view.getUint32(m.layout.eip, true) });
+        view.setUint32(m.layout.eip, eip, true);
+        return 0;
+    } });
+    m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0xf4]);
+    m.write(0x1100, [0x66, 0xba, PORT & 0xff, PORT >> 8, 0xef, 0xc3]);
+    m.write(0x1200, [0x46, 0x46, 0xe9, ...le32(0xffffffff - 0x1207)]);
+    m.setReg(4, 0x80000);
+    for (const at of [CODE, 0x1100, 0x1200])
+    {
+        m.runtime.noteHot(at);
+        await m.runtime.translatePending();
+    }
+    assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+    assert.deepEqual(inside, [{ kind: 'untranslated', retired: 3, eip: 0xffffffff }]);
+});
+
 test('a block profile counts each jump back to a loop\'s head as one', async()=>{
     // mov ecx, 100; L: inc eax; test cl, 1; jz S; inc edx; S: dec ecx; jnz L; hlt -- a loop
     // of three blocks, its jump back taken 99 times.
