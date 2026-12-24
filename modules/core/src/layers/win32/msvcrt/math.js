@@ -99,6 +99,20 @@ function nextAfter(x, y){
 }
 
 /**
+ * modff, which a 32-bit msvcrt.dll has not: the fraction, the whole part stored. An infinity,
+ * whose fraction is a zero of its sign, and a NaN are the handler's.
+ *
+ * @param {{ fpu: import('./float.js').FloatHost, guest: import('../common/guest.js').Guest }} host
+ */
+export const modffEntry = host=>guestEntry(inGuestMath.modff, MATH_CODE.modff, host,
+    { noRoom: 0, ...returningSingle(host.fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
+        const x = readSingle([bits], 0);
+        const whole = Number.isFinite(x) ? Math.trunc(x) : x;
+        host.guest.setF32(wholeAddress(out), whole);
+        return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : Math.sign(x) * 0;
+    }) });
+
+/**
  * @typedef {Object} MathHost
  * @property {import('../common/guest.js').Guest} guest  What the handlers and the
  *     routines in the guest read and write, at the process's width: a 64-bit
@@ -109,6 +123,9 @@ function nextAfter(x, y){
  *     Where `_ftol`'s handler puts EDX; without it `_ftol` is its x86 alone.
  * @property {(code: number) => void} [errno]  The calling thread's errno.
  */
+
+/** MXCSR's exception flags. */
+const SSE = Object.freeze({ INVALID: 0x1, ZERO_DIVIDE: 0x4, OVERFLOW: 0x8, INEXACT: 0x20 });
 
 /**
  * The one-argument functions, by name, shared between both calling shapes:
@@ -254,7 +271,21 @@ export function createMathFunctions(host){
     const fpu = host.fpu;
 
     /**
-     * JavaScript's answer, and errno as msvcrt sets it for the arguments.
+     * Raises in MXCSR what a 64-bit runtime's own arithmetic would have; the x87 a
+     * 32-bit one computes on is left as it is.
+     *
+     * @param {number} flags
+     */
+    const raise = flags=>{
+        if (host.guest.pointerSize === 8 && fpu.mxcsr && fpu.setMxcsr)
+        {
+            fpu.setMxcsr(fpu.mxcsr() | flags);
+        }
+    };
+
+    /**
+     * JavaScript's answer, and errno and the exception flags as msvcrt has them for
+     * the arguments.
      *
      * @param {number[]} args @param {number} result
      */
@@ -262,10 +293,13 @@ export function createMathFunctions(host){
         if (Number.isNaN(result) && !args.some(Number.isNaN))
         {
             host.errno?.(EDOM);
+            raise(SSE.INVALID);
         }
         else if (!Number.isFinite(result) && args.every(Number.isFinite))
         {
             host.errno?.(ERANGE);
+            // An infinity of a zero is a pole's, log's and a negative power's.
+            raise(args.includes(0) ? SSE.ZERO_DIVIDE : SSE.OVERFLOW | SSE.INEXACT);
         }
         return result;
     };
@@ -497,6 +531,8 @@ export function createMathFunctions(host){
         modf: signed(
             'double modf(double x, double *intptr)',
             guestEntry(inGuestMath.modf, MATH_CODE.modf, floatHost)),
+
+        ...wide ? { modff: modffEntry(floatHost) } : {},
 
         /** In the guest */
         floor: signed('double floor(double x)', guestEntry(inGuest.floor, COMPILED.floor, host)),
