@@ -55,8 +55,9 @@ const IMPORTS = {
     'KERNEL32.dll': {
         undecorated: [
             'ExitProcess@4', 'GetStdHandle@4', 'WriteFile@20', 'RaiseException@16',
-            'OpenThread@12', 'SuspendThread@4', 'GetThreadContext@8', 'SetThreadContext@8', 'ResumeThread@4',
-            'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4', 'QueueUserAPC@12',
+            'OpenThread@12', 'SuspendThread@4', 'GetThreadContext@8', 'SetThreadContext@8',
+            'ResumeThread@4', 'CreateThread@24', 'WaitForSingleObject@8', 'Sleep@4',
+            'QueueUserAPC@12',
             'SleepEx@8', 'WaitForSingleObjectEx@12', 'CreateEventA@16', 'SetEvent@4',
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
             'GetCurrentThread@0', 'GetSystemInfo@4', 'IsProcessorFeaturePresent@4', 'GetVersion@0',
