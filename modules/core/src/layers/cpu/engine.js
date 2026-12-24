@@ -75,8 +75,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [staleSpan]  Cork's own, with `space`: the span the stores into code reached
  *     since the runtime last looked, as two quadwords (the first byte complemented, one past the
  *     last), in place of the tables' 32-bit one.
- * @property {number} [hashShift]  The entry hash's slot is `(eip * 0x9e3779b1) >>> hashShift`
- *     (16, a hash of 2^16 slots, when absent).
+ * @property {number} [hashShift]  32 less the bits of a slot's number in the entry hash (16, a
+ *     hash of 2^16 slots, when absent; 22 at the most): which slot, `slotOf` in cork's
+ *     `runtime/entries.js` says.
  * @property {number} regs         8 × i32 (eax ecx edx ebx esp ebp esi edi); 16 × i64 at 64.
  * @property {number} eip
  * @property {number} previousIp
@@ -633,6 +634,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} regions          Translated and live.
  * @property {number} entries          Entry points in the hash (in the map alone, without
  *     tail calls).
+ * @property {{ mean: number, most: number }} [entryLooks]  How many slots of the hash a search
+ *     looks at for an entry in it.
  * @property {number} modules          Wasm modules instantiated.
  * @property {number} [relinks]        Relinks begun: the running regions gathered into big modules.
  * @property {number} [relinked]       Regions switched to a relinked module's function.
