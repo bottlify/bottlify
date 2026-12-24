@@ -264,6 +264,30 @@ function looping(walk, at, link){
 /** @param {number} a @param {number} b */
 const ascending = (a, b)=>a - b;
 
+/** Room for the way `waysOn` answers past a call. @type {number[]} */
+const WAY = [0];
+
+/**
+ * Whether a region holds so little of the loop round a switch that what it runs leaves it: more
+ * ways were cut by its room than cases came in. A bytecode interpreter's loop is entered at each
+ * return from what its cases call, and was formed again for every one: 256 blocks of 114 cases,
+ * 207 ways cut. Lua's, of 44 cases that ran, fits but for 17, and is worth its copies.
+ * @param {Region} region @param {Block} block  the switch's
+ */
+function tooSmallFor({ blocks, stops }, block){
+    const held = new Set(blocks.map(({ start })=>start));
+    const cut = new Set();
+    for (const one of blocks)
+    {
+        for (const way of waysOn(one, WAY))
+        {
+            !held.has(way) && !stops?.includes(way) && cut.add(way);
+        }
+    }
+    const cases = new Set(block.exit.targets.filter(target=>held.has(target)));
+    return cut.size > cases.size;
+}
+
 /** @param {Region} region @param {number} entryTop
  * @param {(address: number, top: number) => number} holderAt  its facts, or `NO_FACTS`
  * @param {(facts: number, address: number) => boolean} holds
@@ -283,12 +307,10 @@ export function stopsOf(region, entryTop, holderAt, holds, switchOnce = false){
             const block = blocks[at];
             const flags = walk.flags[at];
             const top = tracked === null ? entryTop : tracked.states[at]?.top;
-            // A loop's switch in a region too small for its cases: entered at each case and at
-            // each return from what a case calls, a bytecode interpreter's loop was formed again
-            // for every one of them. Whoever holds the switch goes on from there.
+            // Whoever holds the switch of a loop that does not fit goes on from there.
             if (switchOnce && region.full && block.exit.table !== undefined && top !== undefined
                 && !(flags & INSIDE) && block.start !== entry
-                && holderAt(block.start, top) !== NO_FACTS)
+                && holderAt(block.start, top) !== NO_FACTS && tooSmallFor(region, block))
             {
                 stops.push(block.start);
                 continue;
