@@ -16,7 +16,7 @@ import {
     GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, RELEASE_PART, TABLES,
     createAddressIndex, createHeapAllocator, createHeapFunctions, freeRunEnd, heapRunEnd,
 } from './heap.js';
-import { PageRun } from './process-memory.js';
+import { createPageRun } from './process-memory.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { GUEST_HEAP, createGuestHeap } from './guest-heap.js';
 
@@ -2361,7 +2361,7 @@ test('VirtualQuery of a copy-on-write view looks at the writes of the run it ans
     // Who asks of a buffer is told to its end, and no page past it is looked at.
     looked = 0;
     const from = (written + 1) * PAGE_SIZE;
-    const run = new Float64Array(PageRun.SIZE);
+    const run = createPageRun();
     /** @type {any} */ (fns)[PAGE_STATE](from, from + 2 * PAGE_SIZE, run);
     assert.deepEqual([...run], [0x1000, 0x08, from + 2 * PAGE_SIZE]);
     assert.ok(looked <= 3, `${looked} pages looked at for a buffer of two`);

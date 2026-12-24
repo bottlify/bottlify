@@ -36,7 +36,7 @@ import {
     heapReAllocLongCode, heapSizeLongCode,
 } from './guest-heap-long.js';
 import { createPageRuns, firstEndingAfter } from './page-runs.js';
-import { PageRun } from './process-memory.js';
+import { PageRun, createPageRun } from './process-memory.js';
 import { copyOnWrite, imageWriteCopy, protectionWithin, writtenCopy } from './view-rights.js';
 import { argBytesOf, shapeOf, signed } from '../../../system/signature.js';
 
@@ -2456,7 +2456,7 @@ export function createHeapFunctions(host){
         return answer(out, page, page, PAGE_NOACCESS, limit - page, MEM_RESERVE, 0, MEM_PRIVATE);
     };
     /** `committedTo`'s, for one question at a time. */
-    const pageRun = new Float64Array(PageRun.SIZE);
+    const pageRun = createPageRun();
     /** Whether every page of [from, to) is committed. @param {number} from @param {number} to */
     const committedTo = (from, to)=>{
         for (let page = from; page < to; page = pageRun[PageRun.END])
