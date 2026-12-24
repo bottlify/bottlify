@@ -27,7 +27,8 @@
  *     store?: any, evictOthers?: boolean, prefetch?: boolean, preload?: boolean, local?: boolean,
  *     progress?: (state: { bytes: number, total: number } | { unbacked: string }) => void,
  *     indexSha256?: string,
- *     retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number } }} BundleLayer
+ *     retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number,
+ *         stallMs?: number } }} BundleLayer
  */
 
 /**
@@ -470,6 +471,8 @@
  * @property {number} [bundle.retry.attempts]     Including the first. Default 6.
  * @property {number} [bundle.retry.baseDelayMs]  Doubled each attempt. Default 250.
  * @property {number} [bundle.retry.maxDelayMs]   Ceiling for that. Default 10000.
+ * @property {number} [bundle.retry.stallMs]      How long an attempt may go without a byte
+ *     arriving before it is aborted, a failed one. Default 20000.
  * @property {BundleLayer[]} [bundle.layers]  Bundles the bottle stands on - a
  *           runtime built once and shared by bottles - under it on C:, the
  *           first over the next. A layer is a bottle's system files alone:
