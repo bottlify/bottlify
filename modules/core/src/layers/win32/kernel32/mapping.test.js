@@ -325,6 +325,55 @@ test('a section\'s handle is granted what it was made or opened for, and no view
     assert.equal(query(open(FILE_MAP_READ | 1)), 0);
 });
 
+test('a view asks its handle for what its protection needs, by either call', ()=>{
+    // MapViewOfFile makes a protection of its access (viewProtection) and NtMapViewOfSection is
+    // given one: to write asks SECTION_MAP_WRITE alone, anything else SECTION_MAP_READ, to
+    // execute SECTION_MAP_EXECUTE beside, for which FILE_MAP_EXECUTE serves (winnt.h's
+    // SECTION_MAP_EXECUTE_EXPLICIT, "all access rights except" it in FILE_MAP_ALL_ACCESS).
+    /** @type {Map<number, number | null>} */
+    const rights = new Map();
+    const { fns, errors, bytes } = setup({ 0x500: 'shared' }, {
+        handleAccess: (/** @type {number} */ handle)=>rights.get(handle) ?? null,
+        granted: (/** @type {number} */ handle, /** @type {number | null} */ access)=>
+            rights.set(handle, access) });
+    const at = new DataView(bytes.buffer);
+    fns.CreateFileMappingA.handler([0xffffffff, 0, 0x40, 0, 0x1000, 0x500]);
+    const { NtMapViewOfSection } = fns.CreateFileMappingW.natives;
+    /** The accesses a view may ask, with the page protection each one is. */
+    const VIEWS = /** @type {const} */ ([[0, 0x01], [1, 0x08], [2, 0x04], [4, 0x02], [6, 0x04],
+        [0xf001f, 0x04], [0x21, 0x80], [0x22, 0x40], [0x24, 0x20], [0x26, 0x40]]);
+    for (const [opened, may] of /** @type {[number, string][]} */ ([
+        [2, 'write, read or write, all'], [4, 'none, copy, read'],
+        [6, 'none, copy, write, read, read or write, all'],
+        [0x24, 'none, copy, read, copy and run, read and run'],
+        [0x0c, 'none, copy, read, copy and run, read and run'],
+        [0x22, 'write, read or write, all, write and run, read, write and run'],
+        [0xf001f, 'every one'], [0x10000000, 'every one']]))
+    {
+        const NAMES = ['none', 'copy', 'write', 'read', 'read or write', 'all', 'copy and run',
+            'write and run', 'read and run', 'read, write and run'];
+        const handle = fns.OpenFileMappingA.handler([opened, 0, 0x500]);
+        assert.notEqual(handle, 0, `opened for ${opened}`);
+        const mapped = VIEWS.map(([access])=>{
+            errors.length = 0;
+            const view = fns.MapViewOfFile.handler([handle, access, 0, 0, 0]);
+            assert.ok(view !== 0 || errors.at(-1) === 5, 'ERROR_ACCESS_DENIED');
+            return view !== 0;
+        });
+        assert.equal(mapped.every(Boolean) ? 'every one'
+            : NAMES.filter((_, k)=>mapped[k]).join(', '), may, `opened for ${opened}`);
+        const native = VIEWS.map(([, page])=>{
+            at.setUint32(0x300, 0, true);
+            at.setUint32(0x310, 0, true);
+            const status = Number(NtMapViewOfSection.handler([handle, 0xffffffff, 0x300, 0, 0, 0,
+                0x310, 1, 0, page])) >>> 0;
+            assert.ok(status === 0 || status === 0xc0000022, 'STATUS_ACCESS_DENIED');
+            return status === 0;
+        });
+        assert.deepEqual(native, mapped, `opened for ${opened}, by NtMapViewOfSection`);
+    }
+});
+
 // Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
 // every byte lies within the section. What a refusal answers is Wine's tests' to say:
 // ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte

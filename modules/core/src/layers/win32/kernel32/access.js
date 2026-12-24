@@ -62,11 +62,12 @@ const FILE_RIGHTS = { own: 0x01ff, read: READ_CONTROL | SYNCHRONIZE | 0x0089,
 /**
  * Each kind's own rights, and what its generic rights stand for (winnt.h's
  * MUTANT_*, EVENT_*, SEMAPHORE_*, TIMER_*, KEYEDEVENT_*, THREAD_*, FILE_* and the objects'
- * generic mappings); `implied`, a right that carries a lesser one with it; `bounded`, a kind
+ * generic mappings); `implied`, a right that carries a lesser one with it; `beside`, a right its
+ * *_ALL_ACCESS leaves out; `bounded`, a kind
  * whose duplicate cannot be granted a right its source handle lacks.
  *
  * @type {Record<string, { own: number, read: number, write: number, execute: number,
- *     implied?: [number, number][], bounded?: boolean }>}
+ *     implied?: [number, number][], bounded?: boolean, beside?: number }>}
  */
 const KINDS = {
     mutex: { own: QUERY_STATE, read: READ_CONTROL | QUERY_STATE, write: READ_CONTROL,
@@ -97,8 +98,10 @@ const KINDS = {
         execute: READ_CONTROL | SYNCHRONIZE | 0x1001,
         implied: [[0x0400, 0x1000], [0x0200, 0x2000]] },
     // A section's: QUERY, MAP_WRITE, MAP_READ, MAP_EXECUTE and EXTEND_SIZE,
-    // FILE_MAP_* by another name; a section has no SYNCHRONIZE of its own.
-    mapping: { own: 0x001f, read: READ_CONTROL | 0x0005, write: READ_CONTROL | 0x0002,
+    // FILE_MAP_* by another name; a section has no SYNCHRONIZE of its own. FILE_MAP_EXECUTE
+    // is a right beside them, which SECTION_ALL_ACCESS leaves out.
+    mapping: { own: 0x001f, beside: 0x0020, read: READ_CONTROL | 0x0005,
+        write: READ_CONTROL | 0x0002,
         execute: READ_CONTROL | 0x0008 },
     // FILE_READ_DATA and on, FILE_ALL_ACCESS's low bits. FILE_GENERIC_READ is
     // READ_DATA, READ_ATTRIBUTES, READ_EA; _WRITE WRITE_DATA, APPEND_DATA,
@@ -150,7 +153,8 @@ export function mappedAccess(kind, desired){
         return null;
     }
     const all = (STANDARD_RIGHTS_ALL | rights.own) >>> 0;
-    let granted = (asked & all) | ((asked & GENERIC_READ) ? rights.read : 0)
+    let granted = (asked & (all | (rights.beside ?? 0)))
+        | ((asked & GENERIC_READ) ? rights.read : 0)
         | ((asked & GENERIC_WRITE) ? rights.write : 0)
         | ((asked & GENERIC_EXECUTE) ? rights.execute : 0);
     for (const [right, lesser] of rights.implied ?? [])
@@ -201,8 +205,8 @@ export function grantedAccess(kind, desired){
     {
         return { error: ERROR_PRIVILEGE_NOT_HELD };
     }
-    const known = all | MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_EXECUTE | GENERIC_WRITE
-        | GENERIC_READ;
+    const known = all | (rights.beside ?? 0) | MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_EXECUTE
+        | GENERIC_WRITE | GENERIC_READ;
     if (asked === 0 || (asked & ~known) !== 0)
     {
         return { error: ERROR_ACCESS_DENIED };

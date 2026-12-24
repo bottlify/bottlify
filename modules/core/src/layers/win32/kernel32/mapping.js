@@ -18,7 +18,9 @@ import { laidRanges } from '../../../system/laid-image.js';
 import { imageLayout } from '../../loader/internal/image.js';
 import { imageKind, parsePe } from '../../loader/internal/pe.js';
 import { allows, grantedAccess, mappedAccess } from './access.js';
-import { copyOnWrite, sectionRights, viewProtection } from './view-rights.js';
+import {
+    copyOnWrite, sectionRights, viewAllowed, viewNeeds, viewProtection,
+} from './view-rights.js';
 import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
 import { PROCESS_VM_OPERATION } from './process-target.js';
@@ -98,13 +100,6 @@ const FILE_MAP_ALL_ACCESS = 0xf001f;
 const SECTION_QUERY = 0x0001;
 const SECTION_RIGHTS = 0x000f;
 const STANDARD_RIGHTS_REQUIRED = 0x000f0000;
-/**
- * The rights a view asks of its section: FILE_MAP_COPY is SECTION_QUERY, which
- * every one has, and SECTION_MAP_EXECUTE alone maps nothing executable -
- * FILE_MAP_EXECUTE does - so neither is asked.
- */
-const VIEW_RIGHTS = FILE_MAP_WRITE | FILE_MAP_READ | FILE_MAP_EXECUTE;
-
 /** A file handle's rights an executable section asks of it. */
 const FILE_READ_DATA = 0x0001;
 const FILE_WRITE_DATA = 0x0002;
@@ -895,6 +890,17 @@ export function createMappingFunctions(host){
     const madeRights = page=>STANDARD_RIGHTS_REQUIRED | SECTION_QUERY
         | sectionRights(page) & SECTION_RIGHTS;
 
+    /**
+     * Whether a view of a protection is within its section's and its handle's rights.
+     *
+     * @param {number} handle @param {Section} section @param {number} page
+     */
+    const mayView = (handle, section, page)=>{
+        const needs = viewNeeds(page);
+        return viewAllowed(sectionRights(section.protect ?? 0x04), needs)
+            && viewAllowed(host.handleAccess?.(handle) ?? null, needs);
+    };
+
     /** @param {Section} section @param {number | null} rights  the handle's */
     const openSection = (section, rights)=>{
         if (section.node)
@@ -1335,6 +1341,10 @@ export function createMappingFunctions(host){
                 {
                     return status;
                 }
+                if (!mayView(handle, section, viewProtection(accessFor(page))))
+                {
+                    return STATUS.ACCESS_DENIED;
+                }
                 return settle(table.MapViewOfFile.handler([handle, accessFor(page), high, low,
                     length]),
                 /** @param {number} address */
@@ -1431,13 +1441,7 @@ export function createMappingFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                // A view asks for no more than its section's protection allows
-                // and its handle was granted; asking for nothing is reading.
-                const needs = ((access >>> 0) & VIEW_RIGHTS) || FILE_MAP_READ;
-                const granted = host.handleAccess?.(handle) ?? FILE_MAP_ALL_ACCESS;
-                const rights = sectionRights(mapping.protect ?? 0x04)
-                    & (granted | FILE_MAP_EXECUTE);
-                if ((needs & rights) !== needs)
+                if (!mayView(handle, mapping, viewProtection(access >>> 0)))
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
