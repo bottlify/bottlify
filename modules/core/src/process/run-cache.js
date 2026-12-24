@@ -115,6 +115,9 @@ function inParts(part){
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
 
+/** The spaces counted as their bodies come and go: the keeper counts 30 prefixes at the most. */
+const COUNTED_SPACES = 24;
+
 /**
  * What the bundles' blocks hold in memory at most, those read last. A level's loading reads
  * faster than idle bodies go, and the memory it filled meanwhile (194 MiB of Doom 3's demo)
@@ -337,8 +340,11 @@ export async function openRunCache(opened = {}){
         const slash = name.indexOf('/');
         if (slash > 0 && !knownSpace(name))
         {
+            const head = name.slice(0, slash + 1);
             spaces.add(name.slice(0, slash));
-            spaceHeads.push(name.slice(0, slash + 1));
+            // Counted as its bodies come and go: the figures of a run look at no record for it.
+            // Past the prefixes the keeper counts at once, a space is walked.
+            spaceHeads.push(head) <= COUNTED_SPACES && keeper.countUnder(head);
         }
         return keeper.reserve(name, length, flags, place, owner, writer);
     };
