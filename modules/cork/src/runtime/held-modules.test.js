@@ -502,6 +502,51 @@ async function thirdOverRoomForTwo(boundOf, bound){
     return { held, evictions, two };
 }
 
+test('what a relink let go unrun comes back with no caller formed later, but when it is come to',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        const LOOP = 0x2000, F = 0x3000, CALLER = 0x5000;
+        for (const worker of [false, true])
+        {
+            const m = machine({ store: memoryTranslationStore(), leafCalls: false, worker,
+                translators: worker ? 1 : 0, relinkAfter: 1, relinkQuiet: 1000 });
+            try
+            {
+                m.write(LOOP, [0xb9, ...le32(1000), 0x49, 0x75, 0xfd, 0xf4]);
+                // Too long to be formed into a caller.
+                m.write(F, [...new Array(3000).fill(0x42), 0xc3]);
+                // test eax, eax; jz past the call; call F; hlt
+                m.write(CALLER, [0x85, 0xc0, 0x74, 5, ...call(CALLER + 4, F), 0xf4]);
+                worker && await untilWorkerLoaded(m);
+                const there = (/** @type {number} */ at)=>m.runtime.entryOf(at) >= 0;
+                [LOOP, F].forEach(at=>m.runtime.noteHot(at, 0, 64));
+                await until(m, ()=>there(LOOP) && there(F));
+                m.setReg(4, 0x80000);
+                await runToHalt(m, LOOP);
+                await until(m, ()=>diagnostics(m).unrunLetGo === 1);
+                assert.equal(there(F), false);
+                m.runtime.noteHot(CALLER, 0, 64);
+                await until(m, ()=>there(CALLER));
+                for (let turns = 0; turns < 10; turns++)
+                {
+                    await m.runtime.translatePending();
+                    await turn();
+                }
+                assert.equal(there(F), false, 'not beside its caller');
+                m.runtime.noteHot(F, 0, 64);
+                await until(m, ()=>there(F));
+            }
+            finally
+            {
+                await m.runtime.flush();
+            }
+        }
+    });
+
 test('a runtime that ended still reports, though its regions\' facts are gone', async()=>{
     const m = machine({ batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0, heldDigests: true,
         store: memoryTranslationStore(), bundleId: 'test' });

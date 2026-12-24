@@ -322,6 +322,8 @@ export function createModules(state){
     /** Translated instructions a module brought back is kept whatever its mark, twice as
      * many each time again. */
     const EVICT_HOLD = 1 << 28;
+    /** The most entries let go unrun that are remembered. */
+    const UNRUN_KEPT = 1 << 16;
 
     /** Both the thread and the store can keep compiled code past its last instance.
      * @param {string} key */
@@ -586,6 +588,19 @@ export function createModules(state){
             }
         }
     };
+    /** The entries let go for never having run (`letGoUnrun`): the program asks for one by
+     * coming to it, and until then no batch takes it along again. @type {Set<number>} */
+    const unrun = new Set();
+    /** Such regions let go: brought back beside a caller they would only be let go again.
+     * @param {RegionRecord[]} records */
+    const letGoUnrun = records=>{
+        if (unrun.size + records.length > UNRUN_KEPT)
+        {
+            unrun.clear();
+        }
+        records.forEach(({ entry })=>unrun.add(entry));
+        letGo(records);
+    };
     /**
      * A module let go: its regions leave the entry hash, the table and its
      * range of it, as a write into their code takes them (`unpublish`), and
@@ -777,7 +792,8 @@ export function createModules(state){
         joinHeld,
         leaveHeld,
         releaseModules,
-        letGo,
+        letGoUnrun,
+        unrun,
         readMarks,
         evictCold,
         instantiate,

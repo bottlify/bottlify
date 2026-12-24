@@ -476,10 +476,10 @@ export function createRelink(state){
             }
             if (store !== null && !settings.relinkUnrun)
             {
-                const unrun = [...regions].filter(({ linked, entry })=>!linked
+                const unentered = [...regions].filter(({ linked, entry })=>!linked
                     && !rt.entered.ever(entry));
-                rt.letGo(unrun);
-                counts.unrunLetGo += unrun.length;
+                rt.letGoUnrun(unentered);
+                counts.unrunLetGo += unentered.length;
             }
             // A single visit during load should not pin code to a busy loop.
             const waiting = [...regions].filter(record=>!record.linked);

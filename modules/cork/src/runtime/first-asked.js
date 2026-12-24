@@ -196,6 +196,11 @@ export function createFirstAsked(state){
             {
                 refused[opcode] = (refused[opcode] ?? 0) + times;
             }
+            if (meta === undefined && rt.unrun.has(entry))
+            {
+                eachKey(first, key=>claims?.release(key));
+                return;
+            }
             // A callee the translator brought that the store holds is taken from there, next.
             const stored = meta === undefined && rt.recordThere(store, entry, entryTop);
             // Written since, or another batch's region answers for the address by now.
