@@ -570,7 +570,7 @@ export function createBackend(options){
     /** @type {any} */
     let openFrame = null;
     /** What `presentTo` is handed, read before it returns and filled again by the next frame. */
-    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0 };
+    const shownFrame = { surface: /** @type {any} */ (null), frameIndex: 0, at: 0 };
     /** `shownFrame` while its surface lives, else null. @type {any} */
     let lastPresented = null;
     /** What a submit is handed, alone or after the frame's carries: the queue reads the list
@@ -751,6 +751,9 @@ export function createBackend(options){
         depthStencilAttachment: undefined, occlusionQuerySet: undefined,
         timestampWrites: undefined };
 
+    /** What `setBlendColour` hands over; fractions from the start, so that its fields hold numbers. */
+    const BLEND = { r: 0.5, g: 0.5, b: 0.5, a: 0.5 };
+
     /**
      * An open pass: what each slot and group holds now, so that the same set again is no
      * call into the browser. A class, its methods made once: as an object of closures, a
@@ -777,6 +780,8 @@ export function createBackend(options){
             this.indexBound = null;
             this.indexFormat = '';
             this.indexOffset = -1;
+            /** The D3DCOLOR it blends by, where it was given one. @type {number | null} */
+            this.blendColour = null;
             /** @type {any[]} */
             this.groupsBound = [];
             /** @type {number[][]} */
@@ -795,6 +800,7 @@ export function createBackend(options){
             this.target = target;
             this.occlusion = occlusion;
             this.viewportNow = null;
+            this.blendColour = null;
             return this;
         }
 
@@ -871,7 +877,27 @@ export function createBackend(options){
          * @param {{ r: number, g: number, b: number, a: number }} color
          */
         setBlendConstant(color){
+            this.blendColour = null;
             this.raw.setBlendConstant(color);
+        }
+
+        /**
+         * The same given as a D3DCOLOR, which every draw that blends by it names: set where the
+         * pass has another, in one object written over, since WebGPU reads it at the call.
+         *
+         * @param {number} argb
+         */
+        setBlendColour(argb){
+            if (this.blendColour === argb)
+            {
+                return;
+            }
+            this.blendColour = argb;
+            BLEND.r = (argb >>> 16 & 0xff) / 255;
+            BLEND.g = (argb >>> 8 & 0xff) / 255;
+            BLEND.b = (argb & 0xff) / 255;
+            BLEND.a = (argb >>> 24) / 255;
+            this.raw.setBlendConstant(BLEND);
         }
 
         /**
@@ -1706,6 +1732,7 @@ export function createBackend(options){
             // would otherwise count as a frame its recording has not
             // reached, and hand back a backing a later frame's draws
             // still read. Cuts are replayed in the order they are made.
+            const cutAt = typeof replaying === 'number' ? replayed.timeOf(replaying) : 0;
             if (typeof replaying === 'number')
             {
                 replayed.submitted(replaying, presenting !== null);
@@ -1753,9 +1780,11 @@ export function createBackend(options){
             encoder = timing = presenting = replayed = occlusion = occlusionAsked = null;
             if (shown)
             {
+                uniforms.shown();
                 profiler.phaseBegin('present');
                 shownFrame.surface = shown;
                 shownFrame.frameIndex = index;
+                shownFrame.at = cutAt;
                 lastPresented = shownFrame;
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                 {
@@ -1814,11 +1843,11 @@ export function createBackend(options){
          *
          * @param {any} owner  the scope that recorded it
          * @param {number} [cut]  what `openRecording` numbered it
-         * @returns {number} the cut, which the frame that replays it names
-         *     to `beginFrame`
+         * @param {number} [time]  when, which the frame shown of it says (`presentTo`)
+         * @returns {number} the cut, which the frame that replays it names to `beginFrame`
          */
-        markPresent({ frames }, cut){
-            return frames.mark(cut);
+        markPresent({ frames }, cut, time){
+            return frames.mark(cut, time);
         },
 
         /** A recording begun beside others (`Cuts.open`). @param {any} owner */
@@ -1988,7 +2017,7 @@ export function createBackend(options){
             return /** @type {any} */ (device).createComputePipelineAsync(descriptor);
         },
 
-        /** @param {{ code: string, label?: string }} request */
+        /** @param {Parameters<typeof shaders.build>[0]} request */
         createShaderModule(request){
             return shaders.build(request);
         },

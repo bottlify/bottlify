@@ -4049,6 +4049,12 @@ async function startApp(options, onFailure){
     {
         events.emit('divergence', { api: 'machineMemory', detail: machineSaid });
     }
+    const drawingLink = options.device?.link;
+    if (drawingLink)
+    {
+        drawingLink.said = (/** @type {string} */ detail)=>
+            events.emit('loss', { api: 'graphics', detail });
+    }
     // The Windows `auto` chose, and why: what the program was made for.
     if (chosenWindows)
     {
@@ -5217,6 +5223,10 @@ async function startApp(options, onFailure){
          * them.
          */
         async dispose(){
+            if (drawingLink)
+            {
+                drawingLink.over = true;
+            }
             /** @type {unknown[]} */
             const causes = [];
             await teardown([

@@ -482,8 +482,9 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
         new Uint8Array(testRun.run.memory.buffer, place, 512).fill(0x5a);
         linked.worker.tell('display', 'format', ['bgra8unorm']);
         linked.worker.tell('display', 'frame', [4, -1, place, 256, 2, 2, 1, 7, sharedNow(), 3,
-            0, 0, 0, 0]);
-        linked.worker.tell('display', 'frame', [5, 0x30, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            0, 0, 0, 0, 0]);
+        linked.worker.tell('display', 'frame', [5, 0x30, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0]);
         linked.link.link.pump();
         assert.deepEqual(shown.map(frame=>frame.frameIndex), [4, 5]);
         assert.equal(shown[0].surface.format, 'bgra8unorm', 'in the format told before it');
@@ -1183,7 +1184,7 @@ test('a frame is shown from where the worker laid it, though this thread sees th
         const told = toldFrames(/** @type {any} */ ({ memory }), data=>shown.push(data.pixels));
         goStale();
         const frame = (/** @type {number} */ at)=>told.frame(1, -1, at, 256, 2, 2, 0, 1, 0, 0, 0,
-            0, 0, 0);
+            0, 0, 0, 0);
         frame(4096);
         assert.deepEqual([shown[0].length, shown[0][511]], [512, 7]);
         frame(4096);
