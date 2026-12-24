@@ -32,10 +32,9 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
         ? (x & 0xffff | y << 16) >>> 0 : CURSOR_UNKNOWN);
 
 /**
- * `userWords`: `true` for every word, the names of the calls answered by one, or none.
- * `whenCursorMoves` tells its listener where the cursor is, now and at every move.
- * `wordsOver`: a word the run's thread can write, or null.
- *
+ * `userWords`: every word, or the names of the calls answered by one; none unless given.
+ * `whenCursorMoves` tells where the cursor is, now and at every move. `wordsOver`: a word
+ * the run's thread can write, or null.
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
  *     userWords?: boolean | string[], allocate?: Bytes, allocateCode?: Bytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
