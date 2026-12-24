@@ -36,5 +36,5 @@ const code = await app.run({ timeoutMs: 60000 });
 const [loaded, own] = await Promise.all([at, join(process.env.LOADED_AT ?? '', '0')]
     .map(async file=>(await readFile(file, 'utf8')).trim().split('\n')));
 await app.dispose();
-process.stdout.write(JSON.stringify({ code, loaded, own }));
-process.exit(0);
+// Out once it is all written: a pipe takes 64 KiB at a time, and exit drops the rest.
+process.stdout.write(JSON.stringify({ code, loaded, own }), ()=>process.exit(0));

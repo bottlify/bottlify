@@ -3225,8 +3225,9 @@ export function createRenderer(services){
         for (const declared of translationOf(stage.shader).constantBuffers)
         {
             const buffer = declared.indexed ? stage.constantBuffers[declared.slot] : null;
-            const registers = buffer ? Math.min(MAX_CONSTANTS,
-                Math.ceil(buffer.desc.ByteWidth / 16)) : 0;
+            const { first, count } = stage.constantWindows;
+            const registers = buffer ? Math.min(MAX_CONSTANTS, count[declared.slot],
+                Math.ceil(buffer.desc.ByteWidth / 16) - first[declared.slot]) : 0;
             if (registers > declared.size)
             {
                 (sizes ??= []).push(`${declared.slot}:${registers}`);
@@ -4153,22 +4154,69 @@ export function createRenderer(services){
      * buffer's end, as Direct3D reads there.
      *
      * @param {any} backing @param {number} declared  the bytes the shader's declaration reads
+     * @param {number} [from] @param {number} [seen]  the window it is bound through, in bytes
      */
-    const laidConstants = (backing, declared)=>{
+    const laidConstants = (backing, declared, from = 0, seen = backing.size)=>{
         laidUniforms ??= backend.recordUniforms();
         const { gpu } = backing;
-        const laid = backing.laid ??= { slot: null, laidIn: -1, changes: 0, size: 0 };
-        if (laid.laidIn === laidIn && laid.changes === gpu.changes && laid.size >= declared)
+        const laid = backing.laid ??= { slot: null, laidIn: -1, changes: 0, size: 0, from: 0,
+            seen: 0 };
+        if (laid.laidIn === laidIn && laid.changes === gpu.changes && laid.size >= declared
+            && laid.from === from && laid.seen === seen)
         {
             return laid.slot;
         }
         laid.slot = laidUniforms.reserve(declared >>> 2, laid.slot);
-        gpu.copyInto(Math.min(backing.size, declared), laid.slot.page.bytes,
-            laid.slot.at);
+        gpu.copyInto(Math.max(0, Math.min(backing.size - from, seen, declared)),
+            laid.slot.page.bytes, laid.slot.at, from);
         laid.laidIn = laidIn;
         laid.changes = gpu.changes;
         laid.size = declared;
+        laid.from = from;
+        laid.seen = seen;
         return laid.slot;
+    };
+
+    /**
+     * A stage's constant buffer: laid among the frame's uniforms, or itself where its layout
+     * takes no offset, a shader reads a window that lies whole in it, or the GPU wrote it.
+     *
+     * @param {any} stage @param {import('./wgsl.js').BindGroupLayoutEntry} entry
+     * @param {any} fallback @param {BindingRun} run
+     */
+    const bindConstants = (stage, entry, fallback, run)=>{
+        const { hasDynamicOffset, minBindingSize: declared = 16 } =
+            /** @type {NonNullable<typeof entry.buffer>} */ (entry.buffer);
+        const buffer = stage.constantBuffers[entry.binding] ?? null;
+        const backing = buffer ? backingOf(buffer) : null;
+        if (!backing?.gpu)
+        {
+            run.putConstants(entry, fallback.buffer.gpu, 0);
+            return;
+        }
+        const from = stage.constantWindows.first[entry.binding] * 16;
+        const seen = stage.constantWindows.count[entry.binding] * 16;
+        const windowed = from > 0 || seen < MAX_CONSTANTS * 16;
+        const whole = declared <= seen && from + declared <= backing.gpu.size;
+        if (!gpuWritten(buffer) && (windowed ? !whole : hasDynamicOffset))
+        {
+            const slot = laidConstants(backing, declared, from, seen);
+            run.putConstants(entry, slot.buffer, slot.dynamicOffset);
+            return;
+        }
+        if (backing.gpu.size < from + declared)
+        {
+            roomFor(buffer, backing, from + declared);
+        }
+        if (declared > seen)
+        {
+            diverge('a window of a constant buffer the GPU wrote, smaller than the shader'
+                + ' declares, is read past its end');
+        }
+        // A write before the frame is submitted renames what this draw reads (UpdateSubresource
+        // between draws), as a vertex buffer's does.
+        backing.gpu.markRead(from, from + declared);
+        run.putConstants(entry, backing.gpu.gpu, from);
     };
 
     /**
@@ -4198,31 +4246,7 @@ export function createRenderer(services){
             }
             if (entry.buffer)
             {
-                const buffer = stage.constantBuffers[entry.binding] ?? null;
-                const backing = buffer ? backingOf(buffer) : null;
-                const declared = entry.buffer.minBindingSize ?? 16;
-                if (entry.buffer.hasDynamicOffset && backing?.gpu && !gpuWritten(buffer))
-                {
-                    const slot = laidConstants(backing, declared);
-                    run.putAtOffset(entry.binding, slot.buffer, declared, slot.dynamicOffset);
-                    continue;
-                }
-                if (backing?.gpu && backing.gpu.size < declared)
-                {
-                    roomFor(buffer, backing, declared);
-                }
-                // A write before the frame is submitted renames what this draw
-                // reads (UpdateSubresource between draws), as a vertex
-                // buffer's does.
-                backing?.gpu?.markRead();
-                const { gpu } = backing?.gpu ?? fallback.buffer;
-                if (entry.buffer.hasDynamicOffset)
-                {
-                    run.putAtOffset(entry.binding, gpu, declared, 0);
-                    continue;
-                }
-                run.putBuffer(entry.binding, gpu, 0,
-                    backing?.gpu ? Math.max(buffer.desc.ByteWidth, declared) : declared);
+                bindConstants(stage, entry, fallback, run);
                 continue;
             }
             if (entry.texture)

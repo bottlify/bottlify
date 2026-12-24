@@ -6663,6 +6663,9 @@ export function createGpuRenderer(services){
      * @param {() => import('./pipeline.js').Scene} scene
      */
     const drawArraysNumbered = (context, request, scene)=>{
+        // Before any refusal: the side that does not draw keeps the same ranges, and knows
+        // nothing of the arrays (`keepRing`).
+        const keptList = request.indices?.bytes === null ? keptIndices(request) : null;
         const layout = layoutOf(request.arrays);
         if (!layout)
         {
@@ -6682,9 +6685,6 @@ export function createGpuRenderer(services){
             }
         }
         const drawn = scene();
-        // Past the refusals, as the model takes them (`gpu-model.js`): both sides keep
-        // the same ranges.
-        const keptList = request.indices?.bytes === null ? keptIndices(request) : null;
         if (request.indices?.bytes === null && !keptList)
         {
             lose(`a draw's indices at 0x${request.indices.offset.toString(16)} were neither`

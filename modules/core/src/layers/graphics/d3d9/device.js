@@ -2557,8 +2557,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         stopWatchingLoss?.();
         releasePalettes();
         showGamma(true);
-        // What it kept bound goes with it, but its textures: one let go of while a graphics
-        // worker still reads its texels loses them, so their bytes stay (`device-rounds.itest.js`).
+        // What it kept bound goes with it.
+        textures.clear();
         streams.clear();
         indices = rebound(indices, null);
         rebound(renderTargets.get(0), null);

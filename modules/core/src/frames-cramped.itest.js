@@ -207,6 +207,7 @@ for (const { how, blocks, roomy, cramped, cores } of [
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 1 },
     { how: 'through the frame table', blocks: 7, roomy: 512, cramped: 128, cores: 3 },
     { how: 'in the one run of a flat process', blocks: 36, roomy: 1024, cramped: 640, cores: 1 },
+    { how: 'in the one run of a flat process', blocks: 29, roomy: 1024, cramped: 512, cores: 1 },
 ])
 {
     test(`a program observes the same in a bottle short of memory, ${how}, on ${cores} executor(s)`,

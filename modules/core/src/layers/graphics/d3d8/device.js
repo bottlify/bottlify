@@ -1686,8 +1686,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         stopWatchingLoss?.();
         releasePalettes();
         showGamma(true);
-        // The targets it kept bound go with it. What else it did keeps its bytes: a texture let
-        // go of while a graphics worker still reads its texels loses them.
+        // What it kept bound goes with it.
+        unbindAll();
         renderTarget = rebound(renderTarget, null);
         depthStencil = rebound(depthStencil, null);
         retireImplicitResources();

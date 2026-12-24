@@ -743,6 +743,58 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         return number;
     };
 
+    /**
+     * Waits until a block let go of that the played side still reads
+     * is read and given back, and answers whether one was: the heap has no
+     * room, or too much waits (`leavingMost`). Inside an open record nothing can be sent, so
+     * only a block whose lends are all sent is waited for. A lend not sent is not claimed
+     * either: one made ahead is found by its address, stashed or not.
+     */
+    const takeBack = ()=>{
+        const before = lender?.leaving() ?? 0;
+        if (before === 0)
+        {
+            return false;
+        }
+        if (open === 0)
+        {
+            flush();
+        }
+        if (!lender?.leavingSent())
+        {
+            return false;
+        }
+        const deadline = now() + FENCE_MS;
+        for (;;)
+        {
+            whileFull?.();
+            const seen = back.seen();
+            back.drain();
+            lender.giveRead();
+            if (lender.leaving() < before)
+            {
+                return true;
+            }
+            // A lend read rings no bell: looked at again each millisecond.
+            if (now() >= deadline || ended || failure || back.wait(seen, 1) === 'closed')
+            {
+                return false;
+            }
+        }
+    };
+
+    /** At a record's end: no more waits for the played side than the stash would have held. */
+    const brake = ()=>{
+        if (open > 0)
+        {
+            return;
+        }
+        while (lender?.leavingMost() && takeBack())
+        {
+            // Each turn one block or more is back.
+        }
+    };
+
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
     /**
@@ -811,6 +863,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 return answerTo(number, name, arrived);
             }
             recordEnded();
+            brake();
             if (wait === WAIT.PACED)
             {
                 presents++;
@@ -885,6 +938,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 }
             }
         },
+
+        takeBack,
 
         /** Takes what the played side has said by now, for a poll that finds nothing yet. */
         heard(){
@@ -962,6 +1017,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** A call's record is begun: a growth said before it ends is marked after it. */
         writing(){
+            if (open === 0 && lender && lender.leaving() > 0)
+            {
+                if (lender.unsent())
+                {
+                    flush();
+                }
+                lender.giveHeard();
+            }
             open++;
         },
 

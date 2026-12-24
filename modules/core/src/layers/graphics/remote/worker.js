@@ -796,7 +796,7 @@ export function serveGraphics(scope, deps){
         const backend = createBackend({ device, queue: device.queue, run: memory,
             presentTo: (/** @type {any} */ frame)=>{
                 // Given up in the frame shown, it is held again as soon as there is room.
-                reserve.keep();
+                reserve.shown();
                 return present(device, frame);
             },
             scratches: name=>backendRooms.scratch(name) });

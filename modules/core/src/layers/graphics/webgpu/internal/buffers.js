@@ -949,18 +949,19 @@ class DynamicBuffer {
      * The same into `into` at `at`, bit for bit: byte by byte for the few of a constant
      * buffer, as a view of each side is more made than moved.
      *
-     * @param {number} length  from its first byte @param {Uint8Array} into @param {number} at
+     * @param {number} length @param {Uint8Array} into @param {number} at
+     * @param {number} [from]  the first of its bytes
      */
-    copyInto(length, into, at){
+    copyInto(length, into, at, from = 0){
         const bytes = this.#content;
         if (length > MOVED_BY_ONE)
         {
-            into.set(bytes.subarray(0, length), at);
+            into.set(bytes.subarray(from, from + length), at);
             return;
         }
         for (let index = 0; index < length; index++)
         {
-            into[at + index] = bytes[index];
+            into[at + index] = bytes[from + index];
         }
     }
 
