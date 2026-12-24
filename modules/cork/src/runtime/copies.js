@@ -32,12 +32,16 @@ const OWN = 0, PATH = 1, WITHIN = 2, CALLED = 3;
 /**
  * @param {Iterable<Region>} regions  the live ones
  * @param {Map<number, number>} [ran]  how often each block ran, by its start, where a profile says
- * @returns {{ bytes: number, distinct: number, copies: Record<string, { bytes: number,
+ * @param {{ top: number, form: string }[]} [made]  by region, the x87 top it was compiled for
+ *     and how it was compiled
+ * @returns {{ bytes: number, distinct: number,
+ *     again: Record<string, { regions: number, bytes: number }>,
+ *     copies: Record<string, { bytes: number,
  *     blocks: number, crossed: number }>, within: Record<string, number> }}  `within`: the
  *     regions that start inside another, by the same causes; `crossed`: how often the program
  *     would have come to such a copy's code by a way between regions, had it only the one
  */
-export function copiesOf(regions, ran = new Map()){
+export function copiesOf(regions, ran = new Map(), made = []){
     /** By block start: its length, and its holders with how each holds it.
      * @type {Map<number, { bytes: number, holders: { at: number, called: boolean }[] }>} */
     const held = new Map();
@@ -102,6 +106,22 @@ export function copiesOf(regions, ran = new Map()){
             within[why]++;
         }
     });
+    /** What the second regions of an entry have other than the first: the x87 `top`, the `form`,
+     * `both`, or nothing told (`same`).
+     * @type {Record<string, { regions: number, bytes: number }>} */
+    const again = {};
+    /** @param {number} at */
+    const unlike = at=>{
+        const [own, other] = [made[at], made[/** @type {number} */ (first.get(entries[at]))]];
+        const top = own?.top !== other?.top;
+        return own?.form !== other?.form ? top ? 'both' : 'form' : top ? 'top' : 'same';
+    };
+    starts.forEach((why, at)=>{
+        if (why === 'again')
+        {
+            (again[unlike(at)] ??= { regions: 0, bytes: 0 }).regions++;
+        }
+    });
     let bytes = 0;
     let distinct = 0;
     /** By block: the region it would live in, and by each other that holds it, why.
@@ -121,6 +141,10 @@ export function copiesOf(regions, ran = new Map()){
             const why = rank === CALLED ? 'callee' : starts[at] ?? 'joined';
             home.by.set(at, why);
             copies[why].bytes += length;
+            if (why === 'again')
+            {
+                again[unlike(at)].bytes += length;
+            }
             copies[why].blocks++;
         }
     }
@@ -141,5 +165,5 @@ export function copiesOf(regions, ran = new Map()){
             }
         }
     }
-    return { bytes, distinct, copies, within };
+    return { bytes, distinct, again, copies, within };
 }

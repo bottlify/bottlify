@@ -146,6 +146,15 @@ function nanFirst(view, layout){
     return out;
 }
 
+/** The most a turn of the engine's thread is to spend on translation: a fifth of a frame. */
+const HELD_MS = 3;
+
+/** The top a region was compiled for and how, for `copiesOf`.
+ * @param {import('./state.js').RegionRecord} record */
+const formOf = record=>({ top: record.entryTop,
+    form: /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat', 'checked',
+        'copies', 'ownWindows']).filter(name=>record[name]).join('+') });
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -855,7 +864,8 @@ export function createDiagnostics(state){
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
                 ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
-            new Map((blocks || []).map(([start, count])=>[start, count]))) }
+            new Map((blocks || []).map(([start, count])=>[start, count])),
+            [...rt.regions].map(formOf)) }
                 : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.

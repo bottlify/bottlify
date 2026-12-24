@@ -43,6 +43,16 @@ test('a copy of code is told by what brought it into the region that holds it', 
     assert.deepEqual(told(0x1100, 0x1100), { bytes: { again: 8 }, within: [] });
 });
 
+test('a second region of an entry is told by what it has other than the first', ()=>{
+    const [plain, deeper] = [{ top: 0, form: 'wide' }, { top: 7, form: 'wide' }];
+    /** @param {...{ top: number, form: string }} made */
+    const again = (...made)=>copiesOf(made.map(()=>at(0x1100)), undefined, made).again;
+    assert.deepEqual(again(plain), {});
+    assert.deepEqual(again(plain, deeper, { top: 0, form: 'narrow' }, { top: 7, form: '' }), {
+        top: { regions: 1, bytes: 8 }, form: { regions: 1, bytes: 8 },
+        both: { regions: 1, bytes: 8 } });
+});
+
 test('code held once is come to by as many ways between regions as led to its copy', ()=>{
     // How often each block ran, and no other did.
     const ran = new Map([[0x1000, 3], [0x1005, 90], [0x1100, 5], [0x1200, 3], [0x1300, 8]]);
