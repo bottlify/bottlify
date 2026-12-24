@@ -249,6 +249,8 @@ const HANDOFF_MS = 1000;
 const NORMAL_BASE = 8;
 const THREAD_PRIORITY_IDLE = -15;
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
+/** Windows gives a program no memory below this address. */
+const NO_MEMORY_BELOW = 0x10000;
 /** Above anything a thread can ask for: what a starved thread is raised to for its next turn. */
 const STARVED = 16;
 /** And for the rest of its boost (`boostMs`): Windows' own, level with time-critical threads. */
@@ -767,7 +769,8 @@ export function createScheduler(options){
         {
             noteEscape(thread, esp);
         }
-        if (esp < thread.stackLimit && pastItsStack(esp))
+        // Under 64 KiB no program has memory: esp is a number there, a counter of the code's.
+        if (esp >= NO_MEMORY_BELOW && esp < thread.stackLimit && pastItsStack(esp))
         {
             tellOverflow(thread, esp);
         }

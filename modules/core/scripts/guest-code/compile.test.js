@@ -1403,8 +1403,23 @@ test('everything outside the subset is refused where it is written', ()=>{
     {
         refused(one(`{ compareExchange, ${store} }, a, c, x`, 'compareExchange(c + 4, 0, 1);\n'
             + `    if (a)\n    {\n        ${store}(c  + 4, 0);\n    }\n    return 0;`),
-        /c\+4 is taken with compareExchange: a plain store/);
+        /c ?\+ ?4 is taken with compareExchange: a plain store/);
     }
+    // The same word under a name, by its terms in another order, and by a constant's value.
+    const taking = '{ compareExchange, setU32 }, a, c, x';
+    const place = 'compareExchange(c + 8 + Math.imul(a, 12), 0, 1);\n'
+        + '    const kept = (c + 8 + Math.imul(a, 12)) >>> 0;\n';
+    for (const store of ['setU32(kept, 0);', 'const at = kept;\n    setU32(at, 0);',
+        'setU32(Math.imul(a, 12) + (c + 4) + 4, 0);', 'setU32(kept + 4 - 4, 0);'])
+    {
+        refused(one(taking, `${place}    ${store}\n    return 0;`),
+            /is taken with compareExchange: a plain store/);
+    }
+    // The fields beside it are written plainly, and the exchange may take the name too.
+    compileModule(one(taking, `${place}    setU32(kept + 4, 1);\n    return 0;`),
+        { file: 'sample.js', values: { TABLE: Uint8Array.of(1) } });
+    refused(one(taking, 'const kept = (c + 4) >>> 0;\n    compareExchange(kept, 0, 1);\n'
+        + '    setU32(c + 4, 0);\n    return 0;'), /a plain store/);
 });
 
 test('compareExchange: lock cmpxchg of a dword, answering what it held, the value stored only'
@@ -1423,6 +1438,18 @@ export function exchange({ u32, compareExchange }, at, expected, value){
     k = (k + 1) | 0;
     return (held + k) >>> 0;
 }
+/**
+ * Made for its effect alone.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {u32} at @param {u32} expected @param {u32} value
+ * @returns {u32}
+ */
+export function release({ compareExchange }, at, expected, value){
+    const k = (expected ^ value) >>> 0;
+    compareExchange(at, expected, value);
+    return k;
+}
 `);
     const next = random(21);
     let stored = 0;
@@ -1433,6 +1460,7 @@ export function exchange({ u32, compareExchange }, at, expected, value){
         const bytes = [...new Uint8Array(new Uint32Array([held, next()]).buffer)];
         const js = same('exchange', { stack: [DATA, expected, next()], memory: [[DATA, bytes]] });
         stored += js.data[0] !== bytes[0] || js.data[3] !== bytes[3] ? 1 : 0;
+        same('release', { stack: [DATA, expected, next()], memory: [[DATA, bytes]] });
     }
     assert.ok(stored > 50 && stored < 150, `${stored} of 200 stored: both outcomes taken`);
     assert.deepEqual(Object.keys(compiled.exchange.tables), ['SLOT'],

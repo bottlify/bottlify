@@ -12,7 +12,7 @@
  *   reg add    <key> [/v name | /ve] [/t type] [/s separator] [/d data] [/f] [/reg:32|64]
  *   reg delete <key> [/v name | /ve | /va] [/f] [/reg:32|64]
  *   reg query  <key> [/v name | /ve] [/s] [/reg:32|64]
- *   reg import <file.reg>
+ *   reg import <file.reg> [/reg:32|64]
  *
  * A key is named from its root, by the short name or the long one (HKLM,
  * HKEY_LOCAL_MACHINE); a remote machine's is refused. The work is done through
@@ -60,6 +60,8 @@ const ERROR_MORE_DATA = 234;
 const ERROR_NO_MORE_ITEMS = 259;
 
 const SYNTAX = 'ERROR: Invalid syntax.\r\nType "REG /?" for usage.\r\n';
+const IMPORT_USAGE = 'REG IMPORT FileName [/reg:32 | /reg:64]\r\n\r\n'
+    + '  FileName  The name of the file to import, on this machine only.\r\n';
 const NOT_FOUND = 'ERROR: The system was unable to find the specified registry key or value.\r\n';
 const DONE = 'The operation completed successfully.\r\n';
 const CANCELLED = 'The operation was cancelled by the user.\r\n';
@@ -80,20 +82,31 @@ const CANCELLED = 'The operation was cancelled by the user.\r\n';
  * @property {number} view          KEY_WOW64_32KEY or _64KEY, or 0.
  */
 
+/** The registry's view an option names, or 0. @param {string} option  With its slash or dash. */
+const viewOf = option=>(/^[/-]reg:32$/i.test(option) ? KEY_WOW64_32KEY
+    : /^[/-]reg:64$/i.test(option) ? KEY_WOW64_64KEY : 0);
+
 /**
  * What a reg command line asks for, or why it is refused: the operation and
  * the key first, then the options, opened with `/` or `-` and read without
  * regard to case, each taking the argument after it where it has one.
  *
  * @param {string} line  The arguments after argv[0].
- * @returns {RegPlan | { operation: 'import', file: string } | { error: string }}
+ * @returns {RegPlan | { operation: 'import', file: string, view: number }
+ *     | { error: string } | { usage: string }}
  */
 export function parseReg(line){
     const words = splitArguments(line).map(({ text })=>text);
     const operation = (words.shift() ?? '').toLowerCase();
     if (operation === 'import')
     {
-        return words.length === 1 ? { operation, file: words[0] } : { error: SYNTAX };
+        if (words.length === 1 && /^[/-][?h]$/i.test(words[0]))
+        {
+            return { usage: IMPORT_USAGE };
+        }
+        const view = viewOf(words[1] ?? '');
+        return words.length === 0 || words.length > 2 || words.length === 2 && view === 0
+            ? { error: SYNTAX } : { operation, file: words[0], view };
     }
     if (operation !== 'add' && operation !== 'delete' && operation !== 'query')
     {
@@ -201,7 +214,7 @@ export function parseReg(line){
                 plan.force = true;
                 break;
             default:
-                plan.view = option === 'reg:32' ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
+                plan.view = viewOf(word);
         }
     }
     if (operation !== 'query' && path === '')
@@ -341,6 +354,11 @@ export async function runReg(context){
         await say(asked.error);
         return REG_EXIT.FAILURE;
     }
+    if ('usage' in asked)
+    {
+        await say(asked.usage);
+        return REG_EXIT.SUCCESS;
+    }
     if ('file' in asked)
     {
         const text = await readText(context, asked.file);
@@ -351,7 +369,7 @@ export async function runReg(context){
                 + '\r\n');
             return REG_EXIT.FAILURE;
         }
-        const code = await importRegEntries(context, read.entries);
+        const code = await importRegEntries(context, read.entries, asked.view);
         if (code !== ERROR_SUCCESS)
         {
             return failure(code);

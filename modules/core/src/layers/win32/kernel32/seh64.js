@@ -39,6 +39,7 @@
 
 import { guestFields } from '../../../system/port.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
+import { createStackGuard } from './stack-guard.js';
 import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 
@@ -359,6 +360,9 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
+ * @property {() => number} [teb]  The running thread's block, which says where its stack is.
+ * @property {{ touch: (address: number) => boolean,
+ *     commitGuard: (page: number) => boolean }} [guardPages]  As `createSeh`'s.
  * @property {() => number} [controlWord]  The x87's control word, which a setjmp keeps.
  * @property {(word: number) => void} [setControlWord]  And a longjmp puts back.
  * @property {(thread: any, stack: number) => { rip: number, rsp: number } | null}
@@ -379,6 +383,8 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  */
 export function createSeh64(host){
     const { guest } = host;
+    const stackGuard = createStackGuard({ guest, teb: ()=>host.teb?.() ?? 0,
+        guardPages: host.guardPages });
     const { unwinder } = host;
     /** A quadword's 64 bits. @param {number} at */
     const readQuad = at=>guest.u64(wholeAddress(at));
@@ -1096,7 +1102,8 @@ export function createSeh64(host){
         // ends a process whose exception has no stack left.
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
         if (host.isMapped !== undefined && (!host.isMapped(scratch.record)
-            || !host.isMapped(scratch.pointers + 0xf)))
+            || !host.isMapped(scratch.pointers + 0xf))
+            || !stackGuard.roomFor(scratch.record, stackOf(faultContext)))
         {
             host.stackOverflowed?.(stackOf(faultContext));
             return { handled: false };
@@ -1406,14 +1413,22 @@ export function createSeh64(host){
          * @returns {Promise<{ handled: boolean, continuation?: any }>}
          */
         async onFault(fault, faultContext){
-            const code = fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
-                : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
-                    (fault.vector)];
+            const touch = fault.vector === 14 && fault.address !== undefined
+                ? stackGuard.touched(wholeAddress(fault.address)) : null;
+            if (touch === 'grown')
+            {
+                return { handled: true, continuation: resumeOwned(faultContext) };
+            }
+            const code = touch === 'overflow' ? STATUS.STACK_OVERFLOW
+                : touch === 'guard' ? STATUS.GUARD_PAGE_VIOLATION
+                    : fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
+                        : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
+                            (fault.vector)];
             if (code === undefined)
             {
                 return { handled: false };
             }
-            const parameters = code === STATUS.ACCESS_VIOLATION
+            const parameters = code === STATUS.ACCESS_VIOLATION || touch !== null
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     fault.vector === 13 ? 0xffffffff : wholeAddress(fault.address ?? 0)]
                 : code === STATUS.IN_PAGE_ERROR ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
