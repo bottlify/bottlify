@@ -742,9 +742,18 @@ export function opfsSession(key, directory){
          * @param {SessionChange[]} [changes]  what changed since the last save; none for all
          */
         save(session, changes){
-            const normal = normaliseSession(session);
-            const { files, registry } = normal;
-            const links = linksBytes(normal);
+            const list = Array.isArray(session);
+            const files = list ? session : session.files ?? [];
+            const links = list ? null : linksBytes(session);
+            // Read only where it is written: reading it makes it.
+            const putRegistry = async(/** @type {any} */ into)=>{
+                const registry = list ? null : session.registry;
+                if (registry)
+                {
+                    await put(into, REGISTRY_ENTRY, registryBytes({ registry }));
+                }
+                return Boolean(registry);
+            };
             const linksText = links ? utf8.decode(links) : null;
             /** @type {FilesUnread['files']} */
             const unread = [];
@@ -776,10 +785,9 @@ export function opfsSession(key, directory){
                             await putHere(folder, file);
                         }
                     }
-                    if (registry)
+                    if (await putRegistry(folder))
                     {
                         keep.add(await entryName(REGISTRY_ENTRY));
-                        await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
                     }
                     if (links)
                     {
@@ -825,10 +833,7 @@ export function opfsSession(key, directory){
                             await putHere(folder, file);
                         }
                     }
-                    if (registry)
-                    {
-                        await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
-                    }
+                    await putRegistry(folder);
                     if (unread.length === 0)
                     {
                         await drop(dir, legacy);
@@ -839,10 +844,7 @@ export function opfsSession(key, directory){
                 {
                     if (change.kind === 'registry')
                     {
-                        if (registry)
-                        {
-                            await put(folder, REGISTRY_ENTRY, registryBytes({ registry }));
-                        }
+                        await putRegistry(folder);
                         continue;
                     }
                     // A record of the file changed, its number or its attributes,

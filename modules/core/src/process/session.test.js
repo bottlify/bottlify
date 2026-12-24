@@ -12,7 +12,8 @@ import { FilesUnread } from '../system/files-unread.js';
 import { logHost } from '../layers/log/testing.fixture.js';
 import { testPageFile } from './page-file.fixture.js';
 import { openSession } from './session.js';
-import { localStorageSession } from '../storage.js';
+import { localStorageSession, opfsSession } from '../storage.js';
+import { fakeOpfs } from '../layers/filesystem/internal/opfs.fixture.js';
 
 /** A volume, and a session's options over a provider whose `save` is `save`.
  * @param {(session: any, changes: any[]) => any} save */
@@ -300,6 +301,37 @@ for (let seed = 1; seed <= 8; seed++)
             await module.dispose();
         });
 }
+
+test('the registry is made for a save that writes it, and not for a file\'s alone', async()=>{
+    const root = fakeOpfs().root;
+    const kept = opfsSession('game', async()=>root);
+    const { module, deps, write } = await volumeWith(()=>{});
+    let made = 0;
+    /** @type {() => void} */
+    let setValue = ()=>{};
+    const { stopSaving } = await openSession({ ...deps,
+        options: /** @type {any} */ ({ storage: { load: async()=>null, save: kept.save },
+            bundle: { revision: 4 } }),
+        registry: { toJSON: ()=>({ roots: [], made: ++made }),
+            onChanged: (/** @type {() => void} */ told)=>{
+                setValue = told;
+                return ()=>{};
+            } } });
+    const saved = async()=>(await kept.load());
+    await write('C:\\save.dat', 1);
+    await until(()=>made === 1);
+    await write('C:\\save.dat', 2);
+    while ((await saved()).files[0]?.bytes[0] !== 2)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 20));
+    }
+    assert.equal(made, 1, 'the first save writes all of it, the second a file');
+    setValue();
+    await stopSaving();
+    assert.deepEqual((await saved()).registry, { roots: [], made: 2, revision: 4 });
+    assert.equal(made, 2);
+    await module.dispose();
+});
 
 test('a run saving to local storage keeps what a file it cannot fetch was saved as last', async()=>{
     // `openSession` calls a store's `save` bare: one that reached for itself by `this` threw,
