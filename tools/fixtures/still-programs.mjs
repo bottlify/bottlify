@@ -224,20 +224,23 @@ const WINDOW_OVER = {
  * One picture in a window that owes a paint, `small` or the screen's size; with `letsGo` its
  * maker released and GDI in the window after it.
  *
- * @param {string} api @param {{ small?: boolean, letsGo?: boolean, concurrency?: number }} [how]
+ * @param {string} api @param {{ small?: boolean, letsGo?: boolean, concurrency?: number,
+ *     executors?: number }} [how]
  */
-const once = (api, { small = false, letsGo = false, concurrency = 1 } = {})=>({
+const once = (api, { small = false, letsGo = false, concurrency = 1,
+    executors = concurrency } = {})=>({
     // Let go at once: a picture that stood a while would be taken for the last.
     program: ()=>onceProgram(api, { letsGo, lingers: 100, ...small ? { width: 320, height: 240 }
         : { width: WIDTH, height: HEIGHT } }),
-    samples: [{ x: 5, y: 5, rgb: letsGo ? GDI : PICTURE }], concurrency });
+    samples: [{ x: 5, y: 5, rgb: letsGo ? GDI : PICTURE }], concurrency, executors });
 
 /**
  * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
- * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's.
+ * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's, and
+ * `executors`, its process's; one each where not named.
  *
  * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean,
- *     ownDevice?: boolean, concurrency?: number }>}
+ *     ownDevice?: boolean, concurrency?: number, executors?: number }>}
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
@@ -248,7 +251,7 @@ export const STILL = {
     // Its surface comes to the screen from a worker of the program's own.
     apart: { program: gdiWindow, samples: DRAWN.filter(({ rgb })=>rgb === LAST), concurrency: 2 },
     'window-over': WINDOW_OVER,
-    'window-over-apart': { ...WINDOW_OVER, concurrency: 2 },
+    'window-over-apart': { ...WINDOW_OVER, concurrency: 2, executors: 2 },
     ends: { program: ()=>direct3d8({ after: p=>p.call('Sleep', BRIEFLY) }), samples: DRAWN,
         ends: true },
     'gl-ends': { program: ()=>openGl(BRIEFLY), samples: DRAWN, ends: true },
@@ -259,7 +262,9 @@ export const STILL = {
     'once-d3d9-apart': once('d3d9', { concurrency: 2 }),
     'once-d3d7': once('d3d7'),
     'once-ddraw7': once('ddraw7', { concurrency: 2 }),
-    'gone-gl': once('gl', { letsGo: true }),
+    'once-d3d11': once('d3d11', { executors: 2 }),
+    'gone-d3d11': once('d3d11', { letsGo: true, concurrency: 2 }),
+    'gone-gl': once('gl', { letsGo: true, executors: 2 }),
     'gone-gl-small': once('gl', { small: true, letsGo: true }),
     'gone-d3d9': once('d3d9', { letsGo: true, concurrency: 2 }),
 };
