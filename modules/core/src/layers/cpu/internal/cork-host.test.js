@@ -1675,6 +1675,41 @@ test('a loop whose accesses share a look goes to the frame table as it is, each 
         assert.deepEqual([windowsOwn, framesMapped], [0, false]);
     });
 
+test('a page past 4 GiB of a process in one run is held for a reader, and a store there waits',
+    async()=>{
+        const FAR = 0x140000000;
+        const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const h = spaceHost({ run, bits: 64, space: SPACE_64, cork: { flatSpace: true,
+            clock: 'virtual' } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(FAR, FAR + 0x10000));
+        // L: mov [rbx], ecx; dec ecx; jnz L; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x89, 0x0b, 0xff, 0xc9, 0x75, 0xfa, 0xf4));
+        /** @param {number} turns */
+        const loop = async turns=>{
+            h.writeReg64('rbx', BigInt(FAR));
+            h.writeReg32('ecx', turns);
+            h.writeReg32('eip', 0x20000);
+            while (h.readReg32('ecx') !== 0 && h.fault() === null)
+            {
+                h.runSlice(2_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+        };
+        await loop(20_000);
+        assert.equal(h.corkDiagnostics().framesMapped, false);
+        assert.equal(h.holdPages(FAR, 0x1000, true), true);
+        assert.equal(h.pagesHeld(FAR, 0x1000), true);
+        let waited = 0;
+        h.onHeldPage(()=>{
+            waited++;
+            return h.holdPages(FAR, 0x1000, false);
+        });
+        await loop(1_000);
+        assert.deepEqual([h.fault(), waited, h.readU32(FAR)], [null, 1, 1]);
+        assert.equal(h.pagesHeld(FAR, 0x1000), false);
+    });
+
 test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
     const records = new Map();
     const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,

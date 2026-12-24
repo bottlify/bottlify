@@ -2859,7 +2859,10 @@ because the host reads some by a dword: a size past it is refused as memory it d
 reservation, a view and a copy between processes take theirs whole (`wholeSizes`). A 16 GiB space's tables take
 29 MiB of the bottle (a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
 (Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
-*2026-11-24, 2026-12-07, 2026-12-22.*
+Since 2026-12-23 what lies below 2 GiB has its home in the run's window as a 32-bit process's has
+(`flatSpace`), found at a constant with no entry read; a region that keeps reaching past it, or a
+frame off its home, reads the table as above, that region alone (`runMissed`).
+*2026-11-24, 2026-12-07, 2026-12-22, 2026-12-23.*
 
 **A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
 had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler

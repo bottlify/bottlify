@@ -1137,13 +1137,13 @@ export function createCorkHost(config){
         pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by the flag a held page has.
-        window: corkConfig?.flatSpace !== false && !long && entryWords === 1
+        window: corkConfig?.flatSpace !== false && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** Why a process that asked for one run has none, for the diagnostics. */
     const noRunFor = corkConfig?.flatSpace === false || spaceRun !== null ? undefined
-        : long ? 'a 64-bit process' : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
+        : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
             : runMemory?.window === null ? 'the bottle has too few places for a program\'s memory'
                 : 'another process of the run has the places';
     /**
@@ -1198,8 +1198,12 @@ export function createCorkHost(config){
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
         !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+    /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
+     * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
+     * @param {number} frame */
+    const runFlagged = frame=>spaceRun !== null && frame < 2 ** 32 / 0x10000;
     /** Whether the space's frame has a page outside its run. @param {number} frame */
-    const elsewhere = frame=>spaceRun !== null && !inRunNow(frame)
+    const elsewhere = frame=>runFlagged(frame) && !inRunNow(frame)
         && (ramWords[entryWord(frame)] & FRAME_AWAY) === 0;
     /** The frames of the space's run on another page than their home, which go there as it
      * comes free (Cellar's); a page shared lies where its owner has it. */
@@ -1233,7 +1237,7 @@ export function createCorkHost(config){
      * @param {number} found @param {number} page
      */
     const isHeld = (found, page)=>(found & PAGE_HELD) !== 0
-        && (spaceRun === null || inRunNow(page >>> 4));
+        && (!runFlagged(page >>> 4) || inRunNow(page >>> 4));
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1604,7 +1608,10 @@ export function createCorkHost(config){
             {
                 // Past the run it has no home: flat code leaves it to the interpreter.
                 pastRun = true;
-                runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                if (runFlagged(frame))
+                {
+                    runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
+                }
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
                 closed));

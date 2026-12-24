@@ -413,7 +413,9 @@ class SpaceAccess {
     constructor(emitter, frameMask){
         this.emitter = emitter;
         this.frameMask = frameMask;
-        this.low = false;
+        /** Flat code of a run: an address past 4 GiB leaves before anything is found by it. */
+        this.flat = emitter.context.flat === true;
+        this.low = this.flat;
     }
 
     get whole(){
@@ -810,7 +812,7 @@ export function prepareModule(m, given, features, memory = {},
     }
     if (flat)
     {
-        if (layout.address === 'i64' || layout.space !== undefined)
+        if (layout.address === 'i64' || layout.space !== undefined && layout.runBase === undefined)
         {
             throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
                 + ' never the identity');
@@ -3549,7 +3551,12 @@ export class RegionEmitter {
                     {
                         atState(this.context, b).loadAt('i32',
                             /** @type {number} */ (this.layout.runTop));
-                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                        if (this.width.bits === 64)
+                        {
+                            b.op(I64_EXTEND_U);
+                        }
+                        b.localSet(this.lazyLocal(this.width.bits === 64 ? ValType.i64
+                            : ValType.i32, 'runTop'));
                     }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
