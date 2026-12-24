@@ -175,7 +175,7 @@ const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
     ['refused: a graph makes no source for a script',
         ['IMediaControl.AddSourceFilter strFilename']],
     ['accepted and not kept', ['IFilterMapper.RegisterFilterInstance Name',
-        'IFilterMapper.RegisterPin ConnectsToPin', 'IMediaSeeking.SetPositions pStop',
+        'IFilterMapper.RegisterPin ConnectsToPin',
         'IVideoWindow.put_Caption strCaption',
         ...of('IFilterMapper3', 'CreateCategory clsidCategory', 'CreateCategory Description')]],
     ['no filter here is of a medium or a pin category', of('IFilterMapper3',

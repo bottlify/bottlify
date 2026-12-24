@@ -430,6 +430,7 @@ export const VTABLE = {
     /** IMediaSeeking */
     SeekingGetDuration: 10,
     SeekingGetStopPosition: 11,
+    SeekingSetPositions: 14,
     /** IFilterGraph, IFilterMapper2 and IMoniker */
     GraphAddFilter: 3,
     GraphRemoveFilter: 4,
