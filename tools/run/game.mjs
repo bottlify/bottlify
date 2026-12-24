@@ -668,12 +668,10 @@ function parse(argv){
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
-        // frames to keep marked during the run (`captureFrames(n)`); with
-        // `--capture-memory` the program's memory the calls read as well, and it
-        // stops at `--capture-limit` megabytes before compression.
+        // frames to keep marked during the run (`captureFrames(n)`); it stops
+        // at `--capture-limit` megabytes before compression.
         graphicsCapture: argv.includes('--graphics-capture') ? {
             file: argv[argv.indexOf('--graphics-capture') + 1],
-            memory: argv.includes('--capture-memory'),
             limit: number('--capture-limit', 4096) * 2 ** 20,
         } : null,
         // A stretch of the run to run again without the engine: `--stretch FILE`, begun
@@ -2584,7 +2582,7 @@ export async function game(options){
             fog: options.fog,
             graphics: options.graphics,
             captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
-                memory: options.graphicsCapture.memory, limit: options.graphicsCapture.limit,
+                limit: options.graphicsCapture.limit,
                 commit: commitHere() } : undefined,
             graphicsApi: options.graphicsApi ?? undefined,
             audio: options.audio ?? undefined,
@@ -3111,9 +3109,9 @@ export async function game(options){
                 console.log(counts
                     ? `graphics capture: ${file} (${(statSync(file).size / 1048576).toFixed(1)}`
                         + ` MB; ${counts.batches} batches, ${counts.presents} presents, ${
-                            mb(counts.sent)} MB sent${options.graphicsCapture.memory
-                            ? `, ${counts.ranges} ranges of memory, ${mb(counts.rangeBytes)} MB`
-                            : ''}${counts.left < 0 ? '; never marked: the whole run' : ''}${
+                            mb(counts.sent)} MB sent, ${counts.ranges} ranges of memory, ${
+                            mb(counts.rangeBytes)} MB${
+                            counts.left < 0 ? '; never marked: the whole run' : ''}${
                             counts.failed ? `; it stopped: ${counts.failed}` : ''})`
                     : `graphics capture: ${file} is not known to be whole (${
                         capture.notAnswered ?? 'the graphics worker made none'})`);
