@@ -17,7 +17,7 @@ import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 
 /** The lines a width has: the SSE's and the segments' are the 64-bit program's alone. */
-const LINES = { context: 48, context64: 64 };
+const LINES = { context: 52, context64: 68 };
 
 for (const [name, lines] of Object.entries(LINES))
 {

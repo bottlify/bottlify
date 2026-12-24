@@ -4211,6 +4211,7 @@ export function createWin32Module(){
                         longRegisters: ()=>({ ...cpuRegisters.long(),
                             rip: Number(cpuRegisters.read64('rip')) }),
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
+                        testAlert: ()=>apcs.testAlert(),
                         divergence: config?.divergence,
                         // A job's processes ended as TerminateProcess ends one:
                         // through a handle of the moment, or this process's own.

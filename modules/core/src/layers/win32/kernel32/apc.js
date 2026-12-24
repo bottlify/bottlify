@@ -322,8 +322,15 @@ export function createApcs(host){
         return reserve.busy ? STATUS_INVALID_PARAMETER_2 : reserve;
     };
 
+    /** What is queued to the calling thread run now, or null where nothing is. */
+    const testAlert = ()=>{
+        const thread = host.currentThread();
+        return queueOf(thread).length === 0 ? null : deliver(thread);
+    };
+
     return {
         queue,
+        testAlert,
         deliver,
         waitWith,
         /** @param {any} thread */
@@ -412,12 +419,7 @@ export function createApcs(host){
                      */
                     NtTestAlert: {
                         sig: 'NTSTATUS NtTestAlert(void)',
-                        handler: ()=>{
-                            const thread = host.currentThread();
-                            return queueOf(thread).length === 0
-                                ? STATUS_SUCCESS
-                                : deliver(thread).then(()=>STATUS_SUCCESS);
-                        },
+                        handler: ()=>testAlert()?.then(()=>STATUS_SUCCESS) ?? STATUS_SUCCESS,
                     },
                 },
             },
