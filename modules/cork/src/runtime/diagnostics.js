@@ -149,6 +149,12 @@ function nanFirst(view, layout){
 /** The most a turn of the engine's thread is to spend on translation: a fifth of a frame. */
 const HELD_MS = 3;
 
+/** The top a region was compiled for and how, for `copiesOf`.
+ * @param {import('./state.js').RegionRecord} record */
+const formOf = record=>({ top: record.entryTop,
+    form: /** @type {const} */ (['wide', 'narrow', 'floats', 'loose', 'wrapped', 'flat', 'checked',
+        'copies', 'ownWindows']).filter(name=>record[name]).join('+') });
+
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
@@ -244,6 +250,9 @@ export function createDiagnostics(state){
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
         formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledAhead: 0, madeApart: 0,
+        // Functions this thread compiles should it call them (`compiled-ahead.js`), and those
+        // no translator was there to compile; regions that waited for theirs to be compiled.
+        firstCalls: { functions: 0, bytes: 0, largest: 0 }, leftToCall: 0, waitedCompiled: 0,
         compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
@@ -772,6 +781,8 @@ export function createDiagnostics(state){
             ...settings.timings === true ? { hotWaits: rt.hotWaits.figures(standingOf) } : {},
             // Regions' functions a translator compiled before the program came to them.
             compiledAhead: counts.compiledAhead,
+            firstCalls: { ...counts.firstCalls, left: counts.leftToCall },
+            waitedCompiled: counts.waitedCompiled,
             // Stored modules a translator read, cut and compiled (`makeStored`).
             madeApart: counts.madeApart,
             compiledApart: counts.compiledApart,
@@ -866,7 +877,9 @@ export function createDiagnostics(state){
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
             ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
-                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
+                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases })),
+            new Map((blocks || []).map(([start, count])=>[start, count])),
+            [...rt.regions].map(formOf)) }
                 : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.

@@ -240,6 +240,9 @@ export function engineContractProblem(engineModule, url){
  *     brought each copy (`copies` in the figures).
  * @property {boolean} [heldDigests]  A diagnostic: every held module and region by a digest, with
  *     its wasm bytes (`heldDigests` in the figures).
+ * @property {number} [firstCallBytes]  The wasm body from which on a new region waits for a
+ *     translator to compile it, rather than its first call on the engine's thread; the rest of
+ *     its batch does not wait. Default 16384.
  * @property {number} [enteredMs]  Milliseconds a window: in which of the last seven a held region
  *     was entered is known (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
