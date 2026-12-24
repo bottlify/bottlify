@@ -56,8 +56,11 @@ import { isMain } from '../lib/common.mjs';
 import { testCache } from '../../modules/core/src/layers/cache/testing.fixture.js';
 import { testPageFile } from '../../modules/core/src/process/page-file.fixture.js';
 import { ORIGINAL_EXPORT } from '../../modules/core/src/layers/win32/msvcrt/invalid-parameter.js';
+import {
+    argumentPlan, typedArguments,
+} from '../../modules/core/src/layers/bridge/internal/arguments.js';
 import { callExport } from '../../modules/core/src/layers/bridge/internal/host-call.js';
-import { argBytesOf } from '../../modules/core/src/system/signature.js';
+import { shapeOf } from '../../modules/core/src/system/signature.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';
 
@@ -224,7 +227,9 @@ export async function sweep(libraries, sets, prepare = ()=>{}, growth = GROWTH){
             seen.add(handler);
             handlers++;
             const key = `${library}!${name}`;
-            const count = Math.max(1, (argBytesOf(entry?.[ORIGINAL_EXPORT] ?? entry) ?? 16) >>> 2);
+            const spec = entry?.[ORIGINAL_EXPORT] ?? entry;
+            const shape = shapeOf(spec, { thiscall: spec.convention === 'thiscall', name });
+            const plan = argumentPlan(Math.max(1, (shape.argBytes ?? 16) >>> 2), shape);
             for (const [label, value] of sets)
             {
                 calls++;
@@ -234,7 +239,9 @@ export async function sweep(libraries, sets, prepare = ()=>{}, growth = GROWTH){
                     floor = await collected(collect);
                 }
                 const before = process.memoryUsage().external;
-                const error = await outcome(handler, new Array(count).fill(value));
+                const args = new Array(plan.count).fill(value | 0);
+                typedArguments(plan, args);
+                const error = await outcome(handler, args);
                 const grown = process.memoryUsage().external - before;
                 if (grown > growth)
                 {
@@ -412,7 +419,6 @@ async function build(){
             register: ()=>0,
             park: ()=>0,
             useHeap: ()=>{},
-            callExport,
             publishInterface: ()=>0,
             label: ()=>{},
             // Handlers are called here directly, not through the dispatcher:
@@ -422,6 +428,7 @@ async function build(){
             callGuest: ()=>new Promise(()=>{}),
             /** @param {unknown} _ @param {() => unknown} fn */
             answering: (_, fn)=>fn(),
+            callExport,
         }),
     };
     const host = {

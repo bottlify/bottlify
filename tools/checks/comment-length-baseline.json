@@ -684,7 +684,6 @@
  "modules/core/src/layers/win32/kernel32/wow64-files.js": 1,
  "modules/core/src/layers/win32/lazy-libraries.js": 1,
  "modules/core/src/layers/win32/libcef/functions.js": 2,
- "modules/core/src/layers/win32/libcef/objects.js": 1,
  "modules/core/src/layers/win32/libcef/strings.js": 1,
  "modules/core/src/layers/win32/lz32/expand.js": 1,
  "modules/core/src/layers/win32/mfplat/async.js": 1,
