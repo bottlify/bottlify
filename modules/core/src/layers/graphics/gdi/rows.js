@@ -19,29 +19,10 @@ import { createSurface, surfaceForDibSection } from './surface.js';
  * or its pages gone to the disk and come back elsewhere.
  *
  * @typedef {{ contiguous: (address: number, length: number) => Uint8Array | null,
- *     foldBytes: import('../../../system/port.js').FoldBytes,
+ *     readInto: (address: number, length: number, into: Uint8Array, at?: number) => any,
  *     writeFrom: import('../../../system/port.js').WriteFrom,
  *     windowStands?: (bytes: Uint8Array, address: number) => boolean }} PixelMemory
  */
-
-/**
- * A row being brought in, and where in it the piece asked for begins.
- *
- * @typedef {{ row: Uint8Array, begun: number }} Coming
- */
-/** @type {(coming: Coming, offset: number, piece: Uint8Array) => Coming} */
-const intoRow = (coming, offset, piece)=>{
-    coming.row.set(piece, coming.begun + offset);
-    return coming;
-};
-
-/**
- * The bytes at an address, wherever they lie, brought into `line`: as many as it has.
- *
- * @param {PixelMemory} memory @param {number} address @param {Uint8Array} line
- */
-export const bytesInto = (memory, address, line)=>
-    memory.foldBytes(address, line.length, intoRow, { row: line, begun: 0 }).row;
 
 /**
  * Whether a view still lies where its address does.
@@ -93,12 +74,10 @@ export function surfaceByRows(memory, bits, attributes){
     const depth = line.bitCount;
     /** @param {number} y */
     const rowAt = y=>bits + (topDown ? y : height - 1 - y) * pitch;
-    /** @type {Coming} */
-    const coming = { row, begun: 0 };
     /** The bytes `count` pixels from `x` are in, brought to the row or taken back. */
     const load = (/** @type {number} */ y, /** @type {number} */ x, /** @type {number} */ count)=>{
-        const from = coming.begun = (x * depth) >>> 3;
-        memory.foldBytes(rowAt(y) + from, ((x + count) * depth + 7 >>> 3) - from, intoRow, coming);
+        const from = (x * depth) >>> 3;
+        memory.readInto(rowAt(y) + from, ((x + count) * depth + 7 >>> 3) - from, row, from);
     };
     /** The same before a write, for the pixels that share its first or last byte. */
     const loadShared = depth < 8 ? load : ()=>{};

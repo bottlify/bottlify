@@ -62,14 +62,12 @@ function memoryOf(size, apart){
     return {
         contiguous: (/** @type {number} */ at, /** @type {number} */ length)=>(apart ? null
             : ram.subarray(at - BASE, at - BASE + length)),
-        /** @type {import('../../../system/port.js').FoldBytes} */
-        foldBytes(at, length, take, seed){
-            let value = seed;
-            pieces(at, length, (from, done, part)=>{
-                value = take(value, done, ram.subarray(from, from + part));
-            });
-            return value;
-        },
+        /**
+         * @param {number} at @param {number} length
+         * @param {Uint8Array} into @param {number} [to]
+         */
+        readInto: (at, length, into, to = 0)=>pieces(at, length, (from, done, part)=>
+            into.set(ram.subarray(from, from + part), to + done)),
         /** @type {import('../../../system/port.js').WriteFrom} */
         writeFrom: (at, bytes, from, length)=>pieces(at, length, (to, done, part)=>
             ram.set(bytes.subarray(from + done, from + done + part), to)),

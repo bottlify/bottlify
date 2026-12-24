@@ -219,7 +219,8 @@ test('the screen\'s surfaces, and a window\'s context on one, are taken again on
                 h.contiguousPhysical(address, length),
             windowStands: (/** @type {Uint8Array} */ bytes, /** @type {number} */ address)=>
                 !never && h.viewStands(bytes, address),
-            foldBytes: h.foldPhysical,
+            readInto: (/** @type {number} */ at, /** @type {number} */ length,
+                /** @type {Uint8Array} */ into, from = 0)=>h.readInto(at, length, into, from),
             writeFrom: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes,
                 /** @type {number} */ from, /** @type {number} */ length)=>
             {

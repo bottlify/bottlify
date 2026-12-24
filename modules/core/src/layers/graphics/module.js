@@ -28,7 +28,7 @@ import { createFontEngine } from './gdi/fonts.js';
 import {
     dibPitch, intersectRect, isEmptyRect, surfaceForDdb,
 } from './gdi/surface.js';
-import { bytesInto, rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
+import { rowsAt, stillLies, surfaceAt } from './gdi/rows.js';
 import { textExtent } from './gdi/text.js';
 import { createScreen } from './gdi/screen.js';
 import { DEFAULT_VIDEO_MEMORY, GRAPHICS_CHOICES, graphicsChoice } from './choice.js';
@@ -1295,7 +1295,11 @@ export function createGraphicsModule(){
                     for (let y = rect.top; y < rect.bottom; y++)
                     {
                         const lies = (y - rect.top) * surface.pitch;
-                        const row = line ? bytesInto(pixelMemory, begins + lies, line) : rows;
+                        const row = line ?? rows;
+                        if (line)
+                        {
+                            pixelMemory.readInto(begins + lies, line.length, line);
+                        }
                         const from = line ? 0 : lies;
                         const at = whole ? (y + dy) * target.pitch + (rect.left + dx) * 4 : 0;
                         if (surface.bitCount === 32)

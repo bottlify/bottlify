@@ -829,9 +829,8 @@ async function composingHost(ram, tops, apart = false){
             : ram.subarray(at, at + n)),
         contiguous: (/** @type {number} */ at, /** @type {number} */ n)=>(apart ? null
             : ram.subarray(at, at + n)),
-        foldBytes: (/** @type {number} */ at, /** @type {number} */ n,
-            /** @type {Function} */ take, /** @type {any} */ seed)=>
-            take(seed, 0, ram.subarray(at, at + n)),
+        readInto: (/** @type {number} */ at, /** @type {number} */ n,
+            /** @type {Uint8Array} */ into, to = 0)=>into.set(ram.subarray(at, at + n), to),
         writeFrom: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes,
             /** @type {number} */ from, /** @type {number} */ n)=>
             ram.set(bytes.subarray(from, from + n), at),
@@ -1015,8 +1014,8 @@ for (const lies of ['in one piece', 'in frames apart'])
         under?.write(0, 0, 0x00000000);
         seamPresent(primary, 0, false);
         composed = gdi.desktop();
-        assert.equal(composed?.read(0, 0), 0x00000000, 'outside the client area: the window\'s
-            own');
+        assert.equal(composed?.read(0, 0), 0x00000000,
+            'outside the client area: the window\'s own');
         assert.equal(composed?.read(1, 1), 0x00ff0000, 'inside: the primary');
 
         // Exclusive mode is the screen whatever the window's client area, and a
