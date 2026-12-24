@@ -7,6 +7,7 @@
 import { bytesHeldOf } from '../module.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { RESERVE_BYTES } from '../../cache/scratch.js';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { deviceRooms, freshSpace, roomy, testScratch } from '../../cache/testing.fixture.js';
@@ -814,10 +815,11 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
         await draw(0xff000003);
         assert.equal(frames().length, 3);
         assert.deepEqual([second, frames()[2].pixels[0]], [2, 3], 'each frame its own picture');
-        assert.equal((await keeper.under()).bodies, 1, 'the frame in flight held');
+        // Beside the reserve, which stays.
+        assert.equal((await keeper.under()).bodies, 2, 'the frame in flight held');
         take(frames()[2].serial);
         await settle();
-        assert.equal((await keeper.under()).bodies, 0, 'taken, their memory let go of');
+        assert.equal((await keeper.under()).bodies, 1, 'taken, their memory let go of');
         const readBacks = gpu.of('createBuffer').filter((/** @type {any} */ call)=>
             (call.descriptor.usage & 1) !== 0);
         assert.equal(readBacks.length, 1, 'frames of one size read back through one buffer');
@@ -884,7 +886,7 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
             // What its device's buffers uploaded, which this side's backend has none of.
             const uploads = sender.gpuMemory()?.uploads;
-            assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 4\.\d\d MiB/,
+            assert.match(String(sender.gpuMemory()?.roomsHeld), /webgpu\/uniforms 1: 1\.00 MiB .*; reserve .* \(given up 0 times, 0 waits for nothing\)$/,
                 'the rooms by who asked for them cross with it');
             const own = createBackend({ scratches: testScratch, device: gpu.device,
                 queue: gpu.queue, presentTo: ()=>{} });
@@ -1800,8 +1802,9 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
         const held = await keeper.under();
         const { prefix } = keeper;
         assert.match(prefix, /^scratch\/\d+\/$/, 'an owner of the run\'s, numbered there');
-        assert.equal(held.bodies, 2);
-        assert.equal(held.hotBytes, figures.heldBytes, 'counted under the backend\'s names');
+        assert.equal(held.bodies, 3, 'and the reserve');
+        assert.equal(held.hotBytes, figures.heldBytes + RESERVE_BYTES,
+            'counted under the backend\'s names');
     }
     finally
     {
