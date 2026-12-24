@@ -18,7 +18,13 @@ import { createApp } from './app.js';
 /** Four frames' objects, innermost first, each after what `between` says of one unwound. */
 const down = (/** @type {string} */ between)=>
     [0, 1, 2].map(depth=>`~${depth} ${between}`).join('') + '~3 ';
-/** What the program sees, as the language and the system order it. */
+/**
+ * What the program sees. Wine 9.0's runtime, given each part of it alone, writes the same at 64
+ * bits but for three. The order qsort compares in (q) is an algorithm's. Of a longjmp (l) and of a
+ * throw (t) that leave a destructor it goes round for good: those two are by the rules alone, the
+ * frames left unwound once, and std::terminate ([except.ctor]). Its 32-bit one differs in these, in
+ * H0 and in the longjmps of H1 and I1. Run on no Windows.
+ */
 const SEEN = [
     `A0 ${down('')}c5`,
     // A destructor that throws and catches of its own, one the system calls back in,

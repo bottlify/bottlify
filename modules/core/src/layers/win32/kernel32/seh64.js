@@ -189,9 +189,9 @@ const FLOOR_GAP = 0x100;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 
 /**
- * How far below the stack it was given a call the walk made returns to: the
- * bridge's frame has its return address six quadwords down, and whatever the
- * call itself calls returns at least two further.
+ * How far below the stack it was given a call the walk made returns to: RSP is
+ * six quadwords down once it has, by the bridge's frame (callback.test.js holds
+ * it), and whatever the call itself calls returns at least two further.
  */
 const NESTED_REACH = 0x40;
 
