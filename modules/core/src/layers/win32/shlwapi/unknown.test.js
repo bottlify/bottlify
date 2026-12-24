@@ -339,3 +339,20 @@ test('SHIsSameObject compares identities; SHCreateThread starts the routine on a
     assert.equal(UNKNOWN_ORDINALS[16], 'SHCreateThread');
     assert.equal(UNKNOWN_ORDINALS[219], 'QISearch');
 });
+
+test('a reference handed to a 64-bit program is a whole address', async()=>{
+    const [OBJECT, VTABLE, OUT] = [0x100, 0x140, 0x40].map(at=>2 ** 32 + at);
+    const guest = guestOver(new Uint8Array(0x1000), 8, [], 0, 2 ** 32);
+    guest.setPtr(OBJECT, VTABLE);
+    [0xa0, 0xa1, 0xa2].forEach((entry, slot)=>guest.setPtr(VTABLE + slot * 8, entry));
+    const fns = /** @type {any} */ (createUnknownFunctions(/** @type {any} */ ({ guest,
+        callerThread: ()=>'main', call: ()=>1 })));
+    fns.SHSetThreadRef.handler([OBJECT]);
+    fns.SetProcessReference.handler([OBJECT]);
+    for (const name of ['SHGetThreadRef', 'GetProcessReference', '_SHGetInstanceExplorer'])
+    {
+        guest.fill(OUT, 0xcc, 8);
+        assert.equal(await fns[name].handler([OUT]), 0, name);
+        assert.equal(guest.ptr(OUT), OBJECT, name);
+    }
+});

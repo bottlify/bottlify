@@ -22,7 +22,7 @@
 
 import { verifyGuestRange } from '../../../system/port.js';
 import { createGdiObjects } from './objects.js';
-import { DEFAULT_PALETTE_COLORS, createDrawingFunctions } from './drawing.js';
+import { AC_SRC_ALPHA, DEFAULT_PALETTE_COLORS, createDrawingFunctions } from './drawing.js';
 import { createTargetDraws } from './target-draws.js';
 import { copyPath, pathMoved } from './paths.js';
 import { createMetafileFunctions } from './metafiles.js';
@@ -30,7 +30,7 @@ import { createFontResources } from './font-resources.js';
 import {
     DEFAULT_EM_HEIGHT, DESCENT_RATIO, FACES, FF_MODERN, FF_ROMAN, FF_SWISS, FIXED_PITCH,
     INTERNAL_LEADING_RATIO, VARIABLE_PITCH, faceNamed, fontFamilies,
-    outlineCell, rasterFace, rasterRealization, scaledAdvances, windowsMetrics,
+    outlineCell, rasterFace, rasterRealization, scaledAdvances, unsmoothed, windowsMetrics,
 } from './faces.js';
 import { ANSI_PAGE, OEM_PAGE } from '../kernel32/locale.js';
 import { DISPLAY_DEVICE_NAME } from '../devices.js';
@@ -42,7 +42,6 @@ import {
 } from './structs.js';
 import { readRect } from '../user32/structs.js';
 import { floatBits } from '../../../system/floats.js';
-import { signed } from '../../../system/signature.js';
 import { writeRecords } from '../../../system/records.js';
 import { paired } from '../common/text.js';
 
@@ -150,6 +149,9 @@ const SCALABLE_MAP_MODES = new Set([MM_ISOTROPIC, MM_ANISOTROPIC]);
 const LAYOUT_RTL = 0x01;
 const GDI_ERROR = 0xffffffff;
 /** GetGlyphOutline's formats this layer answers, and the flags it reads past. */
+/** CopyImage's flag for a DIB section. */
+const LR_CREATEDIBSECTION = 0x2000;
+
 const GGO_METRICS = 0;
 const GGO_BITMAP = 1;
 /** The gray formats, by the levels their bytes run to: 4, 16 and 64. */
@@ -581,10 +583,9 @@ const RASTER_FONTTYPE = 0x0001;
  */
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
- * `argBytes` is the size of the argument list the guest compiled against. All
- * of gdi32 is stdcall, the bridge's default, so none of them says so.
+ * All of gdi32 is stdcall, the bridge's default, so none of them says so.
  *
  * @param {GdiHost} host
  */
@@ -761,10 +762,11 @@ export function createGdiFunctions(host){
      * stands for; answers the one before, CLR_INVALID for a handle that is
      * no DC.
      *
+     * @param {string} sig
      * @param {'Brush' | 'Pen'} kind @param {'dcBrushColor' | 'dcPenColor'} field
      */
-    const setDcColor = (kind, field)=>({
-        argBytes: 8,
+    const setDcColor = (sig, kind, field)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, color])=>{
             const dc = dcOf(handle);
@@ -2022,7 +2024,7 @@ export function createGdiFunctions(host){
      * @param {number} metrics @param {number} size @param {number} buffer @param {string} api
      */
     const glyphBitmap = (dc, code, kind, metrics, size, buffer, api)=>{
-        const font = currentFont(dc);
+        const font = kind === GGO_BITMAP ? unsmoothed(currentFont(dc)) : currentFont(dc);
         // The engine places a glyph against the top of its own cell.
         const ascent = host.graphics?.fontMetrics?.(font)?.ascent ?? currentMetrics(dc).ascent;
         const answer = host.graphics?.glyph?.(code, font, glyph=>glyphBits(glyph, ascent, kind,
@@ -3913,23 +3915,23 @@ export function createGdiFunctions(host){
         },
 
         /**
-         * COLORREF SetDCBrushColor(HDC hdc, COLORREF color), SetDCPenColor alike
+         * SetDCBrushColor and SetDCPenColor
          *
          * The color the DC's DC_BRUSH or DC_PEN stands for; answers the one
          * before, CLR_INVALID for a handle that is no DC.
          */
-        SetDCBrushColor: signed(
-            'COLORREF SetDCBrushColor(HDC hdc, COLORREF color)',
-            setDcColor('Brush', 'dcBrushColor')),
-        SetDCPenColor: setDcColor('Pen', 'dcPenColor'),
-        /** COLORREF GetDCBrushColor(HDC hdc), GetDCPenColor alike */
+        SetDCBrushColor: setDcColor('COLORREF SetDCBrushColor(HDC hdc, '
+            + 'COLORREF color)', 'Brush', 'dcBrushColor'),
+        SetDCPenColor: setDcColor('COLORREF SetDCPenColor(HDC hdc, '
+            + 'COLORREF color)', 'Pen', 'dcPenColor'),
+        /** GetDCBrushColor and GetDCPenColor */
         GetDCBrushColor: {
             sig: 'COLORREF GetDCBrushColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcBrushColor ?? CLR_INVALID,
         },
         GetDCPenColor: {
-            argBytes: 4,
+            sig: 'COLORREF GetDCPenColor(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.dcPenColor ?? CLR_INVALID,
         },
@@ -4001,7 +4003,7 @@ export function createGdiFunctions(host){
             },
         },
         GetPolyFillMode: {
-            argBytes: 4,
+            sig: 'int GetPolyFillMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>dcOf(handle)?.polyFillMode ?? 0,
         },
@@ -4155,7 +4157,7 @@ export function createGdiFunctions(host){
             },
         },
         GetGraphicsMode: {
-            argBytes: 4,
+            sig: 'int GetGraphicsMode(HDC hdc)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const dc = dcOf(handle);
@@ -4501,7 +4503,7 @@ export function createGdiFunctions(host){
         },
         // The face stays drawable: a run keeps the fonts it was given.
         RemoveFontMemResourceEx: {
-            argBytes: 4,
+            sig: 'BOOL RemoveFontMemResourceEx(HANDLE h)',
             /** @param {number[]} args */
             handler: ([handle])=>(memoryFonts.delete(handle >>> 0) ? 1 : 0),
         },
@@ -4701,7 +4703,10 @@ export function createGdiFunctions(host){
             handler: args=>setIcmProfile(args),
         },
 
-        Escape: { argBytes: 20, handler: ()=>0 },
+        Escape: {
+            sig: 'int Escape(HDC hdc, int iEscape, int cjIn, LPCSTR pvIn, LPVOID pvOut)',
+            handler: ()=>0,
+        },
 
         /**
          * No driver escape is implemented, QUERYESCSUPPORT included: zero is
@@ -5276,7 +5281,7 @@ export function createGdiFunctions(host){
         return dc.hdc;
     };
 
-    return {
+    const layer = {
         table: table,
         windowContext,
         windowDcs: {
@@ -5427,7 +5432,6 @@ export function createGdiFunctions(host){
          */
         copyBitmap(handle, width, height, flags){
             const LR_MONOCHROME = 0x1;
-            const LR_CREATEDIBSECTION = 0x2000;
             const record = objects.get(handle >>> 0);
             if (!record || record.type !== 'bitmap')
             {
@@ -5948,8 +5952,9 @@ export function createGdiFunctions(host){
              *
              * @param {number} hdc @param {number} x @param {number} y @param {number} bitmap
              * @param {number} [width] @param {number} [height]
+             * @param {boolean} [blended]  By its alpha, its colours premultiplied by it.
              */
-            bitmap(hdc, x, y, bitmap, width, height){
+            bitmap(hdc, x, y, bitmap, width, height, blended = false){
                 const record = objects.get(bitmap);
                 const shape = record?.type === 'bitmap' ? record.attributes : null;
                 if (!shape || (!shape.bits && !shape.pixels))
@@ -5958,12 +5963,51 @@ export function createGdiFunctions(host){
                 }
                 const w = width ?? shape.width;
                 const h = height ?? shape.height;
-                return lend(bitmap, source=>(w === shape.width && h === shape.height
-                    ? table.BitBlt.handler([hdc >>> 0, x | 0, y | 0,
-                        shape.width | 0, shape.height | 0, source, 0, 0, SRCCOPY])
-                    : table.StretchBlt.handler([hdc >>> 0, x | 0, y | 0, w | 0, h | 0, source, 0,
-                        0, shape.width | 0, shape.height | 0, SRCCOPY])) === 1);
+                const at = [hdc >>> 0, x | 0, y | 0, w | 0, h | 0];
+                const all = [0, 0, shape.width | 0, shape.height | 0];
+                return lend(bitmap, source=>(blended
+                    ? table.GdiAlphaBlend.handler([...at, source, ...all,
+                        AC_SRC_ALPHA << 24 | 0xff0000])
+                    : w === shape.width && h === shape.height
+                        ? table.BitBlt.handler([...at, source, 0, 0, SRCCOPY])
+                        : table.StretchBlt.handler([...at, source, ...all, SRCCOPY])) === 1);
             },
+
+            /**
+             * A section with a 32-bit bitmap's pixels, each colour multiplied by its alpha: what
+             * a static of Common Controls 6 keeps of one (Wine's comctl32 static.c). Zero for a
+             * bitmap of another depth, or whose alpha is nought all over.
+             *
+             * @param {number} bitmap
+             */
+            premultiplied(bitmap){
+                const shape = objects.get(bitmap)?.attributes;
+                const copy = shape?.bitCount === 32 && (shape.compression ?? 0) === 0
+                    ? layer.copyBitmap(bitmap, 0, 0, LR_CREATEDIBSECTION) : 0;
+                if (copy === 0)
+                {
+                    return 0;
+                }
+                const { bits, width, height } = /** @type {any} */ (objects.get(copy)).attributes;
+                let some = false;
+                for (let at = bits; at < bits + width * height * 4; at += 4)
+                {
+                    const pixel = guest.u32(at) >>> 0;
+                    const alpha = pixel >>> 24;
+                    some ||= alpha !== 0;
+                    guest.set32(at, [0, 8, 16].reduce((sum, shift)=>sum | Math.round(
+                        (pixel >>> shift & 0xff) * alpha / 255) << shift, alpha << 24) >>> 0);
+                }
+                if (!some)
+                {
+                    table.DeleteObject.handler([copy]);
+                    return 0;
+                }
+                return copy;
+            },
+
+            /** @param {number} bitmap */
+            forget: bitmap=>void table.DeleteObject.handler([bitmap]),
 
             /**
              * A bitmap's size and the colour of its top-left pixel, or null for
@@ -6121,4 +6165,5 @@ export function createGdiFunctions(host){
             return surface ? { bitmap: dc.bitmap, surface } : null;
         },
     };
+    return layer;
 }

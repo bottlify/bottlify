@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createOpengl } from './exports.js';
+import { createOpengl, declarationOf } from './exports.js';
 import { GL_COMMANDS, RING_HANDED, playRing } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -135,7 +135,8 @@ function compared({ bytes, log, table, context }, named, wordAt){
         .filter(([call])=>named(call)))
     {
         assert.ok(table[name], `${name} is an export`);
-        assert.equal(argBytesOf(table[name]), entry.args * 4, `${name} pops what its record holds`);
+        assert.equal(argBytesOf({ sig: declarationOf(name) }), entry.args * 4,
+            `${name} pops what its record holds`);
         // A parameter vector is tried with a parameter of each size it takes,
         // and data counted in bytes with a count that is not whole dwords --
         // and, where the pointer may be null, with none.

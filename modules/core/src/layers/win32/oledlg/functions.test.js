@@ -77,6 +77,8 @@ test('the verb menu for no object is a greyed "&Object" at the place, no cascade
     assert.deepEqual(menu, [['delete', 0x55, 3, MF_BYPOSITION],
         ['insertA', 0x55, 3, MF_BYPOSITION | MF_GRAYED, 0, 0x8000, '&Object']]);
     assert.deepEqual(said, []);
+    fns.OleUIAddVerbMenuW.handler([0, 0, 0x55, 3, 100, 200, 0, 0, 0]);
+    assert.equal(menu[3][0], 'insertW');
 });
 
 test('MFC\'s numbers name every export', ()=>{

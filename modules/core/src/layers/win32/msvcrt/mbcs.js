@@ -565,11 +565,7 @@ export function createMultiByteHandlers(host, page){
             return previous;
         },
 
-        /**
-         * unsigned char *_mbsninc(const unsigned char *string, size_t count)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsninc: ([string, count])=>{
             if (wholeAddress(string) === 0)
             {
@@ -587,11 +583,7 @@ export function createMultiByteHandlers(host, page){
             return at;
         },
 
-        /**
-         * unsigned int _mbsnextc(const unsigned char *string)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsnextc: ([at])=>charAt(at),
 
         /** @param {number[]} args */
@@ -600,11 +592,7 @@ export function createMultiByteHandlers(host, page){
         /** @param {number[]} args */
         _ismbbtrail: ([c])=>(page.isTrail(c) ? 1 : 0),
 
-        /**
-         * int _ismbslead(const unsigned char *start, const unsigned char *at)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _ismbslead: ([start, at])=>{
             for (let walk = start; walk <= at;)
             {
@@ -635,11 +623,7 @@ export function createMultiByteHandlers(host, page){
             return 0;
         },
 
-        /**
-         * int _ismbstrail(const unsigned char *start, const unsigned char *at)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _ismbstrail: ([start, at])=>{
             for (let walk = start; walk < at;)
             {
@@ -680,11 +664,7 @@ export function createMultiByteHandlers(host, page){
             return byte >= 0x20 && byte <= 0x7e ? MBC_SINGLE : MBC_ILLEGAL;
         },
 
-        /**
-         * int _mbsbtype(const unsigned char *string, size_t index)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsbtype: ([string, index])=>{
             if (wholeAddress(string) === 0)
             {
@@ -720,11 +700,7 @@ export function createMultiByteHandlers(host, page){
             }
         },
 
-        /**
-         * void _mbccpy(unsigned char *dest, const unsigned char *src)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbccpy: ([destination, source])=>{
             const c = u8(source);
             set8(destination, c);
@@ -895,40 +871,22 @@ export function createMultiByteHandlers(host, page){
         _mbslwr: caseMap(0),
         _mbsupr: caseMap(1),
 
-        /**
-         * size_t _mbsspn(const unsigned char *string, const unsigned char *set)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsspn: ([string, set])=>span(string, set, true) - string,
-        /**
-         * size_t _mbscspn(const unsigned char *string, const unsigned char *set)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbscspn: ([string, set])=>span(string, set, false) - string,
-        /**
-         * unsigned char *_mbsspnp(const unsigned char *string, const unsigned char *set)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsspnp: ([string, set])=>{
             const at = span(string, set, true);
             return u8(at) === 0 ? 0 : at;
         },
-        /**
-         * unsigned char *_mbspbrk(const unsigned char *string, const unsigned char *set)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbspbrk: ([string, set])=>{
             const at = span(string, set, false);
             return u8(at) === 0 ? 0 : at;
         },
 
         /**
-         * unsigned char *_mbsrev(unsigned char *string)
-         *
          * In place, character by character: a pair keeps its order, and a
          * lead byte the terminator follows is dropped.
          *
@@ -960,11 +918,7 @@ export function createMultiByteHandlers(host, page){
             return string;
         },
 
-        /**
-         * unsigned char *_mbsncat(unsigned char *dest, const unsigned char *src, size_t count)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsncat: ([destination, source, count])=>{
             let end = destination;
             while (u8(end) !== 0)
@@ -983,11 +937,7 @@ export function createMultiByteHandlers(host, page){
             return destination;
         },
 
-        /**
-         * unsigned char *_mbsnbcat(unsigned char *dest, const unsigned char *src, size_t count)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbsnbcat: ([destination, source, count])=>{
             let end = destination;
             while (u8(end) !== 0)
@@ -1013,8 +963,6 @@ export function createMultiByteHandlers(host, page){
         },
 
         /**
-         * unsigned char *_mbstok(unsigned char *string, const unsigned char *delimiters)
-         *
          * As strtok, by characters: the delimiters skipped, the token ended
          * with a terminator written over the delimiter after it.
          *
@@ -1052,8 +1000,7 @@ export function createMultiByteHandlers(host, page){
             && page.isTrail(c & 0xff) ? 1 : 0),
 
         /**
-         * size_t _mbsnlen(const unsigned char *string, size_t max): `max`
-         * when no terminator comes within `max` bytes, else the characters
+         * `max` when no terminator comes within `max` bytes, else the characters
          * before it, as _mbslen counts them.
          *
          * @param {number[]} args
@@ -1082,9 +1029,6 @@ export function createMultiByteHandlers(host, page){
         },
 
         /**
-         * errno_t _mbccpy_s(unsigned char *dest, size_t size, int *copied,
-         *                   const unsigned char *src)
-         *
          * One character: EINVAL for no room, ERANGE with an empty buffer for
          * a pair that does not fit, EILSEQ for a lead byte the terminator
          * follows (one byte copied, written as a terminator).
@@ -1131,27 +1075,19 @@ export function createMultiByteHandlers(host, page){
         },
 
         /**
-         * errno_t _mbscpy_s(unsigned char *dest, size_t size, const unsigned char *src)
-         * and _mbscat_s: strcpy_s and strcat_s by characters. A lead byte the
-         * terminator follows -- at the end of the destination or of the
-         * source -- is dropped, the rest copied, and the answer EILSEQ. No
-         * terminator within the destination's size is EINVAL; a text that
-         * does not fit is ERANGE, the destination's first byte zeroed.
+         * _mbscpy_s and _mbscat_s: strcpy_s and strcat_s by characters. A lead byte
+         * the terminator follows -- at the end of the destination or of the source --
+         * is dropped, the rest copied, and the answer EILSEQ. No terminator within the
+         * destination's size is EINVAL; a text that does not fit is ERANGE, the
+         * destination's first byte zeroed.
          *
          * @param {number[]} args
          */
         _mbscpy_s: ([destination, size, source])=>secureAppend(destination, size, source, false),
-        /**
-         * errno_t _mbscat_s(unsigned char *dest, size_t size, const unsigned char *src)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbscat_s: ([destination, size, source])=>secureAppend(destination, size, source, true),
 
         /**
-         * errno_t _mbsnbcpy_s(unsigned char *dest, size_t size, const unsigned char *src,
-         *                     size_t count)
-         *
          * At most `count` bytes of the source and a terminator: ERANGE when
          * they do not fit, what fit left after a zeroed first byte.
          *
@@ -1186,9 +1122,6 @@ export function createMultiByteHandlers(host, page){
         },
 
         /**
-         * errno_t _mbsnbcat_s(unsigned char *dest, size_t size, const unsigned char *src,
-         *                     size_t count)
-         *
          * strncat_s by bytes: nothing at all to do is 0; no source, or no
          * terminator within `size`, is EINVAL; what does not fit is ERANGE,
          * what fit appended after a zeroed first byte.
@@ -1238,18 +1171,13 @@ export function createMultiByteHandlers(host, page){
         },
 
         /**
-         * errno_t _mbsupr_s(unsigned char *string, size_t size) and _mbslwr_s:
-         * _mbsupr and _mbslwr within `size`; nothing at all is 0, no string or
-         * no terminator within the size EINVAL.
+         * _mbsupr_s and _mbslwr_s: _mbsupr and _mbslwr within `size`; nothing at all
+         * is 0, no string or no terminator within the size EINVAL.
          *
          * @param {number[]} args
          */
         _mbsupr_s: ([string, size])=>secureCase(string, size, 1),
-        /**
-         * errno_t _mbslwr_s(unsigned char *string, size_t size)
-         *
-         * @param {number[]} args
-         */
+        /** @param {number[]} args */
         _mbslwr_s: ([string, size])=>secureCase(string, size, 0),
     };
 }

@@ -419,7 +419,7 @@ export function createLines(host){
      * @returns {import('../ole32/objects.js').ComMethod}
      */
     const floatMethod = (name, value)=>/** @type {any} */ ({
-        name, argBytes: 4,
+        name, sig: `FLOAT ${name}()`,
         invoke: (/** @type {any} */ object)=>floatBits(value(object.state)),
         guest: (/** @type {{ trap: number }} */ { trap })=>{
             const placed = floatSlots.get(name);

@@ -618,7 +618,7 @@
   "src/layers/win32/advapi32/cred.js": {
    "block into block (.set)": 5,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 10,
+   "guest -> host, string": 7,
    "guest read use": 1,
    "host -> guest (writeMemory)": 5
   },
@@ -1936,7 +1936,7 @@
    "host -> guest (writeMemory)": 18
   },
   "src/layers/win32/shlwapi/path.js": {
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/shlwapi/registry.js": {
    "guest -> host (readMemory)": 1,
@@ -1948,7 +1948,7 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/shlwapi/strings.js": {
-   "host -> guest (writeMemory)": 18
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/shlwapi/text.js": {
    "guest -> host, string": 2

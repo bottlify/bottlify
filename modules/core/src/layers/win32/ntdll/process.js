@@ -1029,9 +1029,12 @@ export function createProcessFunctions(host){
          * process's are.
          */
         RtlCreateProcessParametersEx: {
-            sig: 'NTSTATUS RtlCreateProcessParametersEx(PRTL_USER_PROCESS_PARAMETERS *pProcess'
-                + 'Parameters, ..., PUNICODE_STRING RuntimeData, ULONG Flags)',
-            argBytes: 44,
+            sig: 'NTSTATUS RtlCreateProcessParametersEx('
+                + 'PRTL_USER_PROCESS_PARAMETERS *pProcessParameters, '
+                + 'PUNICODE_STRING ImagePathName, PUNICODE_STRING DllPath, '
+                + 'PUNICODE_STRING CurrentDirectory, PUNICODE_STRING CommandLine, '
+                + 'PWSTR Environment, PUNICODE_STRING WindowTitle, PUNICODE_STRING DesktopInfo, '
+                + 'PUNICODE_STRING ShellInfo, PUNICODE_STRING RuntimeData, ULONG Flags)',
             /** @param {number[]} args */
             handler: args=>createParameters(args.slice(0, 10),
                 ((args[10] >>> 0) & PROCESS_PARAMS_FLAG_NORMALIZED) !== 0),

@@ -594,7 +594,7 @@ export function createShellExtras(host, parts){
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                if (wholeAddress(id) === 0)
+                if (id === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -630,7 +630,7 @@ export function createShellExtras(host, parts){
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                if (wholeAddress(id) === 0
+                if (id === 0
                     || (flags & (KF_FLAG_NOT_PARENT_RELATIVE | KF_FLAG_DEFAULT_PATH))
                         === KF_FLAG_NOT_PARENT_RELATIVE)
                 {

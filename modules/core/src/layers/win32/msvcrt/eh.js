@@ -48,10 +48,14 @@ import { Disposition, EH_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_NONCONTINUA
     from '../kernel32/seh.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
-import { signed } from '../../../system/signature.js';
+import { cdecl } from './cdecl.js';
 
 /** The exception code every C++ throw raises: 0xE0 followed by "msc". */
 export const EH_EXCEPTION_NUMBER = 0xe06d7363;
+
+/** What the dispatcher calls of a C++ frame, by its three or four names. @param {string} name */
+export const frameHandlerSig = name=>`EXCEPTION_DISPOSITION ${name}(EHExceptionRecord *pExcept, `
+    + 'EHRegistrationNode *pRN, void *pContext, DispatcherContext *pDC)';
 
 /** What the first parameter of such an exception says, one per compiler generation. */
 export const EH_MAGIC = Object.freeze({ V1: 0x19930520, V2: 0x19930521, V3: 0x19930522 });
@@ -684,7 +688,8 @@ export function createCxxExceptions(host){
     // The stub reaches here by a jump with the tables in EAX, and the trap
     // needs EAX for itself: `preserveResult` has the stub move it to ECX first.
     const frameHandlerEntry = {
-        convention: 'cdecl', argBytes: 16, preserveResult: true, handler: frameHandler,
+        sig: frameHandlerSig('__CxxFrameHandler'), convention: 'cdecl', preserveResult: true,
+        handler: frameHandler,
     };
 
     /**
@@ -714,10 +719,8 @@ export function createCxxExceptions(host){
 
     /** The thread's own: a translator is set for each thread. */
     const setTranslator = {
-        returns: 'pointer',
+        sig: '_se_translator_function _set_se_translator(_se_translator_function seTransFunction)',
         convention: 'cdecl',
-        argBytes: 4,
-        addresses: [0],
         /** @param {number[]} args */
         handler: ([handler])=>{
             const slot = threadData(host.currentThread()) + THREAD.TRANSLATOR;
@@ -727,30 +730,25 @@ export function createCxxExceptions(host){
         },
     };
 
-    /** @param {number} offset */
-    const slotOfThread = offset=>({
-        convention: 'cdecl',
-        returns: 'pointer',
-        argBytes: 0,
-        handler: ()=>threadData(host.currentThread()) + offset,
-    });
+    /** @param {string} sig @param {number} offset */
+    const slotOfThread = (sig, offset)=>cdecl(sig, ()=>threadData(host.currentThread()) + offset);
 
     return {
         frameHandler,
 
         table: {
             /**
-             * void **__current_exception(void), void **__current_exception_context(void),
-             * int *__processing_throw(void)
-             *
              * Where the calling thread keeps the record and context of the
              * exception its catch block handles and the count of exceptions
              * in flight: always the same addresses for a thread.
              */
             [UNIVERSAL_EH]: {
-                __current_exception: slotOfThread(THREAD.CURRENT_EXCEPTION),
-                __current_exception_context: slotOfThread(THREAD.CURRENT_CONTEXT),
-                __processing_throw: slotOfThread(THREAD.PROCESSING_THROW),
+                __current_exception: slotOfThread('void **__current_exception(void)',
+                    THREAD.CURRENT_EXCEPTION),
+                __current_exception_context: slotOfThread(
+                    'void **__current_exception_context(void)', THREAD.CURRENT_CONTEXT),
+                __processing_throw: slotOfThread('int *__processing_throw(void)',
+                    THREAD.PROCESSING_THROW),
                 // The C name the universal runtime gave the translator's setter.
                 _set_se_translator: setTranslator,
             },
@@ -762,10 +760,7 @@ export function createCxxExceptions(host){
              * compiler generations reading the same tables; the later ones
              * add fields the magic number announces.
              */
-            __CxxFrameHandler: signed(
-                'EXCEPTION_DISPOSITION __CxxFrameHandler(record, '
-                    + 'frame, context, dispatcher)',
-                frameHandlerEntry),
+            __CxxFrameHandler: frameHandlerEntry,
             __CxxFrameHandler2: frameHandlerEntry,
             __CxxFrameHandler3: frameHandlerEntry,
 
@@ -866,9 +861,8 @@ export function createCxxExceptions(host){
              */
             [guest.pointerSize === 8
                 ? '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z'
-                : '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z']: signed(
-                '_se_translator_function _set_se_translator(_se_translator_function)',
-                setTranslator),
+                : '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z']:
+                setTranslator,
 
             /**
              * The process ends with exit code 3, the runtime's own, and the

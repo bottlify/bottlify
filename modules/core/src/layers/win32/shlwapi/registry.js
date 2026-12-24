@@ -205,7 +205,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const getBool = width=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: ([subKey, value, ignoreUser, fallback])=>{
             const roots = (ignoreUser | 0) !== 0
@@ -239,7 +238,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const openStream = width=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: ([key, subKey, value, mode])=>{
             const name = `SHOpenRegStream2${width}`;
@@ -389,7 +387,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const getUSValue = width=>({
-        argBytes: 32,
         /** @param {number[]} args */
         handler: ([subKey, value, typeOut, data, sizeOut, ignoreUser, fallback, fallbackSize])=>{
             const room = (sizeOut >>> 0) !== 0 ? guest.u32(wholeAddress(sizeOut)) : 0;
@@ -438,7 +435,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const getValue = width=>({
-        argBytes: 24,
         /** @param {number[]} args */
         handler: async([key, subKey, value, typeOut, data, sizeOut])=>{
             if (!host.allocate || !host.advapi32)
@@ -480,10 +476,9 @@ export function createRegistryHelpers(host){
      * An advapi32 call with the caller's own arguments, picked as the
      * shell's call lays its own out.
      *
-     * @param {string} name @param {number} argBytes @param {(args: number[]) => number[]} pick
+     * @param {string} name @param {(args: number[]) => number[]} pick
      */
-    const passed = (name, argBytes, pick)=>({
-        argBytes,
+    const passed = (name, pick)=>({
         /** @param {number[]} args */
         handler: args=>(host.advapi32 ? registry(name, pick(args)) : ERROR_CALL_NOT_IMPLEMENTED),
     });
@@ -525,7 +520,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const deleteOrphan = width=>({
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([key, subKey])=>{
             if (!host.advapi32 || !host.allocate)
@@ -566,7 +560,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const clsidKey = width=>({
-        argBytes: 20,
         /** @param {number[]} args */
         handler: ([guid, value, user, create, out])=>{
             if ((guid >>> 0) === 0 || (out >>> 0) === 0)
@@ -579,7 +572,7 @@ export function createRegistryHelpers(host){
             const path = `${CLSID_SETTINGS}${named}` + (sub ? `\\${sub}` : '');
             const key = keyAt((user | 0) !== 0 ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, path,
                 (create | 0) !== 0);
-            guest.set32(out, key);
+            guest.setPtr(out, key);
             return key === 0 ? E_FAIL : S_OK;
         },
     });
@@ -589,7 +582,6 @@ export function createRegistryHelpers(host){
      * for a value that is not there or not a string.
      */
     const getInt = {
-        argBytes: 12,
         /** @param {number[]} args */
         handler: ([key, value, fallback])=>{
             const read = readValue('W', key, 0, value, 0x200);
@@ -620,7 +612,6 @@ export function createRegistryHelpers(host){
      * @param {'A' | 'W'} width
      */
     const openStreamOrEmpty = width=>({
-        argBytes: 16,
         /** @param {number[]} args */
         handler: args=>{
             const stream = openStream(width).handler(args);
@@ -807,46 +798,46 @@ export function createRegistryHelpers(host){
         SHSetValueA: signed(
             'DWORD SHSetValueA(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue, DWORD dwType, LPCVOID pvData, DWORD cbData)',
-            passed('RegSetKeyValueA', 24, args=>args)),
+            passed('RegSetKeyValueA', args=>args)),
         SHSetValueW: signed(
             'DWORD SHSetValueW(HKEY hkey, LPCSTR pszSubKey, '
                 + 'LPCSTR pszValue, DWORD dwType, LPCVOID pvData, DWORD cbData)',
-            passed('RegSetKeyValueW', 24, args=>args)),
+            passed('RegSetKeyValueW', args=>args)),
 
         SHEnumKeyExA: signed(
             'LONG SHEnumKeyExA(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
                 + 'LPDWORD pcchName)',
-            passed('RegEnumKeyExA', 16, ([key, index, name, size])=>
+            passed('RegEnumKeyExA', ([key, index, name, size])=>
                 [key, index, name, size, 0, 0, 0, 0])),
         SHEnumKeyExW: signed(
             'LONG SHEnumKeyExW(HKEY hkey, DWORD dwIndex, LPSTR pszName, '
                 + 'LPDWORD pcchName)',
-            passed('RegEnumKeyExW', 16, ([key, index, name, size])=>
+            passed('RegEnumKeyExW', ([key, index, name, size])=>
                 [key, index, name, size, 0, 0, 0, 0])),
 
         SHEnumValueA: signed(
             'LONG SHEnumValueA(HKEY hkey, DWORD dwIndex, '
                 + 'LPSTR pszValueName, LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, '
                 + 'LPDWORD pcbData)',
-            passed('RegEnumValueA', 28, ([key, index, name, size, type, data, length])=>
+            passed('RegEnumValueA', ([key, index, name, size, type, data, length])=>
                 [key, index, name, size, 0, type, data, length])),
         SHEnumValueW: signed(
             'LONG SHEnumValueW(HKEY hkey, DWORD dwIndex, '
                 + 'LPSTR pszValueName, LPDWORD pcchValueName, LPDWORD pdwType, LPVOID pvData, '
                 + 'LPDWORD pcbData)',
-            passed('RegEnumValueW', 28, ([key, index, name, size, type, data, length])=>
+            passed('RegEnumValueW', ([key, index, name, size, type, data, length])=>
                 [key, index, name, size, 0, type, data, length])),
 
         SHQueryInfoKeyA: signed(
             'LONG SHQueryInfoKeyA(HKEY hkey, LPDWORD pcSubKeys, '
                 + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)',
-            passed('RegQueryInfoKeyA', 20, ([key, subKeys, subKeyLength, values,
+            passed('RegQueryInfoKeyA', ([key, subKeys, subKeyLength, values,
                 valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0,
                 0])),
         SHQueryInfoKeyW: signed(
             'LONG SHQueryInfoKeyW(HKEY hkey, LPDWORD pcSubKeys, '
                 + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen)',
-            passed('RegQueryInfoKeyW', 20, ([key, subKeys, subKeyLength, values,
+            passed('RegQueryInfoKeyW', ([key, subKeys, subKeyLength, values,
                 valueLength])=>[key, 0, 0, 0, subKeys, subKeyLength, 0, values, valueLength, 0, 0,
                 0])),
 

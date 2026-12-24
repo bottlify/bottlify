@@ -631,7 +631,6 @@ export function createSeh(host){
      */
     const vectoredCalls = list=>({
         add: {
-            argBytes: 8,
             /** @param {number[]} args */
             handler: ([first, entry])=>{
                 if ((entry >>> 0) === 0)

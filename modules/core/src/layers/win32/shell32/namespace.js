@@ -21,6 +21,7 @@
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
+import { STRRET, STRRET_CAPACITY, STRRET_CSTR } from '../common/strret.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { utf16z } from '../common/utf16.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -61,11 +62,6 @@ const SFGAO_HASSUBFOLDER = 0x80000000;
 
 const SHGDN_FORPARSING = 0x8000;
 const SHGDN_FORADDRESSBAR = 0x4000;
-
-/** STRRET: the type word, then the text in place. */
-const STRRET_CSTR = 2;
-const STRRET_TEXT = 4;
-const STRRET_CAPACITY = 260;
 
 const MAX_PATH = 260;
 
@@ -553,7 +549,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                     && !(((flags >>> 0) & SHGDN_FORADDRESSBAR) !== 0 && item.text.startsWith('::'));
                 const text = parsing ? item.text : item.name;
                 guest.set32(out, STRRET_CSTR);
-                guest.setBytes(out + STRRET_TEXT,
+                guest.setBytes(out + STRRET.at(guest.pointerSize).cStr,
                     sz(text.slice(0, STRRET_CAPACITY - 1)));
                 return S_OK;
             } },

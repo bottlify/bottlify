@@ -41,7 +41,6 @@ import {
 import { charactersOf } from '../common/scan-windows.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
 import { ICONINFO, MENUBARINFO, MENUITEMINFO, structIn, userLayouts } from './structs.js';
-import { signed } from '../../../system/signature.js';
 import { paired } from '../common/text.js';
 
 /** @typedef {import('../common/text.js').Text} Text */
@@ -908,10 +907,11 @@ export function createObjectFunctions(options){
      * SetMenuInfo and GetMenuInfo, the structure's layout told by its cbSize:
      * the pointer-wide brush and menu data at their places for each width.
      *
+     * @param {string} sig
      * @param {boolean} set
      */
-    const menuInfo = set=>({
-        argBytes: 8,
+    const menuInfo = (sig, set)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, info])=>{
             const menu = menuOf(handle);
@@ -2121,8 +2121,6 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * BOOL ModifyMenuW(...)
-         *
          * The item named by command or by place made over as AppendMenu
          * would describe it, its check-mark pictures kept; no such item is
          * FALSE (Wine's menu test_system_menu).
@@ -2249,8 +2247,8 @@ export function createObjectFunctions(options){
          * neither width's MENUINFO is refused with ERROR_INVALID_PARAMETER,
          * a handle that names no menu with ERROR_INVALID_MENU_HANDLE.
          */
-        SetMenuInfo: signed('BOOL SetMenuInfo(HMENU, LPCMENUINFO)', menuInfo(true)),
-        GetMenuInfo: menuInfo(false),
+        SetMenuInfo: menuInfo('BOOL SetMenuInfo(HMENU, LPCMENUINFO)', true),
+        GetMenuInfo: menuInfo('BOOL GetMenuInfo(HMENU hMenu, LPMENUINFO lpcmi)', false),
 
         GetMenuItemCount: {
             sig: 'int GetMenuItemCount(HMENU hMenu)',
