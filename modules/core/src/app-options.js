@@ -252,7 +252,8 @@
  *           thread (`thread`).
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
- * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
+ * @property {{ cores?: number, eager?: boolean,
+ *           placement?: 'spread' | 'concentrate' | 'firstBeside',
  *           executorNeed?: Partial<
  *               import('./layers/kernel/internal/executor-need.js').NeedRule>,
  *           executorsAfterMs?: number,
