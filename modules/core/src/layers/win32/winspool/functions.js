@@ -30,6 +30,7 @@ const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_NOT_SUPPORTED = 50;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
@@ -154,7 +155,9 @@ export function createSpoolerFunctions(host){
             host.setLastError?.(ERROR_INVALID_HANDLE);
             return errorIsAnswer ? ERROR_INVALID_HANDLE : FALSE;
         };
-        return Object.fromEntries(signatures.map(sig=>[partsOf(sig).name, { sig, handler }]));
+        const noRoom = errorIsAnswer ? ERROR_NOT_ENOUGH_MEMORY : FALSE;
+        return Object.fromEntries(signatures.map(sig=>[partsOf(sig).name,
+            { sig, noRoom, handler }]));
     };
 
     /**

@@ -2191,6 +2191,7 @@ export function createWininetFunctions(host){
         InternetSetFilePointer: {
             sig: 'DWORD InternetSetFilePointer(HINTERNET, LONG lDistanceToMove, PVOID pReserved, '
                 + 'DWORD dwMoveMethod, DWORD_PTR dwContext)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, , method])=>{
                 const INVALID_SET_FILE_POINTER = 0xffffffff;
