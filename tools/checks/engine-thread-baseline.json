@@ -73,6 +73,7 @@
  "layers/graphics/internal/buffer-words.js",
  "layers/graphics/internal/guest-records.js",
  "layers/graphics/internal/guest-span.js",
+ "layers/graphics/internal/held-by.js",
  "layers/graphics/internal/held-bytes.js",
  "layers/graphics/internal/number-list.js",
  "layers/graphics/internal/room.js",

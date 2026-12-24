@@ -868,8 +868,8 @@ export function serveGraphics(scope, deps){
         const rooms = createScratches(texelCache ? texelCache.space.hold : hold);
         const roomServices = {
             scratches: (/** @type {string} */ name)=>rooms.scratch(name),
-            holds: (/** @type {string} */ name, /** @type {number} */ length)=>
-                rooms.hold(name, length),
+            holds: (/** @type {string} */ name, /** @type {number} */ length,
+                /** @type {boolean | undefined} */ whole)=>rooms.hold(name, length, whole),
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;

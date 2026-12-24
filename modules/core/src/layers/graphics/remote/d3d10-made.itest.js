@@ -89,6 +89,9 @@ const MAKES = {
     CreatePixelShader: (device, out)=>device.CreatePixelShader(colouredPixelShader(), out),
 };
 
+/** What the recording side keeps no bytes of, and so never refuses for want of room. */
+const KEPT_WHERE_DRAWN = new Set(['CreateTexture3D']);
+
 for (const bits of WIDTHS)
 {
     for (const version of /** @type {const} */ ([10, 11]))
@@ -125,6 +128,13 @@ for (const bits of WIDTHS)
                 assert.equal(lost.release(), 0);
                 const said = losses.length;
 
+                if (KEPT_WHERE_DRAWN.has(name))
+                {
+                    recorded.closed = true;
+                    [before, after, made()].forEach(used);
+                    assert.equal(losses.length, said);
+                    return;
+                }
                 recorded.closed = true;
                 made(E_OUTOFMEMORY);
                 recorded.closed = false;

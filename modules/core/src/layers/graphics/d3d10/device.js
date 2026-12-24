@@ -135,8 +135,6 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('./dxgi.js').FactoryOptions} [factoryOptions]
  * @property {(descriptor: object) => any} [createSampler]
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
- * @property {boolean} [answered]  The program has a recorded device's answers already: a resource
- *     there is no room for is made all the same, its bytes held once there is.
  *     Where a call that succeeded without doing all it promises is reported.
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
  * @property {boolean} [compressedTextures]  Whether the GPU samples BC blocks as they are;
@@ -146,6 +144,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {boolean} [formatsTier1]  Whether the GPU has texture-formats-tier1: the
  *     16-bit normalised formats, and the snorm ones as targets. Absent, taken as so.
  * @property {boolean} [rg11b10Renderable]  Whether it draws into R11G11B10_FLOAT.
+ * @property {'recorded' | 'played'} [side]  Which half this is of a device drawn elsewhere
+ *     (`remote/d3d10.js`).
  * @property {{ dumpFrames: number, written?: (lines: string[], frame: number) => void }} [liveDump]
  *     Frames the renderer writes down on asking (`app.debug.dumpFrames`).
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
@@ -161,7 +161,8 @@ const PREDICATE_QUERIES = new Set([
 /**
  * A device's options: one that draws is handed the run's holds with its backend.
  *
- * @typedef {(name: string, length: number) => import('../../cache/scratch.js').Held} Holds
+ * @typedef {(name: string, length: number, whole?: boolean)
+ *     => import('../../cache/scratch.js').Held} Holds
  * @typedef {DeviceSettings & ({ backend?: null, holds?: Holds } | {
  *     backend: object, holds: Holds })} DeviceOptions
  *     `backend`: the GPU's; without one the device keeps state and never draws. `holds`: where
@@ -788,15 +789,16 @@ function createDevice(options = {}){
         holds: options.holds,
         featureLevel: options.featureLevel,
         liveDump: options.liveDump,
+        side: options.side,
     });
     const statistics = createDrawStatistics();
     /** @type {import('./resources.js').ResourceStorage} */
     const storage = {
-        answered: options.answered,
+        answered: options.side === 'played',
         map: (resource, subresource)=>renderer.map(resource, subresource),
         unmap: (resource, subresource, discard, noOverwrite)=>
             renderer.unmap(resource, subresource, discard, noOverwrite),
-        pending: resource=>renderer.pendingReadback(resource),
+        pending: (resource, mapType)=>renderer.pendingReadback(resource, mapType),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
         retain: (resource, holder)=>renderer.retain(resource, holder),
@@ -924,7 +926,9 @@ function createDevice(options = {}){
             {
                 throw e;
             }
-            if (options.answered)
+            // The program has the recorded device's answer already: what there is no room for
+            // is made all the same.
+            if (options.side === 'played')
             {
                 options.divergence?.('Direct3D 10', `lost a resource's first bytes: ${e}`, 'loss');
                 return S_OK;
