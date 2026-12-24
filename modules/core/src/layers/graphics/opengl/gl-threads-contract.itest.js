@@ -1664,6 +1664,57 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
 }
 
 /**
+ * Batches of 16-bit indices one right behind another, an odd count in each, so that two share
+ * a word of the program's memory: written batch by batch as a program streams them, and drawn
+ * by each way a draw's indices go to the side that draws - in the record, named by their
+ * address with the copy handed or kept, and lent by a call of the host's with a base vertex.
+ */
+for (const mode of /** @type {const} */ (['device', 'worker']))
+{
+    test(`batches of indices that share a word are drawn whole ${mode === 'device'
+        ? 'on a device' : 'through a graphics worker'}`, async()=>{
+        const SHORT = 9;
+        // Long enough to be named by its address (`KEPT_RECORD_WORDS`).
+        const LONG = 1023;
+        /** @param {string} name @param {number[]} args @param {Uint8Array} [data] @returns {Step} */
+        const ring = (name, args, data)=>({ on: 0, ring: name, args, budget: WHOLE, data });
+        /** @type {Step[]} */
+        const steps = [
+            ring('glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+            ring('glBufferDataARB', [GL.ARRAY_BUFFER, VERTICES * VERTEX_BYTES, DATA[0],
+                GL.STATIC_DRAW], vertexBytes(3)),
+            ring('glVertexPointer', [2, GL.FLOAT, VERTEX_BYTES, 0]),
+            ring('glEnableClientState', [GL.VERTEX_ARRAY]),
+        ];
+        for (let round = 0; round < 15; round++)
+        {
+            let at = KEPT_INDICES[0] + 2;
+            for (const [k, count] of [LONG, SHORT, SHORT, SHORT].entries())
+            {
+                // The rounds between draw what lies there: unwritten, it is handed, then kept.
+                if (round % 5 === 0)
+                {
+                    steps.push({ on: 0, write: at,
+                        data: Uint8Array.from(indexBytes(round * 7 + k, count), (byte, i)=>
+                            (i % 2 ? byte : byte % (VERTICES - 3))) });
+                }
+                steps.push(ring('glDrawElements', [GL.TRIANGLES, count, GL.UNSIGNED_SHORT, at]));
+                if (k !== 0)
+                {
+                    steps.push({ on: 0, host: 'glDrawElementsBaseVertex',
+                        args: [GL.TRIANGLES, count, GL.UNSIGNED_SHORT, at, 2] });
+                }
+                at += 2 * count;
+            }
+            steps.push({ on: 0, host: 'wglSwapBuffers', args: [HDCS[0]] });
+        }
+        const outcome = await play(steps, false, mode);
+        assert.deepEqual(outcome.wrong, []);
+        assert.ok(outcome.named.kept > 0 && outcome.named.handed > 0, 'by their address too');
+    });
+}
+
+/**
  * A draw before glBufferData must still read the old bytes at submission.
  * Compare each draw alone with the whole run, including a large definition
  * followed by two small ones that give back its room.

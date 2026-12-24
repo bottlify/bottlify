@@ -25,10 +25,13 @@ import { ASKS, ASKS_BY_ENUM, HARMLESS, PROOF_BYTES } from './proofs.js';
 
 /** The calls' names by their records' slot. */
 const NAMES = /** @type {string[]} */ ([]);
-for (const name of Object.keys(GL_COMMANDS.COMMANDS))
-{
-    NAMES[GL_COMMANDS.commandSlot(name)] = name;
+function nameSlots(){
+    for (const name of Object.keys(GL_COMMANDS.COMMANDS))
+    {
+        NAMES[GL_COMMANDS.commandSlot(name)] = name;
+    }
 }
+nameSlots();
 
 /** @param {Record<string, number>} counts @param {string} name */
 const count = (counts, name)=>{

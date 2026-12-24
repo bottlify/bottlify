@@ -128,40 +128,44 @@ export const PROOFS = {
     // The bound texture's level decides, and the framebuffer it copies.
     glCopyTexSubImage2D: UNKNOWN,
 };
-for (const name of ['glVertex2f', 'glVertex3f', 'glVertex2fv', 'glVertex3fv', 'glColor3f',
-    'glColor4f', 'glColor3ub', 'glColor4ub', 'glColor4ubv', 'glColor3fv', 'glColor4fv',
-    'glTexCoord2f', 'glTexCoord2fv', 'glNormal3f', 'glNormal3fv'])
-{
-    PROOFS[name] = VERTEX;
-}
-for (const count of [2, 3, 4])
-{
-    for (const form of ['f', 'fv', 'fARB', 'fvARB'])
+/** The calls of a family, each like the others of it. */
+function addFamilies(){
+    for (const name of ['glVertex2f', 'glVertex3f', 'glVertex2fv', 'glVertex3fv', 'glColor3f',
+        'glColor4f', 'glColor3ub', 'glColor4ub', 'glColor4ubv', 'glColor3fv', 'glColor4fv',
+        'glTexCoord2f', 'glTexCoord2fv', 'glNormal3f', 'glNormal3fv'])
     {
-        PROOFS[`glMultiTexCoord${count}${form}`] = by([0], 16, { primitive: 'any' });
+        PROOFS[name] = VERTEX;
+    }
+    for (const count of [2, 3, 4])
+    {
+        for (const form of ['f', 'fv', 'fARB', 'fvARB'])
+        {
+            PROOFS[`glMultiTexCoord${count}${form}`] = by([0], 16, { primitive: 'any' });
+        }
+    }
+    // The core names are the extensions' calls, with one table for both.
+    for (const name of ['glActiveTexture', 'glClientActiveTexture', 'glBindBuffer', 'glBufferData',
+        'glBufferSubData', 'glVertexAttribPointer', 'glEnableVertexAttribArray',
+        'glDisableVertexAttribArray'])
+    {
+        PROOFS[name] = PROOFS[`${name}ARB`];
+    }
+    for (const n of [1, 2, 3, 4])
+    {
+        for (const kind of ['f', 'i'])
+        {
+            // A sampler's value is its unit, and judged.
+            const sampler = n === 1 && kind === 'i';
+            PROOFS[`glUniform${n}${kind}`] = by(sampler ? [0, 1, 'PROGRAM'] : [0, 'PROGRAM'], 64);
+            PROOFS[`glUniform${n}${kind}v`] = sampler ? UNKNOWN : by([0, 1, 'PROGRAM'], 64);
+        }
+    }
+    for (const size of ['2', '4', '2x4', '4x2'])
+    {
+        PROOFS[`glUniformMatrix${size}fv`] = by([0, 1, 'PROGRAM'], 64);
     }
 }
-// The core names are the extensions' calls, with one table for both.
-for (const name of ['glActiveTexture', 'glClientActiveTexture', 'glBindBuffer', 'glBufferData',
-    'glBufferSubData', 'glVertexAttribPointer', 'glEnableVertexAttribArray',
-    'glDisableVertexAttribArray'])
-{
-    PROOFS[name] = PROOFS[`${name}ARB`];
-}
-for (const n of [1, 2, 3, 4])
-{
-    for (const kind of ['f', 'i'])
-    {
-        // A sampler's value is its unit, and judged.
-        const sampler = n === 1 && kind === 'i';
-        PROOFS[`glUniform${n}${kind}`] = by(sampler ? [0, 1, 'PROGRAM'] : [0, 'PROGRAM'], 64);
-        PROOFS[`glUniform${n}${kind}v`] = sampler ? UNKNOWN : by([0, 1, 'PROGRAM'], 64);
-    }
-}
-for (const size of ['2', '4', '2x4', '4x2'])
-{
-    PROOFS[`glUniformMatrix${size}fv`] = by([0, 1, 'PROGRAM'], 64);
-}
+addFamilies();
 
 /** Gives each its places. @returns {number} the bytes they all take */
 function placeProofs(){
