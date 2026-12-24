@@ -7,10 +7,10 @@
 /**
  * WaitForSingleObject, SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore
  * in the guest, over the words `kernel/internal/sync-words.js` lays out: a
- * handle's says an event's state (`MIRROR`), or where its object's own word is
- * and of which kind. A word is changed with `lock cmpxchg`, one written back
- * as it was too, which orders the caller's memory as the host's crossing did.
- * What has to wait, is refused or is kept by the host goes there as it was made.
+ * handle's says where its object's own word is and of which kind, or nothing.
+ * A word is changed with `lock cmpxchg`, one written back as it was too, which
+ * orders the caller's memory as the host's crossing did. What has to
+ * wait, is refused or is kept by the host goes there as it was made.
  * Sleep and SleepEx beside them: a time of zero with no thread to give the turn to.
  */
 
@@ -26,9 +26,7 @@ export const MUTEX_SLOTS = 0x4000;
 export const EVENT_WORD_SLOTS = 0x4000;
 export const SEMAPHORE_SLOTS = 0x800;
 
-/** What a handle's word says of an event with none of its own, or of NULL (`MIRROR`). */
-const CLEAR = 1;
-const SET = 3;
+/** What NULL's word says (`HANDLE_WORD`), where a handle's is an address or nothing. */
 const INVALID = 2;
 /** The kind of the object whose word the rest of a handle's is the address of. */
 const EVENT_TAG = 1;
@@ -74,10 +72,6 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
     const word = u32(HANDLE_WORDS[0] + index * 4);
     if (word < 4)
     {
-        if (word === CLEAR && timeout === 0)
-        {
-            return WAIT_TIMEOUT;
-        }
         if (word !== INVALID || handle !== 0)
         {
             return host();
@@ -186,10 +180,6 @@ export function SetEvent({ u32, compareExchange, host }, handle){
         return host();
     }
     const word = u32(HANDLE_WORDS[0] + index * 4);
-    if (word === SET)
-    {
-        return 1;
-    }
     if (word < 4 || (word & 3) !== EVENT_TAG)
     {
         return host();
@@ -218,10 +208,6 @@ export function ResetEvent({ u32, compareExchange, host }, handle){
         return host();
     }
     const word = u32(HANDLE_WORDS[0] + index * 4);
-    if (word === CLEAR)
-    {
-        return 1;
-    }
     if (word < 4 || (word & 3) !== EVENT_TAG)
     {
         return host();
