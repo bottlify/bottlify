@@ -447,8 +447,14 @@ export function answeredByEngine(knownDlls, runtimes){
 // so this module stays what a caller of `debug.hook` imports them from.
 export { jumpBytes, relocatablePrefix };
 
-/** Where the heap's arena begins under an image that ends below it (`spaceAbove`). */
-const HEAP_FLOOR = 0x0c000000;
+/** Where the stacks of threads begin under an image that ends below them (`spaceAbove`): the
+ * engine's own libraries take 19 of the 32 MiB before them, and one with no room there goes to
+ * the heap's span. */
+const STACKS_FLOOR = 0x04000000;
+
+/** Where the heap's arena begins under such an image: as low as may be, as a program's memory
+ * is found by a constant only in the first of its addresses (`flatBytesOf`). */
+const HEAP_FLOOR = 0x08000000;
 
 /**
  * Where a large-address-aware 32-bit process's space ends on a 64-bit Windows:
@@ -489,7 +495,7 @@ export function spaceAbove(imageEnd, imageBase = 0){
         : Math.max(0, Math.ceil(imageEnd / granule) * granule - lowest);
     return {
         moduleBase: lowest + shift,
-        stackPoolBase: 0x08000000 + shift,
+        stackPoolBase: STACKS_FLOOR + shift,
         heapBase: HEAP_FLOOR + shift,
     };
 }
@@ -553,7 +559,7 @@ export function placeMainStack(reserve, poolBase, poolSize){
  * @param {number} [asked]
  * @param {number} [base]
  */
-export function heapSizeFor(memorySize, asked, base = 0x0c000000){
+export function heapSizeFor(memorySize, asked, base = HEAP_FLOOR){
     if (asked !== undefined)
     {
         return asked;
@@ -1561,7 +1567,7 @@ async function buildApp(options){
     // libraries are mapped into and below the heap, because a stack of the size
     // a program was linked for is a megabyte or more and the megabyte under the
     // image will not hold several of them.
-    const STACK_POOL_WHOLE = 0x04000000;
+    const STACK_POOL_WHOLE = HEAP_FLOOR - STACKS_FLOOR;
     const mainStack = placeMainStack(mainImage.stackReserve, STACK_POOL_START, STACK_POOL_WHOLE);
     const STACK_POOL_BASE = mainStack.poolBase;
     const STACK_POOL_SIZE = mainStack.poolSize;
