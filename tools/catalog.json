@@ -1166,6 +1166,17 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-view-lengths.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core or cork ask a view over a wasm memory for its `length`, which V8 13.6 can take for a negative number once the memory has grown past 2 GiB, where `byteLength` is right?",
+   "command": "node tools/checks/check-view-lengths.mjs",
+   "tests": [
+    "tools/checks/check-view-lengths.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/copy-inventory.mjs",
    "category": "checks",
    "kind": "check",

@@ -2222,7 +2222,7 @@ export function createCorkHost(config){
         const first = wordOf(into);
         const fits = at >= 0 && at + length <= into.length;
         const words = first >= 0 && fits && (at | length) % 4 === 0
-            && first + (at + length) / 4 <= ramWords.length;
+            && first + (at + length) / 4 <= ramWords.byteLength / 4;
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {

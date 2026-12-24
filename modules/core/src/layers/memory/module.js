@@ -69,7 +69,7 @@ const pointerWide = bytes=>{
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
 const within = (view, address, bytes)=>
-    (wholeAddress(address) + bytes) / view.BYTES_PER_ELEMENT <= view.length;
+    wholeAddress(address) + bytes <= view.byteLength;
 
 /** Where a quadword pointer is put together before it is written in one store. */
 const pointerBytes = new Uint8Array(8);

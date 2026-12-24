@@ -20,6 +20,12 @@ the program says of its memory goes to those frames, whole frames only: `MEM_RES
 `OfferVirtualMemory` lets them go when room is wanted and `ReclaimVirtualMemory` takes them back
 (`ERROR_BUSY` where they went), `PrefetchVirtualMemory` reads them back now.
 
+A thread sees this memory through typed arrays, taken again as it grows. Their end is asked by
+`byteLength` or kept as a number, never by `length`: Node 24's V8 can compile a comparison with
+the `length` of a view that was short once so that from 2^31 elements on it is negative, and
+bytes that are there read as past the end (`tools/checks/check-view-lengths.mjs` by the source,
+`tools/lib/view-lengths.mjs` in a run).
+
 A [cache writer](../../modules/core/src/layers/cache/writes.js) owns a whole name on its reader
 from the start of a write until it commits or abandons the body. This includes time spent in a
 fill callback or waiting for an executor. A mutable hold keeps its name until release. A competing
