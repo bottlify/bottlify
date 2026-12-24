@@ -42,7 +42,7 @@ import { wholeAddress } from '../../../system/address.js';
  * two visibility rules.
  *
  * @typedef {Object} VulkanRuntime
- * @property {Record<string, (args: number[]) => number>} handlers
+ * @property {Record<string, (args: number[]) => number | Promise<number>>} handlers
  * @property {(instance: number, name: string) => boolean} instanceProcVisible
  * @property {(device: number, name: string) => boolean} deviceProcVisible
  * @property {() => { objects: Record<string, number>,
@@ -86,7 +86,7 @@ export function createVulkanSeam({ graphics, guest, divergence, resolution }){
      * because only the seam knows an address; the runtime decides whether
      * the name is visible from where it is asked.
      *
-     * @type {Record<string, (args: number[]) => number>}
+     * @type {Record<string, (args: number[]) => number | Promise<number>>}
      */
     const addressing = {
         /** PFN_vkVoidFunction vkGetInstanceProcAddr(VkInstance, const char*) */
