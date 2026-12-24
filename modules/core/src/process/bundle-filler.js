@@ -12,20 +12,22 @@
 export const QUIET_MS = 1000;
 
 /**
+ * `count`: the bundle's blocks; `absent`: neither here nor on its way; `requestBytes`: how much
+ * to ask for at once; `full`: whether there is nowhere to keep more; `order`: what comes first.
+ *
+ * @typedef {{ count: number, block: (index: number) => { offset: number, packed: number },
+ *     absent: (index: number) => boolean,
+ *     bring: (blocks: { index: number, offset: number, packed: number }[]) => Promise<void>,
+ *     requestBytes: () => number, full: () => unknown, order?: number[],
+ *     quietMs?: number }} FillerDeps
+ */
+
+/**
  * Brings in the blocks nobody asked for, a request at a time, while the program reads nothing:
  * first what the last run asked for (`order`), then what follows the program's last read, round
  * the whole bundle. Each block is asked for once.
  *
- * @param {Object} deps
- * @param {number} deps.count  the bundle's blocks
- * @param {(index: number) => { offset: number, packed: number }} deps.block
- * @param {(index: number) => boolean} deps.absent  neither here nor on its way
- * @param {(blocks: { index: number, offset: number, packed: number }[]) =>
- *     Promise<void>} deps.bring
- * @param {() => number} deps.requestBytes  how much to ask for at once
- * @param {() => unknown} deps.full  whether there is nowhere to keep more
- * @param {number[]} [deps.order]
- * @param {number} [deps.quietMs]
+ * @param {FillerDeps} deps
  */
 export function createFiller({ count, block, absent, bring, requestBytes, full, order = [],
     quietMs = QUIET_MS })

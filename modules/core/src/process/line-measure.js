@@ -6,6 +6,8 @@
 
 /** How many of the last requests the line is told by. */
 const REQUESTS_KEPT = 8;
+/** The least a request brings for its speed to be the line's, not its first packet's. */
+const SPEED_BYTES = 256 << 10;
 
 /**
  * How one request went: until its first byte came, and until its last. A source that does not
@@ -33,5 +35,14 @@ export function createLineMeasure(){
         },
         /** In ms; 0 before any request. */
         roundTrip: ()=>(last.length === 0 ? 0 : Math.min(...last.map(one=>one.firstMs))),
+        /**
+         * What the line carries in one round trip, in bytes: as much must be on its way for it
+         * not to stand empty. By the fastest request, one that had the line most to itself.
+         */
+        carried(){
+            const speeds = last.filter(one=>one.bytes >= SPEED_BYTES)
+                .map(one=>one.bytes / Math.max(1, one.wholeMs - one.firstMs));
+            return Math.round(Math.max(0, ...speeds) * this.roundTrip());
+        },
     };
 }
