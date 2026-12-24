@@ -539,8 +539,7 @@ export function createCorkRuntime(env){
         },
         seedRecords,
         attachTranslator,
-        /** The milliseconds emitted on this thread, ever: work no worker took. */
-        translatedHere: ()=>rt.emittedHereMs,
+        translatedHere: rt.translatorDemand,
         detachTranslator,
         /** The runtime's end: nothing of it runs after, and what it shared is given back. */
         releaseModules(){

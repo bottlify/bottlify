@@ -993,12 +993,8 @@ export function createPublish(state){
         const translator = unbuilt.length + firsts.length > 0 ? freeTranslator() : null;
         if (firsts.length > 0 && translator?.words === undefined)
         {
-            // The one they were kept for has gone: candidates as any other.
-            for (const { region, entryTop } of firsts.splice(0))
-            {
-                inFlight.delete(keyOf(region.entry, entryTop));
-                rt.runtimeApi?.noteHot(region.entry, entryTop, 256);
-            }
+            // The one they were kept for has gone.
+            firsts.splice(0).forEach(askAgain);
             return finishBatch(unbuilt, store) + published;
         }
         if (translator !== null)

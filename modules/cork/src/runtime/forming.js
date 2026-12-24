@@ -335,8 +335,15 @@ export function createForming(state){
         // The steps that take over running regions go out alone: only with no
         // batch out, and nothing goes beside them until they are back. What they
         // take over runs meanwhile, so they wait for a translator that may come.
-        if (!batchesOut() && toPublish.length === 0
-            && (freeTranslator() !== null || !translatorComes()))
+        const quiet = !batchesOut() && toPublish.length === 0;
+        if (quiet && freeTranslator() === null && translatorComes())
+        {
+            if (copiesWanted.size > 0 || rt.reformDue() || rt.relinkDue())
+            {
+                rt.wantTranslator();
+            }
+        }
+        else if (quiet)
         {
             postingAlone = true;
             try
@@ -637,19 +644,19 @@ export function createForming(state){
         }
         forming = null;
         // A region formed by an earlier call was formed from bytes the guest
-        // may have written since: one that reads otherwise now goes, a
-        // candidate to be noted again as any other. Sent on, the translator
+        // may have written since: one that reads otherwise now goes, and is
+        // asked for again. Sent on, the translator
         // would form it again from the bytes there now, refuse it as changed,
         // and leave its address barren until its page was written once more.
         for (let at = formed.length - 1; at >= 0; at--)
         {
-            const { region, entryTop, waited } = formed[at];
+            const { region, waited } = formed[at];
             if (waited === true && (region.sources !== undefined
                 ? sourcesChanged(region.sources, 0, 0x100000000)
                 : hashRegion(read, region) !== region.hash))
             {
-                inFlight.delete(keyOf(region.entry, entryTop));
                 counts.dropped++;
+                rt.askAgain(formed[at]);
                 formed.splice(at, 1);
             }
         }

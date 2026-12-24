@@ -337,6 +337,17 @@ export function createRelink(state){
         return [...modules.values()].sort((a, b)=>b.heat - a.heat).flatMap(one=>one.records);
     };
 
+    /** Whether enough modules have gathered to relink. */
+    const relinkGathered = ()=>settings.relinkAfter > 0
+        && (rt.modulesSinceRelink >= settings.relinkAfter || adoptionLeft);
+    /** Whether none has come for a while, here or as another executor found. */
+    const relinkQuiet = ()=>quietElsewhere
+        || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
+    /** Whether a relink waits for a translator alone. */
+    const relinkDue = ()=>relinkQueue !== null || relinkGathered() && relinkQuiet();
+    /** Whether a region waits to be formed again with its calls' callees. */
+    const reformDue = ()=>callsDue.size > 0 || reformsWanted.size > 0;
+
     /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
@@ -378,8 +389,7 @@ export function createRelink(state){
                     return false;
                 }
             }
-            if (settings.relinkAfter <= 0
-                || (rt.modulesSinceRelink < settings.relinkAfter && !adoptionLeft))
+            if (!relinkGathered())
             {
                 return false;
             }
@@ -387,7 +397,7 @@ export function createRelink(state){
             // emitted and compiled a second time, and runs in the engine's baseline
             // code again until that is done - a process that ends soon after pays
             // it and gets nothing back.
-            if (!quietElsewhere && rt.corkRetired - rt.modulePublishedAt < settings.relinkQuiet)
+            if (!relinkQuiet())
             {
                 counts.relinkNotQuiet++;
                 return false;
@@ -1063,6 +1073,8 @@ export function createRelink(state){
         profileAt,
         sampleCalls,
         reformStep,
+        reformDue,
+        relinkDue,
         copiesStep,
     };
 }

@@ -19,7 +19,7 @@ import { createForming } from './forming.js';
 import { createRelink } from './relink.js';
 import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
-import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
+import { callingLoop, machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 
 /** Why a test of the entry hash cannot run here. */
@@ -243,6 +243,8 @@ function heldTranslator(){
         held,
         ready: ()=>answer?.({ ready: true }),
         lose: ()=>lost?.('gone'),
+        /** Answers the last batch with none. */
+        fail: ()=>answer?.({ id: held.at(-1).id, message: 'failed' }),
         adapter: {
             post: (/** @type {any} */ message)=>{
                 if (message?.ready !== true)
@@ -504,21 +506,6 @@ test('a batch\'s store hits start compiling their modules a share at a call', as
         await m.runtime.flush();
     }
 });
-
-/**
- * At `at`: mov ecx, n; L: mov eax, ecx; and eax, 1; call [TABLE + eax*4]; dec ecx; jnz L; hlt;
- * F: add edx, 1; ret; G: add edx, 3; ret -- an indirect call going to F and G in turn.
- * @param {number} at
- */
-const callingLoop = at=>{
-    const table = at + 0x100;
-    const [f, g] = [at + 21, at + 25];
-    const code = [0xb9, 0x40, 0x06, 0, 0, 0x89, 0xc8, 0x83, 0xe0, 0x01,
-        0xff, 0x14, 0x85, table & 0xff, table >>> 8 & 0xff, table >>> 16 & 0xff, 0,
-        0x49, 0x75, 0xf1, 0xf4, 0x83, 0xc2, 0x01, 0xc3, 0x83, 0xc2, 0x03, 0xc3];
-    const slots = [f, g].flatMap(slot=>[slot & 0xff, slot >>> 8 & 0xff, slot >>> 16 & 0xff, 0]);
-    return { code, table, slots, f, g };
-};
 
 test('regions formed again with their calls\' callees are formed a share at a call', async t=>{
     if (!probeFeatures().tailCalls)
@@ -802,3 +789,52 @@ test('regions their records stand for, sent to a translator for want of their mo
     assert.equal(translator.held[0]?.relink.jobs.length, 2, 'both sent to the translator');
     assert.equal(again.storedFormed, 0, 'the translator forms them; this thread does not');
 });
+
+for (const how of /** @type {const} */ (['written', 'lost', 'failed']))
+{
+    test(`a region that did not come of its batch is sent again: ${how}`, async()=>{
+        const m = machine({ worker: true, translators: 0, ...ONE_A_CALL });
+        const first = heldTranslator();
+        const next = heldTranslator();
+        const at = 0x2000;
+        const sent = (/** @type {typeof first} */ { held })=>held.flatMap(message=>
+            message.relink?.jobs ?? []).map((/** @type {any} */ job)=>job.entry);
+        const until = async(/** @type {() => boolean} */ done)=>{
+            for (let i = 0; i < 60 && !done(); i++)
+            {
+                await m.runtime.translatePending();
+                await turn();
+            }
+        };
+        try
+        {
+            m.runtime.attachTranslator?.(first.adapter);
+            m.write(at, piece(1, 100, 3).code);
+            how !== 'written' && first.ready();
+            m.runtime.noteHot(at, 0, 256);
+            const waits = ()=>/** @type {any} */ (m.runtime.diagnostics()).formedWaiting > 0;
+            await until(how === 'written' ? waits : ()=>first.held.length > 0);
+            if (how === 'written')
+            {
+                // Formed, it waits for the translator to load.
+                assert.ok(waits());
+                m.write(at, piece(2, 100, 5).code);
+                m.runtime.codeWritten(at, 0x20);
+                first.ready();
+                await until(()=>first.held.length > 0);
+                assert.deepEqual(sent(first), [at]);
+                return;
+            }
+            assert.deepEqual(sent(first), [at]);
+            how === 'lost' ? first.lose() : first.fail();
+            m.runtime.attachTranslator?.(next.adapter);
+            next.ready();
+            await until(()=>next.held.length + first.held.length > 1);
+            assert.deepEqual([...sent(first).slice(1), ...sent(next)], [at]);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}

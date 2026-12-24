@@ -79,6 +79,14 @@ export function createTranslators(state){
      * takes an idle one back and lends it again. */
     const translatorComes = ()=>workerUrl !== null && !workerClosed
         && (translators.length > 0 || settings.translators === 0);
+    /** How often work that waits for a translator was passed over for want of one. */
+    let wanted = 0;
+    const wantTranslator = ()=>{
+        wanted++;
+    };
+    /** What a host's pool lends by, as it rises: the milliseconds emitted here, and the times
+     * work waited - it emits nothing, and the pool took the last one back as idle. */
+    const translatorDemand = ()=>rt.emittedHereMs + wanted;
     /**
      * Count entries covered through publication. A loop met while its module
      * compiles would otherwise be formed again by the next free worker.
@@ -124,6 +132,10 @@ export function createTranslators(state){
                 coveredOut.set(key, held);
             }
         }
+        noteAgain();
+    };
+    /** Notes what is asked for again, but what a batch out covers: noted, it is passed over. */
+    const noteAgain = ()=>{
         for (const one of again.splice(0))
         {
             const { region: { entry }, entryTop } = one;
@@ -143,8 +155,9 @@ export function createTranslators(state){
     /** The region at a key is published. @param {number} key */
     const cameOf = key=>timesAgain.delete(key);
     /**
-     * A region of a batch did not come of it and is asked for again, its start counted hot once
-     * and for all: noted once no batch covers it, or its own cover has it passed over.
+     * A region taken into a batch did not come of it - its code written since or made
+     * otherwise by now, the translator lost - and is asked for again, now or once no batch
+     * covers it: its start has been counted hot already, and the host tells of that once.
      *
      * @param {{ region: { entry: number }, entryTop: number }} one
      */
@@ -156,6 +169,7 @@ export function createTranslators(state){
         {
             timesAgain.set(key, times);
             again.push(one);
+            noteAgain();
         }
     };
     /** Whether a region formed and not published will have an entry at an address and top.
@@ -281,10 +295,7 @@ export function createTranslators(state){
         }
         if (!data.batch)
         {
-            for (const one of pending.metas ?? [])
-            {
-                inFlight.delete(keyOf(one.region.entry, one.entryTop));
-            }
+            (pending.metas ?? []).forEach(askAgain);
             uncoverKeys(covers);
             refused[`emit: ${data.message ?? 'the worker failed'}`] = 1;
             return;
@@ -354,10 +365,7 @@ export function createTranslators(state){
         if (pending)
         {
             translator.pending = null;
-            for (const one of pending.metas ?? [])
-            {
-                inFlight.delete(keyOf(one.region.entry, one.entryTop));
-            }
+            (pending.metas ?? []).forEach(askAgain);
             uncoverKeys(pending.covers);
             if (pending.first !== undefined)
             {
@@ -579,6 +587,8 @@ export function createTranslators(state){
         translatorReady,
         translatorLoading,
         translatorComes,
+        wantTranslator,
+        translatorDemand,
         batchesOut,
         coveredOut,
         coverKeys,

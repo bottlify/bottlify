@@ -195,5 +195,6 @@ for (const [bits, mode] of /** @type {const} */ ([[32, undefined], [64, MODE_64]
             differ += JSON.stringify(shapeOf(again)) === JSON.stringify(shapeOf(region)) ? 0 : 1;
         }
         assert.equal(differ, 0, `${differ} of 3000, ${moved} moved`);
+        assert.ok(moved < 1000, `${moved} of 3000 moved, and not compared`);
     });
 }
