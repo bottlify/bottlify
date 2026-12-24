@@ -13,6 +13,7 @@ import { declareGuestCode } from '../../../system/guest-code.js';
 const FUNCTIONS = /** @type {const} */ ({
     WaitForSingleObject: {
         convention: 'stdcall',
+        sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
         params: ['u32', 'u32'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
@@ -20,6 +21,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ReleaseMutex: {
         convention: 'stdcall',
+        sig: 'BOOL ReleaseMutex(HANDLE)',
         params: ['u32'],
         returns: 'u32',
         uses: ['u32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
@@ -27,6 +29,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     SetEvent: {
         convention: 'stdcall',
+        sig: 'BOOL SetEvent(HANDLE)',
         params: ['u32'],
         returns: 'u32',
         uses: ['u32', 'compareExchange', 'host'],
@@ -34,6 +37,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ResetEvent: {
         convention: 'stdcall',
+        sig: 'BOOL ResetEvent(HANDLE)',
         params: ['u32'],
         returns: 'u32',
         uses: ['u32', 'compareExchange', 'host'],
@@ -41,6 +45,7 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     ReleaseSemaphore: {
         convention: 'stdcall',
+        sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
         params: ['u32', 'u32', 'ptr'],
         returns: 'u32',
         uses: ['u32', 'setU32', 'compareExchange', 'host'],
@@ -48,13 +53,15 @@ const FUNCTIONS = /** @type {const} */ ({
     },
     Sleep: {
         convention: 'stdcall',
+        sig: 'VOID Sleep(DWORD dwMilliseconds)',
         params: ['u32'],
-        returns: 'u32',
+        returns: 'void',
         uses: ['u32', 'host'],
         wide: true,
     },
     SleepEx: {
         convention: 'stdcall',
+        sig: 'DWORD SleepEx(DWORD dwMilliseconds, BOOL bAlertable)',
         params: ['u32', 'u32'],
         returns: 'u32',
         uses: ['u32', 'host'],

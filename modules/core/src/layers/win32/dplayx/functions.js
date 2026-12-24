@@ -24,7 +24,6 @@
 import { GUID_NULL } from '../../../system/guid.js';
 import { createComObject } from '../ole32/objects.js';
 import { sessionDefinition } from './session.js';
-import { signed } from '../../../system/signature.js';
 
 /** dplay.h: MAKE_HRESULT(1, _FACDP = 0x877, code). */
 const dpError = (/** @type {number} */ code)=>(0x88770000 | code) >>> 0;
@@ -171,9 +170,11 @@ export function createDplayFunctions(host){
      * The out pointer gets IDirectPlayLobby(A); the later revisions are
      * reached through QueryInterface. lpUnk is for aggregation, which
      * DirectPlay does not support.
+     *
+     * @param {string} sig @param {boolean} wide
      */
-    const lobbyCreate = (/** @type {boolean} */ wide)=>({
-        argBytes: 20,
+    const lobbyCreate = (sig, wide)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([, out, outer])=>{
             if (!out)
@@ -231,13 +232,11 @@ export function createDplayFunctions(host){
         DirectPlayEnumerateA: enumerate,
         DirectPlayEnumerateW: enumerate,
         DirectPlayEnumerate: enumerate,
-        DirectPlayLobbyCreateA: signed(
-            'HRESULT DirectPlayLobbyCreateA(LPGUID lpGUIDDSP, '
-                + 'LPDIRECTPLAYLOBBYA *lplpDPL, IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)',
-            lobbyCreate(false)),
-        DirectPlayLobbyCreateW: signed(
-            'HRESULT DirectPlayLobbyCreateW(LPGUID lpGUIDDSP, '
-                + 'LPDIRECTPLAYLOBBYA *lplpDPL, IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)',
-            lobbyCreate(true)),
+        DirectPlayLobbyCreateA: lobbyCreate('HRESULT DirectPlayLobbyCreateA(LPGUID lpGUIDDSP, '
+            + 'LPDIRECTPLAYLOBBYA *lplpDPL, IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)',
+        false),
+        DirectPlayLobbyCreateW: lobbyCreate('HRESULT DirectPlayLobbyCreateW(LPGUID lpGUIDDSP, '
+            + 'LPDIRECTPLAYLOBBYA *lplpDPL, IUnknown *lpUnk, LPVOID lpData, DWORD dwDataSize)',
+        true),
     };
 }

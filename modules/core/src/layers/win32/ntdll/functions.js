@@ -362,7 +362,7 @@ function createUserInfoFunctions(kernel32, guest){
 }
 
 /**
- * Builds the function table: name -> { argBytes, handler }.
+ * Builds the function table: name -> { sig, handler }.
  *
  * Everything ntdll defines itself is stdcall, which is the bridge's default, so
  * none of those says so; the C runtime functions arrive from msvcrt already
@@ -1109,9 +1109,6 @@ export function createNtdllFunctions(host){
     if (query && kernel32.GetLogicalProcessorInformationEx)
     {
         /**
-         * NTSTATUS NtQuerySystemInformationEx(SYSTEM_INFORMATION_CLASS, PVOID InputBuffer,
-         *     ULONG InputLength, PVOID SystemInformation, ULONG Length, PULONG ReturnLength)
-         *
          * The classes that take an input: the logical processors of one
          * relationship (kernel32's records, which GetLogicalProcessorInformationEx
          * is built on). Any other class takes none and is not asked this way.

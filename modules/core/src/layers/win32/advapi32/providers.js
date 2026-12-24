@@ -17,7 +17,6 @@
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ } from './registry.js';
 import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
 
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_MORE_DATA = 234;
@@ -159,10 +158,11 @@ export function createProviderRegistry(host){
      * CryptEnumProviders and CryptEnumProviderTypes: the index-th entry's
      * type and name.
      *
+     * @param {string} sig
      * @param {boolean} wide @param {boolean} ofTypes
      */
-    const enumerate = (wide, ofTypes)=>({
-        argBytes: 24,
+    const enumerate = (sig, wide, ofTypes)=>({
+        sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [index, reserved, flags, typeOut, buffer, size])=>{
             if ((reserved >>> 0) !== 0 || (size >>> 0) === 0)
@@ -194,7 +194,8 @@ export function createProviderRegistry(host){
      * @param {boolean} wide
      */
     const getDefault = wide=>({
-        argBytes: 20,
+        sig: 'BOOL CryptGetDefaultProvider(DWORD dwProvType, DWORD *pdwReserved, DWORD dwFlags, '
+            + 'LPSTR pszProvName, DWORD *pcbProvName)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [type, reserved, flags, buffer, size])=>{
             if ((reserved >>> 0) !== 0 || (size >>> 0) === 0)
@@ -230,7 +231,8 @@ export function createProviderRegistry(host){
      * @param {boolean} wide
      */
     const setDefault = wide=>({
-        argBytes: 16,
+        sig: 'BOOL CryptSetProviderEx(LPCSTR pszProvName, DWORD dwProvType, DWORD *pdwReserved, '
+            + 'DWORD dwFlags)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [nameAddress, type, reserved, flags])=>{
             if ((reserved >>> 0) !== 0 || (nameAddress >>> 0) === 0)
@@ -284,26 +286,18 @@ export function createProviderRegistry(host){
         defaultOf,
         providerNamed,
         functions: {
-            CryptEnumProvidersA: signed(
-                'BOOL CryptEnumProviders(DWORD dwIndex, '
-                    + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szProvName, '
-                    + 'DWORD *pcbProvName)',
-                enumerate(false, false)),
-            CryptEnumProvidersW: signed(
-                'BOOL CryptEnumProvidersW(DWORD dwIndex, '
-                    + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szProvName, '
-                    + 'DWORD *pcbProvName)',
-                enumerate(true, false)),
-            CryptEnumProviderTypesA: signed(
-                'BOOL CryptEnumProviderTypes(DWORD dwIndex, '
-                    + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szTypeName, '
-                    + 'DWORD *pcbTypeName)',
-                enumerate(false, true)),
-            CryptEnumProviderTypesW: signed(
-                'BOOL CryptEnumProviderTypesW(DWORD dwIndex, '
-                    + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szTypeName, '
-                    + 'DWORD *pcbTypeName)',
-                enumerate(true, true)),
+            CryptEnumProvidersA: enumerate('BOOL CryptEnumProviders(DWORD dwIndex, '
+                + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szProvName, '
+                + 'DWORD *pcbProvName)', false, false),
+            CryptEnumProvidersW: enumerate('BOOL CryptEnumProvidersW(DWORD dwIndex, '
+                + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szProvName, '
+                + 'DWORD *pcbProvName)', true, false),
+            CryptEnumProviderTypesA: enumerate('BOOL CryptEnumProviderTypes(DWORD dwIndex, '
+                + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szTypeName, '
+                + 'DWORD *pcbTypeName)', false, true),
+            CryptEnumProviderTypesW: enumerate('BOOL CryptEnumProviderTypesW(DWORD dwIndex, '
+                + 'DWORD *pdwReserved, DWORD dwFlags, DWORD *pdwProvType, LPTSTR szTypeName, '
+                + 'DWORD *pcbTypeName)', true, true),
             CryptGetDefaultProviderA: getDefault(false),
             CryptGetDefaultProviderW: getDefault(true),
             CryptSetProviderExA: setDefault(false),

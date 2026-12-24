@@ -86,7 +86,6 @@ export function createCharacterFunctions(host, { A, W }){
      * @param {import('./text.js').Width} to
      */
     const convert = (name, args, to)=>({
-        argBytes: 16,
         /** @param {number[]} given */
         handler: ([page, source, destination, room])=>{
             const through = kernel32(name);
@@ -131,7 +130,6 @@ export function createCharacterFunctions(host, { A, W }){
      * @param {import('./text.js').Width} width
      */
     const stripMnemonic = width=>({
-        argBytes: 4,
         /** @param {number[]} args */
         handler: ([label])=>{
             const text = width.read(label);
@@ -166,12 +164,7 @@ export function createCharacterFunctions(host, { A, W }){
     });
 
     return {
-        /**
-         * BOOL IsCharSpaceW(WCHAR wc), IsCharBlankW, IsCharPunctW, IsCharCntrlW,
-         * IsCharDigitW, IsCharXDigitW
-         *
-         * The character's CT_CTYPE1 class.
-         */
+        /** The character's CT_CTYPE1 class; only IsCharSpace has a public prototype. */
         IsCharSpaceW: signed('BOOL IsCharSpaceW(WCHAR wc)', isClass(C1_SPACE)),
         IsCharBlankW: isClass(C1_BLANK),
         IsCharPunctW: isClass(C1_PUNCT),

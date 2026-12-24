@@ -2938,7 +2938,11 @@ is the one it was (the gate, `arguments.test.js`, holds the new decode to the ol
 registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
 parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
-*2026-11-30.*
+*2026-11-30.* *Revisited 2026-12-23:* the
+kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a
+handler unsigned, a WORD as its sixteen bits, where each handler made them so at every use. A
+function with no public prototype keeps a count of bytes, and a 64-bit program's call to it is a
+divergence. No signature is guessed: a prototype is the documented one or the decorated name's.
 
 **A294. Withdrawn: the translator's modules held half the machine's memory at most.** A ceiling on
 the account's `translation` kind (`translationShare`, half of `machineMemory`) kept Doom 3's

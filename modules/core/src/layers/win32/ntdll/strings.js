@@ -89,10 +89,10 @@ export function countedStringAccess({ guest }){
 }
 
 /**
- * Builds the string half of the table: name -> { argBytes, handler }.
+ * Builds the string half of the table: name -> { sig, handler }.
  *
- * All of these are stdcall, which is the bridge's default, so none of them says
- * so. `argBytes` is the size of the argument list the guest compiled against.
+ * All of these are stdcall, which is the bridge's default, so none of them
+ * says so.
  *
  * @param {CountedStringHost} host
  */
@@ -128,7 +128,6 @@ export function createCountedStringFunctions(host){
     };
 
     const initAnsiString = {
-        argBytes: 8,
         /** @param {number[]} args */
         handler: ([destination, source])=>{
             const at = wholeAddress(source);
@@ -153,10 +152,11 @@ export function createCountedStringFunctions(host){
      * here -- a caller that asked for the widening knows how much room the
      * result needs, and one that got it wrong wants to hear so.
      *
+     * @param {string} sig
      * @param {(bytes: Uint8Array) => string} decode
      */
-    const narrowToWide = decode=>({
-        argBytes: 12,
+    const narrowToWide = (sig, decode)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([destination, source, allocateDestination])=>{
             const from = readDescriptor(wholeAddress(source));
@@ -203,11 +203,12 @@ export function createCountedStringFunctions(host){
      * valid string rather than an unterminated one, which is why this half of
      * the pair behaves differently from the other.
      *
+     * @param {string} sig
      * @param {{ page: number, upcase?: boolean,
      *     counted?: boolean }} how
      */
-    const wideToNarrow = ({ page, upcase = false, counted = false })=>({
-        argBytes: 12,
+    const wideToNarrow = (sig, { page, upcase = false, counted = false })=>({
+        sig,
         /** @param {number[]} args */
         handler: ([destination, source, allocateDestination])=>{
             const from = readDescriptor(wholeAddress(source));
@@ -280,42 +281,32 @@ export function createCountedStringFunctions(host){
             },
         },
 
-        RtlAnsiStringToUnicodeString: signed(
-            'NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING DestinationString, '
-                + 'PCANSI_STRING SourceString, BOOLEAN AllocateDestinationString)',
-            narrowToWide(decodeAnsi)),
+        RtlAnsiStringToUnicodeString: narrowToWide('NTSTATUS RtlAnsiStringToUnicodeString('
+            + 'PUNICODE_STRING DestinationString, PCANSI_STRING SourceString, '
+            + 'BOOLEAN AllocateDestinationString)', decodeAnsi),
 
-        RtlOemStringToUnicodeString: signed(
-            'NTSTATUS RtlOemStringToUnicodeString(PUNICODE_STRING, '
-                + 'PCOEM_STRING, BOOLEAN)',
-            narrowToWide(decodeOem)),
+        RtlOemStringToUnicodeString: narrowToWide('NTSTATUS RtlOemStringToUnicodeString('
+            + 'PUNICODE_STRING, PCOEM_STRING, BOOLEAN)', decodeOem),
 
-        RtlUnicodeStringToAnsiString: signed(
-            'NTSTATUS RtlUnicodeStringToAnsiString(PANSI_STRING DestinationString, '
-                + 'PCUNICODE_STRING SourceString, BOOLEAN AllocateDestinationString)',
-            wideToNarrow({ page: ANSI_PAGE })),
+        RtlUnicodeStringToAnsiString: wideToNarrow('NTSTATUS RtlUnicodeStringToAnsiString('
+            + 'PANSI_STRING DestinationString, PCUNICODE_STRING SourceString, '
+            + 'BOOLEAN AllocateDestinationString)', { page: ANSI_PAGE }),
 
-        RtlUnicodeStringToOemString: signed(
-            'NTSTATUS RtlUnicodeStringToOemString(POEM_STRING, '
-                + 'PCUNICODE_STRING, BOOLEAN)',
-            wideToNarrow({ page: OEM_PAGE })),
+        RtlUnicodeStringToOemString: wideToNarrow('NTSTATUS RtlUnicodeStringToOemString('
+            + 'POEM_STRING, PCUNICODE_STRING, BOOLEAN)', { page: OEM_PAGE }),
 
-        RtlUpcaseUnicodeStringToAnsiString: signed(
-            'NTSTATUS RtlUpcaseUnicodeStringToAnsiString(PANSI_STRING, '
-                + 'PCUNICODE_STRING, BOOLEAN)',
-            wideToNarrow({ page: ANSI_PAGE, upcase: true })),
+        RtlUpcaseUnicodeStringToAnsiString: wideToNarrow('NTSTATUS '
+            + 'RtlUpcaseUnicodeStringToAnsiString(PANSI_STRING, PCUNICODE_STRING, '
+            + 'BOOLEAN)', { page: ANSI_PAGE, upcase: true }),
 
-        RtlUpcaseUnicodeStringToOemString: signed(
-            'NTSTATUS RtlUpcaseUnicodeStringToOemString(POEM_STRING, '
-                + 'PCUNICODE_STRING, BOOLEAN)',
-            wideToNarrow({ page: OEM_PAGE, upcase: true })),
+        RtlUpcaseUnicodeStringToOemString: wideToNarrow('NTSTATUS '
+            + 'RtlUpcaseUnicodeStringToOemString(POEM_STRING, PCUNICODE_STRING, '
+            + 'BOOLEAN)', { page: OEM_PAGE, upcase: true }),
 
         /** Counted: no terminator, and no room is made for one. */
         RtlUpcaseUnicodeStringToCountedOemString:
-            signed(
-                'NTSTATUS RtlUpcaseUnicodeStringToCountedOemString(POEM_STRING, '
-                + 'PCUNICODE_STRING, BOOLEAN)',
-                wideToNarrow({ page: OEM_PAGE, upcase: true, counted: true })),
+            wideToNarrow('NTSTATUS RtlUpcaseUnicodeStringToCountedOemString(POEM_STRING, '
+                + 'PCUNICODE_STRING, BOOLEAN)', { page: OEM_PAGE, upcase: true, counted: true }),
 
         /**
          * A wide copy of an ANSI string in a buffer of its own, terminated, for

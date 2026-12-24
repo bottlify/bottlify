@@ -871,7 +871,6 @@ export function createProfileFunctions(host){
         GetPrivateProfileSectionW: {
             sig: 'DWORD GetPrivateProfileSectionW(LPCSTR lpAppName, LPSTR lpReturnedString, '
                 + 'DWORD nSize, LPCSTR lpFileName)',
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([section, buffer, size, file])=>
                 readSection(widePathOf(file), wideText(section, MAX_NAME), buffer, size, true),
@@ -892,7 +891,6 @@ export function createProfileFunctions(host){
         GetPrivateProfileSectionNamesW: {
             sig: 'DWORD GetPrivateProfileSectionNamesW(LPSTR lpszReturnBuffer, DWORD nSize, '
                 + 'LPCSTR lpFileName)',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([buffer, size, file])=>sectionNames(widePathOf(file), buffer, size, true),
         },
@@ -908,7 +906,6 @@ export function createProfileFunctions(host){
         WritePrivateProfileStringW: {
             sig: 'BOOL WritePrivateProfileStringW(LPCSTR lpAppName, LPCSTR lpKeyName, '
                 + 'LPCSTR lpString, LPCSTR lpFileName)',
-            argBytes: 16,
             /** @param {number[]} args */
             handler: ([section, key, value, file])=>putText(widePathOf(file),
                 wideText(section, MAX_NAME), wideText(key, MAX_NAME), wideText(value, MAX_VALUE)),
@@ -931,7 +928,6 @@ export function createProfileFunctions(host){
         WritePrivateProfileSectionW: {
             sig: 'BOOL WritePrivateProfileSectionW(LPCSTR lpAppName, LPCSTR lpString, '
                 + 'LPCSTR lpFileName)',
-            argBytes: 12,
             /** @param {number[]} args */
             handler: ([section, list, file])=>
                 writeSection(widePathOf(file), wideText(section, MAX_NAME), entriesOf(list, true)),
@@ -1050,13 +1046,13 @@ export function createProfileFunctions(host){
                 readSection(WIN_INI, wideText(section, MAX_NAME), buffer, size, true),
         },
         WriteProfileSectionA: {
-            argBytes: 8,
+            sig: 'BOOL WriteProfileSectionA(LPCSTR lpAppName, LPCSTR lpString)',
             /** @param {number[]} args */
             handler: ([section, list])=>
                 writeSection(WIN_INI, text(section, MAX_NAME), entriesOf(list, false)),
         },
         WriteProfileSectionW: {
-            argBytes: 8,
+            sig: 'BOOL WriteProfileSectionW(LPCWSTR lpAppName, LPCWSTR lpString)',
             /** @param {number[]} args */
             handler: ([section, list])=>
                 writeSection(WIN_INI, wideText(section, MAX_NAME), entriesOf(list, true)),

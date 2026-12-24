@@ -27,6 +27,7 @@ import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
 import { png } from '../../media/internal/png.fixture.js';
 import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testDirectory } from './directory.fixture.js';
 
@@ -1859,6 +1860,22 @@ test('wvsprintfA reads its arguments through the list it was handed', ()=>{
     assert.equal(written, 'Player scored 42 of 100'.length);
     assert.equal(argBytesOf(fns.wvsprintfA), 12,
         'stdcall: three pointers, and the callee pops them');
+});
+
+test('a 64-bit caller\'s wsprintf and wvsprintf take a slot of eight bytes an argument', async()=>{
+    // The list was read four bytes at a time: from its second argument on, another's half.
+    const { memory, fns } = setup({ pointerSize: 8 });
+    memory.putString(FORMAT_BUFFER, '%s scored %d of %d');
+    memory.putString(TEXT_BUFFER, 'Player');
+    const given = [TEXT_BUFFER, -42, 100];
+    memory.putU32s(RECT_BUFFER, given.flatMap(value=>[value, value < 0 ? -1 : 0]));
+    for (const [name, args] of /** @type {[string, number[]][]} */ ([
+        ['wsprintfA', given], ['wvsprintfA', [RECT_BUFFER]]]))
+    {
+        memory.putString(OUT_BUFFER, '');
+        assert.equal(await longCall(fns[name], [OUT_BUFFER, FORMAT_BUFFER, ...args]), 24n, name);
+        assert.equal(memory.readCString(OUT_BUFFER, 64), 'Player scored -42 of 100', name);
+    }
 });
 
 test('wvsprintfA stops its va_list window at the end of its region', ()=>{
