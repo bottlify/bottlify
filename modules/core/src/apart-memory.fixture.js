@@ -27,7 +27,8 @@ import { spaceLending } from './layers/graphics/remote/lending.fixture.js';
 export const FRAME = 0x10000;
 
 /**
- * @param {{ cork: any, bits?: 32 | 64, base?: number, frames?: number, executors?: number }} options
+ * @param {{ cork: any, bits?: 32 | 64, base?: number, frames?: number,
+ *     executors?: number }} options
  *     the translator, and the program's memory: `frames` of them from `base`
  */
 export async function apartMemory({ cork, bits = 32, base = 0x40000000, frames = 64,
