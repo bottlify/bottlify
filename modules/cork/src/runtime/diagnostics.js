@@ -673,9 +673,8 @@ export function createDiagnostics(state){
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
-            ...spanned ? heldWeight(rt.heldModules.values(),
-                record=>rt.facts.spans(record.facts)) : {},
-            entered: rt.entered.report(),
+            ...spanned ? { ...heldWeight(rt.heldModules.values(),
+                record=>rt.facts.spans(record.facts)), entered: rt.entered.report() } : {},
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
             // Of them, those not entered for `coldMs` (0: none let go so), with their
