@@ -13,6 +13,7 @@ import {
     IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
 } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { callProgram, le } from './call-program.mjs';
+import { vulkanProgram } from './vulkan-program.mjs';
 
 const WIDTH = 640;
 const HEIGHT = 480;
@@ -165,14 +166,42 @@ const openGl = ()=>callProgram({
 /** @param {import('./call-program.mjs').Writer} p */
 const stay = p=>p.call('Sleep', FOREVER);
 
+/** A window as large as the screen, filled. */
+const gdiWindow = ()=>callProgram({
+    bits: 32,
+    imports: { 'KERNEL32.dll': ['Sleep'], 'USER32.dll': [...window.imports, 'FillRect'],
+        'GDI32.dll': ['CreateSolidBrush', 'GdiFlush'] },
+    cells: [],
+    variables: ['window', 'dc', 'brush'],
+    data: { ...window.data, all: [0, 0, WIDTH, HEIGHT].flatMap(word=>le(word, 4)) },
+    routines: {},
+    main: p=>{
+        window.make(p);
+        p.call('GetDC', { of: 'window' });
+        p.keep('dc');
+        p.call('CreateSolidBrush', colorref(LAST));
+        p.keep('brush');
+        p.call('FillRect', { of: 'dc' }, p.at('all'), { of: 'brush' });
+        p.call('GdiFlush');
+        stay(p);
+    },
+});
+
 /**
- * `ends`: the program is over with its last frame, which stays on the screen.
+ * `ends`: the program is over with its last frame, which stays on the screen; `ownDevice`: it
+ * draws on the engine's thread, which has a GPU device then; `concurrency`, the run's.
  *
- * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean }>}
+ * @type {Record<string, { program: () => Uint8Array, samples: Sample[], ends?: boolean,
+ *     ownDevice?: boolean, concurrency?: number }>}
  */
 export const STILL = {
     d3d8: { program: ()=>direct3d8({ after: stay }), samples: DRAWN },
     gl: { program: openGl, samples: DRAWN },
+    vulkan: { program: ()=>vulkanProgram({ width: WIDTH, height: HEIGHT,
+        colours: [...EARLIER, LAST] }), samples: DRAWN.filter(({ rgb })=>rgb === LAST),
+    ownDevice: true },
+    // Its surface comes to the screen from a worker of the program's own.
+    apart: { program: gdiWindow, samples: DRAWN.filter(({ rgb })=>rgb === LAST), concurrency: 2 },
     // A window GDI draws, over the picture a device has the screen with.
     'window-over': {
         program: ()=>direct3d8({
