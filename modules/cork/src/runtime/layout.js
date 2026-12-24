@@ -800,7 +800,7 @@ export function closeFramesPastRam(memory, layout){
 }
 
 /**
- * `layout` of a 32-bit space whose frames below `bytes` lie in one run of the memory, each
+ * `layout` of a space whose frames below `bytes` lie in one run of the memory, each
  * `at` past its address, wherever they lie in it: code finds them with no table read
  * (`flatLayout`). A frame it does not find there has its pages closed to it (`shutTo`).
  *
@@ -813,7 +813,7 @@ export function inRun(layout, { at, bytes }){
         || !(at > 0 && at % PAGE === 0 && bytes > PAGE && bytes % PAGE === 0
             && at + bytes <= LOW_SPACE))
     {
-        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a 32-bit`
+        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a`
             + ' space\'s memory');
     }
     /** @type {Record<string, any>} */
