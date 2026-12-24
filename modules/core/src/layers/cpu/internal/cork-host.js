@@ -1733,9 +1733,10 @@ export function createCorkHost(config){
             opened.unmap(first * 0x10000, bytes);
             answer = back(true);
         }
-        const owned = answer !== 'ok' ? 0 : written.reduce((sum, frame)=>
-            sum + opened.own(frame * 0x10000, 0x10000), 0);
-        if (answer !== 'ok' || owned < written.length)
+        // One filled as it was mapped is its program's already, and none is made so (0).
+        const refused = answer === 'ok' && written.some(frame=>
+            opened.own(frame * 0x10000, 0x10000, REFUSABLE) < 0);
+        if (answer !== 'ok' || refused)
         {
             if (answer === 'ok')
             {
@@ -1744,7 +1745,7 @@ export function createCorkHost(config){
             giveGuestRam(charge);
             return false;
         }
-        Atomics.store(clean, cleanAt, end - first - owned);
+        Atomics.store(clean, cleanAt, end - first - written.length);
         counts('source')[0] += end - first;
         sourced.set(first, { end, source, clean, cleanAt });
         fitRam();
