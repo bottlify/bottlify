@@ -946,6 +946,9 @@ function interiorDepth(target, image){
     return (image.depth ?? 1) - (target === GL.TEXTURE_3D ? 2 * (image.border ?? 0) : 0);
 }
 
+/** @type {{ has: (name: number) => boolean, forget: (name: number) => void }} */
+const NOT_BOUND = { has: ()=>false, forget: ()=>{} };
+
 /**
  * A namespace of names, handing out the lowest unused one. `reserved` holds
  * names that have been generated but do not name an object yet, which is the
@@ -956,6 +959,7 @@ function createNamespace(){
     const objects = new Map();
     /** @type {Set<number>} */
     const reserved = new Set();
+    let bound = NOT_BOUND;
 
     /**
      * No name below this one is unused, so the look for one begins here: from 1, a
@@ -965,7 +969,7 @@ function createNamespace(){
 
     /** @returns {number} */
     const lowestUnused = ()=>{
-        while (objects.has(low) || reserved.has(low))
+        while (objects.has(low) || reserved.has(low) || bound.has(low))
         {
             low++;
         }
@@ -1001,7 +1005,8 @@ function createNamespace(){
             let free = 0;
             while (free < count)
             {
-                if (objects.has(first + free) || reserved.has(first + free))
+                if (objects.has(first + free) || reserved.has(first + free)
+                    || bound.has(first + free))
                 {
                     // No run begins at or before the name in use.
                     first += free + 1;
@@ -1025,7 +1030,17 @@ function createNamespace(){
         remove(name){
             objects.delete(name);
             reserved.delete(name);
+            bound.forget(name);
             low = name > 0 ? Math.min(low, name) : low;
+        },
+
+        /**
+         * The names guest code has bound, which may have made objects not known here yet.
+         *
+         * @param {{ has: (name: number) => boolean, forget: (name: number) => void }} names
+         */
+        boundBy(names){
+            bound = names;
         },
 
         /** Every name unused again. */

@@ -70,7 +70,8 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { DEVICE_RING_BYTES, GL_BLOCK, GL_DOUBT, GL_PROOFS } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK, GL_BOUND, GL_DOUBT, GL_PROOFS } from '../seam/block.js';
+import { markedNames, verifyWords } from './block-words.js';
 import { createDoubts } from './doubts.js';
 import { ASKS, PROOF_BYTES } from './proofs.js';
 import { READS_STORES } from './context-arrays.js';
@@ -548,6 +549,9 @@ const LIST_TYPES = new Map([
  *           Told of every frame a swap queues on the device; what it answers
  *           is what the swap waits on before it answers the program. Absent,
  *           a swap never waits.
+ * @property {boolean} [verifyBlock]
+ *           Hold what the routines keep in a context's block against the context at each call
+ *           into the host, and say where they differ: for a run under observation.
  * @property {boolean} [dumpDraws]
  *           Describe every draw of the last frame in the diagnostics: a
  *           per-draw account is a thing only the assembling caller decides it
@@ -831,7 +835,8 @@ export function createOpengl(services){
         {
             return made ?? null;
         }
-        const span = services.scratch.allocate(DEVICE_RING_BYTES + PROOF_BYTES + 3 * RING_PAGE);
+        const span = services.scratch.allocate(
+            GL_PROOFS + PROOF_BYTES + DEVICE_RING_BYTES + 2 * RING_PAGE);
         if (span === 0)
         {
             return null;
@@ -852,7 +857,7 @@ export function createOpengl(services){
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
         const entry = { span, block, reader, since: 0, epoch: 1, proved: false,
-            unsure: false };
+            unsure: false, wrong: true };
         guest.set32(block + GL_DOUBT.EPOCH, entry.epoch);
         rings.set(context, entry);
         return entry;
@@ -881,6 +886,11 @@ export function createOpengl(services){
             if (own)
             {
                 doubts.settle(own, before, context.errorFlag, ringCalls !== calls);
+                if (services.verifyBlock && !own.wrong && !context.listOpen)
+                {
+                    verifyWords(guest, own.block, context,
+                        detail=>services.divergence?.('OpenGL', detail, 'loss'));
+                }
             }
         }
     };
@@ -945,12 +955,28 @@ export function createOpengl(services){
      * calling thread's context as the context holds it, after each entry into
      * the host: the routines keep it only for the calls they take.
      */
-    const publishSources = ()=>{
+    const publishSources = (stand = false)=>{
         const context = current();
-        const block = context ? rings.get(context)?.block : undefined;
-        if (block !== undefined)
+        const ring = context ? rings.get(context) : undefined;
+        if (ring !== undefined)
         {
-            guest.set32s(block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            guest.set32s(ring.block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+            if (!stand || ring.wrong)
+            {
+                guest.set32s(ring.block + GL_BOUND.ACTIVE_UNIT, context.boundWords);
+            }
+            ring.wrong = context.errorFlag !== GL.NO_ERROR;
+        }
+    };
+    /** The blocks of the contexts of a sharing group current on a thread. @param {any} group */
+    const blocksOf = function* (group){
+        for (const context of tebsOf.keys())
+        {
+            const ring = context.shareGroup === group ? rings.get(context) : undefined;
+            if (ring)
+            {
+                yield ring.block;
+            }
         }
     };
     /**
@@ -977,6 +1003,9 @@ export function createOpengl(services){
         if (context && ring)
         {
             tebsOf.set(context, teb);
+            const group = context.shareGroup;
+            markedNames(guest, group, ()=>blocksOf(group));
+            ring.wrong = true;
         }
     };
 
@@ -1822,7 +1851,12 @@ export function createOpengl(services){
         wglShareLists: ([source, destination])=>{
             const from = contexts.get(source >>> 0);
             const to = contexts.get(destination >>> 0);
-            return from && to && wgl.wglShareLists(from, to) ? 1 : 0;
+            if (!from || !to || !wgl.wglShareLists(from, to))
+            {
+                return 0;
+            }
+            markedNames(guest, to.shareGroup, ()=>blocksOf(to.shareGroup));
+            return 1;
         },
 
         wglCopyContext: ([source, destination, mask])=>(wgl.wglCopyContext(
@@ -2767,6 +2801,7 @@ export function createOpengl(services){
     {
         const own = entry.handler;
         const asks = ASKS.test(name);
+        const stand = doubts.wordsStand(name);
         const handler = doubts.harmless(name) ? own : (/** @type {number[]} */ args)=>{
             try
             {
@@ -2787,7 +2822,7 @@ export function createOpengl(services){
                 }
                 finally
                 {
-                    publishSources();
+                    publishSources(stand);
                 }
             }
             untilTimed = TIMED_EVERY;
@@ -2800,7 +2835,7 @@ export function createOpengl(services){
             }
             finally
             {
-                publishSources();
+                publishSources(stand);
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }

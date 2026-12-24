@@ -357,7 +357,10 @@ flowchart TB
   whether an error is possible at all: each keeps the arguments it has seen, with the words of
   the block an error of the call hangs on, and marks the block doubtful at any it has not
   (`opengl/proofs.js`). A run that raised no error proves what it kept; an error, or a call of
-  the host's that may change what an error hangs on, empties the table. With a graphics worker the
+  the host's that may change what an error hangs on, empties the table. Beside that the block
+  keeps what is bound and selected (`GL_BOUND`: the units' textures, the assembly programs, the
+  matrix mode and its stacks' depths) and marks each name a routine binds, which may make an
+  object (`GL_NAMES`), so that `glGen*` hands out none of them. With a graphics worker the
   engine's own context makes no draw of the ring that could leave nothing there but an error it
   can rule out (`passedOn`): the worker's alone does. A draw whose copied
   indices the engine's write watch finds unwritten since before the ring was last read names
