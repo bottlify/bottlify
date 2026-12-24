@@ -35,8 +35,9 @@ const FILE = new Uint8Array(readFileSync(new URL('../../bench/bin/bench-x64.exe'
 const MAP = /** @type {Uint8Array} */ (finish(codeMapSteps(readerOf(FILE))));
 
 /** A process of one image, its file in the run's cache, with a translator of its own or with
- * those a pool lends it. @param {{ lent?: boolean }} [given] */
-async function process({ lent = false } = {}){
+ * those a pool lends it. @param {{ lent?: boolean, runOf?: (memory: any) => any }} [given]
+ *     `runOf`: what the translator is given for the run's memory */
+async function process({ lent = false, runOf = memory=>memory } = {}){
     const memory = await createMemory({ memory: { hot: 64 << 20 } });
     const cache = await openRunCache({ budget: 32 << 20 });
     const place = { space: 'files', prefix: 'game/', firstBlock: 3, blockSize: BLOCK,
@@ -51,7 +52,7 @@ async function process({ lent = false } = {}){
     const maps = cacheSpace(cache.reader, 'code-maps', { disk: 'kept' });
     const m = machine({ store: createCacheTranslationStore(cache, 'game', recordFrames),
         worker: true, translators: lent ? 0 : 1, batchRegions: 4, maxBatchRegions: 4,
-        relinkAfter: 0, functionStarts: true, run: memory }, { now: ()=>performance.now() });
+        relinkAfter: 0, functionStarts: true, run: runOf(memory) }, { now: ()=>performance.now() });
     await untilTranslatorsLoaded(m, lent ? 0 : 1);
     /** @type {string[]} */
     const brought = [];
@@ -225,6 +226,142 @@ test('a translator called back in the middle of a scan ends it first, and gives 
             assert.match(p.scans().why, /called back/);
             assert.ok(free - p.memory.pages.free() < p.scans().lentMost / 65536);
             assert.equal(Atomics.load(p.words, 0), SCAN_HOT);
+        }
+        finally
+        {
+            await p.close();
+        }
+    });
+
+/** A scan stopped where it asks for a block that does not come: its room lent, no turn run.
+ * @param {Awaited<ReturnType<typeof process>>} p */
+async function waiting(p){
+    p.files.drop('game/5');
+    p.m.runtime.imageMapped?.({ ...p.image, bring: ()=>new Promise(()=>{}) });
+    Atomics.or(p.words, 0, SCAN_HOT);
+    await p.run(STARTS.slice(0, 4));
+    await until(()=>p.scans().underWay && p.scans().lentMost > 0);
+}
+
+test('what a scan holds for seconds is placed, no page of it only taken', async()=>{
+    const p = await process();
+    try
+    {
+        await waiting(p);
+        const { unplaced } = /** @type {any} */ (p.memory.pages.figures());
+        assert.equal(unplaced, 0, 'a frame whose home it is would wait for it, and be refused');
+    }
+    finally
+    {
+        await p.close();
+    }
+});
+
+test('a scan is lent room in a memory another thread grew since this one looked', async()=>{
+    let stale = 0;
+    const p = await process({ runOf: memory=>{
+        const shown = { ...memory, pages: memory.pages, memory: memory.memory };
+        shown.give = (/** @type {number} */ at)=>memory.give(at);
+        shown.place = (/** @type {number} */ bytes, /** @type {any} */ options)=>{
+            const at = memory.place(bytes, options);
+            // As a thread sees it whose buffer is from before: short until it is asked again.
+            if (options?.wait === false)
+            {
+                const whole = memory.memory;
+                let asked = 0;
+                stale++;
+                shown.memory = new Proxy(whole, { get: (_, key)=>(key === 'buffer'
+                    ? asked++ < 2 ? new SharedArrayBuffer(65536) : whole.buffer
+                    : (/** @type {number} */ pages)=>whole.grow(pages)) });
+            }
+            return at;
+        };
+        return shown;
+    } });
+    try
+    {
+        p.m.runtime.imageMapped?.(p.image);
+        await p.run(STARTS);
+        await until(()=>!p.scans().underWay && p.scans().made + p.scans().failed > 0);
+        assert.ok(stale > 0);
+        assert.deepEqual([p.scans().made, p.scans().why], [1, '']);
+        assert.deepEqual(p.map(), MAP);
+    }
+    finally
+    {
+        await p.close();
+    }
+});
+
+test('a scan whose room cannot be lent for an error ends, gives all back, and is no last one',
+    async()=>{
+        let broken = true;
+        const p = await process({ runOf: memory=>({ ...memory, pages: memory.pages,
+            memory: memory.memory, give: (/** @type {number} */ at)=>memory.give(at),
+            place(/** @type {number} */ bytes, /** @type {any} */ options){
+                if (broken && options?.wait === false)
+                {
+                    throw new RangeError('memory: 1 bytes asked of a memory of 0');
+                }
+                return memory.place(bytes, options);
+            } }) });
+        try
+        {
+            p.m.runtime.imageMapped?.(p.image);
+            Atomics.or(p.words, 0, SCAN_HOT);
+            await p.run(STARTS.slice(0, 4));
+            await until(()=>p.scans().failed === 1 && !p.scans().underWay);
+            assert.match(p.scans().why, /asked of a memory/);
+            broken = false;
+            // Another image is scanned as ever.
+            const words = new Int32Array(new SharedArrayBuffer(4));
+            words[0] = SCAN_HOT;
+            p.m.runtime.imageMapped?.({ ...p.image, words, from: 0x100000, end: 0x200000 });
+            await p.run(STARTS.slice(4, 8));
+            await until(()=>p.scans().made === 1);
+        }
+        finally
+        {
+            await p.close();
+        }
+    });
+
+test('what a scan was lent comes back where its translator is lost, in no turn or in one',
+    async()=>{
+        const p = await process({ lent: true });
+        const adapter = await openTranslationWorker(String(translatorWorkerUrl()));
+        assert.ok(adapter);
+        /** @type {(why: string) => void} */
+        let lose = ()=>{};
+        /** @type {Int32Array | undefined} */
+        let guard;
+        const lent = { ...adapter, onLost: (/** @type {(why: string) => void} */ handler)=>{
+            lose = handler;
+        }, post: (/** @type {any} */ message, /** @type {any} */ transfer)=>{
+            guard ??= message.guard;
+            adapter.post(message, transfer);
+        } };
+        try
+        {
+            p.m.runtime.attachTranslator?.(lent);
+            await untilTranslatorsLoaded(p.m, 1);
+            await p.run(STARTS.slice(4, 8));
+            await waiting(p);
+            const lentPages = p.scans().lentMost / 65536;
+            // As one in a turn: nothing of its is another's until it is out of it.
+            const word = /** @type {Int32Array} */ (guard);
+            await until(()=>Atomics.load(word, 0) === 0);
+            Atomics.store(word, 0, 1);
+            const free = p.memory.pages.free();
+            lose('the worker exited');
+            await new Promise(resolve=>setTimeout(resolve, 60));
+            // The translator's own workspace alone, half a megabyte, is back.
+            assert.ok(p.memory.pages.free() - free < lentPages, 'held still');
+            assert.equal(p.scans().underWay, false);
+            assert.equal(Atomics.load(p.words, 0), SCAN_HOT, 'to be tried by another');
+            Atomics.store(word, 0, 0);
+            await until(()=>p.memory.pages.free() - free >= lentPages);
+            assert.equal(p.scans().keptBytes, 0);
         }
         finally
         {
