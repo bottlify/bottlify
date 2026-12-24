@@ -29,7 +29,7 @@ const BASELINE = new URL('./method-signatures-baseline.json', import.meta.url);
 
 /** Files whose pairs of a name and a number are no slots: constants, state, places in a table. */
 const NO_SLOTS = new Set(['graphics/d3d10/stateblock.js', 'win32/advapi32/tokens.js',
-    'win32/d3dx9/effect.js', 'win32/dwrite/system.js', 'win32/msi/machine.js',
+    'win32/d3dx9/effect.js', 'win32/dwrite/system.js', 'win32/msi/session.js',
     'win32/oleaut32/stdole.js', 'win32/quartz/registrations.js', 'win32/user32/system.js']);
 
 /** A slot: a method's name, which is no constant's, and its arguments counted. */
