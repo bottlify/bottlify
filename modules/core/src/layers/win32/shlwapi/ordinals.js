@@ -20,6 +20,8 @@ import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { dwordBytes } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
+import { variadic } from '../msvcrt/cdecl.js';
+import { slotWordsOf } from '../msvcrt/format.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -1141,29 +1143,29 @@ export function createOrdinalFunctions(host){
          * integer, which is how Windows packs one (Wine's
          * test_SHPackDispParams).
          */
-        SHPackDispParams: {
-            sig: 'HRESULT WINAPIV SHPackDispParams(DISPPARAMS *params, VARIANTARG *args, '
-                + 'UINT cnt, ...)',
-            convention: 'cdecl',
-            argBytes: 12 + PACK_MOST * 12,
-            /** @param {number[]} args */
-            handler: ([params, variants, count, ...rest])=>{
+        SHPackDispParams: variadic(
+            'HRESULT WINAPIV SHPackDispParams(DISPPARAMS *params, VARIANTARG *args, UINT cnt, ...)',
+            ([params, variants, count], rest)=>{
                 if (wholeAddress(params) === 0)
                 {
                     return E_INVALIDARG;
                 }
+                const slots = rest.slots();
+                const words = slotWordsOf(slots);
                 const total = Math.min(count >>> 0, PACK_MOST);
                 let next = 0;
                 for (let at = 0; at < total; at++)
                 {
-                    const type = rest[next++] & 0xffff;
+                    const type = slots[next] & 0xffff;
+                    next += words;
                     const variant = new Uint8Array(VARIANT_SIZE);
                     variant.set(wordBytes(type === VT_EMPTY ? VT_I4 : type), 0);
-                    variant.set(dwordBytes(rest[next++] ?? 0), 8);
+                    variant.set(dwordBytes(slots[next] ?? 0), 8);
                     if (WIDE_VARIANTS.has(type))
                     {
-                        variant.set(dwordBytes(rest[next++] ?? 0), 12);
+                        variant.set(dwordBytes(slots[next + 1] ?? 0), 12);
                     }
+                    next += WIDE_VARIANTS.has(type) ? 2 : words;
                     guest.setBytes(variants + (total - 1 - at) * VARIANT_SIZE,
                         variant.subarray(0, WIDE_VARIANTS.has(type) ? 16 : 12));
                 }
@@ -1172,8 +1174,7 @@ export function createOrdinalFunctions(host){
                 head.set(dwordBytes(total), 8);
                 guest.setBytes(params, head);
                 return S_OK;
-            },
-        },
+            }, PACK_MOST * 3),
 
         /**
          * GetPrivateProfileString with an empty default; the length of the

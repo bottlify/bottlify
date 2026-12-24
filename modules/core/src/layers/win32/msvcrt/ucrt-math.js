@@ -25,6 +25,7 @@ import * as inGuestMath from './inguest-math.js';
 import { COMPILED as MATH_CODE } from './inguest-math.calls.js';
 import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import { doubleArg, readSingle, returningDouble, returningSingle } from './float.js';
+import { modffEntry } from './math.js';
 import { scanStandardDecimal } from './convert.js';
 import { EDOM, ERANGE } from './globals.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -223,13 +224,7 @@ export function createUcrtMathFunctions(host){
             compute(readSingle(args, 0), readSingle(args, 1)));
     }
 
-    /** The fraction, the whole part stored. */
-    table.modff = returningSingle(fpu, 'float modff(float x, float *whole)', ([bits, out])=>{
-        const x = readSingle([bits], 0);
-        const whole = Number.isFinite(x) ? Math.trunc(x) : x;
-        host.guest.setF32(wholeAddress(out), whole);
-        return Number.isNaN(x) ? x : Number.isFinite(x) ? x - whole : copySign(0, x);
-    });
+    table.modff = modffEntry({ fpu, guest: host.guest });
 
     /**
      * lround's and lroundf's: rounded half away from zero into a long; a NaN
@@ -318,7 +313,6 @@ export function createUcrtMathFunctions(host){
     }
 
     const memory = { guest: host.guest };
-    table.modff = guestEntry(inGuestMath.modff, MATH_CODE.modff, { fpu, ...memory }, table.modff);
     // The class and the sign from the bits, in the guest (`inguest-float.js`).
     for (const sig of ['short _dclass(double x)', 'short _fdclass(float x)',
         'short _dtest(double *px)', 'short _fdtest(float *px)', 'int _dsign(double x)',
