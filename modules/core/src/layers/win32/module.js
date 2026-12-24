@@ -641,7 +641,7 @@ export function createWin32Module(){
                 const at = modules.find('ntdll.dll')?.addressOf?.(pointerSize === 8
                     ? 'DbgBreakPoint' : 'DbgUiRemoteBreakin') ?? 0;
                 const made = at === 0 ? 0
-                    : invoke(kernel32.CreateThread, [0, 0, at, 0, 0, 0]) >>> 0;
+                    : invoke(kernel32.CreateThread, [0, 0, at, 0, 0, 0]);
                 if (made === 0)
                 {
                     invoke(kernel32.SetLastError, [ERROR_NOT_SUPPORTED]);
@@ -768,9 +768,9 @@ export function createWin32Module(){
                 guest,
                 setLastError: code=>setError(code),
                 windowRect: (hwnd, out)=>invoke(libraries['USER32.dll'].GetWindowRect,
-                    [hwnd, out]) >>> 0,
-                allocate: bytes=>wholeAddress(invoke(libraries['KERNEL32.dll'].LocalAlloc,
-                    [0x40, bytes])),
+                    [hwnd, out]),
+                allocate: bytes=>invoke(libraries['KERNEL32.dll'].LocalAlloc,
+                    [0x40, bytes]),
                 free: address=>void invoke(libraries['KERNEL32.dll'].LocalFree, [address]),
                 userName: USER_NAME,
                 computerName: COMPUTER_NAME,
@@ -933,7 +933,7 @@ export function createWin32Module(){
              */
             const byteVector = (source, length)=>{
                 const array = invoke(libraries['OLEAUT32.dll'].SafeArrayCreateVector,
-                    [17, 0, length]) >>> 0;
+                    [17, 0, length]);
                 if (array !== 0 && length > 0)
                 {
                     const into = memory.readPointer(array + SAFEARRAY.DATA, SAFEARRAY.POINTER);
@@ -2933,7 +2933,7 @@ export function createWin32Module(){
                     return null;
                 }
                 const length = invoke(libraries['KERNEL32.dll'].GetModuleFileNameA,
-                    [module >>> 0, buffer, MAX_PATH_BYTES]) >>> 0;
+                    [module >>> 0, buffer, MAX_PATH_BYTES]);
                 const path = length > 0 ? guest.cstr(buffer, MAX_PATH_BYTES) : null;
                 heap.free(buffer);
                 return path;
@@ -3309,8 +3309,8 @@ export function createWin32Module(){
                     guest.writeWide(name, path);
                     try
                     {
-                        return (await invoke(libraries['KERNEL32.dll'].GetFileAttributesW, [name])
-                            >>> 0) !== 0xffffffff;
+                        return await invoke(libraries['KERNEL32.dll'].GetFileAttributesW,
+                            [name]) !== 0xffffffff;
                     }
                     finally
                     {
@@ -3422,7 +3422,7 @@ export function createWin32Module(){
                     // The program's own stack sizes, from its optional header:
                     // SizeOfStackReserve and SizeOfStackCommit, 4 bytes each
                     // in PE32 and 8 in PE32+ (where they fit in the low half).
-                    const base = invoke(libraries['KERNEL32.dll'].GetModuleHandleW, [0]) >>> 0;
+                    const base = invoke(libraries['KERNEL32.dll'].GetModuleHandleW, [0]);
                     if (base === 0)
                     {
                         return null;
@@ -3893,9 +3893,9 @@ export function createWin32Module(){
                 guest.writeAnsi(routine, 'D3DCompile');
                 try
                 {
-                    const module = (await invoke(kernel32.LoadLibraryA, [name])) >>> 0;
+                    const module = await invoke(kernel32.LoadLibraryA, [name]);
                     return module === 0 ? 0
-                        : (await invoke(kernel32.GetProcAddress, [module, routine])) >>> 0;
+                        : await invoke(kernel32.GetProcAddress, [module, routine]);
                 }
                 finally
                 {
@@ -4709,7 +4709,7 @@ export function createWin32Module(){
                         // `__crtGetStringTypeW` answers as the system's call does.
                         stringTypes: (type, source, count, types)=>
                             invoke(libraries['KERNEL32.dll'].GetStringTypeW,
-                                [type, source, count, types]) >>> 0,
+                                [type, source, count, types]),
                         // `exit` does not come back, so like ExitProcess it records
                         // the code and parks the calling thread rather than
                         // returning to a caller that no longer exists.
@@ -4786,7 +4786,7 @@ export function createWin32Module(){
                         threads: {
                             start: ({ entry, stackSize, parameter, threadIdOut, flags })=>
                                 invoke(libraries['KERNEL32.dll'].CreateThread,
-                                    [0, stackSize, entry, parameter, flags, threadIdOut]) >>> 0,
+                                    [0, stackSize, entry, parameter, flags, threadIdOut]),
                             exit: code=>invoke(libraries['KERNEL32.dll'].ExitThread, [code]),
                             sleep: ms=>invoke(libraries['KERNEL32.dll'].Sleep, [ms]),
                         },
@@ -4851,8 +4851,8 @@ export function createWin32Module(){
                 'IPHLPAPI.dll': ({ HOSTNAME, createIphlpapiFunctions })=>createIphlpapiFunctions({
                     guest, localAddress: ()=>sockets.localAddress(),
                     // MIB tables the caller frees with FreeMibTable.
-                    allocate: bytes=>wholeAddress(invoke(libraries['KERNEL32.dll'].LocalAlloc,
-                        [0x40, bytes])),
+                    allocate: bytes=>invoke(libraries['KERNEL32.dll'].LocalAlloc,
+                        [0x40, bytes]),
                     free: address=>void invoke(libraries['KERNEL32.dll'].LocalFree, [address]),
                     handles, sockets: ()=>sockets.all(), hostName: ()=>HOSTNAME,
                     setLastError: setError, divergence: config?.divergence, signalEvent,
@@ -5006,8 +5006,8 @@ export function createWin32Module(){
                     // ApplyPatchToFileByBuffers' own buffer, which the program
                     // frees with VirtualFree.
                     /** @param {number} bytes */
-                    virtualAlloc: bytes=>wholeAddress(invoke(libraries['KERNEL32.dll'].VirtualAlloc,
-                        [0, bytes, 0x3000, 0x04])),
+                    virtualAlloc: bytes=>invoke(libraries['KERNEL32.dll'].VirtualAlloc,
+                        [0, bytes, 0x3000, 0x04]),
                     /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
@@ -5158,8 +5158,8 @@ export function createWin32Module(){
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
                     createCrypt32Functions({ guest, setLastError: setError,
                     // LPTR: fixed and zeroed, as the caller's LocalFree expects.
-                        localAlloc: bytes=>wholeAddress(invoke(libraries['KERNEL32.dll'].LocalAlloc,
-                            [0x40, bytes])),
+                        localAlloc: bytes=>invoke(libraries['KERNEL32.dll'].LocalAlloc,
+                            [0x40, bytes]),
                         localFree: address=>void invoke(libraries['KERNEL32.dll'].LocalFree,
                             [address]),
                         now: ()=>kernel.clock.wallClock(),
@@ -5182,8 +5182,8 @@ export function createWin32Module(){
                 'POWRPROF.dll': ({ createPowrprofFunctions })=>createPowrprofFunctions({ guest,
                     setLastError: setError,
                     processors: processors.count(), mhz: config?.processorMhz ?? PROCESSOR.mhz,
-                    localAlloc: bytes=>wholeAddress(invoke(libraries['KERNEL32.dll'].LocalAlloc,
-                        [0x40, bytes])) }),
+                    localAlloc: bytes=>invoke(libraries['KERNEL32.dll'].LocalAlloc,
+                        [0x40, bytes]) }),
                 'pdh.dll': ({ createPdhFunctions })=>createPdhFunctions({ guest }),
                 // CNG's generator, where a program built for Vista on takes its seeds.
                 'bcrypt.dll': ({ createBcryptFunctions })=>createBcryptFunctions({ guest }),
@@ -5204,10 +5204,10 @@ export function createWin32Module(){
                         {
                             guest.writeAnsi(at, 'gdiplus.dll');
                             const module = invoke(libraries['KERNEL32.dll'].GetModuleHandleA,
-                                [at]) >>> 0;
+                                [at]);
                             guest.writeAnsi(at, name);
                             return module === 0 ? 0 : await invoke(libraries['KERNEL32.dll']
-                                .GetProcAddress, [module, at]) >>> 0;
+                                .GetProcAddress, [module, at]);
                         }
                         finally
                         {
@@ -5341,8 +5341,8 @@ export function createWin32Module(){
                     // A codec's DriverProc is the program's code, called as it calls one.
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
-                    allocate: bytes=>wholeAddress(invoke(libraries['KERNEL32.dll'].GlobalAlloc,
-                        [0x40, bytes])),
+                    allocate: bytes=>invoke(libraries['KERNEL32.dll'].GlobalAlloc,
+                        [0x40, bytes]),
                     free: address=>void invoke(libraries['KERNEL32.dll'].GlobalFree, [address]),
                     stretchDIBits: args=>invoke(libraries['GDI32.dll'].StretchDIBits, args),
                     // A codec DLL a game installed: loaded as the program loads a
@@ -5350,12 +5350,12 @@ export function createWin32Module(){
                     loadDriver: async file=>{
                         const kernel32 = libraries['KERNEL32.dll'];
                         const names = encodeAnsi(`${file}\0DriverProc\0`);
-                        const at = wholeAddress(invoke(kernel32.GlobalAlloc, [0x40, names.length]));
+                        const at = invoke(kernel32.GlobalAlloc, [0x40, names.length]);
                         guest.setBytes(at, names);
-                        const module = await invoke(kernel32.LoadLibraryA, [at]) >>> 0;
+                        const module = await invoke(kernel32.LoadLibraryA, [at]);
                         const proc = module
                             ? await invoke(kernel32.GetProcAddress,
-                                [module, at + file.length + 1]) >>> 0
+                                [module, at + file.length + 1])
                             : 0;
                         invoke(kernel32.GlobalFree, [at]);
                         return proc;
@@ -5364,13 +5364,13 @@ export function createWin32Module(){
                     iniDriver: name=>{
                         const kernel32 = libraries['KERNEL32.dll'];
                         const strings = encodeAnsi(`drivers32\0${name}\0\0system.ini\0`);
-                        const at = wholeAddress(invoke(kernel32.GlobalAlloc, [0x40,
-                            strings.length + 260]));
+                        const at = invoke(kernel32.GlobalAlloc, [0x40,
+                            strings.length + 260]);
                         guest.setBytes(at, strings);
                         const key = at + 10;
                         const none = key + name.length + 1;
                         const length = invoke(kernel32.GetPrivateProfileStringA, [at, key, none,
-                            at + strings.length, 260, none + 1]) >>> 0;
+                            at + strings.length, 260, none + 1]);
                         const value = length ? guest.cstr(at + strings.length, 260) : null;
                         invoke(kernel32.GlobalFree, [at]);
                         return value;
@@ -5415,7 +5415,7 @@ export function createWin32Module(){
                 'MSVCIRT.dll': ({ createIostreamFunctions })=>createIostreamFunctions({
                     guest,
                     addressOf: name=>modules.find('msvcirt.dll')?.addressOf?.(name) ?? 0,
-                    allocate: bytes=>wholeAddress(invoke(libraries['msvcrt.dll'].malloc, [bytes])),
+                    allocate: bytes=>invoke(libraries['msvcrt.dll'].malloc, [bytes]),
                     release: address=>void invoke(libraries['msvcrt.dll'].free, [address]),
                     locks: {
                         init: cs=>invoke(libraries['KERNEL32.dll'].InitializeCriticalSection, [cs]),
@@ -5514,12 +5514,12 @@ export function createWin32Module(){
                             return at - bytes.length;
                         });
                         const advapi = libraries['ADVAPI32.dll'];
-                        const manager = invoke(advapi.OpenSCManagerA, [0, 0, 0xf003f]) >>> 0;
+                        const manager = invoke(advapi.OpenSCManagerA, [0, 0, 0xf003f]);
                         const made = manager === 0 ? 0 : invoke(advapi.CreateServiceA, [
                             manager, pointers[0], pointers[1], 0xf01ff, service.type, service.start,
-                            service.errorControl, pointers[2], 0, 0, 0, pointers[3], 0]) >>> 0;
+                            service.errorControl, pointers[2], 0, 0, 0, pointers[3], 0]);
                         const error = made === 0
-                            ? invoke(libraries['KERNEL32.dll'].GetLastError, []) >>> 0 : 0;
+                            ? invoke(libraries['KERNEL32.dll'].GetLastError, []) : 0;
                         if (made !== 0)
                         {
                             invoke(advapi.CloseServiceHandle, [made]);
@@ -5608,7 +5608,7 @@ export function createWin32Module(){
                         /** @param {number} entry @param {number} argument */
                         start: (entry, argument)=>
                             invoke(libraries['KERNEL32.dll'].CreateThread,
-                                [0, 0, entry, argument, 0, 0]) >>> 0,
+                                [0, 0, entry, argument, 0, 0]),
                         /**
                          * Settled once the thread ended, taking nothing (`whenSignalled`).
                          *
