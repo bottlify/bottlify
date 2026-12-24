@@ -325,7 +325,8 @@ export function checkAccess(e, size, options = NO_OPTIONS){
             // Nothing of the run is away, and past it lies memory of others': the null
             // pointer's range and all outside the run leave, by one compare. A loose
             // stack's read is tested no more than a pop or a push of it is.
-            if (!stack || e.context.looseStacks !== true)
+            if ((!stack || e.context.looseStacks !== true)
+                && !(fixed >= NULL_RANGE && e.reaches(fixed + size)))
             {
                 pastRun(e, size, window || whole === true ? undefined : Local.addr);
                 e.openAccessGuard('flagged', EMPTY);
@@ -3048,6 +3049,12 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const width = plan.get(id, WIDTH);
         const lo = plan.offset(id, LOW);
         const start = lo - plan.offset(id, DB) - plan.offset(id, DI) * scale;
+        const own = e.width.bits === 64 ? start : start >>> 0;
+        if (e.frames === null && readsAlone && base < 0 && index < 0
+            && own >= NULL_RANGE && e.reaches(own + width))
+        {
+            continue;
+        }
         if (e.width.bits === 64)
         {
             // Long mode's quadword registers: a window past the 4 GiB one is
@@ -4109,6 +4116,32 @@ export function placedPointer(e, pointer, use){
     inFrame(e, pointer, ()=>placedAddress(e));
     e.b.localSet(local);
     return local;
+}
+
+/**
+ * Pushes how many bytes the place of the guest address in `to` lies past that of `from`, both
+ * in frames taken (`takeFrame`): one frame may lie at two addresses, so a copy that overlaps
+ * itself is told by the memory. Of a memory64 the low half, which says no less often that two
+ * runs overlap. Flat, every frame lies at its home and the addresses say it.
+ *
+ * @param {E} e @param {number} to @param {number} from
+ */
+export function leadOf(e, to, from){
+    const { b } = e;
+    for (const pointer of [to, from])
+    {
+        b.localGet(pointer);
+        if (e.frames !== null)
+        {
+            inFrame(e, pointer, ()=>placedAddress(e));
+        }
+    }
+    if (e.frames !== null && e.layout.address === 'i64')
+    {
+        b.op(I64.sub).op(I64.wrap);
+        return;
+    }
+    b.op(I32.sub);
 }
 
 /**

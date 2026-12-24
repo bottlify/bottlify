@@ -52,7 +52,7 @@
  *     device?: { skipTexture?: string | null, probeTexture?: string | null,
  *         keepImages?: number[], digestTexels?: boolean, fog?: boolean, mips?: boolean,
  *         dumpDraws?: boolean, dumpEvery?: number,
- *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' },
+ *         maxDraws?: number, graphicsWorker?: boolean | 'pixels' | 'canvas' },
  *     watch?: { libraries: Record<string, number[] | null>, strings: number[] },
  *     hooks?: HookSpec[],
  *     collectOnExit?: boolean,

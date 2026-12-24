@@ -174,7 +174,8 @@ for the access keeps testing one window for several (`closedReached`).
 - **A new region is formed where it is emitted.** One no store holds is formed by the translator
   ([`first-batch.js`](../../modules/cork/src/runtime/first-batch.js)), its callees with it, and the
   engine's thread takes it by its summary as it takes a stored one, only where the bytes there
-  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). What decides
+  hash the same ([`first-asked.js`](../../modules/cork/src/runtime/first-asked.js)). One formed
+  again for its calls' callees goes the same way, and is not made where none of them fits. What decides
   its extent the translator reads in the run's memory with nothing locked, while the program runs:
   the page flags, the marks of code that ran, the pages of the stacks, and the engine's tables of
   entries and of what each region holds
@@ -279,7 +280,8 @@ for the access keeps testing one window for several (`closedReached`).
   own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
   read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
-  executor's state page holds (`runTop`), and tests no page. It tests them once one may
+  executor's state page holds (`runTop`), and tests no page; reads at addresses of the code's own,
+  three or more in a region, share one such look at its entry (`reaches`). It tests them once one may
   be away: the program mapped one page at two addresses, mapped a file longer than 16 MiB (a
   shorter one is read as it is mapped), or the RAM ran short - until every page is back, a few
   times a run; for good once the program closed memory it had committed. An access to memory the

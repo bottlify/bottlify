@@ -20,6 +20,7 @@ import { storedIn } from './stored-functions.js';
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
+import { formAgain } from './first-form.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -337,6 +338,48 @@ export function createRelink(state){
         return [...modules.values()].sort((a, b)=>b.heat - a.heat).flatMap(one=>one.records);
     };
 
+    /** Whether enough modules have gathered to relink. */
+    const relinkGathered = ()=>settings.relinkAfter > 0
+        && (rt.modulesSinceRelink >= settings.relinkAfter || adoptionLeft);
+    /** Whether none has come for a while, here or as another executor found. */
+    const relinkQuiet = ()=>quietElsewhere
+        || rt.corkRetired - rt.modulePublishedAt >= settings.relinkQuiet;
+    /** Whether a relink waits for a translator alone. */
+    const relinkDue = ()=>relinkQueue !== null || relinkGathered() && relinkQuiet();
+    /** Whether a region waits to be formed again with its calls' callees. */
+    const reformDue = ()=>callsDue.size > 0 || reformsWanted.size > 0;
+
+    /**
+     * Where another executor's relink is in the store, what it covers here moves to it now,
+     * whether or not this one would relink - else each held its own copy - and with no
+     * translator: the modules are made.
+     *
+     * @param {any} store @returns {boolean} whether it looks for them now
+     */
+    const takeRelinked = store=>{
+        const stored = codeShared?.relinksStored() ?? storedSeen;
+        if (adopting !== null || relinkQueue !== null || stored === storedSeen || store === null)
+        {
+            return adopting !== null;
+        }
+        storedSeen = stored;
+        quietElsewhere = true;
+        const waiting = [...regions].filter(record=>!record.linked);
+        if (waiting.length === 0)
+        {
+            adoptionLeft = false;
+            return false;
+        }
+        if (!adopt(waiting, store, (left, moved)=>{
+            adoptionLeft = left.length > 0 && (adoptionLeft || moved > 0);
+        }))
+        {
+            return false;
+        }
+        counts.adoptions++;
+        return true;
+    };
+
     /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
@@ -358,28 +401,11 @@ export function createRelink(state){
             {
                 return true;
             }
-            // Another executor's relink is in the store: what it covers here moves to it
-            // now, whether or not this one would relink - else each held its own copy.
-            const stored = codeShared?.relinksStored() ?? storedSeen;
-            if (stored !== storedSeen && store !== null)
+            if (takeRelinked(store))
             {
-                storedSeen = stored;
-                quietElsewhere = true;
-                const waiting = [...regions].filter(record=>!record.linked);
-                if (waiting.length === 0)
-                {
-                    adoptionLeft = false;
-                }
-                else if (adopt(waiting, store, (left, moved)=>{
-                    adoptionLeft = left.length > 0 && (adoptionLeft || moved > 0);
-                }))
-                {
-                    counts.adoptions++;
-                    return false;
-                }
+                return false;
             }
-            if (settings.relinkAfter <= 0
-                || (rt.modulesSinceRelink < settings.relinkAfter && !adoptionLeft))
+            if (!relinkGathered())
             {
                 return false;
             }
@@ -387,13 +413,14 @@ export function createRelink(state){
             // emitted and compiled a second time, and runs in the engine's baseline
             // code again until that is done - a process that ends soon after pays
             // it and gets nothing back.
-            if (!quietElsewhere && rt.corkRetired - rt.modulePublishedAt < settings.relinkQuiet)
+            if (!relinkQuiet())
             {
                 counts.relinkNotQuiet++;
                 return false;
             }
             // shortcut: an executor whose thread went while relinking keeps the claim, and
-            // the others relink no more; a claim with an age, if a run shows it.
+            // the others relink no more, though a pool lends each a translator for it now and
+            // then (`relinkDue`); a claim with an age, if a run shows it.
             if (codeShared !== null && store !== null)
             {
                 if (!codeShared.claimRelink())
@@ -756,6 +783,27 @@ export function createRelink(state){
     const reformsWanted = new Map();
 
     /**
+     * The callees a region could not take, by call, with why: kept by it and the one that
+     * replaces it, so a full region is not formed again for the same ones at every due.
+     *
+     * @param {RegionRecord} record @param {[number, number[], string][]} missed
+     */
+    const noteUnformed = (record, missed)=>{
+        for (const [site, callees, apart] of missed)
+        {
+            record.unformed ??= new Map();
+            record.unformed.set(site, [...record.unformed.get(site) ?? [], ...callees]);
+            const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? logOf(site) : undefined;
+            if (log)
+            {
+                log.notFormed++;
+                log.unformedIn = record.entry;
+                log.apart = apart;
+            }
+        }
+    };
+
+    /**
      * The indirect calls sampled `PREDICT_AFTER` times whose callees are not
      * yet in the regions holding them: each such region formed again with the
      * callees that took a share of its calls' samples (`callTargets`), all in
@@ -884,9 +932,12 @@ export function createRelink(state){
             }
         }
         const formed = [];
-        // As a batch's forming is (`holdMs`): those not reached are formed at the next step.
-        // Formed in one call, a batch of them held the thread for thirty milliseconds.
-        const until = rt.holding() ? performance.now() + rt.creditNow() : Infinity;
+        // Formed by the translator free now where one can (`first-batch.js`): some of these
+        // regions are of five hundred blocks, and each took the engine's thread milliseconds.
+        const apart = rt.asksFirst();
+        // Else as a batch's forming is (`holdMs`): those not reached are formed at the next
+        // step. Formed in one call, a batch of them held the thread for thirty milliseconds.
+        const until = !apart && rt.holding() ? performance.now() + rt.creditNow() : Infinity;
         let tried = 0;
         for (const [record, { targets, added, quiet }] of wanted)
         {
@@ -900,60 +951,36 @@ export function createRelink(state){
             {
                 continue;
             }
-            const region = formRegion(read, record.entry,
-                { ...formHere, translatable: formableFrom(record.entry), callTargets: targets,
-                    ...formedWith({ stops: record.stops, bases: record.bases }) });
-            const starts = new Set(region.blocks.map(block=>block.start));
-            // Formed without the profile at a quiet call, the region is worth
-            // publishing whether or not a callee was formed in.
-            let taken = quiet.size > 0;
-            for (const [site, callees] of added)
+            /** @type {import('./first-form.js').Again} */
+            const again = { targets: [...targets], added: [...added], quiet: quiet.size > 0,
+                stops: record.stops, bases: record.bases };
+            const of = { copies: record.copies === true, replaces: record, targets: again.targets,
+                sites: [...added.keys(), ...quiet], quiet: quiet.size };
+            if (apart)
             {
-                // A callee's far branch the region left as cold (`coldBranch`), taken often:
-                // followed, its callee was formed in with it, or is too large for that now and
-                // stays a wasm call, the branch no longer in the region - which no longer
-                // leaves there either way. A call is in its region however its callees went.
-                if (!region.blocks.some(block=>site >= block.start && site < block.end))
-                {
-                    taken = true;
-                    continue;
-                }
-                const missed = callees.filter(target=>!starts.has(target));
-                taken ||= missed.length < callees.length;
-                if (missed.length > 0)
-                {
-                    // Kept by the region and the one that replaces it, so a full
-                    // region is not formed again for the same callees at every due.
-                    record.unformed ??= new Map();
-                    record.unformed.set(site, [...record.unformed.get(site) ?? [], ...missed]);
-                    const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-                        ? logOf(site) : undefined;
-                    if (log)
-                    {
-                        log.notFormed++;
-                        log.unformedIn = record.entry;
-                        log.apart = region.blocks.find(block=>block.start <= site
-                            && site < block.end)?.exit.apart ?? 'full';
-                    }
-                }
+                formed.push({ ...rt.firstOf(record.entry, record.entryTop), again, ...of });
+                continue;
             }
-            if (!taken)
+            const { region, missed } = formAgain(told=>formRegion(read, record.entry,
+                { ...formHere, translatable: formableFrom(record.entry), ...formedWith(told) }),
+            again);
+            noteUnformed(record, missed);
+            if (region === null)
             {
                 counts.predictNotFormed++;
                 continue;
             }
             counts.predictQuiet += quiet.size;
+            counts.reforms++;
             formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
                 cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
                 wrapped: !rt.readsChecked, flat: !rt.mapped,
-                checked: record.checked === true, copies: record.copies === true,
-                replaces: record, targets: [...targets], sites: [...added.keys(), ...quiet] });
+                checked: record.checked === true, ...of });
         }
         if (formed.length === 0)
         {
             return false;
         }
-        counts.reforms += formed.length;
         finishBatch(formed, store);
         return true;
     };
@@ -1063,6 +1090,10 @@ export function createRelink(state){
         profileAt,
         sampleCalls,
         reformStep,
+        reformDue,
+        relinkDue,
+        takeRelinked,
+        noteUnformed,
         copiesStep,
     };
 }

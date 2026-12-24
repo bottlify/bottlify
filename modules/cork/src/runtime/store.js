@@ -271,7 +271,7 @@ export function createStore(state){
      *
      * @param {number} eip
      * @param {{ targets?: [number, number[]][], stops?: number[],
-     *     bases?: [number, number][] }} told
+     *     bases?: [number, number][], ran?: (address: number) => boolean }} told
      * @param {import('../region.js').FormShared} [shared]
      * @param {(reg: number) => number | null} [baseOf]  where told no bases, the registers'
      * @returns {import('../region.js').Region}
@@ -314,7 +314,7 @@ export function createStore(state){
     const pastStops = new Set();
     /**
      * A region formed for the first time: stopped where other regions hold its code, unless
-     * `translateOnce` is off, and where its code never ran (`translated-once.js`).
+     * `translateOnce` is off, and where its code never ran (`first-form.js`).
      *
      * @param {number} eip @param {number} entryTop
      * @param {import('../region.js').FormShared} [shared]
@@ -324,6 +324,7 @@ export function createStore(state){
         /** @type {ReturnType<typeof stopKinds> | null} */
         let stoppedAt = null;
         let whole = [0, 0];
+        const seam = rt.seamStops.get(keyOf(eip, entryTop));
         const { region: stopped, unrun, held } = formFirst({
             form: (told, first)=>formAt(eip, told, shared, first ? liveBase : undefined),
             seen,
@@ -341,11 +342,14 @@ export function createStore(state){
                 }
                 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && stops.length > 0)
                 {
-                    stoppedAt = stopKinds(region, stops);
-                    whole = ownSpan(region);
+                    // What lies past them is seen in the region formed without them alone.
+                    const everything = formAt(eip, { stops: seam === undefined ? [] : [seam] },
+                        shared, liveBase);
+                    stoppedAt = stopKinds(everything, stops);
+                    whole = ownSpan(everything);
                 }
             },
-        }, entryTop, rt.seamStops.get(keyOf(eip, entryTop)));
+        }, entryTop, seam);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)

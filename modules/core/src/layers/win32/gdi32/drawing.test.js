@@ -837,6 +837,12 @@ test('GetObject fills a DIBSECTION for a DIB section when there is room for one'
     assert.equal(fns.GetObjectA.handler([topDown, 84, OUT]), 84);
     assert.equal(memory.u32(OUT + 24 + 8), 3);
     assert.equal(memory.u32(OUT + 24 + 32), 0, 'no colour table above eight bits');
+
+    // Sixteen bits answer with the masks BI_RGB implies.
+    putInfo(memory, { width: 2, height: 3, bitCount: 16 });
+    const sixteen = fns.CreateDIBSection.handler([hdc, STRUCT, 0, OUT + 0x80, 0, 0]);
+    assert.equal(fns.GetObjectA.handler([sixteen, 84, OUT]), 84);
+    assert.deepEqual([40, 64, 68, 72].map(at=>memory.u32(OUT + at)), [3, 0x7c00, 0x3e0, 0x1f]);
 });
 
 test('CreateCompatibleBitmap on a DC with a DIB section selected makes a DIB section', ()=>{

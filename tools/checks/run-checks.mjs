@@ -47,6 +47,7 @@ export const CHECKS = [
     'tools/checks/check-budget-writes.mjs',
     'tools/checks/check-cache-fallbacks.mjs',
     'tools/checks/check-catalog.mjs',
+    'tools/checks/check-cellar-commit.mjs',
     'tools/checks/check-comment-length.mjs',
     'tools/checks/check-control-structs.mjs',
     'tools/checks/check-cork-settings.mjs',

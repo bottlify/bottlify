@@ -51,7 +51,7 @@ import {
     ellipseCurves, figuresOf, flattened, pathBezierTo, pathClose, pathFigure, pathLineTo,
     pathMoved, roundRectCurves, widened,
 } from './paths.js';
-import { HAIRLINE, nibOf } from './wide.js';
+import { HAIRLINE, nibOf, unitOf } from './wide.js';
 import {
     BITMAP,
     BITMAP64,
@@ -327,7 +327,8 @@ function readGammaRamp(guest, address){
 
 /**
  * @typedef {Object} DrawingServices
- * @property {(options: { objects: any, metrics: (font: number) => any }) => any}
+ * @property {(options: { objects: any, metrics: (font: number) => any,
+ *     divergence?: (api: string, detail: string) => void }) => any}
  *           [createDrawing]
  *           Called once, and answers with the drawing interface. Absent in a
  *           build that cannot draw.
@@ -541,6 +542,9 @@ const hasAlphaChannel = shape=>shape.bitCount === 32 && (shape.compression !== B
     || [0xff0000, 0x00ff00, 0x0000ff].every((mask, index)=>
         (shape.bitfields?.[index] >>> 0) === mask));
 
+/** How often a blit's pixels are bound until all lie in the memory at once. */
+const BIND_TRIES = 8;
+
 /**
  * @param {Object} options
  * @param {any} options.host
@@ -600,6 +604,7 @@ export function createDrawingFunctions(
             drawing = services.createDrawing
                 ? services.createDrawing({
                     objects,
+                    divergence: host.divergence,
                     /** @param {number} font */
                     metrics: font=>{
                         const record = objects.get(font);
@@ -684,6 +689,45 @@ export function createDrawingFunctions(
         return dc?.path?.open ? recording(dc, drawn) : drawn;
     };
 
+    /** Whether a bound surface's bytes still lie where its pixels do. @param {any} surface */
+    const standing = surface=>(surface.stands ? surface.stands()
+        : !surface.bytes || surface.bytes.length > 0);
+
+    /** Whether a DC's pixels, where they are bound, stand. @param {number} handle */
+    const holdsPixels = handle=>{
+        const surface = dcOf(handle)?.boundSurface;
+        return !surface || standing(surface);
+    };
+
+    /**
+     * `bound` of a blit's target with the pixels it reads bound as well: one's, read back from
+     * the disk, may have sent another's there, so all are looked at again. Null where any has
+     * none - a blit whose source has no pixels cannot happen, it does not read zeroes - or the
+     * memory holds them never at once, which is a picture lost and said.
+     *
+     * @param {number} dest @param {number} source  0 for none
+     * @param {boolean} [mapsSource]  its origin alone moves the blit (`pixelsOf`'s `source`)
+     * @param {number} [mask]  the DC its mask is lent, 0 for none
+     */
+    const boundWith = (dest, source, mapsSource = false, mask = 0)=>{
+        for (let tries = 0; tries < BIND_TRIES; tries++)
+        {
+            const interfaces = bound(dest, true, mapsSource ? source : 0);
+            if (!interfaces || ((source >>> 0) !== 0 && !bound(source))
+                || ((mask >>> 0) !== 0 && !bound(mask, false)))
+            {
+                return null;
+            }
+            if (holdsPixels(dest) && holdsPixels(source) && holdsPixels(mask))
+            {
+                return interfaces;
+            }
+        }
+        host.divergence?.('BitBlt', 'the memory cannot hold the pixels a blit reads and those it'
+            + ' draws on at once: it is not drawn', 'loss');
+        return null;
+    };
+
     /**
      * The drawing context over a DC's pixels, as `bound` describes it, for
      * every call; `bound` hands the path calls to the path instead while one
@@ -714,12 +758,12 @@ export function createDrawingFunctions(
         // bound surface is one such view, held for the bitmap's life, so after
         // a growth it would read zeroes and swallow every write. Its bytes
         // being gone is the growth, and the pixels are at the same guest
-        // address, so it is taken again rather than trusted.
-        if (dc.boundSurface && dc.boundSurface.bytes && dc.boundSurface.bytes.length === 0)
-        {
-            dc.boundSurface = null;
-        }
-        if (!dc.boundSurface)
+        // address, so it is taken again rather than trusted. So it is where the
+        // pixels' pages went to disk and came back elsewhere (`stands`): the old
+        // ones are another block's.
+        // A new one is asked too: asked, its pixels stay where they are while
+        // this draws, and one gone between is taken once more.
+        for (let tries = 0; tries < 2 && !(dc.boundSurface && standing(dc.boundSurface)); tries++)
         {
             const surface = services.surfaceFor(dc, surfaceOf(dc));
             if (!surface)
@@ -1795,15 +1839,8 @@ export function createDrawingFunctions(
                 + 'DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, rop])=>{
-                const interfaces = bound(dest, true, source);
+                const interfaces = boundWith(dest, source, true);
                 if (!interfaces)
-                {
-                    return 0;
-                }
-                // A source DC is bound too, and separately: a blit whose source
-                // has no pixels is a blit that cannot happen, not one that
-                // reads zeroes.
-                if ((source >>> 0) !== 0 && !bound(source))
                 {
                     return 0;
                 }
@@ -1832,17 +1869,12 @@ export function createDrawingFunctions(
                         (rop & 0x00ffffff) >>> 0]);
                 }
                 const record = objects.get(mask);
-                const interfaces = bound(dest, true, source);
-                if (!interfaces || record?.type !== 'bitmap' || record.attributes.bitCount !== 1)
+                if (record?.type !== 'bitmap' || record.attributes.bitCount !== 1)
                 {
                     return 0;
                 }
-                if ((source >>> 0) !== 0 && !bound(source))
-                {
-                    return 0;
-                }
-                return lend(mask >>> 0, bits=>(bound(bits, false)
-                    && interfaces.maskBlt(dest >>> 0, x | 0, y | 0, cx | 0, cy | 0, source >>> 0,
+                return lend(mask >>> 0, bits=>(boundWith(dest, source, true, bits)
+                    ?.maskBlt(dest >>> 0, x | 0, y | 0, cx | 0, cy | 0, source >>> 0,
                         x1 | 0, y1 | 0, bits >>> 0, xMask | 0, yMask | 0, rop >>> 0) ? 1 : 0));
             },
         },
@@ -1867,8 +1899,8 @@ export function createDrawingFunctions(
                 + 'int y1, int w1, int h1, DWORD rop)',
             /** @param {number[]} args */
             handler: ([dest, x, y, cx, cy, source, x1, y1, cx1, cy1, rop])=>{
-                const interfaces = bound(dest, true, source);
-                if (!interfaces || !bound(source))
+                const interfaces = boundWith(dest, source, true);
+                if (!interfaces)
                 {
                     return 0;
                 }
@@ -1908,8 +1940,8 @@ export function createDrawingFunctions(
                 {
                     return 0;
                 }
-                const interfaces = bound(dest);
-                if (!interfaces || !bound(source))
+                const interfaces = boundWith(dest, source);
+                if (!interfaces)
                 {
                     return 0;
                 }
@@ -1965,8 +1997,8 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
-                const interfaces = bound(dest);
-                if (!interfaces || !bound(source))
+                const interfaces = boundWith(dest, source);
+                if (!interfaces)
                 {
                     return 0;
                 }
@@ -2740,7 +2772,8 @@ export function createDrawingFunctions(
                     return pathRefused(handle);
                 }
                 const pen = objects.get(dc.pen);
-                dc.path = widened(dc.path, nibOf(pen?.attributes ?? {}, dc.miterLimit)
+                dc.path = widened(dc.path, nibOf(pen?.attributes ?? {}, dc.miterLimit,
+                    unitOf(dc).x)
                     ?? HAIRLINE);
                 return 1;
             },
@@ -4588,9 +4621,8 @@ export function createDrawingFunctions(
             handler: ([dest, points, source, x, y, width, height, mask, maskX, maskY])=>{
                 const dc = dcOf(dest);
                 const from = dcOf(source);
-                const interfaces = bound(dest);
                 const record = (mask >>> 0) === 0 ? null : objects.get(mask);
-                if (!dc || !from || !interfaces || wholeAddress(points) === 0 || !bound(source)
+                if (!dc || !from || wholeAddress(points) === 0
                     || ((mask >>> 0) !== 0 && (record?.type !== 'bitmap'
                         || record.attributes.bitCount !== 1)))
                 {
@@ -4599,11 +4631,9 @@ export function createDrawingFunctions(
                 const corners = pointsAt(wholeAddress(points), 3).map(point=>toDevice(dc, point));
                 const area = deviceRect(from, x, y, width, height);
                 /** @param {number} [maskDc] */
-                const blit = maskDc=>interfaces.plgBlt(dest >>> 0, corners, source >>> 0, area,
-                    maskDc, { x: maskX | 0, y: maskY | 0 });
-                const done = record
-                    ? lend(mask, maskDc=>(bound(maskDc, false) ? blit(maskDc) : false))
-                    : blit();
+                const blit = maskDc=>boundWith(dest, source, false, maskDc)?.plgBlt(dest >>> 0,
+                    corners, source >>> 0, area, maskDc, { x: maskX | 0, y: maskY | 0 });
+                const done = record ? lend(mask, blit) : blit();
                 return done ? 1 : 0;
             },
         },
@@ -5063,14 +5093,17 @@ function describeBitmap(attributes, asSection, long = false){
     header(BITMAPINFOHEADER.biHeight, height);
     view.setUint16(DIBSECTION_.dsBmih + BITMAPINFOHEADER.biPlanes, 1, true);
     view.setUint16(DIBSECTION_.dsBmih + BITMAPINFOHEADER.biBitCount, bitCount, true);
-    header(BITMAPINFOHEADER.biCompression, attributes.compression ?? BI_RGB);
+    // Sixteen bits say their masks, though the caller named none (Wine's dib.c "555").
+    const implied = bitCount === 16 && (attributes.compression ?? BI_RGB) === BI_RGB;
+    header(BITMAPINFOHEADER.biCompression, implied ? BI_BITFIELDS
+        : attributes.compression ?? BI_RGB);
     // A section the caller described says the size it was given (a DXGI
     // surface's DC says 0, test_getdc).
     header(BITMAPINFOHEADER.biSizeImage, attributes.sizeImage ?? stride * height);
     header(BITMAPINFOHEADER.biXPelsPerMeter, attributes.pelsPerMeter?.[0] ?? 0);
     header(BITMAPINFOHEADER.biYPelsPerMeter, attributes.pelsPerMeter?.[1] ?? 0);
     header(BITMAPINFOHEADER.biClrUsed, attributes.palette?.length ?? 0);
-    const masks = attributes.bitfields ?? [0, 0, 0];
+    const masks = implied ? masksFor(attributes, 16) : attributes.bitfields ?? [0, 0, 0];
     for (let index = 0; index < 3; index++)
     {
         view.setUint32(DIBSECTION_.dsBitfields + index * 4, masks[index] >>> 0, true);

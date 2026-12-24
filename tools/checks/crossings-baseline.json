@@ -232,6 +232,13 @@
     "reason": "one decoder per captureRecords call, outside the record loop"
    }
   },
+  "core/src/layers/graphics/remote/screen-there.js": {
+   "postMessage": {
+    "count": 2,
+    "repeating": 1,
+    "reason": "the canvas moves to the graphics worker once a run; a Vulkan frame, drawn on the engine's thread, moves as an ImageBitmap: only a message carries either"
+   }
+  },
   "core/src/layers/graphics/remote/wire.js": {
    "new TextEncoder": {
     "count": 1,
