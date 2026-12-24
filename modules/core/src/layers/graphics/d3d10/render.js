@@ -413,21 +413,28 @@ const DEFAULT_BLEND = Object.freeze({
 
 /**
  * A triangle over the whole target, sampling the level above at the middle of
- * each target texel.
+ * each target texel; of a volume, for the slice its instance names.
  */
-const MIP_SHADER = [
-    '@group(0) @binding(0) var source: texture_2d<f32>;',
+const mipShader = (/** @type {boolean} */ volume)=>[
+    `@group(0) @binding(0) var source: texture_${volume ? '3d' : '2d'}<f32>;`,
     '@group(0) @binding(1) var linear: sampler;',
-    'struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };',
-    '@vertex fn vertexMain(@builtin(vertex_index) index: u32) -> Out {',
+    'struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>,',
+    '    @location(1) @interpolate(flat) slice: u32 };',
+    '@vertex fn vertexMain(@builtin(vertex_index) index: u32,',
+    '    @builtin(instance_index) slice: u32) -> Out {',
     '    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));',
     '    var out: Out;',
+    '    out.slice = slice;',
     '    out.position = vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), 0.0, 1.0);',
     '    out.uv = uv;',
     '    return out;',
     '}',
     '@fragment fn fragmentMain(in: Out) -> @location(0) vec4<f32> {',
-    '    return textureSampleLevel(source, linear, in.uv, 0.0);',
+    ...(volume ? [
+        '    let slices = f32(max(1u, textureDimensions(source).z / 2u));',
+        '    let at = vec3<f32>(in.uv, (f32(in.slice) + 0.5) / slices);',
+    ] : ['    let at = in.uv;']),
+    '    return textureSampleLevel(source, linear, at, 0.0);',
     '}',
 ].join('\n');
 
@@ -4954,21 +4961,25 @@ export function createRenderer(services){
         return true;
     };
 
-    /** The pipeline that draws a level from the one above. @param {string} format */
-    const mipPipelineFor = format=>{
-        const key = `mips:${format}`;
+    /**
+     * The pipeline that draws a level from the one above.
+     *
+     * @param {string} format @param {'2d' | '3d'} dimension
+     */
+    const mipPipelineFor = (format, dimension)=>{
+        const key = `mips:${dimension}:${format}`;
         let built = pipelines.get(key);
         if (!built)
         {
             built = (async()=>{
                 const module = await backend.createShaderModule({
-                    code: MIP_SHADER, label: 'd3d10:mips',
+                    code: mipShader(dimension === '3d'), label: 'd3d10:mips',
                 });
                 const layout = layoutFor([
                     { binding: 0, visibility: STAGE.FRAGMENT,
-                        texture: { sampleType: 'float', viewDimension: '2d' } },
+                        texture: { sampleType: 'float', viewDimension: dimension } },
                     { binding: 1, visibility: STAGE.FRAGMENT, sampler: { type: 'filtering' } },
-                ], 'd3d10:mips');
+                ], `d3d10:mips:${dimension}`);
                 const gpu = await backend.createRenderPipelineAsync({
                     label: `d3d10:mips:${format}`,
                     layout: backend.createPipelineLayout({
@@ -4991,7 +5002,7 @@ export function createRenderer(services){
     /**
      * Every level below the top drawn from the one above by the GPU, one
      * slice at a time: a linear sample at the middle of each two-by-two
-     * block is its average.
+     * block, or a volume's of two slices, is its average.
      *
      * @param {any} resource
      * @param {any} backing
@@ -5003,35 +5014,43 @@ export function createRenderer(services){
             label: 'd3d10:mips', magFilter: 'linear', minFilter: 'linear',
         });
         const format = backing.layout.format;
+        const volume = resource.dimension === D3D10_RESOURCE_DIMENSION.TEXTURE3D;
+        const dimension = volume ? '3d' : '2d';
         const steps = [];
-        for (let slice = range.first; slice < range.first + range.count; slice++)
+        for (let slice = range.first; slice < range.first + (volume ? 1 : range.count); slice++)
         {
             for (let level = range.mip + 1; level < range.mip + range.levels; level++)
             {
                 /** @param {number} mip @param {string} label */
                 const view = (mip, label)=>backing.texture.createView({
-                    label, format, dimension: '2d', baseMipLevel: mip, mipLevelCount: 1,
-                    baseArrayLayer: slice, arrayLayerCount: 1,
+                    label, format, dimension, baseMipLevel: mip, mipLevelCount: 1,
+                    ...volume ? {} : { baseArrayLayer: slice, arrayLayerCount: 1 },
                 });
                 const geometry = backing.layout.levels[level];
-                steps.push({
-                    surface: {
-                        texture: backing.texture,
-                        view: view(level, 'd3d10:mips:target'),
-                        width: geometry.width,
-                        height: geometry.height,
-                        format,
-                        label: `d3d10:mips:${level}`,
-                    },
-                    entries: [
-                        { binding: 0, resource: view(level - 1, 'd3d10:mips:source') },
-                        { binding: 1, resource: mipSampler },
-                    ],
-                });
+                const target = view(level, 'd3d10:mips:target');
+                const entries = [
+                    { binding: 0, resource: view(level - 1, 'd3d10:mips:source') },
+                    { binding: 1, resource: mipSampler },
+                ];
+                for (let depthSlice = 0; depthSlice < (volume ? geometry.depth : 1); depthSlice++)
+                {
+                    steps.push({
+                        surface: {
+                            texture: backing.texture,
+                            view: target,
+                            ...volume ? { depthSlice } : {},
+                            width: geometry.width,
+                            height: geometry.height,
+                            format,
+                            label: `d3d10:mips:${level}`,
+                        },
+                        entries,
+                    });
+                }
             }
         }
         record({ kind: 'blit', ids: [backing.id], what: 'mips were not generated',
-            pipeline: mipPipelineFor(format), steps });
+            pipeline: mipPipelineFor(format, dimension), steps });
         wroteOnGpu(backing);
     };
 
@@ -6509,8 +6528,6 @@ export function createRenderer(services){
                 count: backing.layout.slices };
             const format = backing.layout.format ?? '';
             if (backend && backing.texture && gpuWritten(resource)
-                && resource.dimension !== D3D10_RESOURCE_DIMENSION.TEXTURE1D
-                && resource.dimension !== D3D10_RESOURCE_DIMENSION.TEXTURE3D
                 && MIPS_GENERATED.test(format) && backing.sampleCount === 1)
             {
                 recordMips(resource, backing, span);
@@ -7726,7 +7743,7 @@ export function createRenderer(services){
                         blitPass.setPipeline(built.value.gpu);
                         blitPass.setBindings(0, built.value.layout, step.entries,
                             step.surface.label);
-                        blitPass.draw(3, 1, 0, 0);
+                        blitPass.draw(3, 1, 0, step.surface.depthSlice ?? 0);
                     }
                     closePass();
                     continue;

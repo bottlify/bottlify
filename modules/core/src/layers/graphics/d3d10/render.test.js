@@ -1721,6 +1721,35 @@ test('GenerateMips draws each level from the one above on the GPU', async()=>{
     assert.deepEqual(h.divergences, []);
 });
 
+test('GenerateMips draws a volume\'s levels slice by slice, and a texture\'s of one dimension',
+    async()=>{
+        // Wine's d3d11 test_generate_mips: a volume's levels came out empty.
+        const h = harness();
+        const bits = { Format: TEXTURE_2X2.Format, Usage: D3D10_USAGE.DEFAULT, CPUAccessFlags: 0,
+            BindFlags: D3D10_BIND.SHADER_RESOURCE | D3D10_BIND.RENDER_TARGET,
+            MiscFlags: D3D10_RESOURCE_MISC.GENERATE_MIPS, Width: 4, MipLevels: 3 };
+        /** @type {{ resource?: any, view?: any }} */
+        const out = {};
+        assert.equal(h.device.CreateTexture3D({ ...bits, Height: 4, Depth: 4 }, null, out), S_OK);
+        assert.equal(h.device.CreateShaderResourceView(out.resource, null, out), S_OK);
+        h.device.GenerateMips(out.view);
+        await h.present();
+        const passes = ()=>h.gpu.of('beginRenderPass').map((/** @type {any} */ call)=>{
+            const { view, depthSlice } = call.descriptor.colorAttachments[0];
+            return [view.viewDescriptor.dimension, view.viewDescriptor.baseMipLevel, depthSlice];
+        });
+        assert.deepEqual(passes(), [['3d', 1, 0], ['3d', 1, 1], ['3d', 2, 0]]);
+        assert.deepEqual(h.gpu.of('draw').map((/** @type {any} */ call)=>call.args.at(-1)),
+            [0, 1, 0], 'the slice each draw reads for');
+        assert.equal(h.device.CreateTexture1D({ ...bits, ArraySize: 1 }, null, out), S_OK);
+        assert.equal(h.device.CreateShaderResourceView(out.resource, null, out), S_OK);
+        h.device.GenerateMips(out.view);
+        await h.present();
+        assert.deepEqual(passes().slice(3).map(([dimension, level])=>[dimension, level]),
+            [['2d', 1], ['2d', 2]]);
+        assert.deepEqual(h.divergences, []);
+    });
+
 test('GenerateMips on the processor filters a texture made for it and leaves any other alone',
     ()=>{
         // Without a GPU the host copy is the texture, and the filter runs there.
