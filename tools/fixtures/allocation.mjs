@@ -103,6 +103,15 @@ function allocated(body, calls){
     return made;
 }
 
+/** The heap is read this many times, and up to the second while a call still makes a byte. */
+const ROUNDS = 3;
+/**
+ * Closures made anew, as each test's are, have the code compiled for the last ones thrown
+ * away: a path that makes nothing read 120 bytes a call through its warming and three rounds,
+ * the numbers uncompiled code puts on the heap, in 27 runs of 132.
+ */
+const MOST_ROUNDS = 12;
+
 /** The buffer bytes are read over this many calls at most. */
 const BUFFER_CALLS = 1000;
 
@@ -335,11 +344,13 @@ async function measured(body, empty, calls, awaited, withBuffers = true){
         }
         const heapOf = (/** @type {() => void | Promise<unknown>} */ of)=>(awaited
             ? sampled(session, of, calls) : allocated(of, calls));
-        // The least of three: every allocation of the thread is counted, and
-        // work another test left running only ever adds to it.
+        // The least of the rounds: every allocation of the thread is counted, and
+        // work another test left running only ever adds to it. Three where they find
+        // nothing; more where they do, as V8 may have yet to compile the body again.
         let around = Infinity;
         let made = Infinity;
-        for (let round = 0; round < 3; round++)
+        for (let round = 0; round < ROUNDS || (!awaited && round < MOST_ROUNDS
+            && made - around > calls); round++)
         {
             around = Math.min(around, await heapOf(empty));
             made = Math.min(made, await heapOf(body));
