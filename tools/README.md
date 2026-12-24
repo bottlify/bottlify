@@ -255,12 +255,12 @@ ok   vc80-crt: LoadLibrary, no manifest at all; the runtime beside the program -
 
 From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a runtime and a deployment layout: what Windows does and what the engine did; DIFF marks a row where they part, "by decision" one the engine answers itself on purpose.
 
-### What does a phone's browser keep, and which wasm tail call takes its page down?
+### What does a phone's browser keep, which wasm tail call takes its page down, and does a buffer written after a submit change what that submit draws?
 
-[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone`
+[`run/webkit-probe/tail-calls.html`](run/webkit-probe/tail-calls.html): `open tools/run/webkit-probe/tail-calls.html, storage.html or buffer-order.html from the launcher on the phone`
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
-machine's data. Run `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone` and put what it prints here.
+machine's data. Run `open tools/run/webkit-probe/tail-calls.html, storage.html or buffer-order.html from the launcher on the phone` and put what it prints here.
 
 ### At which quantum does a race between a program's threads show - every time, so it can be hunted?
 
