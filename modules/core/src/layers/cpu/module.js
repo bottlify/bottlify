@@ -528,6 +528,7 @@ export function createCpuModule(){
              *          heldPageHandler: ((address: number) => boolean) | null,
              *          unbackedHandler: ((address: number, end: number) => void) | null,
              *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
+             *          instant: import('../../system/host-instant.js').HostInstant | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
@@ -640,6 +641,7 @@ export function createCpuModule(){
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
                 creditGuest: null,
+                instant: null,
                 // The state block `threadBase` last read, and its view.
                 baseBlock: null,
                 baseView: null,
@@ -1377,7 +1379,8 @@ export function createCpuModule(){
                     }
                     if (state.guestClock !== null)
                     {
-                        state.host.useGuestClock(state.guestClock, state.creditGuest);
+                        state.host.useGuestClock(state.guestClock, state.creditGuest,
+                            state.instant);
                     }
                     state.thunks = createThunkTable({
                         base: settings.thunkBase,
@@ -2075,16 +2078,19 @@ export function createCpuModule(){
                  * per 4 KiB page and a slice runs to the end of the page it is in.
                  *
                  * @param {number} maxInstructions
+                 * @param {boolean} [looked]  the host's clock was read for this slice
+                 *     (`useGuestClock`): it is timed from that reading
                  * @returns {number}
                  */
-                runSlice(maxInstructions){
+                runSlice(maxInstructions, looked = false){
                     state.running = true;
                     const machine = started();
                     const from = machine.eip();
                     let instructions = 0;
                     try
                     {
-                        instructions = machine.runSlice(maxInstructions) >>> 0;
+                        instructions = machine.runSlice(maxInstructions, false,
+                            looked) >>> 0;
                     }
                     catch (e){
                         // A range error the slice could not get past: the host's
@@ -2135,9 +2141,9 @@ export function createCpuModule(){
                         // Nothing more may run: the next slice would only walk
                         // into the same error.
                         machine.halt();
+                        // As a slice that ends folds its word into the count, before it wraps.
+                        machine.instructionCount();
                     }
-                    // Folds the machine's word into the count before it can wrap.
-                    machine.instructionCount();
                     takeHostFault();
                     // One counter read and one comparison per slice, so that a
                     // frame can name the code the interpreter was in. The slice is
@@ -2186,20 +2192,20 @@ export function createCpuModule(){
                 frameComing: ()=>state.host?.frameComing?.() ?? null,
 
                 /**
-                 * The guest's clock, which `rdtsc` counts from here on. Each move is
-                 * published for the process's other executors: their counter is the same.
-                 *
+                 * The guest's clock, which `rdtsc` counts from here on, every executor's alike.
                  * @param {() => number} readMs  milliseconds of guest time
                  * @param {(listener: (times?: import('../../system/guest-time.js').ClockReading)
                  *     => void) => void} [whenMoved]  called on each clock move
                  * @param {() => void} [credit]  moves the clock up to the host's
+                 * @param {import('../../system/host-instant.js').HostInstant} [instant]
                  */
-                useGuestClock(readMs, whenMoved, credit){
+                useGuestClock(readMs, whenMoved, credit, instant){
                     state.guestClock = readMs;
                     state.creditGuest = credit ?? null;
+                    state.instant = instant ?? null;
                     if (typeof state.host?.useGuestClock === 'function')
                     {
-                        state.host.useGuestClock(readMs, state.creditGuest);
+                        state.host.useGuestClock(readMs, state.creditGuest, state.instant);
                     }
                     whenMoved?.(times=>state.host?.publishGuestClock?.(times));
                 },

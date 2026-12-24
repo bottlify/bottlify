@@ -6,7 +6,11 @@
 
 import { createTableMemory, openTable } from '@bottlify/cellar';
 import { SCHEDULER_COUNTERS, SCHEDULER_COUNTING, createScheduler } from './threads.js';
+import { hostInstant } from '../../../system/host-instant.js';
 import { stackByEsp } from '../../cpu/stack-pointer.fixture.js';
+
+/** @type {any[]} */
+const NONE = [];
 
 /**
  * What the scheduler asks of the cpu layer past running a slice, for a test
@@ -21,7 +25,7 @@ export const oneExecutorCpu = Object.freeze({
     eip: ()=>0,
     stop: ()=>{},
     processors: ()=>1,
-    executors: ()=>[],
+    executors: ()=>NONE,
     executorBell: ()=>null,
     ranOnExecutors: ()=>{},
     wantExecutor: ()=>false,
@@ -59,7 +63,14 @@ export const schedulerTables = ()=>({
 /**
  * A scheduler over `schedulerTables`, the rest of its options the test's.
  *
- * @param {Omit<Parameters<typeof createScheduler>[0], 'pages' | 'counters'>
- *     & Partial<Parameters<typeof createScheduler>[0]>} options
+ * Its clocks are read as the scheduler looks at them, from functions the test moves.
+ *
+ * @param {Omit<Parameters<typeof createScheduler>[0], 'pages' | 'counters' | 'guest' | 'host'>
+ *     & Partial<Parameters<typeof createScheduler>[0]>
+ *     & { now?: () => number, wall?: () => number }} options
  */
-export const scheduled = options=>createScheduler({ ...schedulerTables(), ...options });
+export const scheduled = ({ now = ()=>0, wall, ...options })=>createScheduler({
+    ...schedulerTables(), host: hostInstant(wall ?? null),
+    guest: { length: 1, get 0(){
+        return now();
+    } }, ...options });

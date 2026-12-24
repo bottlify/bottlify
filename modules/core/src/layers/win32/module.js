@@ -7602,6 +7602,8 @@ export function createWin32Module(){
                 get videoTick(){
                     return quartz?.tick;
                 },
+                /** Whether a filter graph runs, for which alone `videoTick` has work. */
+                filmsPlay: ()=>quartz?.playing() === true,
 
                 /** The registry, whose contents outlive the process (§9). */
                 registry: ()=>runHive,

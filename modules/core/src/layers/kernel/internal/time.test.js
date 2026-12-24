@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
+import { hostInstant } from '../../../system/host-instant.js';
 import { createClock, createHostClock } from './time.js';
 
 /** A host clock we control, so intervals are exact rather than approximate. */
@@ -57,7 +58,7 @@ test('each wall interval moves the guest once, capped except for an intentional 
     const host = fakeHostClock();
     const clock = createClock({ now: host.now });
     host.pass(30);
-    const credit = clock.creditFrom(host.now, 250);
+    const credit = clock.creditFrom(hostInstant(host.now), 250);
     /** @type {number[]} */
     const told = [];
     clock.whenMoved(()=>told.push(clock.virtualTime()));
@@ -203,13 +204,13 @@ test('the guest\'s date is the host\'s again after a sleep not counted, or a dat
 test('a turn credited from the machine\'s clock hands no fraction from call to call', async()=>{
     // Each fraction handed over is a number made where the call is not inlined; it was 51 bytes.
     const TURNS = 10_000;
-    const { now, date } = createHostClock(()=>null);
+    const { now, date, instant } = createHostClock(()=>null);
     const clock = createClock({ now, date });
     const heard = new Float64Array(1);
     clock.whenMoved(times=>{
         heard[0] = times[0];
     });
-    const credit = clock.creditFrom(now, 250);
+    const credit = clock.creditFrom(instant, 250);
     const made = await bytesMadeIn('internal/time.js', ()=>{
         for (let turn = 0; turn < TURNS; turn++)
         {

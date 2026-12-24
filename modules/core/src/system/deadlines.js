@@ -46,6 +46,8 @@ const FREE = -3;
  * @property {(id: number) => number} due  When `id` is due, Infinity if it is not scheduled.
  * @property {() => number} first  The id due soonest, or -1.
  * @property {() => number} soonest  The soonest due time, or Infinity.
+ * @property {Readonly<Float64Array>} next  The same as it stands, in its first element: a call
+ *     that hands it back makes a number.
  * @property {(now: number, visit: (id: number, due: number) => boolean | void) => void} takeDue
  *     Takes out every deadline due at or before `now` and visits each in
  *     order. A deadline removed, moved or added again while the visits run is
@@ -80,6 +82,7 @@ export function createDeadlines(capacity = 8){
     const FREED = 2;
     const RANK = 3;
     const VISITING = 4;
+    const next = new Float64Array([Infinity]);
 
     /** Room for `count` ids. @param {number} count */
     const grow = count=>{
@@ -111,6 +114,10 @@ export function createDeadlines(capacity = 8){
     const put = (at, id)=>{
         heap[at] = id;
         place[id] = at;
+        if (at === 0)
+        {
+            next[0] = dueOf[id];
+        }
     };
 
     /** @param {number} at */
@@ -168,6 +175,10 @@ export function createDeadlines(capacity = 8){
         const last = --counts[SIZE];
         if (at === last)
         {
+            if (last === 0)
+            {
+                next[0] = Infinity;
+            }
             return;
         }
         const moved = heap[last];
@@ -257,7 +268,8 @@ export function createDeadlines(capacity = 8){
 
         first: ()=>(counts[SIZE] > 0 ? heap[0] : -1),
 
-        soonest: ()=>(counts[SIZE] > 0 ? dueOf[heap[0]] : Infinity),
+        soonest: ()=>next[0],
+        next,
 
         takeDue(now, visit){
             if (counts[VISITING] !== 0)

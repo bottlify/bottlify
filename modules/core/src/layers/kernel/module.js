@@ -362,15 +362,15 @@ export function createKernelModule(){
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
             cpu.useGuestClock(state.clock.virtualTime, state.clock.whenMoved,
-                ()=>state.refreshClock?.());
+                ()=>state.refreshClock?.(), hostClock.instant);
             state.scheduler = createScheduler({
                 run: config?.run,
                 cpu,
                 switcher: state.switcher,
                 // The guest's clock, which is what a timed wait is timed against
                 // and what the scheduler moves when every thread is waiting on one.
-                now: ()=>state.clock.virtualTime(),
-                ...hostClock.virtual ? { wall: hostClock.now } : {},
+                guest: state.clock.times,
+                host: hostClock.instant,
                 runsAgain: thread=>state.sync?.runsAgain(thread),
                 // Moved *to* the deadline rather than *by* an interval, because
                 // the clock is the one that knows the host's, and a wait nobody has
@@ -815,7 +815,7 @@ export function createKernelModule(){
                  * How the guest's clock is brought up to the host's between turns,
                  * so a wait can come due inside a slice of many crossings.
                  *
-                 * @param {() => void} refresh
+                 * @param {(limit?: number, looked?: boolean) => void} refresh
                  */
                 refreshClockWith(refresh){
                     state.refreshClock = refresh;

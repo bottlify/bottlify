@@ -2152,7 +2152,9 @@ function createQuartz(host){
 
     return { filterGraph, filterMapper1, filterMapper2, systemDeviceEnum: devices?.systemDeviceEnum,
         deviceMoniker: devices?.deviceMoniker,
-        tick, film };
+        tick, film,
+        /** Whether a graph runs: `tick` has nothing to do otherwise. */
+        playing: ()=>playing.size > 0 };
 }
 
 /**
@@ -2170,7 +2172,7 @@ function createQuartz(host){
  *
  * @param {import('../ole32/objects.js').ComRegistry} registry
  * @param {QuartzHost} host
- * @returns {{ tick: ReturnType<typeof createQuartz>['tick'],
+ * @returns {{ tick: ReturnType<typeof createQuartz>['tick'], playing: () => boolean,
  *             film: () => Film | null }}
  */
 export function registerQuartzClasses(registry, host){
@@ -2222,5 +2224,5 @@ export function registerQuartzClasses(registry, host){
             ...deviceRegistrations(SYSTEM_CODECS),
         ]);
     }
-    return { tick: quartz.tick, film: quartz.film };
+    return { tick: quartz.tick, playing: quartz.playing, film: quartz.film };
 }
