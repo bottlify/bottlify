@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
     quietBytes, RoomRefused } from '@bottlify/cellar';
 import { createSharedViews } from './shared-views.js';
+import { modelViews } from './shared-views-model.fixture.js';
+import { bytesMadeIn } from '../../graphics/opengl/allocation-by-file.fixture.js';
 
 const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
@@ -1121,3 +1123,123 @@ test('a short tail is saved before the full frames change owners and can fail fo
         shared.detach(reader.view);
         assert.equal(shared.diagnostics().reservedBytes, 0);
     });
+
+test('random turns over random views show every write as a section kept byte by byte does', ()=>{
+    let refreshed = 0;
+    let flushed = 0;
+    for (let seed = 1; seed <= 60; seed++)
+    {
+        let state = seed * 2654435761 >>> 0;
+        /** @param {number} below */
+        const random = below=>{
+            state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 >>> 0;
+            return (state >>> 8) % below;
+        };
+        const shared = createSharedViews(testRun);
+        const model = modelViews();
+        const [real, plain] = [0, 1].map(()=>[1, 2, 3].map(processMemory));
+        const mappings = [{ size: 9000 }, { size: 4096 }, { size: 70000 }];
+        /** @type {{ mapping: any, process: number, view: any, twin: any }[]} */
+        const open = [];
+        /** Where the next view of each process lies: none over another. */
+        const next = [3, 0, 77];
+        const attach = ()=>{
+            const mapping = mappings[random(mappings.length)];
+            const process = 1 + random(3);
+            const offset = random(3) ? random(mapping.size - 1) : 0;
+            const length = 1 + random(Math.min(6000, mapping.size - offset));
+            const address = next[process - 1];
+            if (address + length > 0x10000)
+            {
+                return;
+            }
+            next[process - 1] = address + length + random(5000);
+            const view = real[process - 1].view(process, address, offset, length);
+            shared.attach(mapping, mapping.size, view);
+            const twin = model.attach(mapping, mapping.size, { process, address, offset, length,
+                bytes: plain[process - 1].bytes });
+            open.push({ mapping, process, view, twin });
+        };
+        for (let k = 0; k < 5; k++)
+        {
+            attach();
+        }
+        for (let step = 0; step < 120; step++)
+        {
+            const process = 1 + random(3);
+            shared.enter(process);
+            model.enter(process);
+            for (let writes = random(4); writes > 0; writes--)
+            {
+                const mine = open.filter(one=>one.process === process);
+                const one = mine[random(mine.length || 1)];
+                if (one)
+                {
+                    const at = one.view.address + random(one.view.length);
+                    const byte = random(3) ? 1 + random(255) : 0;
+                    real[process - 1].bytes[at] = byte;
+                    plain[process - 1].bytes[at] = byte;
+                }
+            }
+            if (random(20) === 0)
+            {
+                attach();
+            }
+            if (random(25) === 0 && open.length > 1)
+            {
+                const [gone] = open.splice(random(open.length), 1);
+                shared.detach(gone.view);
+                model.detach(gone.twin);
+            }
+            shared.leave(process);
+            model.leave(process);
+            real.forEach((one, k)=>assert.ok(Buffer.compare(one.bytes, plain[k].bytes) === 0,
+                `seed ${seed}, step ${step}: process ${k + 1} sees what it should`));
+        }
+        const counts = shared.diagnostics();
+        flushed += counts.flushed;
+        refreshed += counts.refreshed;
+        open.forEach(({ view })=>shared.detach(view));
+    }
+    assert.ok(flushed > 1000 && refreshed > 1000, `${flushed} took writes, ${refreshed} shown`);
+});
+
+/** Eight sections of page-file memory, two views each, and two views of one file: `turns`. */
+function quietProcess(){
+    const shared = createSharedViews(testRun);
+    const owners = [processMemory(), processMemory()];
+    for (let k = 0; k < 8; k++)
+    {
+        const mapping = {};
+        shared.attach(mapping, 4096, owners[0].view(1, k * 4096, 0, 4096));
+        shared.attach(mapping, 4096, owners[k % 2].view(1 + k % 2, (k % 2 ? k : k + 8) * 4096, 0,
+            4096));
+    }
+    /** @type {number[]} */
+    const none = [];
+    const node = {};
+    for (const address of [0, 4096])
+    {
+        shared.files.attach(/** @type {any} */ ({ node, offset: 0, length: 4096, address,
+            process: 1, region: {}, writes: { take: ()=>none }, release: ()=>{},
+            whenHere: ()=>assert.fail('nothing was written') }));
+    }
+    return { shared, turns: (/** @type {number} */ count)=>{
+        for (let k = 0; k < count; k++)
+        {
+            shared.enter(1);
+            shared.leave(1);
+        }
+    } };
+}
+
+test('turns of a process that wrote nothing make no garbage, whatever it shares', async()=>{
+    const { shared, turns } = quietProcess();
+    const TURNS = 2000;
+    turns(20 * TURNS);
+    const compared = shared.diagnostics().compared;
+    const bytes = await bytesMadeIn(['kernel32/shared-views.js', 'kernel32/file-views.js'],
+        ()=>turns(TURNS), { windows: 5, interval: 256 });
+    assert.ok(shared.diagnostics().compared > compared, 'and every view was looked at');
+    assert.ok(bytes / TURNS < 1, `${(bytes / TURNS).toFixed(1)} bytes a turn`);
+});
