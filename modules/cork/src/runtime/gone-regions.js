@@ -16,15 +16,19 @@ import { keyOf } from './entries.js';
 
 /** The most regions remembered. */
 const REMEMBERED = 1 << 16;
+/** What is kept of a region is one small integer, which a map holds with no object of its own:
+ * how often it was let go, as far as its users tell it apart, under the tenth of a second it
+ * went, 0 where it is back. */
+const TIMES_BITS = 3, TIMES_MOST = (1 << TIMES_BITS) - 1;
 /** The upper ends of the ages counted apart, in seconds. */
 const AGES = [10, 30, 60, 120, 300];
 
 /** @param {() => number} nowMs @param {number} [most] */
 export function createGoneRegions(nowMs, most = REMEMBERED){
-    /** By key(entry, top): how often it was let go, and when last where it is still gone.
-     * @type {Map<number, { times: number, at: number }>} */
+    /** By key(entry, top). @type {Map<number, number>} */
     const by = new Map();
-    const HERE = -1;
+    const startedMs = nowMs();
+    const tenths = ()=>1 + Math.floor((nowMs() - startedMs) / 100);
     /** @type {Record<string, number>} */
     const afterSeconds = Object.fromEntries([...AGES, 'more'].map(age=>[age, 0]));
     /** @type {Record<string, number>} */
@@ -33,38 +37,33 @@ export function createGoneRegions(nowMs, most = REMEMBERED){
     return {
         /** @param {Iterable<Let>} records */
         note(records){
-            const now = nowMs();
+            const at = tenths() << TIMES_BITS;
             for (const { entry, entryTop } of records)
             {
-                const key = keyOf(entry, entryTop), one = by.get(key);
-                if (one !== undefined)
-                {
-                    one.times++;
-                    one.at = now;
-                    continue;
-                }
-                if (by.size >= most)
+                const key = keyOf(entry, entryTop), times = (by.get(key) ?? 0) & TIMES_MOST;
+                if (times === 0 && by.size >= most)
                 {
                     by.clear();
                 }
-                by.set(key, { times: 1, at: now });
+                by.set(key, at | Math.min(times + 1, TIMES_MOST));
             }
         },
-        /** How often it was let go. @param {Let} record */
-        times: ({ entry, entryTop })=>by.get(keyOf(entry, entryTop))?.times ?? 0,
+        /** How often it was let go, `TIMES_MOST` at the most. @param {Let} record */
+        times: ({ entry, entryTop })=>(by.get(keyOf(entry, entryTop)) ?? 0) & TIMES_MOST,
         /** A region is published: whether it was gone till now, counted if so.
          * @param {Let} record */
         cameBack({ entry, entryTop }){
-            const one = by.get(keyOf(entry, entryTop));
-            if (one === undefined || one.at === HERE)
+            const key = keyOf(entry, entryTop), one = by.get(key) ?? 0;
+            const at = one >> TIMES_BITS, times = one & TIMES_MOST;
+            if (at === 0)
             {
                 return false;
             }
-            const gone = (nowMs() - one.at) / 1000;
+            const gone = (tenths() - at) / 10;
             afterSeconds[AGES.find(age=>gone < age) ?? 'more']++;
-            byTime[one.times > 3 ? 'more' : one.times]++;
+            byTime[times > 3 ? 'more' : times]++;
             regions++;
-            one.at = HERE;
+            by.set(key, times);
             return true;
         },
         /** Those that came back: how many, by the seconds they were gone (up to each), and by
