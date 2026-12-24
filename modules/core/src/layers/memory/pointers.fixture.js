@@ -24,6 +24,10 @@ import { createPort } from '../../system/port.js';
 import { markGuest } from '../../system/buffers.js';
 import { wholeAddress } from '../../system/address.js';
 
+/** Words that are NaNs as floats, quiet of both signs, all ones and a signalling one: what a
+ *  copy through a number spoils. */
+export const NAN_BITS = Object.freeze([0x7fc00000, 0xffc00000, 0xffffffff, 0x7f800001]);
+
 /**
  * @template {Record<string, any>} M
  * @param {M} memory  with readU32/writeU32, readMemory/writeMemory or readBytes/writeBytes

@@ -181,6 +181,10 @@ const ESP_ASTRAY = 2 ** 16;
  * instruction run between: past it the access is the program's fault, and a loss said.
  */
 const AGAIN_MS = 10_000;
+/** How long a program's access waits for a page of the run for its frame, and how often it
+ * looks: one comes back as another thread ends its use of it. */
+const ROOM_MS = 10_000;
+const ROOM_LOOK_MS = 10;
 /** Asked again later than this is another access's wait, not the same one going round. */
 const AGAIN_GAP_MS = 1000;
 /**
@@ -490,6 +494,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     thread's event loop brings one back: a host call that touches the image holds it
  * @property {(at: number, page: number, pages: number) => void} [onSpace]  Told the space the
  *     process made: where its head lies, and its own range, `pages` pages from `page`
+ * @property {(detail: string) => void} [onStands]  Told where an access of the program's has
+ *     waited a second for a page of the run (`roomLater`)
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
  *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
  *     goes to the table alone and is not told
@@ -1520,6 +1526,61 @@ export function createCorkHost(config){
         again.last = at;
         return at - again.since < AGAIN_MS;
     };
+    /** The frames programs' accesses wait for with no page to be had: since when, and when the
+     * run was last asked for one; `said` after a second, that a run which stands is no riddle.
+     * @type {Map<number, { since: number, asked: number, said?: boolean }>} */
+    const short = new Map();
+    /**
+     * An access of the program's whose frame gets no page (`why`) looks again in a while: on
+     * the process's own executor its thread parks and others run, which may give one back; past
+     * that it stands, as nothing else runs there. False past `ROOM_MS`: a loss, the access's fault.
+     *
+     * @param {number} frame @param {string} why
+     * @returns {boolean} whether to ask again now
+     */
+    const roomLater = (frame, why)=>{
+        const at = performance.now();
+        const wait = short.get(frame) ?? { since: at, asked: at };
+        if (at - wait.since >= ROOM_MS)
+        {
+            short.delete(frame);
+            unbrought = frame;
+            lose(why);
+            return false;
+        }
+        if (at - wait.since >= AGAIN_GAP_MS && !wait.said)
+        {
+            wait.said = true;
+            config.onStands?.(`an access of the program's waits for memory: ${why}`);
+        }
+        short.set(frame, wait);
+        if (executor !== 0)
+        {
+            /** @type {NonNullable<typeof section>} */ (section).outside(()=>
+                frames?.waitRoom(ROOM_LOOK_MS));
+            return true;
+        }
+        frameLater = true;
+        coming = new Promise(resolve=>{
+            setTimeout(resolve, ROOM_LOOK_MS, true);
+        });
+        return false;
+    };
+    /** Whether the run is asked for frame `frame`'s page again, which may hold this thread a
+     * second: at its first look, then once a second. @param {number} frame */
+    const asksRoom = frame=>{
+        const wait = short.get(frame);
+        const at = performance.now();
+        if (wait === undefined || at - wait.asked >= AGAIN_GAP_MS)
+        {
+            if (wait !== undefined)
+            {
+                wait.asked = at;
+            }
+            return true;
+        }
+        return false;
+    };
     /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
      * for the access's fault; `failed`, or bytes its source cannot bring here, a loss.
@@ -1553,11 +1614,21 @@ export function createCorkHost(config){
             let answer = faultOf(opened, frame);
             if (answer === 'later')
             {
-                const room = roomFor(1, ()=>faultOf(opened, frame));
+                const room = !slice || asksRoom(frame) ? roomFor(1, ()=>faultOf(opened, frame))
+                    : { refused: 'none yet' };
                 if (typeof room === 'object')
                 {
-                    lose(`frame 0x${frame.toString(16)} of the space was given no page:`
-                        + ` ${room.refused}`);
+                    const why = `frame 0x${frame.toString(16)} of the space was given no page:`
+                        + ` ${room.refused}`;
+                    if (!slice)
+                    {
+                        lose(why);
+                        return false;
+                    }
+                    if (roomLater(frame, why))
+                    {
+                        continue;
+                    }
                     return false;
                 }
                 if (room !== 'ok' && room !== 'failed')
@@ -1570,6 +1641,10 @@ export function createCorkHost(config){
             }
             if (answer === 'ok')
             {
+                if (short.size > 0)
+                {
+                    short.delete(frame);
+                }
                 fitRam();
                 return true;
             }
@@ -1577,8 +1652,18 @@ export function createCorkHost(config){
             {
                 if (answer === 'failed')
                 {
-                    unbrought = frame;
-                    lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
+                    const why = `frame 0x${frame.toString(16)} of the space could not be brought`
+                        + ' back';
+                    if (!slice)
+                    {
+                        unbrought = frame;
+                        lose(why);
+                        return false;
+                    }
+                    if (roomLater(frame, why))
+                    {
+                        continue;
+                    }
                     return false;
                 }
                 // `real` is also the answer where another thread brought the frame back
@@ -5567,6 +5652,21 @@ export function createCorkHost(config){
          * @returns {T}
          */
         outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
+        /**
+         * The bytes the run may still commit to programs: its limit less what they hold and what
+         * the run has taken for itself by now - tables, rings, the cache's bodies that stay. Null
+         * where the memory is no space of frames.
+         */
+        commitRoom(){
+            if (frames === null || spacePages === null)
+            {
+                return null;
+            }
+            const { free, frames: framed } = spacePages.holders();
+            const taken = spacePages.count - free - framed - spacePages.spare();
+            return Math.max(0, spacePages.limit - Math.max(0, taken) - spacePages.committedNow())
+                * 0x10000;
+        },
         /**
          * Leaves free `count` runs of pages, or as many as can be, each for a hold of
          * `length` bytes in the run's cache, made of the space's frames: for another

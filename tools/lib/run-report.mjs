@@ -333,21 +333,48 @@ export function describeMappings(told){
 }
 
 /**
+ * Whether the audio device took what the program played. Loud where it took nothing: the player
+ * page was mute for a week, each run's figures saying so and no one reading them.
+ *
+ * @param {any} audio  the audio layer's figures, or null
+ * @returns {string}
+ */
+export function describeSoundTaken(audio){
+    if (typeof audio?.deviceBlocks !== 'number' || typeof audio.pumps !== 'number')
+    {
+        return 'sound: what the device took is not measured';
+    }
+    // A pump with no track open is an idle one, so any other had something to play.
+    const played = audio.pumps > audio.idlePumps;
+    return !played ? 'sound: the program opened none'
+        : audio.deviceBlocks > 0 ? `sound: the device took ${audio.deviceBlocks} blocks,`
+            + ` ${audio.starvedBlocks ?? 0} of them with too little there`
+            : '!!! NO SOUND: the program plays and the audio device took no block of it: no one'
+                + ' pressed to start it, the page connected no speaker, or its worklet is not'
+                + ' this build\'s !!!';
+}
+
+/**
  * Whether translated code reads the program's memory at a constant or by the frame table
  * (`flatSpace`). Loud where by the table: a program that does little but read and write ran 1.45
  * times slower so (24.12.2026), and figures of two runs on different roads say nothing.
  *
  * @param {any} cork  the translator's figures, or null
+ * @param {(hot: number) => number} flatBytesOf  the engine's rule (app.js), so that the size
+ *     named is its own
  * @returns {string}
  */
-export function describeMemoryRoad(cork){
+export function describeMemoryRoad(cork, flatBytesOf){
     if (typeof cork?.oneRun !== 'boolean')
     {
         return 'memory: oneRun not measured';
     }
+    const least = Array.from({ length: 64 }, (_, k)=>(k + 1) * 64).find(mb=>
+        flatBytesOf(mb * 2 ** 20) > 0);
     return cork.oneRun ? 'memory: oneRun true, read at a constant'
-        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a bottle under`
-            + ' 640 MB has none, and its figures are not to be set beside a larger one\'s !!!';
+        : `!!! oneRun: false, THE SLOW ROAD: ${cork.noRunFor ?? 'no reason given'}; a 32-bit`
+            + ` program has one from ${least} MB up here, and these figures are not to be set`
+            + ' beside such a one\'s !!!';
 }
 
 /**

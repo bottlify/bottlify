@@ -1454,6 +1454,8 @@ const viewPageProtection = (view, page)=>{
 /**
  * @typedef {Object} HeapHost
  * @property {{ base: number, size: number }} arena   Guest bytes to allocate out of.
+ * @property {() => number | null} [commitRoom]  The bytes the run may still commit, null where
+ *           it counts none.
  * @property {number} [physicalMemory]  The machine's RAM as the program is told it: the
  *     run's limit on what it may be given; the arena's size where not given.
  * @property {number} [pageFile]  The page file's room: the commit limit is the RAM and it
@@ -1575,13 +1577,15 @@ export function createHeapFunctions(host){
     /**
      * The machine's memory as the program is told it now: its RAM (`physicalMemory`,
      * the run's limit on what it is given) and what of it is free - no more than the
-     * RAM less what the arena has handed out, nor than the arena has left - and the
+     * RAM less what the arena has handed out, nor than the arena has left, nor than the run
+     * may still commit (`commitRoom`), which its own tables and rings make less - and the
      * arena's free bytes, the address space left.
      */
     const word = guest.pointerSize;
     /** @param {number} free @param {number} total */
     const available = (free, total)=>Math.max(0,
-        Math.min(total - Math.max(0, host.arena.size - free), free));
+        Math.min(total - Math.max(0, host.arena.size - free), free, commitRoom()));
+    const commitRoom = ()=>host.commitRoom?.() ?? Infinity;
 
     /** Narrow SIZE_T fields saturate together instead of wrapping at 4 GiB.
      * @param {number} at @param {number} value */
@@ -1608,7 +1612,7 @@ export function createHeapFunctions(host){
         set(at + 8 + stride, avail);
         // The commit limit includes the page file.
         set(at + 8 + 2 * stride, total + pageFile);
-        set(at + 8 + 3 * stride, avail + pageFile);
+        set(at + 8 + 3 * stride, Math.min(avail + pageFile, commitRoom()));
         set(at + 8 + 4 * stride, extended ? host.arena.size : total);
         set(at + 8 + 5 * stride, free);
         if (extended)
