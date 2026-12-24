@@ -464,7 +464,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             sig: 'BOOL ChangeWindowMessageFilter(UINT message, DWORD dwFlag)',
             /** @param {number[]} args */
             handler: ([, flag])=>{
-                if ((flag >>> 0) !== MSGFLT_ADD && (flag >>> 0) !== MSGFLT_REMOVE)
+                if (flag !== MSGFLT_ADD && flag !== MSGFLT_REMOVE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -483,40 +483,39 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 + 'PCHANGEFILTERSTRUCT pChangeFilterStruct)',
             /** @param {number[]} args */
             handler: ([hwnd, message, action, info])=>{
-                if (!windowOf?.(hwnd >>> 0))
+                if (!windowOf?.(hwnd))
                 {
                     host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
                     return 0;
                 }
-                const at = wholeAddress(info);
-                if ((action >>> 0) > MSGFLT_DISALLOW
-                    || (at !== 0 && guest.u32(at) !== CHANGEFILTERSTRUCT_SIZE))
+                if (action > MSGFLT_DISALLOW
+                    || (info !== 0 && guest.u32(info) !== CHANGEFILTERSTRUCT_SIZE))
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
                 /** @type {Set<number>} */
-                const allowed = allowedFor.get(hwnd >>> 0) ?? new Set();
-                allowedFor.set(hwnd >>> 0, allowed);
-                const was = allowed.has(message >>> 0);
+                const allowed = allowedFor.get(hwnd) ?? new Set();
+                allowedFor.set(hwnd, allowed);
+                const was = allowed.has(message);
                 let status = MSGFLTINFO_NONE;
-                if ((action >>> 0) === MSGFLT_RESET)
+                if (action === MSGFLT_RESET)
                 {
                     allowed.clear();
                 }
-                else if ((action >>> 0) === MSGFLT_ALLOW)
+                else if (action === MSGFLT_ALLOW)
                 {
                     status = was ? MSGFLTINFO_ALREADYALLOWED_FORWND : MSGFLTINFO_NONE;
-                    allowed.add(message >>> 0);
+                    allowed.add(message);
                 }
                 else
                 {
                     status = was ? MSGFLTINFO_NONE : MSGFLTINFO_ALREADYDISALLOWED_FORWND;
-                    allowed.delete(message >>> 0);
+                    allowed.delete(message);
                 }
-                if (at !== 0)
+                if (info !== 0)
                 {
-                    guest.set32(at + 4, status);
+                    guest.set32(info + 4, status);
                 }
                 return 1;
             },
@@ -591,7 +590,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             handler: ([hwnd])=>{
                 const WS_EX_TOPMOST = 0x00000008;
                 const desktop = opened.get(threadHandle())?.object;
-                const record = windowOf?.(hwnd >>> 0) ?? null;
+                const record = windowOf?.(hwnd) ?? null;
                 if (!desktop || windowOf?.(desktop.shell ?? 0))
                 {
                     return 0;
@@ -604,8 +603,8 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 {
                     return 0;
                 }
-                desktop.shell = hwnd >>> 0;
-                toBottom?.(hwnd >>> 0);
+                desktop.shell = hwnd;
+                toBottom?.(hwnd);
                 return 1;
             },
         },
@@ -618,16 +617,16 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             sig: 'HDESK GetThreadDesktop(DWORD dwThreadId)',
             /** @param {number[]} args */
             handler: ([thread])=>{
-                if ((thread >>> 0) === 0)
+                if (thread === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const own = threadIdOf(host.callerThread?.());
-                if (own === null || own === (thread >>> 0))
+                if (own === null || own === thread)
                 {
                     return threadHandle();
                 }
-                const handle = threadDesktops.get(thread >>> 0);
+                const handle = threadDesktops.get(thread);
                 return handle !== undefined && opened.has(handle) ? handle : threadHandle();
             },
         },
@@ -644,7 +643,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                threadDesktops.set(threadIdOf(host.callerThread?.()), handle >>> 0);
+                threadDesktops.set(threadIdOf(host.callerThread?.()), handle);
                 return 1;
             },
         },
@@ -658,7 +657,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, callback] = args;
-                const lParam = /** @type {number} */ (forwarded(args, 2, true));
+                const lParam = /** @type {number} */ (args[2]);
                 const entry = (handle >>> 0) === 0 ? { object: input } : named(handle, 'desktop');
                 const call = host.call;
                 if (!entry)
@@ -718,21 +717,21 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 + 'PSECURITY_DESCRIPTOR pSID, DWORD nLength, LPDWORD lpnLengthNeeded)',
             /** @param {number[]} args */
             handler: ([handle, requested, into, length, needed])=>{
-                if (!opened.has(handle >>> 0))
+                if (!opened.has(handle))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if (wholeAddress(requested) === 0 || wholeAddress(needed) === 0)
+                if (requested === 0 || needed === 0)
                 {
                     return fail(ERROR_NOACCESS);
                 }
-                const bytes = userObjectSecurity(guest.u32(wholeAddress(requested)));
-                guest.set32(wholeAddress(needed), bytes.length);
-                if ((length >>> 0) < bytes.length || wholeAddress(into) === 0)
+                const bytes = userObjectSecurity(guest.u32(requested));
+                guest.set32(needed, bytes.length);
+                if (length < bytes.length || into === 0)
                 {
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                guest.setBytes(wholeAddress(into), bytes);
+                guest.setBytes(into, bytes);
                 return 1;
             },
         },
@@ -746,7 +745,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 + 'PSECURITY_DESCRIPTOR pSID)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!opened.has(handle >>> 0))
+                if (!opened.has(handle))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }

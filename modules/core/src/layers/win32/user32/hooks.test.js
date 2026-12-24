@@ -91,7 +91,7 @@ test('SetWinEventHook refuses what Windows refuses, each with its reason', ()=>{
     assert.equal(hook(EVENT_MIN, EVENT_MAX, 0, PROC, PROCESS, MAIN.id, WINEVENT_INCONTEXT), 0,
         'and even one for this thread');
     assert.equal(hook(1, 0, 0, PROC, PROCESS, 0, WINEVENT_OUTOFCONTEXT), 0);
-    assert.equal(hook(-1, 1, 0, PROC, PROCESS, 0, WINEVENT_OUTOFCONTEXT), 0,
+    assert.equal(hook(0xffffffff, 1, 0, PROC, PROCESS, 0, WINEVENT_OUTOFCONTEXT), 0,
         'the range is unsigned: 0xffffffff is above 1');
     assert.equal(hook(EVENT_MIN, EVENT_MAX, 0, 0, PROCESS, 0, WINEVENT_OUTOFCONTEXT), 0);
     assert.equal(hook(EVENT_MIN, EVENT_MAX, 0, PROC, 0, 0xdeadbeef, WINEVENT_OUTOFCONTEXT), 0);

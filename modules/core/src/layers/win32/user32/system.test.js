@@ -3053,7 +3053,7 @@ test('SetCursorPos puts the cursor where the program says, and says so', ()=>{
     // distance is the whole way to the edge every frame.
     const { fns, placed } = setup({ cursor: { x: 0, y: 0 } });
     assert.equal(fns.SetCursorPos.handler([320, 240]), 1);
-    assert.equal(fns.SetCursorPos.handler([0xfffffffe, 5]), 1);
+    assert.equal(fns.SetCursorPos.handler([-2, 5]), 1);
     assert.deepEqual(placed, [{ x: 320, y: 240 }, { x: -2, y: 5 }],
         'each placement, as signed integers');
 });
