@@ -47,17 +47,24 @@ export const viewsOver = new WeakMap();
 const viewsOf = node=>(node?.tree ? viewsOver.get(node.tree) ?? null : null);
 
 /**
- * A file read may borrow one guest range at a time, never across a wait.
- * @param {import('../common/guest.js').Guest} guest
- * @param {number | { address: (at: number, length: number) => number | null,
- *     copy: (bytes: Uint8Array, at: number) => void }} target
- * @param {(active: boolean) => void} [writing]  Distinguish a guest fault from a device error.
- * @returns {import('../../filesystem/internal/memory-store.js').Put}
+ * Where a read's bytes go in guest memory: an address, or what names one for a part.
+ *
+ * @typedef {number | { address: (at: number, length: number) => number | null,
+ *     copy: (bytes: Uint8Array, at: number) => void }} GuestTarget
  */
-export function guestPut(guest, target, writing){
+
+/**
+ * A file read into guest memory, aimed again at each read. It may borrow one guest range at a
+ * time, never across a wait.
+ *
+ * @param {import('../common/guest.js').Guest} guest
+ */
+export function guestTarget(guest){
+    /** @type {GuestTarget} */
+    let target = 0;
     /** @type {ReturnType<NonNullable<typeof guest.writable>>} */
     let loan = null;
-    /** @param {Uint8Array} bytes @param {number} at */
+    /** @type {import('../../filesystem/internal/memory-store.js').Put} */
     const put = (bytes, at)=>{
         if (typeof target !== 'number')
         {
@@ -65,29 +72,49 @@ export function guestPut(guest, target, writing){
         }
         else if (bytes.length)
         {
-            writing?.(true);
+            to.inGuest = true;
             guest.setBytes(target + at, bytes);
-            writing?.(false);
+            to.inGuest = false;
         }
     };
-    return Object.assign(put, {
-        /** @param {number} at @param {number} length */
-        into(at, length){
-            writing?.(true);
-            const start = typeof target === 'number' ? target + at : target.address(at, length);
-            loan = start === null ? null : guest.writable?.(start, length) ?? null;
-            writing?.(false);
-            return loan?.bytes ?? null;
-        },
-        /** @param {number} at @param {number} length */
-        adopted(at, length){
-            const taken = loan;
+    put.into = (at, length)=>{
+        to.inGuest = true;
+        const start = typeof target === 'number' ? target + at : target.address(at, length);
+        loan = start === null ? null : guest.writable?.(start, length) ?? null;
+        to.inGuest = false;
+        return loan?.bytes ?? null;
+    };
+    put.adopted = (at, length)=>{
+        const taken = loan;
+        loan = null;
+        to.inGuest = true;
+        taken?.close(length > 0);
+        to.inGuest = false;
+    };
+    const to = {
+        put,
+        /** Whether what was thrown came of the write into the guest, not of the device. */
+        inGuest: false,
+        /** @param {GuestTarget} next */
+        aim(next){
+            target = next;
             loan = null;
-            writing?.(true);
-            taken?.close(length > 0);
-            writing?.(false);
+            to.inGuest = false;
         },
-    });
+    };
+    return to;
+}
+
+/**
+ * `guestTarget` for one read.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {GuestTarget} target
+ * @returns {import('../../filesystem/internal/memory-store.js').Put}
+ */
+export function guestPut(guest, target){
+    const to = guestTarget(guest);
+    to.aim(target);
+    return to.put;
 }
 
 /**
@@ -1407,6 +1434,26 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
          */
         placeOf(node){
             return attempt(()=>node.tree?.placeOf?.(node.components, false), null) ?? null;
+        },
+
+        /**
+         * placeOf for a view of a file the program wrote: its pieces as they are now, which
+         * no write after changes, kept until `release`. Null for any other, for a volume
+         * another thread keeps, and where they are not to be had at once.
+         *
+         * @param {any} node
+         * @returns {{ place: import('../../filesystem/internal/memory-store.js').FilePlace,
+         *     release: () => void } | null}
+         */
+        placeNow(node){
+            const paged = attempt(()=>node.tree?.contentsOf?.(node.components), null)?.paged;
+            const place = paged?.place?.() ?? null;
+            if (place === null)
+            {
+                paged?.release();
+                return null;
+            }
+            return { place, release: ()=>paged.release() };
         },
 
         /**

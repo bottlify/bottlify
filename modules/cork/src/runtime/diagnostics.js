@@ -161,7 +161,7 @@ const formOf = record=>({ top: record.entryTop,
  */
 export function createDiagnostics(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codePages, counterWord, emitLayout, entries, formHere, found, layout, memory, pages,
+    const { codePages, emitLayout, entries, formHere, found, layout, memory, pages,
         profiling, read, settings, table, transfersCounted, view
     } = /** @type {import('./state.js').Base} */ (state);
     const transferChecks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.checkTransfers
@@ -217,7 +217,7 @@ export function createDiagnostics(state){
         queueDrops: 0, queueEvictions: 0, emitFailures: 0,
         // Regions the worker formed otherwise from bytes nobody wrote, emitted here instead
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
-        formedApart: 0, formedOther: 0,
+        formedApart: 0, formedOther: 0, absorbed: 0,
         // Regions a translator formed first (`first-asked.js`), and those of them not taken:
         // written since, or their address answered for by another by then.
         firstsApart: 0, firstsGone: 0, reformsApart: 0,
@@ -239,6 +239,7 @@ export function createDiagnostics(state){
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
         stackFar: 0,
+        stackLeft: 0,
         // Inner entries that left held at their start, nothing run (`heldOnEntry`).
         heldEntries: 0,
         // Batches the store answered in the call that formed them, and a turn later.
@@ -371,17 +372,11 @@ export function createDiagnostics(state){
     /** Forced steps by address, for the first `FORCED_KEPT` addresses met.
      * @type {Map<number, { count: number, top: number, why: string, registers: string }>} */
     const forcedAt = new Map();
-    // The counter word folded the way the layer folds it: exact as long as
-    // reads come less than 2^32 instructions apart.
-    // In an array: a variable a closure moves is a number boxed at every slice.
-    const folded = new Float64Array(2);
-    const [COUNTED, LAST_WORD] = [0, 1];
-    const fold = ()=>{
-        const word = counterWord();
-        folded[COUNTED] += (word - folded[LAST_WORD]) >>> 0;
-        folded[LAST_WORD] = word;
+    /** Of all instructions retired here, the part translated code did; 0 before any. */
+    const translatedShare = ()=>{
+        const all = rt.allRetired();
+        return all > 0 ? rt.corkRetired / all : 0;
     };
-    folded[LAST_WORD] = counterWord();
 
     /**
      * Why the translator has no entry at an untranslated exit's target, the
@@ -598,9 +593,7 @@ export function createDiagnostics(state){
         get regions(){ return rt.regions.size; },
         get modules(){ return counts.modules; },
         get invalidations(){ return counts.invalidations; },
-        get translatedShare(){
-            return folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0;
-        },
+        get translatedShare(){ return translatedShare(); },
         get retired(){ return rt.corkRetired; },
         // Whether the milliseconds below were measured (`timings`): 0 otherwise.
         get timed(){
@@ -613,13 +606,9 @@ export function createDiagnostics(state){
         exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
-    const counters = ()=>{
-        fold();
-        return sliceCounters;
-    };
+    const counters = ()=>sliceCounters;
     /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
     const diagnostics = kindOf=>{
-        fold();
         // None once the runtime ended, its regions' facts gone.
         const spanned = rt.facts.ended() ? null : [...rt.regions].map(({ entry, facts })=>
             ({ entry, spans: rt.facts.spans(facts) }));
@@ -744,8 +733,10 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             batchModulesHeld: rt.batchInstances.live(),
-            translatedShare: folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0,
+            translatedShare: translatedShare(),
             retired: rt.corkRetired,
+            // All there were here, the interpreter's too.
+            allRetired: rt.allRetired(),
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,
             missNoRecord: counts.missNoRecord,
@@ -813,6 +804,7 @@ export function createDiagnostics(state){
             stacksTestedFor: rt.stacksTestedFor,
             stackCode: counts.stackCode,
             stackFar: counts.stackFar,
+            stackLeft: counts.stackLeft,
             heldEntries: counts.heldEntries,
             // The x87 entries by the precision control they are compiled for.
             precision: rt.precisionCounts(),
@@ -869,6 +861,8 @@ export function createDiagnostics(state){
             emitFailures: counts.emitFailures,
             formedApart: counts.formedApart,
             formedOther: counts.formedOther,
+            // Regions that gave way to a larger one with all of their entries.
+            absorbed: counts.absorbed,
             firstsApart: counts.firstsApart,
             firstsGone: counts.firstsGone,
             // Of the regions formed again for their calls, by a translator.

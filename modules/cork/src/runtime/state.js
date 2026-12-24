@@ -419,9 +419,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 /**
  * The state the runtime's parts are made over: the base and every part's
  * members, and what runtime.js lends the parts of its own (`Lent`): the
- * instructions translated code retired, which its run loop counts.
+ * instructions translated code retired and all there were, which its run loop counts.
  *
- * @typedef {{ readonly corkRetired: number }} Lent
+ * @typedef {{ readonly corkRetired: number, allRetired: () => number }} Lent
  * @typedef {ReturnType<typeof baseState>} Base  the base alone: what a part takes of it is
  *     typed by this, which no part's own return is in
  * @typedef {ReturnType<typeof baseState>

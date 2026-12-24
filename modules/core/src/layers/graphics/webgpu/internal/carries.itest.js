@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBackend } from '../backend.js';
-import { createFakeDevice, takeRefusals } from './checked-device.js';
+import { createFakeDevice, takeRefusals } from './checked-device.fixture.js';
 import { LockFlags } from './buffers.js';
 import { deviceRooms, testHold, testScratch } from '../../../cache/testing.fixture.js';
 import { portOver } from '../../../memory/pointers.fixture.js';

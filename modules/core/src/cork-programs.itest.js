@@ -258,7 +258,7 @@ test('a loop calling an import runs and translates under cork',
          * @param {any} counts
          */
         const work = counts=>Object.fromEntries(Object.entries(counts).filter(([name, value])=>
-            typeof value === 'number' && !/Ms$|Share$|^retired$/.test(name)));
+            typeof value === 'number' && !/Ms$|Share$|^(r|allR)etired$/.test(name)));
         assert.deepEqual(work(twice.cork), work(warm.cork),
             'nothing the translator counts grows with the iterations');
         console.log(`cork translateMs: ${warm.cork.translateMs.toFixed(2)} ms at`

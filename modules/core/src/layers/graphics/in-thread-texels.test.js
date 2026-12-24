@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGraphicsModule } from './module.js';
 import { createCacheModule } from '../cache/module.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { openRunCache } from '../../process/run-cache.js';
 import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';

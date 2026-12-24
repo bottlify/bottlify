@@ -28,6 +28,7 @@ import { assemble } from '../msvcrt/guest-code.js';
 import { createWin9xFunctions } from './win9x.js';
 import { askChild, isChildThread, threadArg } from './cross-process.js';
 import { accessibleSpan } from './process-memory.js';
+import { createProgramGuest } from '../common/guest.js';
 import { blockLayouts } from './teb.js';
 import { setSystemTime, systemTimeToMs } from './filetime.js';
 import { formatMessageText, messageArguments } from './format-message.js';
@@ -315,7 +316,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  *     { base: number, size: number, access?: string } | null | undefined} [regionAt]
  *        The memory layer's region at an address: what IsBadWritePtr asks a
  *        region's declared access of.
- * @property {(address: number) => { state: number, protect: number }} [pageState]
+ * @property {import('./process-memory.js').PageState} [pageState]
  *        VirtualQuery's state and protection of the page at an address
  *        (heap.js `PAGE_STATE`): an image's read-only section, a page
  *        VirtualProtect took write access from.
@@ -379,6 +380,10 @@ const pick = (table, names)=>/** @type {Partial<T>} */ (
  */
 export function createSystemFunctions(host){
     const { guest } = host;
+    const { pageState } = host;
+    /** What a handler that survives a fault reads and writes through. */
+    const program = pageState ? createProgramGuest(guest, (address, length, write)=>
+        accessibleSpan(pageState, address, length, write)) : { ...guest, begin: ()=>{} };
     const processors = host.processors;
 
     /**
@@ -400,6 +405,7 @@ export function createSystemFunctions(host){
      * @returns {(args: A) => number}
      */
     const survivesFault = handler=>args=>{
+        program.begin();
         try
         {
             return handler(args);
@@ -458,16 +464,15 @@ export function createSystemFunctions(host){
      */
     const copyString = (to, from, wide, count = MAX_STRING)=>{
         const size = wide ? 2 : 1;
-        const length = Math.min(guest.stringByteLength(from, wide, MAX_STRING * size),
-            count * size);
-        guest.copy(to, from, length);
+        const length = program.stringByteLength(from, wide, Math.min(MAX_STRING, count) * size);
+        program.copy(to, from, length);
         if (wide)
         {
-            guest.set16(to + length, 0);
+            program.set16(to + length, 0);
         }
         else
         {
-            guest.set8(to + length, 0);
+            program.set8(to + length, 0);
         }
         return length / size;
     };
@@ -517,7 +522,7 @@ export function createSystemFunctions(host){
             {
                 return Math.sign((first >>> 0 === 0 ? 0 : 1) - (second >>> 0 === 0 ? 0 : 1));
             }
-            const read = (/** @type {number} */ address)=>guest.text(address, wide,
+            const read = (/** @type {number} */ address)=>program.text(address, wide,
                 MAX_STRING * (wide ? 2 : 1));
             return compareStrings(read(wholeAddress(first)), read(wholeAddress(second)),
                 flags) - 2;
@@ -558,7 +563,7 @@ export function createSystemFunctions(host){
             const allocating = (asked & FORMAT_MESSAGE_ALLOCATE_BUFFER) !== 0;
             if (allocating && buffer !== 0)
             {
-                guest.setPtr(buffer, 0);
+                program.setPtr(buffer, 0);
             }
             if ((asked & (FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_FROM_HMODULE
                 | FORMAT_MESSAGE_FROM_SYSTEM)) === 0)
@@ -585,7 +590,7 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                format = guest.text(wholeAddress(source), wide, MAX_STRING * (wide ? 2 : 1));
+                format = program.text(wholeAddress(source), wide, MAX_STRING * (wide ? 2 : 1));
             }
             else
             {
@@ -607,20 +612,20 @@ export function createSystemFunctions(host){
             }
 
             const array = (asked & FORMAT_MESSAGE_ARGUMENT_ARRAY) !== 0;
-            const list = given === 0 || array ? given : guest.ptr(given);
+            const list = given === 0 || array ? given : program.ptr(given);
             const room = allocating ? Infinity : (size >>> 0) - 1;
             const { text, error, reads } = formatMessageText(format, {
                 wide,
                 ignoreInserts: (asked & FORMAT_MESSAGE_IGNORE_INSERTS) !== 0,
                 width: asked & FORMAT_MESSAGE_MAX_WIDTH_MASK,
-                args: given === 0 ? null : messageArguments(guest, list, array),
-                readString: (address, wideString)=>guest.text(address, wideString,
+                args: given === 0 ? null : messageArguments(program, list, array),
+                readString: (address, wideString)=>program.text(address, wideString,
                     MAX_STRING * (wideString ? 2 : 1)),
                 room: wide ? room : Infinity,
             });
             if (!array && given !== 0 && reads > 0)
             {
-                guest.setPtr(given, list + reads * guest.pointerSize);
+                program.setPtr(given, list + reads * program.pointerSize);
             }
 
             const unit = wide ? 2 : 1;
@@ -630,7 +635,7 @@ export function createSystemFunctions(host){
              *
              * @param {number} address @param {number} count @param {boolean} terminated
              */
-            const put = (address, count, terminated)=>guest.setText(address, text, wide,
+            const put = (address, count, terminated)=>program.setText(address, text, wide,
                 count + (terminated ? 1 : 0), terminated);
             if (error === ERROR_INVALID_PARAMETER || (!wide && length >= ANSI_MESSAGE_LIMIT))
             {
@@ -655,7 +660,7 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 put(address, length, true);
-                guest.setPtr(buffer, address);
+                program.setPtr(buffer, address);
                 return length;
             }
             if (error === ERROR_INSUFFICIENT_BUFFER || length + 1 > (size >>> 0))
@@ -1896,7 +1901,7 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringByteLength(wholeAddress(first), false, MAX_STRING);
+                const head = program.stringByteLength(wholeAddress(first), false, MAX_STRING);
                 copyString(wholeAddress(first) + head, wholeAddress(second), false);
                 return wholeAddress(first);
             }),
@@ -1911,7 +1916,7 @@ export function createSystemFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
+                const head = program.stringByteLength(wholeAddress(first), true, MAX_STRING * 2);
                 copyString(wholeAddress(first) + head, wholeAddress(second), true);
                 return wholeAddress(first);
             }),
@@ -1965,7 +1970,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringByteLength(wholeAddress(text), false, MAX_STRING))),
+                : program.stringByteLength(wholeAddress(text), false, MAX_STRING))),
             ...lstrCode((at, trap, top)=>lstrlenCode(1, at, trap, top),
                 top=>lstrlenLongCode(1, top)),
         },
@@ -1975,7 +1980,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: survivesFault(([text])=>(text === 0
                 ? 0
-                : guest.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
+                : program.stringByteLength(wholeAddress(text), true, MAX_STRING * 2) / 2)),
             ...lstrCode((at, trap, top)=>lstrlenCode(2, at, trap, top),
                 top=>lstrlenLongCode(2, top)),
         },

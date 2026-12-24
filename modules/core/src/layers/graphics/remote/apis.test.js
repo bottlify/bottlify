@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FNV_OFFSET } from '../../../system/hash.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { serveGraphics } from './worker.js';
 
 test('debug switches set before a renderer is loaded are its own once it is', async t=>{

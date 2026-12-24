@@ -7,10 +7,10 @@
 /**
  * WaitForSingleObject, SetEvent, ResetEvent, ReleaseMutex and ReleaseSemaphore
  * in the guest, over the words `kernel/internal/sync-words.js` lays out: a
- * handle's says an event's state (`MIRROR`), or where its object's own word is
- * and of which kind. A word is changed with `lock cmpxchg`, one written back
- * as it was too, which orders the caller's memory as the host's crossing did.
- * What has to wait, is refused or is kept by the host goes there as it was made.
+ * handle's says where its object's own word is and of which kind, or nothing.
+ * A word is changed with `lock cmpxchg`, one written back as it was too, which
+ * orders the caller's memory as the host's crossing did. What has to
+ * wait, is refused or is kept by the host goes there as it was made.
  * Sleep and SleepEx beside them: a time of zero with no thread to give the turn to.
  */
 
@@ -26,9 +26,7 @@ export const MUTEX_SLOTS = 0x4000;
 export const EVENT_WORD_SLOTS = 0x4000;
 export const SEMAPHORE_SLOTS = 0x800;
 
-/** What a handle's word says of an event with none of its own, or of NULL (`MIRROR`). */
-const CLEAR = 1;
-const SET = 3;
+/** What NULL's word says (`HANDLE_WORD`), where a handle's is an address or nothing. */
 const INVALID = 2;
 /** The kind of the object whose word the rest of a handle's is the address of. */
 const EVENT_TAG = 1;
@@ -39,6 +37,7 @@ const SIGNALLED = 1;
 const MANUAL = 2;
 /** A mutex's (`MUTEX_WORD`): takes below its bits, the owner's id above. */
 const RECURSION = 0x7f;
+const MUTEX_HOST = 0x80;
 const OWNER_SHIFT = 8;
 /** A semaphore's first word (`SEMAPHORE_WORD`): the host keeps it; its count. */
 const HOST = 0x80000000;
@@ -55,6 +54,15 @@ const ERROR_INVALID_HANDLE = 6;
 export const HANDLE_WORDS = new Uint32Array(1);
 /** The kernel's word of how many threads wait to run with no executor: its address, the same way. */
 export const READY_WORD = new Uint32Array(1);
+/**
+ * How often a wait looks again at a mutex another thread holds before the host
+ * queues it: `LOOKS_BESIDE` where that thread may be running on another executor,
+ * none on one alone. Queued, a thread is given the mutex while it is off the
+ * processor, and the next to come waits for it to run.
+ */
+export const MUTEX_LOOKS = new Uint32Array(1);
+/** Chosen by a sweep of 0 to 4000 over holds of 200 to 8000 instructions. */
+export const LOOKS_BESIDE = 4000;
 
 /**
  * DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)
@@ -74,10 +82,6 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
     const word = u32(HANDLE_WORDS[0] + index * 4);
     if (word < 4)
     {
-        if (word === CLEAR && timeout === 0)
-        {
-            return WAIT_TIMEOUT;
-        }
         if (word !== INVALID || handle !== 0)
         {
             return host();
@@ -87,7 +91,7 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
     }
     const kind = word & 3;
     const at = (word - kind) >>> 0;
-    const state = u32(at);
+    let state = u32(at);
     let next = state;
     if (kind === EVENT_TAG)
     {
@@ -111,6 +115,12 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
     else if (kind === MUTEX_TAG)
     {
         const mine = u32(teb() + (pointerBytes === 8 ? 0x48 : 0x24)) << OWNER_SHIFT;
+        for (let looks = timeout === 0 ? 0 : MUTEX_LOOKS[0]; looks !== 0 && state !== 0
+            && (state & MUTEX_HOST) === 0 && ((state ^ mine) >>> 0) >= RECURSION;
+            looks = (looks - 1) >>> 0)
+        {
+            state = u32(at);
+        }
         // Free, or the caller's already: any other word differs past the count.
         if (state !== 0 && ((state ^ mine) >>> 0) >= RECURSION)
         {
@@ -186,10 +196,6 @@ export function SetEvent({ u32, compareExchange, host }, handle){
         return host();
     }
     const word = u32(HANDLE_WORDS[0] + index * 4);
-    if (word === SET)
-    {
-        return 1;
-    }
     if (word < 4 || (word & 3) !== EVENT_TAG)
     {
         return host();
@@ -218,10 +224,6 @@ export function ResetEvent({ u32, compareExchange, host }, handle){
         return host();
     }
     const word = u32(HANDLE_WORDS[0] + index * 4);
-    if (word === CLEAR)
-    {
-        return 1;
-    }
     if (word < 4 || (word & 3) !== EVENT_TAG)
     {
         return host();

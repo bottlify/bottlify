@@ -47,8 +47,7 @@ static int same(const char *a, const char *b)
 
 static void child(const char *what, int ok)
 {
-    say("child ");
-    check(what, ok);
+    checkIn("child ", what, ok);
 }
 
 int mainCRTStartup(void)

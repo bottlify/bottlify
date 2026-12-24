@@ -135,12 +135,16 @@ test('a program with nothing to do waits instead of spinning', { timeout: 30_000
     //
     // The bound is a bound: the loop looks again every few milliseconds, never
     // waiting on anything longer -- read off the timers it set rather than off
-    // the run's wall time, which a busy machine stretches past any figure.
+    // the run's wall time, which a busy machine stretches past any figure. The run's own time
+    // is one timer more, set once.
     const timers = t.mock.method(globalThis, 'setTimeout');
-    const finished = app.run({ timeoutMs: 500 });
+    const timeoutMs = 500;
+    const finished = app.run({ timeoutMs });
     await assert.rejects(finished, /did not finish within 500 ms/);
-    const waits = timers.mock.calls.map(call=>Number(call.arguments[1] ?? 0));
+    const set = timers.mock.calls.map(call=>Number(call.arguments[1] ?? 0));
     timers.mock.restore();
+    const waits = set.filter(ms=>ms !== timeoutMs);
+    assert.equal(set.length - waits.length, 1, 'the run\'s own time');
     assert.ok(waits.length > 0 && waits.every(ms=>ms <= IDLE_LOOK_MS),
         `the bound is a bound: back at a look past it, not whenever (waits of ${
             [...new Set(waits)].join(', ')} ms)`);

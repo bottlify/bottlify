@@ -144,7 +144,7 @@ export function engineContractProblem(engineModule, url){
  * @property {string} id           A hash of every field above.
  */
 
-/** @typedef {(why: 'stackCode' | 'stackFar', said: string) => void} CheckStackStores
+/** @typedef {(why: 'stackCode' | 'stackFar' | 'stackLeft', said: string) => void} CheckStackStores
  *  `said`: the reason in words, for the diagnostics. */
 
 /**
@@ -340,6 +340,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [relinkQuiet]  Instructions of translated code since the last batch
  *     module before the running regions are gathered. Default 2^30.
  * @property {number} [relinkRegions]  Regions in each gathered module. Default 512.
+ * @property {boolean} [absorb]  A region with every entry of a running one takes them, and that
+ *     one goes.
  * @property {number} [mergeAfter]  Transfers between two modules' regions before the two are
  *     gathered into one on the translation worker (0: never). Default 2^16.
  * @property {number} [relinkCold]  Regions in each module a relink builds of those no entry
@@ -668,6 +670,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [transfers]      Transfers between regions, when counted (`countTransfers`).
  * @property {number} translatedShare  Instructions retired in the engine / retired, 0..1.
  * @property {number} retired          Instructions retired in the engine, for a frame's share.
+ * @property {number} allRetired       All its executor retired, the interpreter's too.
  * @property {number} cacheHits        Regions taken from the store.
  * @property {number} [forgotten]      Regions taken from the store and never entered.
  * @property {number} cacheMisses

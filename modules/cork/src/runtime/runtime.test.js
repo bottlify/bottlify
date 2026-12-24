@@ -212,7 +212,8 @@ test('a formed-in leaf two tops reach takes an exchanged stack as it is', async(
         const top = view.getUint8(m.layout.x87Top);
         if (m.runtime.entryOf(eip, top) < 0)
         {
-            m.runtime.noteHot(eip, top);
+            // At once, not after the arrivals a further top waits for.
+            m.runtime.noteHot(eip, top, 256);
             await m.runtime.translatePending();
         }
         m.runtime.run(m.runtime.entryOf(eip, top), 100);
@@ -484,6 +485,9 @@ test('a translated loop counts past a word without boxing the total on each run'
         assert.equal(m.runtime.run(entry, step).retired, step);
     }
     assert.equal(m.runtime.counters().retired, 5 * step);
+    // Asked for the first time here, as another executor is at the end of a run.
+    const { translatedShare, allRetired } = m.runtime.diagnostics();
+    assert.deepEqual([translatedShare, allRetired], [1, 5 * step]);
     const bytes = await bytesPerCall(()=>{
         m.runtime.run(entry, 8);
     });
@@ -2563,9 +2567,12 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
         assert.equal(await m.runtime.translatePending(), 1);
         assert.ok(m.runtime.entryOf(CODE, 0) >= 0);
         assert.equal(m.runtime.entryOf(CODE, 1), -1, 'nothing for top 1 yet');
-        // A machine arriving with top 1: the entry at top 0 is no answer, so
-        // the runtime notes the top and forms a second region for it.
-        m.runtime.noteHot(CODE, 1);
+        // A machine arriving with top 1, again and again: the entry at top 0 is no
+        // answer, so the runtime notes the top and forms a second region for it.
+        for (let met = 0; met < 64; met++)
+        {
+            m.runtime.entryOf(CODE, 1);
+        }
         assert.equal(await m.runtime.translatePending(), 1, 'a region for top 1');
         assert.ok(m.runtime.entryOf(CODE, 1) >= 0, 'top 1 runs now');
         assert.ok(m.runtime.entryOf(CODE, 0) >= 0, 'top 0 keeps its own');
@@ -2577,6 +2584,47 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
         assert.equal(m.runtime.diagnostics().exits.untranslated, before,
             'the exit count stopped growing');
     });
+
+test('a second x87 top is translated once met as often as any code',
+    async()=>{
+        const m = machine();
+        // fld1; fstp st0; ret, met first with a value on the stack.
+        const f = CODE + 0x100;
+        m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        m.runtime.noteHot(f, 7);
+        await m.runtime.translatePending();
+        const regions = ()=>/** @type {any} */ (m.runtime.diagnostics()).regions;
+        assert.equal(regions(), 1);
+        for (let met = 1; met < 64; met++)
+        {
+            assert.equal(m.runtime.entryOf(f, 0), -1);
+        }
+        assert.equal(await m.runtime.translatePending(), 0, 'met 63 times');
+        m.runtime.entryOf(f, 0);
+        assert.equal(await m.runtime.translatePending(), 1);
+        assert.ok(m.runtime.entryOf(f, 0) >= 0);
+        assert.ok(m.runtime.entryOf(f, 7) >= 0, 'the first keeps its own');
+    });
+
+test('a callee held for one x87 top is not batched for the top of a call to it', async()=>{
+    for (const held of [false, true])
+    {
+        const m = machine({ leafCalls: false });
+        // F: fld1; fstp st0; ret. CODE: fld1; call F; fstp st0; hlt - it calls F at top 7.
+        const f = CODE + 0x100;
+        m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        m.write(CODE, [0xd9, 0xe8, 0xe8, 0xf9, 0, 0, 0, 0xdd, 0xd8, 0xf4]);
+        if (held)
+        {
+            m.runtime.noteHot(f, 0);
+            await m.runtime.translatePending();
+        }
+        m.runtime.noteHot(CODE, 0);
+        await m.runtime.translatePending();
+        assert.ok(m.runtime.entryOf(CODE, 0) >= 0);
+        assert.equal(m.runtime.entryOf(f, 7) >= 0, !held, `held: ${held}`);
+    }
+});
 
 test('the miss count is per top, so a flood at a served top cannot withhold another',
     async()=>{
@@ -2640,7 +2688,8 @@ test('with a store, a relinked region runs through collections, its batches held
         setFlagsFromString('--expose-gc');
         const gc = /** @type {() => void} */ (runInNewContext('gc'));
         const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
-        const m = machine({ relinkAfter: 1, relinkQuiet: 0, store: memoryTranslationStore(),
+        const m = machine({ absorb: false,
+            relinkAfter: 1, relinkQuiet: 0, store: memoryTranslationStore(),
             bundleId: 'test' });
         m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
         m.runtime.noteHot(CODE + 0x104);
@@ -2687,7 +2736,8 @@ test('a stored region names the module its code is in, the relinked one once rel
         };
         // The store answers through a turn: each batch is published after one.
         const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
-        const m = machine({ relinkAfter: 1, relinkQuiet: 0, store, bundleId: 'test' });
+        const m = machine({ relinkAfter: 1, relinkQuiet: 0, store, bundleId: 'test',
+            absorb: false });
         m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
         m.runtime.noteHot(CODE + 0x104);
         m.runtime.noteHot(CODE + 0x104);
@@ -2746,7 +2796,8 @@ test('a relink gathers the running regions into one module; an entry another reg
     + ' holds keeps running that region\'s code', async()=>{
     // B at CODE+0x104: dec ecx; hlt. A at CODE+0x100: inc ebx; jmp CODE+0x104 -- A holds a
     // block at B's address, whose entry is B's (label 0 in B, label 1 in A).
-    const m = machine({ relinkAfter: 1, relinkQuiet: 0 });
+    // Both kept, as where the later one lacks an entry of the first.
+    const m = machine({ relinkAfter: 1, relinkQuiet: 0, absorb: false });
     m.write(CODE + 0x100, [0x43, 0xeb, 0x01, 0x90, 0x49, 0xf4]);
     m.runtime.noteHot(CODE + 0x104);
     m.runtime.noteHot(CODE + 0x104);
@@ -3335,6 +3386,33 @@ for (const callReturn of [true, false])
             true), 0, 'no call left waiting');
     });
 }
+
+test('code run in a trap that goes where no code is, a call waiting, says all it ran', async()=>{
+    // call F; hlt. F: mov dx, PORT; out dx, eax; ret. In the trap: inc esi; inc esi; jmp to the
+    // address nothing lies at, where no call waits.
+    const PORT = 0xb077;
+    /** @type {{ kind: string, retired: number, eip: number }[]} */
+    const inside = [];
+    const m = machine({ trapPort: PORT, leafCalls: false }, undefined, { trap: ()=>{
+        const view = new DataView(m.memory.buffer);
+        const eip = view.getUint32(m.layout.eip, true);
+        const { kind, retired } = m.runtime.run(m.runtime.entryOf(0x1200), 1000);
+        inside.push({ kind, retired, eip: view.getUint32(m.layout.eip, true) });
+        view.setUint32(m.layout.eip, eip, true);
+        return 0;
+    } });
+    m.write(CODE, [0xe8, 0xfb, 0, 0, 0, 0xf4]);
+    m.write(0x1100, [0x66, 0xba, PORT & 0xff, PORT >> 8, 0xef, 0xc3]);
+    m.write(0x1200, [0x46, 0x46, 0xe9, ...le32(0xffffffff - 0x1207)]);
+    m.setReg(4, 0x80000);
+    for (const at of [CODE, 0x1100, 0x1200])
+    {
+        m.runtime.noteHot(at);
+        await m.runtime.translatePending();
+    }
+    assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+    assert.deepEqual(inside, [{ kind: 'untranslated', retired: 3, eip: 0xffffffff }]);
+});
 
 test('a block profile counts each jump back to a loop\'s head as one', async()=>{
     // mov ecx, 100; L: inc eax; test cl, 1; jz S; inc edx; S: dec ecx; jnz L; hlt -- a loop
@@ -4559,7 +4637,7 @@ test('the regions of every indirect call sampled enough are formed again in one 
             t.skip(NO_TAIL_CALLS);
             return;
         }
-        const m = machine({ callTargets: true });
+        const m = machine({ callTargets: true, absorb: false });
         // mov ecx, n; L: mov eax, ecx; and eax, 15; call [TA + eax*4]; call B; dec ecx;
         // jnz L; hlt; B: mov eax, ecx; and eax, 15; call [TB + eax*4]; ret -- B a region
         // of its own (an indirect call is no leaf's), each call site's table two small

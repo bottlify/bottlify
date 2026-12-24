@@ -443,6 +443,18 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             lastEntry = indexOf(row);
             return lastEntry;
         },
+        /** An entry the address has now, whatever top it is for, or -1. @param {number} eip */
+        heldAtSomeTop(eip){
+            for (let top = 0; specialised.has(eip) && top < 8; top++)
+            {
+                const row = rowAt(eip, top, ANY_TOP);
+                if (row >= 0)
+                {
+                    return indexOf(row);
+                }
+            }
+            return -1;
+        },
         /** Whether some entry at the address was compiled for a top. @param {number} eip */
         isSpecialised(eip){
             return specialised.has(eip);

@@ -23,7 +23,7 @@ import { D3DRS, D3DSBT, D3DPT, D3DTSS } from '../d3d8/constants.js';
 import { srgbHonoured } from '../d3d8/render.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
 import { createDirect3D9 } from './device.js';

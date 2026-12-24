@@ -57,6 +57,9 @@ export function machine(config = {}, { shared = false, placed = false, now = ()=
         reg(index){
             return view().getUint32(layout.regs + index * 4, true);
         },
+        eip(){
+            return view().getUint32(layout.eip, true);
+        },
     };
 }
 

@@ -277,8 +277,10 @@ test('an empty store\'s first iteration forms and emits what one without a store
             const without = host.cork().diagnostics();
             const empty = await firstIteration(image, null, tier);
             assert.equal(empty.eax, eax, name);
+            // One made and gone since to a larger one was looked up as well.
             assert.deepEqual([empty.cork.regions, empty.cork.modules, empty.cork.cacheMisses],
-                [without.regions, without.modules, without.regions], `${name}: regions, modules`);
+                [without.regions, without.modules, without.regions + without.absorbed],
+                `${name}: regions, modules`);
         }
     });
 

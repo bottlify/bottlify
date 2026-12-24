@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from './app.js';
+import { programOf } from '../../../tools/fixtures/file-programs.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 
@@ -107,4 +108,67 @@ test('a run that ended is not stopped, and the next one is not stopped for it', 
     {
         await app.dispose();
     }
+});
+
+/** @typedef {import('../../../tools/fixtures/file-programs.mjs').Step} Step */
+
+/** A program that writes a word to `path` again and again, longer than any test waits.
+ * @param {string} path */
+const writes = path=>programOf(32, [
+    { call: 'CreateFileA', into: 'f', with: [{ text: path }, 0x40000000, 3, 0, 2, 0, 0] },
+    ...Array.from({ length: 60 }, ()=>/** @type {Step[]} */ ([
+        { call: 'WriteFile', with: [{ of: 'f' }, { to: 'done' }, 4, { to: 'done' }, 0] },
+        { call: 'Sleep', with: [100] }])).flat()]);
+
+for (const [how, options] of /** @type {[string, Record<string, any>][]} */ ([
+    ['one executor', {}], ['two executors', { cpu: { cores: 2, eager: true } }],
+    ['a worker of its own', { concurrency: 2 }]]))
+{
+    test(`a program and its child write no more once stopped, and what they wrote is saved: ${how}`,
+        { timeout: 60000 }, async()=>{
+            /** @type {Map<string, number>} */
+            const saved = new Map();
+            const child = 'C:\\App\\child.exe';
+            const parent = programOf(32, [
+                { call: 'CreateProcessA', with: [{ text: child }, 0, 0, 0, 0, 0, 0, 0,
+                    { to: 'v:start' }, { to: 'v:made' }] },
+                { call: 'CreateFileA', into: 'f',
+                    with: [{ text: 'C:\\parent.dat' }, 0x40000000, 3, 0, 2, 0, 0] },
+                { call: 'WriteFile', with: [{ of: 'f' }, { to: 'done' }, 4, { to: 'done' }, 0] },
+                { call: 'WaitForSingleObject', with: [{ of: 'made' }, -1] }]);
+            const app = await createApp({ ...options, executable: parent,
+                files: [{ path: child, bytes: writes('C:\\child.dat') }],
+                storage: { load: async()=>null, save: (/** @type {any} */ session)=>{
+                    for (const file of session.files)
+                    {
+                        saved.set(file.path.toLowerCase(), file.bytes.length);
+                    }
+                } } });
+            // Listed, not read: the child has it open.
+            const size = async()=>(await app.files.list('C:\\')).find(
+                (/** @type {any} */ entry)=>entry.name === 'child.dat')?.size ?? 0;
+            const ran = app.run().catch((/** @type {any} */ error)=>error.reason);
+            while (await size() < 40)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 20));
+            }
+            app.stop();
+            assert.equal(await ran, 'stopped');
+            const left = await size();
+            assert.ok(left < 240, 'before its own end');
+            await new Promise(resolve=>setTimeout(resolve, 300));
+            assert.equal(await size(), left, 'nothing runs once the run is over');
+            await app.dispose();
+            assert.deepEqual([saved.get('c:\\parent.dat'), saved.get('c:\\child.dat')], [4, left]);
+        });
+}
+
+test('a run stopped goes on where it is run again', async()=>{
+    const app = await createApp({ executable: programOf(32, [{ call: 'Sleep', with: [1500] }]) });
+    const first = app.run().catch((/** @type {any} */ error)=>error.reason);
+    await new Promise(resolve=>setTimeout(resolve, 300));
+    app.stop();
+    assert.equal(await first, 'stopped');
+    assert.equal(await app.run({ timeoutMs: 20000 }), 0, 'to its own end');
+    await app.dispose();
 });

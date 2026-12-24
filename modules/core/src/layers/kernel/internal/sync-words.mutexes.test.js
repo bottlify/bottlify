@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MUTEX_WORD, createSyncWords } from './sync-words.js';
-import { SyncKind } from './sync.js';
+import { SyncKind, createSyncObjects } from './sync.js';
 
 const BASE = 0x1000;
 
@@ -98,7 +98,59 @@ test('a count the word cannot carry, or a mutex another process holds, stays the
     const shared = make({ remote: 7 });
     assert.equal(shared.word, undefined, 'no word at all');
     assert.deepEqual(mutexes.diagnostics().mutex, { words: 1, slots: 4, hostKeeps: 1,
-        detached: false, givenBack: 1, taken: 1 });
+        detached: false, givenBack: 1, taken: 1, pastRoom: 0 });
+});
+
+test('a mutex a thread of another process holds is that thread\'s until it lets go or ends', ()=>{
+    // One table of threads a process: this one's word names a thread by its id, and the
+    // other's is none of its own - or, the ids being few, one of its own by chance.
+    for (const id of [0x40, 0x2c])
+    {
+        const { words, threads, mutexes } = machine();
+        mutexes.attach(SyncKind.MUTEX, BASE, 4);
+        const scheduler = { block(){}, wake(){}, onTimeout(){} };
+        const maker = createSyncObjects({ scheduler, words: mutexes });
+        const other = createSyncObjects({ scheduler });
+        const mutex = maker.createMutex();
+        /** @type {any} */
+        const holder = { id };
+        for (const end of [()=>other.releaseMutex(mutex, holder),
+            ()=>other.abandonMutexesOwnedBy(holder),
+            ()=>other.settleAll((/** @type {any} */ one)=>one === holder, [holder])])
+        {
+            assert.equal(Number(other.wait(mutex, holder)) & ~0x80, 0);
+            mutexes.settle();
+            assert.ok(hostKeeps(words, BASE), 'no word of the maker\'s can name it');
+            assert.equal(mutex.owner, holder);
+            assert.equal(maker.poll(mutex, threads[0]), null, 'it is held');
+            end();
+            assert.deepEqual([mutex.owner, holder.held ?? null], [null, null]);
+        }
+        assert.equal(maker.poll(mutex, threads[0]), 0x80, 'and its end is told: abandoned');
+    }
+});
+
+test('a mutex another process hands to a thread of its maker is the host\'s while held', ()=>{
+    // Given to the guest, it was released there, and stayed in the thread's chain with no owner.
+    const { words, threads, mutexes } = machine();
+    mutexes.attach(SyncKind.MUTEX, BASE, 4);
+    const scheduler = { block(){}, wake(){}, onTimeout(){} };
+    const maker = createSyncObjects({ scheduler, words: mutexes });
+    const other = createSyncObjects({ scheduler });
+    const mutex = maker.createMutex();
+    const holder = { id: 0x40 };
+    /** @type {any} */
+    const waiter = threads[0];
+    assert.equal(other.wait(mutex, holder), 0);
+    assert.equal(maker.wait(mutex, waiter), null, 'queued');
+    assert.equal(other.releaseMutex(mutex, holder), true);
+    mutexes.settle();
+    assert.equal(mutex.owner, waiter);
+    assert.ok(hostKeeps(words, BASE));
+    assert.equal(maker.releaseMutex(mutex, waiter), true);
+    mutexes.settle();
+    assert.deepEqual([words.get(BASE), waiter.held ?? null], [0, null], 'free, the guest\'s again');
+    maker.abandonMutexesOwnedBy(waiter);
 });
 
 test('past the room, a mutex has no word and the host keeps it as before', ()=>{

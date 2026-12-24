@@ -31,6 +31,8 @@ import { spansOf } from './region-words.js';
 const SHUT = PageFlag.VOLATILE | PageFlag.INACCESSIBLE | PageFlag.NO_EXECUTE;
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
+const TOPS = [0, 1, 2, 3, 4, 5, 6, 7];
+
 /**
  * Where the program's marks lie, each null where none are kept: `seen` a byte per four of code,
  * wrapping, not zero where the interpreters jumped there; `stacks` the threads' stacks' pages, a
@@ -237,8 +239,10 @@ function formAll({ jobs, ram, form, around }, claims, progress){
         const x87 = usesX87(region);
         eachCall(summary, entryTop, (callee, top)=>{
             const key = keyOf(callee, top);
-            if (all.length < most && !asked.has(key) && (ran === null || ran(callee))
-                && (running === null || running.holderAt(callee, top) === NO_FACTS)
+            // At one top alone, as the engine's thread batches it (`formOn`).
+            if (all.length < most && (ran === null || ran(callee))
+                && !TOPS.some(other=>asked.has(keyOf(callee, other))
+                    || running !== null && running.holderAt(callee, other) !== NO_FACTS)
                 && open(callee) && brings(entry, callee))
             {
                 asked.add(key);

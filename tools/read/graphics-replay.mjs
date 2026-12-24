@@ -96,7 +96,7 @@ if (constants && digestOut !== '')
 
 const graphics = `${root}modules/core/src/layers/graphics/`;
 const { serveGraphics } = await import(`${graphics}remote/worker.js`);
-const { createFakeDevice } = await import(`${graphics}webgpu/internal/fake-device.js`);
+const { createFakeDevice } = await import(`${graphics}webgpu/internal/fake-device.fixture.js`);
 const { createWriteStamps } = await import(`${graphics}remote/write-stamps.js`);
 const { KIND, openRingIn, openRingOut, placeRings } = await import(`${graphics}remote/ring.js`);
 const { createReader } = await import(`${graphics}remote/wire.js`);

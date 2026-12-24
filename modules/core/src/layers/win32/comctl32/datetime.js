@@ -654,7 +654,7 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                 return 0;
             case VK_UP:
             case VK_DOWN: {
-                if (host.keyDown(0x12) && key === VK_DOWN)
+                if (host.keyDown(0x12, thread) && key === VK_DOWN)
                 {
                     return dropDown(record, thread);
                 }
