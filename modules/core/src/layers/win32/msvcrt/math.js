@@ -110,6 +110,9 @@ function nextAfter(x, y){
  * @property {(code: number) => void} [errno]  The calling thread's errno.
  */
 
+/** MXCSR's exception flags. */
+const SSE = Object.freeze({ INVALID: 0x1, ZERO_DIVIDE: 0x4, OVERFLOW: 0x8, INEXACT: 0x20 });
+
 /**
  * The one-argument functions, by name, shared between both calling shapes:
  * what the handler answers for the cases the code hands it.
@@ -254,7 +257,21 @@ export function createMathFunctions(host){
     const fpu = host.fpu;
 
     /**
-     * JavaScript's answer, and errno as msvcrt sets it for the arguments.
+     * Raises in MXCSR what a 64-bit runtime's own arithmetic would have; the x87 a
+     * 32-bit one computes on is left as it is.
+     *
+     * @param {number} flags
+     */
+    const raise = flags=>{
+        if (host.guest.pointerSize === 8 && fpu.mxcsr && fpu.setMxcsr)
+        {
+            fpu.setMxcsr(fpu.mxcsr() | flags);
+        }
+    };
+
+    /**
+     * JavaScript's answer, and errno and the exception flags as msvcrt has them for
+     * the arguments.
      *
      * @param {number[]} args @param {number} result
      */
@@ -262,10 +279,13 @@ export function createMathFunctions(host){
         if (Number.isNaN(result) && !args.some(Number.isNaN))
         {
             host.errno?.(EDOM);
+            raise(SSE.INVALID);
         }
         else if (!Number.isFinite(result) && args.every(Number.isFinite))
         {
             host.errno?.(ERANGE);
+            // An infinity of a zero is a pole's, log's and a negative power's.
+            raise(args.includes(0) ? SSE.ZERO_DIVIDE : SSE.OVERFLOW | SSE.INEXACT);
         }
         return result;
     };
