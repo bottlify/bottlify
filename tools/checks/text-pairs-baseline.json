@@ -144,9 +144,10 @@
   "factories": 0
  },
  "win32/gdi32": {
-  "pairs": 41,
-  "bodies": 3,
-  "flags": 12
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
  },
  "win32/gdiplus": {
   "pairs": 2,
@@ -307,7 +308,7 @@
  "win32/winmm": {
   "pairs": 11,
   "bodies": 0,
-  "flags": 7,
+  "flags": 5,
   "factories": 0
  },
  "win32/winspool": {
@@ -320,12 +321,6 @@
   "pairs": 2,
   "bodies": 0,
   "flags": 0,
-  "factories": 0
- },
- "win32/shell32": {
-  "pairs": 24,
-  "bodies": 3,
-  "flags": 24,
   "factories": 0
  }
 }
