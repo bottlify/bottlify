@@ -2335,6 +2335,21 @@ other cost to the translation too. Measured by part, a byte of wasm held costs 5
 
 Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
 were about 660 MB, 4.1 a byte at most.
+*2026-12-24:* measured in two programs as they play, Doom 3 (32-bit, one executor, Linux) and
+Crysis (one executor and two, on another machine), one run each reading, a byte costs 4:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| compiled code | 1.7-2.0 | executable pages past V8's code space: Doom 3 2.0 (150 MB for 75, Chromium 158), Crysis 1.69 (509 for 301) and 1.99 (828 for 417) |
+| V8's copy of the bytes | 1.05 | Doom 3, malloc by site, sampled (Electron 45.8.1) |
+| branch hints 0.14, records of compiled code 0.11, the rest of wasm's malloc 0.09 | 0.34 | the same |
+| the translator's records on the JavaScript heap | 0.1 | Doom 3, a snapshot of the engine's worker collected: some 9 of its 64 MB, for 90 MB held |
+
+Together 3.2 to 3.5, rounded up: too low a figure lets a phone's tab run over. The wasm held in
+Crysis is its account's charge divided by the 5 it was weighed with. There all of malloc is 1.8 to
+1.9 a byte, a bound and not a part: of 551 MB collected on one executor the 1.39 above explains
+418. The collected heaps, 214 and 269 MB, are likewise a bound, the engine's own code and objects
+among them. Safari's engine is not measured.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;

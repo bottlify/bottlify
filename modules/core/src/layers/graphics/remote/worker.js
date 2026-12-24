@@ -813,7 +813,7 @@ export function serveGraphics(scope, deps){
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
-        uploadsBy = ()=>bufferTotals(backend);
+        uploadsBy = ()=>bufferTotals(backend.diagnostics());
         return { device, backend, adapter: gpuFacts(adapter.info, device) };
     };
 

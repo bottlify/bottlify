@@ -141,7 +141,7 @@ test('a slice that ends before its budget credits no sample to where it stopped'
         retired += api.runSlice(10_000_000);
     }
     assert.ok(retired > 50_000 && retired < 10_000_000, `the loop ran and halted: ${retired}`);
-    const metrics = /** @type {any} */ (cpuModule.diagnostics().metrics ?? {});
+    const metrics = /** @type {any} */ (cpuModule.diagnostics().whole?.() ?? {});
     const halt = metrics.samples.top.find((/** @type {any} */ bucket)=>
         bucket.address <= GUEST_CODE + 8 && GUEST_CODE + 8 < bucket.address + 0x40);
     // The boot's own first slice, which ran its budget, may sit in the bucket.
@@ -162,7 +162,7 @@ test('a program that presents no frame has its translator fed as it runs: a call
         GUEST_CODE);
     api.writePhysical(callee, new Uint8Array([0x42, 0xc3]));
     api.writePhysical(table, new Uint8Array(u32(callee)));
-    const prediction = ()=>/** @type {any} */ (cpuModule.diagnostics().metrics ?? {}).cork
+    const prediction = ()=>/** @type {any} */ (cpuModule.diagnostics().whole?.() ?? {}).cork
         ?.prediction;
     for (let slice = 0; slice < 4000 && !(prediction()?.reforms > 0); slice++)
     {
@@ -190,7 +190,7 @@ test('slices credit the address the guest ran at', async()=>{
     // same door a real caller does.
     const status = cpuModule.diagnostics();
     assert.equal(status.status, 'ready');
-    const metrics = /** @type {any} */ (status.metrics ?? {});
+    const metrics = /** @type {any} */ (status.whole?.() ?? {});
     assert.ok(metrics.samples.slices > 0, 'the slice that ran was credited');
     assert.ok(metrics.samples.top.length > 0);
     const [top] = metrics.samples.top;
@@ -334,7 +334,7 @@ test('a memory port write names the active host call and keeps its whole byte ra
     memory.charging(memory.writer('memcpy'));
     memory.copyBytes(address, address + 16, 4);
     memory.charging(old);
-    const cork = /** @type {any} */ (cpuModule.diagnostics().metrics).cork;
+    const cork = /** @type {any} */ (cpuModule.diagnostics().whole?.() ?? {}).cork;
     const [range] = cork.writeWatch.ranges;
     assert.equal(range.count, 5);
     const [read, clear, swap, wide, copy] = range.first;

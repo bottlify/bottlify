@@ -29,6 +29,7 @@ listed here. -->
 - [Hello world, step by step](architecture/hello-world.md)
 - [The project in 3D](architecture/graph.md)
 - [Threads](architecture/threads.md)
+- [Who owns what in a run](architecture/owners.md)
 - [Startup](architecture/startup.md)
 - [cork in the engine](architecture/cork.md)
 - [Win32 in JavaScript](architecture/win32.md)

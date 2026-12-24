@@ -49,7 +49,7 @@ const NUDGES = `(async()=>{
     const out = {};
     for (const id of ids.length > 0 ? ids : ['run'])
     {
-        const d = id === 'run' ? await app.diagnostics() : await app.debug.diagnosticsOf(id);
+        const d = id === 'run' ? await app.debug.tables() : await app.debug.diagnosticsOf(id);
         const cpu = (Array.isArray(d) ? d.find(x=>x.name === 'cpu') : d?.cpu)?.metrics ?? {};
         out[id] = cpu.codeNudges ?? null;
     }

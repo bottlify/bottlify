@@ -21,7 +21,8 @@
  *
  * How often the engine's loop waits in a step is the machine's, and which part of a wait makes
  * its garbage is how it was woken: its sites are held as one sum, to twice the listed, and that
- * and the numbers of a thread's turns by as many waits as a step has more than the listed.
+ * and the numbers of a thread's turns by as many waits as a step has more than the listed, each
+ * by the waits of its own pass: compiled otherwise, the loop waits at another rate.
  *
  * The engine's thread also makes garbage on purpose: a run that does not find it under its
  * maker's name says it could not measure.
@@ -99,8 +100,9 @@ export const seesWhatItMade = (seen, made)=>made > 0
     && Math.abs(seen / (made * KNOWN_BYTES) - 1) < 0.5;
 
 /**
- * @typedef {{ sites: Record<string, number>, numbers: number, waits?: number }} Listed
- *     bytes a step, and the engine's waits a step they were read at
+ * @typedef {{ sites: Record<string, number>, numbers: number, waits?: number,
+ *     numbersWaits?: number }} Listed  bytes a step, and the engine's waits a step they were
+ *     read at: the sites' in the one pass, the numbers' in the other
  * @typedef {{ bytes: number, line: number, steady: boolean }} Made
  * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number, waits?: number,
  *     numbersWaits?: number }} Measured  `grain`: the bytes a step one sample stands for over
@@ -215,7 +217,7 @@ export function judge(measured, listed){
                     + ' none: take it off (--write)');
             }
         }
-        if (numbers > NUMBERS_GROWN * list.numbers * more(numbersWaits, list.waits)
+        if (numbers > NUMBERS_GROWN * list.numbers * more(numbersWaits, list.numbersWaits)
             + NUMBERS_FLOOR)
         {
             found.push(`${thread}: ${shown(numbers)} ${NUMBERS} a step, `
@@ -270,8 +272,11 @@ export function medianOf(runs){
         .map(thread=>{
             const of = runs.map(run=>run[thread]);
             const names = new Set(of.flatMap(({ sites })=>[...sites.keys()]));
-            const waits = of.flatMap(one=>one.waits ?? []);
-            return [thread, { ...waits.length > 0 ? { waits: middle(waits) } : {},
+            const slept = (/** @type {'waits' | 'numbersWaits'} */ pass)=>{
+                const waits = of.flatMap(one=>one[pass] ?? []);
+                return waits.length > 0 ? { [pass]: middle(waits) } : {};
+            };
+            return [thread, { ...slept('waits'), ...slept('numbersWaits'),
                 numbers: middle(of.map(({ numbers })=>numbers)),
                 grain: of.reduce((sum, { grain })=>sum + grain, 0) / of.length ** 2,
                 sites: new Map([...names].map(site=>{
@@ -282,6 +287,11 @@ export function medianOf(runs){
                 })) }];
         }));
 }
+
+/** The waits a list keeps, of a thread that has them. @param {Listed | Measured} of */
+const waitsOf = ({ waits, numbersWaits })=>({
+    ...waits ? { waits: Number(shown(waits)) } : {},
+    ...numbersWaits ? { numbersWaits: Number(shown(numbersWaits)) } : {} });
 
 /**
  * The list with what is gone taken off and what fell lowered; nothing added, nothing raised.
@@ -305,7 +315,7 @@ export function shrink(measured, listed){
                 })),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers,
-            ...list.waits ? { waits: list.waits } : {} }];
+            ...waitsOf(list) }];
     }));
 }
 
@@ -316,8 +326,8 @@ export function shrink(measured, listed){
  * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
  */
 export function anew(runs){
-    return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, { sites, numbers,
-        waits }])=>{
+    return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, made])=>{
+        const { sites, numbers } = made;
         const kept = [...sites.keys()].map(site=>{
             const seen = runs.filter(run=>run[thread].sites.has(site));
             const read = seen.map(run=>/** @type {Made} */ (run[thread].sites.get(site)).bytes)
@@ -328,7 +338,7 @@ export function anew(runs){
             .sort((a, b)=>(a.site < b.site ? -1 : 1));
         return [thread, { sites: Object.fromEntries(kept.map(({ site, bytes })=>
             [site, Number(shown(bytes))])), numbers: Number(shown(numbers)),
-        ...waits ? { waits: Number(shown(waits)) } : {} }];
+        ...waitsOf(made) }];
     }));
 }
 
@@ -347,14 +357,6 @@ export function refuseOutside(scenarios){
 }
 
 /**
- * Whether a run died in Node's own timer queue, no frame of ours on the stack: a list in it
- * is undefined, once in some thirty runs. That run measured nothing; any other death fails.
- * @param {{ stderr?: string }} error
- */
-export const nodesOwn = ({ stderr = '' })=>/reading 'expiry'/.test(stderr)
-    && !stderr.split('\n').some(line=>/^\s+at /.test(line) && !line.includes('(node:'));
-
-/**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
  * a function optimised after a few hundred calls, not thousands, so that one called once a
  * frame settles in seconds, and in the same tier every run.
@@ -368,18 +370,9 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * @param {string} scenario @returns {Promise<Record<string, Measured>>}
  */
 export async function measure(scenario){
-    const once = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
+    const pass = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
         JSON.parse((await promisify(execFile)(process.execPath,
             [...flags, RUN, scenario, what], { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
-    const pass = (/** @type {string[]} */ flags, /** @type {string} */ what)=>
-        once(flags, what).catch(error=>{
-            if (!nodesOwn(error))
-            {
-                throw error;
-            }
-            console.warn(`${scenario} ${what}: node lost its own timer queue; run again`);
-            return once(flags, what);
-        });
     const objects = await pass(NAMED, 'objects');
     const numbers = await pass([], 'numbers');
     const waits = (/** @type {Window[] | undefined} */ windows)=>windows?.[0]?.waits === undefined

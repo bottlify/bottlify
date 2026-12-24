@@ -65,7 +65,7 @@ for (const [wide, high] of [[false, false], [true, false], [false, true], [true,
         assert.match(text, /^ok {3}a filter that passes the exception on leaves its change/m, text);
         assert.match(text, /^ok {3}and the last-chance filter's goes on the same$/m, text);
         assert.match(text, /^ok {3}a longjmp of zero arrives as one$/m, text);
-        const calls = JSON.stringify(/** @type {any} */ (app.diagnostics()
+        const calls = JSON.stringify(/** @type {any} */ (app.debug.tables()
             .find((/** @type {any} */ layer)=>layer.name === 'bridge'))?.metrics?.byFunction ?? []);
         assert.doesNotMatch(calls, /_setjmp/, 'a mark is set in the guest');
         assert.equal(code, 0, text);

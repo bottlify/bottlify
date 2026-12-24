@@ -41,7 +41,7 @@ async function crossedBy(bits, frames){
     try
     {
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'every call answered');
-        const { metrics } = /** @type {any} */ (app.diagnostics().find(
+        const { metrics } = /** @type {any} */ ((await app.debug.tables()).find(
             (/** @type {any} */ layer)=>layer.name === 'bridge'));
         return new Map(metrics.byFunction.map((/** @type {string} */ line)=>line.split(' '))
             .map((/** @type {string[]} */ [name, times])=>[name.replace(/^.*::/, ''),

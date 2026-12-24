@@ -606,7 +606,7 @@ async function runCounting(executable){
     try
     {
         const code = await app.run({ timeoutMs: 30000 });
-        const bridge = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'bridge');
+        const bridge = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'bridge');
         return {
             code,
             crossed: new Map(/** @type {[string, number][]} */ (bridge?.metrics?.hot ?? [])),
@@ -680,7 +680,7 @@ test('a host write into the runtime\'s variables keeps none of its code from tra
         try
         {
             assert.equal(await app.run({ timeoutMs: 60000 }), 0);
-            const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+            const cpu = app.debug.tables().find((/** @type {any} */ layer)=>layer.name === 'cpu');
             const cork = /** @type {any} */ (cpu).metrics.cork;
             assert.ok(cork.translatedShare > 0.9, `${TURNS} writes to stdout's record left `
                 + `${(100 * (1 - cork.translatedShare)).toFixed(0)} % of the run untranslated, `
