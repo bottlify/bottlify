@@ -1837,11 +1837,15 @@ while the other idled. Doom 3's load
 is one thread's work, that thread at home on the second executor: its sound thread's 0.3 ms sent it
 there 477 times, for 84 % of the load's instructions, and 198 084 of its calls crossed back; now 16
 times, for 0.2 %, and 1022 (512 MB, two executors, a run each). This says on which executor a thread
-runs; whose turn it is among equals on one is A311. A gap is known: a visitor's first visit
-has no known length, sends the long thread away, and nothing calls it back while visits come sooner
-than `IDLE_RECALL_MS`. Counting short visits as idleness, ten ms of it undone by each of theirs,
-closed it in the scheduler's fake; no program has shown the gap. One whose engine's thread answers
-such calls by the ten thousand would reopen it. *2026-12-24.*
+runs; whose turn it is among equals on one is A311. Past that tenth, or beside a visit of 2 ms or
+more, the one that runs shorter between its waits goes to the other executor and the longer stays:
+while the longer went, Doom 3's main thread did half its work in play there (12 of 25 thousand
+million instructions in 105 s of the demo's Underground), its draws crossing back; now 0.4 %, as
+with neither rule. One case is left as it is: a thread first run while a visitor has this executor
+goes to its home and is called back only when nothing runs here for `IDLE_RECALL_MS`. Counting short
+visits as idleness was tried for it, ten ms of it undone by each of theirs, and not taken: no program
+has shown the case. One whose engine's thread answers such calls by the ten thousand would.
+*2026-12-24.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,

@@ -2585,6 +2585,18 @@ export function createScheduler(options){
         && (concentrated || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && threadFields.numbers(thread)[CROSS] > HOST_BOUND);
 
+    /**
+     * Whether `thread` runs less between its waits than `other`, or has by now; one that never
+     * waited runs longer than any that did.
+     * @param {any} thread @param {any} other
+     */
+    const runsShorter = (thread, other)=>{
+        const mine = threadFields.numbers(thread);
+        const its = threadFields.numbers(other);
+        return mine[BETWEEN_WAITS] < 0 !== its[BETWEEN_WAITS] < 0 ? its[BETWEEN_WAITS] < 0
+            : Math.max(mine[BETWEEN_WAITS], mine[SINCE_WAIT])
+                < Math.max(its[BETWEEN_WAITS], its[SINCE_WAIT]);
+    };
     /** The thread that waits for this executor's visitor in the turn being chosen. @type {any} */
     let staying = null;
     /**
@@ -2731,6 +2743,21 @@ export function createScheduler(options){
             if (here !== null && waitsHere(next, here))
             {
                 continue;
+            }
+            // One that ran here last and waits for the thread taken here no longer stays all the
+            // same where it runs longer between its waits, and that one goes: a game's main
+            // thread, sent away from its sound thread's longer visits, did half its work in play
+            // on another executor, its draws crossing back.
+            if (here !== null && next.ranHere && allowedOn(next, 0) && !keptHere(here)
+                && runsShorter(here, next))
+            {
+                const goes = freeFor(free, here);
+                if (goes >= 0)
+                {
+                    place(removeAt(free, goes), here);
+                    here = next;
+                    continue;
+                }
             }
             const at = freeFor(free, next);
             if (at >= 0)
