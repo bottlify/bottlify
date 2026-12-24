@@ -286,7 +286,8 @@ const EMITTED = {
     247: 'fc6780efa43fa15e',
     // Flat over a run, esp is held to what the run's memory reaches where it is moved anywhere.
     248: '8487526cc1fffbc1',
-    // Flat code over a run names its region as it leaves: no module here is made over one.
+    // Flat code over a run names its region as it leaves, and at 64 bits there is such code:
+    // no module here is made over one.
     249: '8487526cc1fffbc1',
 };
 

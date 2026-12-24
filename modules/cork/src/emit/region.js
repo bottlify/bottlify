@@ -82,6 +82,7 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_LT_U = 0x54;
 const I64_EQ = 0x51;
+const I64_SUB = 0x7d;
 const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
@@ -414,7 +415,9 @@ class SpaceAccess {
     constructor(emitter, frameMask){
         this.emitter = emitter;
         this.frameMask = frameMask;
-        this.low = false;
+        /** Flat code of a run: an address past 4 GiB leaves before anything is found by it. */
+        this.flat = emitter.context.flat === true;
+        this.low = this.flat;
     }
 
     get whole(){
@@ -811,7 +814,7 @@ export function prepareModule(m, given, features, memory = {},
     }
     if (flat)
     {
-        if (layout.address === 'i64' || layout.space !== undefined)
+        if (layout.address === 'i64' || layout.space !== undefined && layout.runBase === undefined)
         {
             throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
                 + ' never the identity');
@@ -1288,10 +1291,12 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, in
     if (inRun)
     {
         // The tier may have moved esp where a region's plain accesses do not reach.
-        atState(bases, b).loadAt('i32', layout.regs + 4 * width.slot)
-            .i32const(NULL_RANGE).op(I32.sub);
-        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop))
-            .op(I32.ltU).op(I32.and);
+        const long = width.bits === 64;
+        atState(bases, b).loadAt(value, layout.regs + 4 * width.slot);
+        long ? b.i64const(NULL_RANGE).op(I64_SUB) : b.i32const(NULL_RANGE).op(I32.sub);
+        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop));
+        long ? b.op(I64_EXTEND_U).op(I64_LT_U) : b.op(I32.ltU);
+        b.op(I32.and);
     }
     if (layout.space !== undefined)
     {
@@ -3572,7 +3577,12 @@ export class RegionEmitter {
                     {
                         atState(this.context, b).loadAt('i32',
                             /** @type {number} */ (this.layout.runTop));
-                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                        if (this.width.bits === 64)
+                        {
+                            b.op(I64_EXTEND_U);
+                        }
+                        b.localSet(this.lazyLocal(this.width.bits === 64 ? ValType.i64
+                            : ValType.i32, 'runTop'));
                     }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
@@ -6972,7 +6982,17 @@ export class RegionEmitter {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (this.layout.space !== undefined && this.context.looseStacks === true
+            if (looseInRun(this.context, this.frames !== null)
+                && movesStackAnywhere(instruction))
+            {
+                // Accesses through esp are plain ones, which trap past what the run's memory
+                // reaches, and at 64 bits read its low half. A stack there is the host's to find.
+                pastRun(this, WIDEST, registerLocal(this, 4));
+                this.openGuard('stackFar', EMPTY);
+                this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
+                this.close();
+            }
+            else if (this.layout.space !== undefined && this.context.looseStacks === true
                 && movesStackAnywhere(instruction))
             {
                 // A space past 4 GiB: accesses through rsp go untested, the stack's
@@ -6981,16 +7001,6 @@ export class RegionEmitter {
                 // (`stackFar`) before it enters translated code again.
                 this.b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
                     .op(I64.wrap);
-                this.openGuard('stackFar', EMPTY);
-                this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
-                this.close();
-            }
-            else if (looseInRun(this.context, this.frames !== null)
-                && movesStackAnywhere(instruction))
-            {
-                // In a space's one run too: accesses through esp are plain ones, which trap
-                // past what the memory reaches. A stack there is the host's to find.
-                pastRun(this, WIDEST, registerLocal(this, 4));
                 this.openGuard('stackFar', EMPTY);
                 this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
                 this.close();

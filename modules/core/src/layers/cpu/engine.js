@@ -214,8 +214,8 @@ export function engineContractProblem(engineModule, url){
  *     instruction leaves undefined left as the instruction model leaves them rather than as the
  *     cheapest code does. Default false, as games run; the
  *     corpora run with it.
- * @property {boolean} [flatSpace]  A 32-bit process's memory asked for as one run of the run's
- *     memory (Cellar's `Frames.window`), which translated code addresses with no table read.
+ * @property {boolean} [flatSpace]  A process's memory asked for as one run of the run's memory
+ *     (Cellar's `Frames.window`), which translated code addresses with no table read.
  *     Default true; false: every access goes through the frame table.
  * @property {boolean} [checkReads]      An instruction that only reads tests its pages as a store
  *     does, so a page the program cannot reach -- a reservation's page not committed, one
