@@ -284,6 +284,11 @@ const EMITTED = {
     246: '4ba3de46c4c4c705',
     // An rdtsc's count is read from the state page, not given back by the host's import.
     247: 'fc6780efa43fa15e',
+    // Flat over a run, esp is held to what the run's memory reaches where it is moved anywhere.
+    248: '8487526cc1fffbc1',
+    // Flat code over a run names its region as it leaves, and at 64 bits there is such code; the
+    // digest has a module of each from here on.
+    249: '9597e911469cae36',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -434,6 +439,21 @@ function digest(){
             rows.exportFunction('region', atRow.functionIndex);
             hash.update(`${name}:${ownWindows ? 'own:' : ''}`).update(rows.toBytes());
         }
+    }
+    // Flat over a run on a loose stack, esp is held to the run's memory where it is moved
+    // anywhere (`looseInRun`): mov esp, ebp; pop ebp; ret.
+    hash.update('stack in run:').update(regionModule({ at: 0x1000, hostFeatures: FEATURES,
+        looseStacks: true, ramSize: 2 << 20, run: { at: 32 << 20, bytes: 2 << 20 },
+        code: [0x89, 0xec, 0x5d, 0xc3] }).wasm);
+    // And at both widths what an access off the run leaves by, its region named (`regionMark`):
+    // mov eax, [ebx]; mov [ebx], eax; ret.
+    for (const width of [{ bits: /** @type {const} */ (32) },
+        { bits: /** @type {const} */ (64), space: 2 ** 33 }])
+    {
+        hash.update(`reads in run at ${width.bits}:`).update(regionModule({ at: 0x1000,
+            hostFeatures: FEATURES, looseStacks: true, ramSize: 2 << 20,
+            run: { at: 32 << 20, bytes: 2 << 20 }, ...width,
+            code: [0x8b, 0x03, 0x89, 0x03, 0xc3] }).wasm);
     }
     return hash.digest('hex').slice(0, 16);
 }
