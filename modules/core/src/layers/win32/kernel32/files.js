@@ -57,7 +57,7 @@ import {
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { roomDenied } from '../../../system/byte-range.js';
+import { ROOM_TRIES, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 import { struct } from '../../../system/layout.js';
 
@@ -1271,8 +1271,9 @@ export function createFileFunctions(host){
      * @returns {number | Promise<number> | typeof DISK_FULL}
      */
     const storeOn = to=>{
-        /** Whether room was made for the piece at `done` already: once each. */
-        let asked = false;
+        /** How often room was made for the piece at `done`: a refusal is an answer only where none
+         * can be, or others had it each time. */
+        let asked = 0;
         while (to.done < to.count)
         {
             const from = to.address + to.done;
@@ -1283,15 +1284,14 @@ export function createFileFunctions(host){
             {
                 // Room is made with the program's bytes let go of: made while they are
                 // borrowed, their own frame can be given away under the write.
-                asked = !asked && files.makeRoom?.(to.node) === true;
-                if (!asked)
+                if (++asked > ROOM_TRIES || files.makeRoom?.(to.node) !== true)
                 {
                     files.sayFull?.(to.node);
                     return DISK_FULL;
                 }
                 continue;
             }
-            asked = false;
+            asked = 0;
             if (typeof stored !== 'number')
             {
                 return storeParked(to, /** @type {Promise<number>} */ (stored));
