@@ -83,6 +83,7 @@ import {
 } from './validity.js';
 import { createAdditionalChain } from './swapchain.js';
 import { runCommands } from './commands.js';
+import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
@@ -1639,7 +1640,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
              *
              * @param {number} offset
              * @param {number} size
-             * @param {{ pBits?: number }} out
+             * @param {{ pBits?: number } | null} out  Null on replay of a guest lock.
              *        Left alone when the lock fails: callers read it back
              *        unconditionally and would otherwise write through an
              *        address the failed call invented.
@@ -1655,8 +1656,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     services.playedFirst?.();
                 }
-                // The storage it is on now: a move in the guest changes it.
-                out.pBits = buffer.base + offset;
+                if (out)
+                {
+                    // The storage it is on now: a move in the guest changes it.
+                    out.pBits = buffer.base + offset;
+                }
                 return D3D_OK;
             },
 
@@ -2626,6 +2630,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         });
     };
 
+    const refusedCommand = commandRefusals(report);
     const device = {
         caps,
         get refCount(){
@@ -2886,13 +2891,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {import('../internal/guest-span.js').ByteSource} records
          * @param {readonly any[]} [objects]  what the records' object arguments name, in order
          * @returns {number} how many calls were made
+         * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
-        commands(records, objects = []){
-            return runCommands(/** @type {any} */ (device), records, objects, (name, hr)=>report(
-                `commands:${name}`, name === 'commands'
-                    ? 'a command ring held a record its routines could not have written'
-                    : `${name} made in the guest was answered D3D_OK; the device answers ${
-                        hr.toString(16)}`));
+        commands(records, objects = [], from, to){
+            return runCommands(/** @type {any} */ (device), records, objects,
+                refusedCommand, from, to);
         },
 
         BeginScene(){
@@ -2922,29 +2925,27 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         /**
          * What the command ring's routines check a call against in the guest
-         * (`seam/shadow.js`): what a draw needs that this device has -- the
-         * conditions `drawPreconditions`, `streamBias` and the indexed draw
-         * refuse without -- the target's size, the clip planes, and the format
-         * just set, which the device takes or not for its value alone.
+         * (`seam/shadow.js`) includes the conditions checked in streamBias.
+         * Only a draw can report a stream the device cannot read.
+         * @param {import('../seam/shadow.js').RingWriter} write
+         * @param {(surface: object) => object} [proxyOf]
          */
-        ringState(){
+        ringState(write, proxyOf){
             const declared = vertexDeclaration.declaration !== null
                 && (vertexDeclaration.fvf === 0 || (vertexDeclaration.fvf & 0xe) !== 0);
             const target = renderTargets.get(0);
-            return {
-                drawable: (inScene ? 1 : 0) | (declared ? 2 : 0)
-                    | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
-                    | (depthStencil ? 16 : 0)
-                    | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0),
-                targetWidth: target ? describe(target).Width : 0,
-                targetHeight: target ? describe(target).Height : 0,
-                clipPlanes: caps.maxUserClipPlanes,
-                taken: [vertexDeclaration.fvf >>> 0],
-                cooperative: device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
-                elsewhere: services.renderedElsewhere === true || services.drawsNothing === true
-                    ? 1 : 0,
-                targets: [target ?? null, depthStencil ?? null],
-            };
+            const size = target ? describe(target) : null;
+            const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
+                | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
+                | (depthStencil ? 16 : 0)
+                | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0);
+            write.draw(drawable, size?.Width ?? 0, size?.Height ?? 0, caps.maxUserClipPlanes,
+                device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
+                services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
+            write.validate(0, vertexDeclaration.fvf >>> 0);
+            write.scissor(scissor);
+            write.targets(proxyOf && target ? proxyOf(target) : target ?? null,
+                proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
         },
 
         /**
@@ -3900,26 +3901,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            let areas = rects ? rects.slice(0, rectCount) : [];
-            if ((renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0)
-            {
-                const box = { x1: scissor.left, y1: scissor.top, x2: scissor.right,
-                    y2: scissor.bottom };
-                const rect = viewport.rect;
-                const whole = { x1: rect.x, y1: rect.y, x2: rect.x + rect.width,
-                    y2: rect.y + rect.height };
-                areas = (areas.length > 0 ? areas : [whole]).map(area=>({
-                    x1: Math.max(area.x1, box.x1),
-                    y1: Math.max(area.y1, box.y1),
-                    x2: Math.min(area.x2, box.x2),
-                    y2: Math.min(area.y2, box.y2),
-                })).filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
-                if (areas.length === 0)
-                {
-                    return D3D_OK;
-                }
-            }
-            renderer?.clear(model, areas, flags, color >>> 0, z, stencil);
+            const cut = (renderStates.get(D3DRS.SCISSORTESTENABLE) ?? 0) !== 0;
+            renderer?.clear(model, rects, flags, color >>> 0, z, stencil, rectCount,
+                cut ? scissor : undefined);
             return D3D_OK;
         },
 

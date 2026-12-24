@@ -525,6 +525,8 @@ function join(worker, connection, run, link){
  * @param {(frame: { surface: any, frameIndex: number, source?: number }) => void}
  *     [options.presentTo]  where a frame goes, as the backend of this thread hands its
  *     own on, with the process that drew it where the worker was told
+ * @param {import('./pictures.js').UploadLayer} [options.uploadLayer]
+ *     writes a named picture into its retained layer
  * @param {() => void} [options.framePlayed]  where this thread shows no frames (no
  *     `presentTo`): told each time the worker has played one of its presents, where
  *     its frame ends for the journal
@@ -669,7 +671,7 @@ export function connectGraphicsWorker(options){
 
     const presentation = framePresenter(device, presentTo, ()=>{
         link.link.tell('graphics', 'frames', ['pixels']);
-    });
+    }, options.uploadLayer);
 
     /** Frames the worker presented and replaced before they were sent. */
     let dropped = 0;

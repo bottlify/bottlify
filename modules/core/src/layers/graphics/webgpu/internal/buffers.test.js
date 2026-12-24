@@ -8,7 +8,7 @@ import { GuestSpan } from '../../internal/guest-span.js';
 import { portOver } from '../../../memory/pointers.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LockFlags, SPARE_FRAMES, alignOutward, carriedRanges, createDynamicBuffer }
+import { LockFlags, SPARE_FRAMES, alignOutward, createCarries, createDynamicBuffer }
     from './buffers.js';
 import { createFakeDevice } from './checked-device.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
@@ -77,6 +77,24 @@ test('a lock with neither flag sends only the locked range when no draw has read
     assert.equal(writes[0].bufferOffset, 4096, 'the upload starts where the guest wrote');
     assert.equal(writes[0].size, 4096);
     assert.equal(dynamic.renames, 0, 'nothing had read it, so nothing had to be renamed');
+});
+
+test('a rename carries a partial write in the backing itself', async()=>{
+    const { dynamic, endFrame } = carrying(32);
+    const frames = ()=>{
+        for (let at = 0; at < 500; at++)
+        {
+            const lock = dynamic.lock(8, 16, LockFlags.DISCARD);
+            lock.bytes[lock.offset] = at;
+            dynamic.unlock(lock);
+            dynamic.markPresent();
+            endFrame();
+        }
+    };
+    frames();
+    const made = await bytesMadeIn('webgpu/internal/buffers.js', frames,
+        { windows: 5, interval: 128 });
+    assert.ok(made < 8192, `${made} bytes for 500 carries`);
 });
 
 test('a lock with neither flag after a read renames and resends the whole buffer', ()=>{
@@ -314,29 +332,45 @@ test('a backing is not reused until the frame that read it has been submitted', 
  */
 function carrying(size){
     const gpu = createFakeDevice();
-    /** @type {import('./buffers.js').Carry[]} */
-    const carries = [];
+    const carries = createCarries(gpu.device);
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device, queue: gpu.queue, size, usage: 0, label: 'vertices',
-        carry: carry=>carries.push(carry),
+        carry: carries.add,
     });
     const endFrame = ()=>{
         dynamic.flush();
-        const encoder = gpu.device.createCommandEncoder();
-        for (const carry of carries.splice(0))
+        const commands = carries.finish();
+        if (commands)
         {
-            for (const range of carriedRanges(carry))
-            {
-                encoder.copyBufferToBuffer(carry.from, range.start, carry.to, range.start,
-                    range.end - range.start);
-            }
+            gpu.queue.submit([commands]);
         }
-        gpu.queue.submit([encoder.finish()]);
-
         dynamic.endFrame();
     };
     return { gpu, dynamic, endFrame };
 }
+
+test('the first discard of an untouched buffer has nothing to carry', ()=>{
+    const { gpu, dynamic, endFrame } = carrying(384);
+    fill(dynamic, 0, 96, LockFlags.DISCARD, 0x22);
+    endFrame();
+    assert.equal(gpu.of('createCommandEncoder').length, 0);
+    assert.equal(gpu.of('copyBufferToBuffer').length, 0);
+    assert.equal(gpu.of('writeBuffer')[0].size, 96);
+    assert.equal(dynamic.gpu.bytes[95], 0x22);
+    assert.equal(dynamic.gpu.bytes[96], 0);
+    fill(dynamic, 96, 96, LockFlags.DISCARD, 0x33);
+    endFrame();
+    assert.equal(dynamic.gpu.bytes[95], 0x22);
+    assert.equal(dynamic.gpu.bytes[96], 0x33);
+});
+
+test('a backing handed to the device can have bytes before its first upload', ()=>{
+    const { dynamic, endFrame } = carrying(384);
+    dynamic.gpu.bytes[300] = 0x77;
+    fill(dynamic, 0, 96, LockFlags.DISCARD, 0x22);
+    endFrame();
+    assert.equal(dynamic.gpu.bytes[300], 0x77);
+});
 
 test('a lock with neither flag after a read carries the rest on the GPU and sends the range', ()=>{
     // World of Warcraft locks part of a large buffer a draw of the frame has
@@ -539,10 +573,27 @@ test('a buffer that keeps nothing renames on DISCARD with no carry and sends onl
         assert.equal(sent.reduce((sum, one)=>sum + one.size, 0), 64, 'only the new bytes');
     });
 
-test('carried ranges are the complement of what was written, in order', ()=>{
-    assert.deepEqual(carriedRanges({ from: null, to: null, size: 100,
-        written: [{ start: 40, end: 60 }, { start: 0, end: 8 }, { start: 50, end: 70 }] }),
-    [{ start: 8, end: 40 }, { start: 70, end: 100 }]);
+test('a rename copies just the gaps between uploads, before the next rename reads it', ()=>{
+    const { gpu, dynamic, endFrame } = carrying(100);
+    fill(dynamic, 0, 100, LockFlags.DISCARD, 1);
+    endFrame();
+    assert.equal(gpu.count('createCommandEncoder'), 0, 'a whole upload owes nothing');
+
+    fill(dynamic, 40, 20, LockFlags.DISCARD, 2);
+    dynamic.flush();
+    for (const [at, size] of [[0, 8], [48, 24], [80, 8], [72, 8]])
+    {
+        fill(dynamic, at, size, LockFlags.NOOVERWRITE, 2);
+        dynamic.flush();
+    }
+    const first = dynamic.gpu;
+    fill(dynamic, 0, 4, LockFlags.DISCARD, 3);
+    endFrame();
+    assert.deepEqual(gpu.of('copyBufferToBuffer').map(call=>[call.sourceOffset, call.size]),
+        [[8, 32], [88, 12], [4, 96]]);
+    const expected = new Uint8Array(100).fill(1).fill(2, 0, 8).fill(2, 40, 88);
+    assert.deepEqual(first.bytes, expected);
+    assert.deepEqual(dynamic.gpu.bytes, expected.fill(3, 0, 4));
 });
 
 test('bytes written before a DISCARD are in the backing a draw after it reads', ()=>{
@@ -708,7 +759,8 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
         assert.equal(dynamic.held.shadow, 0);
         dynamic.markRead();
         memory[at] ^= 0xff;
-        assert.throws(()=>dynamic.replace(source.subarray(1)), /complete replacement/);
+        assert.throws(()=>dynamic.replace(new GuestSpan(guest, at, size + 1)),
+            /more than the .* it has/);
         assert.equal(dynamic.gpu, first);
         dynamic.replace(source);
         assert.notEqual(dynamic.gpu, first);
@@ -723,6 +775,19 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
         assert.equal(write.bufferOffset % 4, 0);
         assert.equal(write.size % 4, 0);
     }
+});
+
+test('a GPU-only buffer filled by less than it holds has those bytes at its start', ()=>{
+    const fake = createFakeDevice();
+    const dynamic = createDynamicBuffer({ device: fake.device, queue: fake.queue, size: 16,
+        usage: 0, keep: false, gpuOnly: true });
+    dynamic.replace(new Uint8Array(16).fill(1));
+    dynamic.markRead();
+    const before = dynamic.gpu;
+    dynamic.replace(new Uint8Array(6).fill(2));
+    assert.notEqual(dynamic.gpu, before, 'a draw not yet submitted reads the one before');
+    assert.deepEqual([...dynamic.gpu.bytes.subarray(0, 6)], [2, 2, 2, 2, 2, 2]);
+    assert.equal(fake.of('writeBuffer').at(-1).size, 4);
 });
 
 test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range alone',

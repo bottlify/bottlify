@@ -221,7 +221,7 @@ const isIdle = (/** @type {string} */ name)=>name.startsWith('idle-');
  * @param {Record<'frames' | 'phases', import('@bottlify/cellar').Table>} [options.tables]
  * @param {(text: string) => number} [options.intern]  Names as ids, for those tables.
  * @param {(id: number) => string} [options.word]  A name read back from the same dictionary.
- * @param {Parameters<typeof placeWords>[0]} [options.run]  Owns the open frame's sums.
+ * @param {Parameters<typeof placeWords>[0]} [options.run]  Owns the exact frame sums.
  * @returns {any}
  */
 export function createProfiler(options){
@@ -230,11 +230,17 @@ export function createProfiler(options){
     const tables = options.tables ?? null;
     const intern = options.intern ?? (()=>-1);
     const word = options.word;
-    // The open frame cannot write over the oldest published one. Only
-    // these sums are pending, one name id and amount each, until advance.
-    const place = options.run && word && tables && tables.frames.rows >= history.capacity
-        ? wordsAt(placeWords(options.run, NOTES_PER_FRAME * 4)) : null;
-    const pending = place && new Float64Array(place.buffer, place.byteOffset, NOTES_PER_FRAME * 2);
+    // The shared table publishes millionths. Keep the exact sums alongside
+    // the local history. Only the open frame needs space for name ids here,
+    // until it can replace the oldest row in the shared table.
+    const amounts = history.capacity * NOTES_PER_FRAME;
+    const names = options.run && word && tables && tables.frames.rows >= history.capacity
+        ? wordsAt(placeWords(options.run, NOTES_PER_FRAME + amounts * 2)) : null;
+    const sums = names && new Float64Array(names.buffer,
+        names.byteOffset + NOTES_PER_FRAME * 4, amounts);
+    /** @param {number} index */
+    const sumsOf = index=>index % history.capacity * NOTES_PER_FRAME;
+    let firstSum = 0;
     let used = 0;
     const firstNote = FRAME_COLUMNS.indexOf('note0');
 
@@ -243,8 +249,9 @@ export function createProfiler(options){
         const row = frame.notes;
         /** @type {Record<string, number>} */
         const notes = typeof row === 'number' ? {} : { ...row };
-        if (typeof row === 'number' && row >= 0 && tables && word)
+        if (typeof row === 'number' && row >= 0 && tables && word && sums)
         {
+            const first = sumsOf(frame.index);
             for (let at = 0; at < NOTES_PER_FRAME; at++)
             {
                 const column = firstNote + at * 2;
@@ -253,7 +260,7 @@ export function createProfiler(options){
                 {
                     break;
                 }
-                notes[word(id)] = tables.frames.get(row, column + 1) / 1e6;
+                notes[word(id)] = sums[first + at];
             }
         }
         return {
@@ -405,13 +412,13 @@ export function createProfiler(options){
             table.set(row, column++, mirrorRows[at]?.get(0, mirrorAt[at]) ?? 0);
         }
         let noted = 0;
-        if (pending && used > 0)
+        if (names && sums && used > 0)
         {
             frame.notes = row;
-            for (let at = 0; at < used; at += 2)
+            for (let at = 0; at < used; at++)
             {
-                table.set(row, column++, pending[at]);
-                table.set(row, column++, pending[at + 1] * 1e6);
+                table.set(row, column++, names[at]);
+                table.set(row, column++, sums[firstSum + at] * 1e6);
                 noted++;
             }
         }
@@ -600,42 +607,44 @@ export function createProfiler(options){
         /**
          * A number the frame's owner counts into it, summed by name.
          *
-         * @param {string} name @param {number} amount
+         * @param {string | (() => string)} name  Made only for a frame that takes the note.
+         * @param {number} amount
          */
         note(name, amount){
             if (!open)
             {
                 return;
             }
-            if (typeof open.notes === 'number' && pending && word)
+            if (typeof name === 'function')
+            {
+                name = name();
+            }
+            if (typeof open.notes === 'number' && names && sums && word)
             {
                 const id = intern(name);
                 let at = 0;
-                while (at < used && pending[at] !== id)
+                while (at < used && names[at] !== id)
                 {
-                    at += 2;
+                    at++;
                 }
-                const sum = (at < used ? pending[at + 1] : 0) + amount;
-                if (id >= 0 && at < pending.length && Number.isSafeInteger(sum * 1e6)
-                    && sum * 1e6 / 1e6 === sum && !(name in Object.prototype))
+                if (id >= 0 && at < NOTES_PER_FRAME && !(name in Object.prototype))
                 {
-                    pending[at] = id;
-                    pending[at + 1] = sum;
-                    used = Math.max(used, at + 2);
+                    names[at] = id;
+                    sums[firstSum + at] = (at < used ? sums[firstSum + at] : 0) + amount;
+                    used = Math.max(used, at + 1);
                     return;
                 }
             }
-            // A local reader keeps every name and the exact sum, even
-            // past the dictionary, width or precision of the table.
+            // Keep names past the dictionary or the width of the published row.
             if (typeof open.notes === 'number')
             {
                 /** @type {Record<string, number>} */
                 const notes = Object.create(null);
-                if (pending && word)
+                if (names && sums && word)
                 {
-                    for (let at = 0; at < used; at += 2)
+                    for (let at = 0; at < used; at++)
                     {
-                        notes[word(pending[at])] = pending[at + 1];
+                        notes[word(names[at])] = sums[firstSum + at];
                     }
                     used = 0;
                 }
@@ -647,6 +656,7 @@ export function createProfiler(options){
         beginFrame(){
             const slot = history.next();
             slot.index = frameIndex++;
+            firstSum = sumsOf(slot.index);
             slot.startedAt = now();
             slot.ms = 0;
             slot.hostShare = 0;

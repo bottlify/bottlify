@@ -18,7 +18,7 @@
  * shape the emitter turns into one wasm function.
  */
 
-import { openTables, closeTables, f64Room, i32Room, i32Table, lastingI32Table,
+import { atWorkspaceEnd, openTables, closeTables, f64Room, i32Room, i32Table, lastingI32Table,
     workspaceTranslation }
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
@@ -547,6 +547,7 @@ export function blockIndex(blocks){
 
 /** `blockIndex`'s last two. @type {(BlockIndex | null)[]} */
 const INDEXES_KEPT = [null, null];
+atWorkspaceEnd(()=>INDEXES_KEPT.fill(null));
 
 /** What `blockIndex` answers: a block's place by its start, the last of equal starts. */
 export class BlockIndex {

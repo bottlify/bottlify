@@ -52,7 +52,6 @@
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
-import { guestFields } from '../../../system/port.js';
 import { D3DPOOL, D3DUSAGE, FORMAT_INFO, surfacePitch } from '../d3d8/constants.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, COMMAND_SLACK, D3DFMT_D24S8, D3DLOCK_DISCARD,
@@ -501,7 +500,7 @@ export function createCommandReader(deps){
  * @property {number} refCount
  * @property {number} [usage]     D3DUSAGE, of which DYNAMIC says it may be held locked while drawn.
  * @property {() => number} release
- * @property {(offset: number, size: number, out: { pBits?: number }, flags?: number) => number
+ * @property {(offset: number, size: number, out: null, flags?: number) => number
  *     } Lock
  * @property {() => number} Unlock
  * @property {number[]} [storages]  a dynamic one's, the first the one it was made with
@@ -511,31 +510,97 @@ export function createCommandReader(deps){
  */
 
 /**
- * A call of the device's the host makes: what the guest did first, then the
- * call, then what the guest's routines check theirs against brought to the
- * device -- once the answer is there, for a call that answers late.
- *
+ * Play the guest's commands before the host call. Refresh the mirror
+ * when its answer arrives, before reporting any failure.
  * @template T
  * @param {{ sync: () => void, settled: () => void } | null | undefined} shadow
- * @param {() => T} call
+ * @param {(...args: any[]) => T} call
+ * @param {any} [device] @param {number[]} [args]  a device method and its arguments
+ * @param {(value: any, args: number[]) => void} [report]  the answer, after the mirror is current
  * @returns {T}
  */
-export function settledAfter(shadow, call){
-    if (!shadow)
+export function settledAfter(shadow, call, device, args, report){
+    shadow?.sync();
+    const answer = args ? call(device, args) : call();
+    if (!shadow && !report)
     {
-        return call();
+        return answer;
     }
-    shadow.sync();
-    const result = call();
-    if (result instanceof Promise)
+    if (answer instanceof Promise)
     {
-        return /** @type {T} */ (/** @type {unknown} */ (result.then(value=>{
-            shadow.settled();
+        return /** @type {T} */ (/** @type {unknown} */ (answer.then(value=>{
+            shadow?.settled();
+            if (report && args)
+            {
+                report(value, args);
+            }
             return value;
         })));
     }
-    shadow.settled();
-    return result;
+    shadow?.settled();
+    if (report && args)
+    {
+        report(answer, args);
+    }
+    return answer;
+}
+
+/**
+ * A host entry first plays what the guest recorded. Its getters and draws
+ * can then rely on the same state as the guest's.
+ *
+ * @param {Record<string, (device: any, args: number[]) => any>} methods
+ * @param {(device: any) => { sync: () => void, settled: () => void } | null | undefined} shadowOf
+ * @param {(name: string, value: any, args: number[]) => void} refused
+ */
+export function syncedMethods(methods, shadowOf, refused){
+    return Object.fromEntries(Object.entries(methods).map(([name, method])=>{
+        /** @param {any} value @param {number[]} args */
+        const report = (value, args)=>refused(name, value, args);
+        /** @param {any} device @param {number[]} args */
+        const call = (device, args)=>settledAfter(shadowOf(device), method, device, args, report);
+        return [name, call];
+    }));
+}
+
+/**
+ * The publisher already owns the live devices. A pointer stops naming
+ * a ring on Release. Reissuing it puts the new device last.
+ *
+ * @param {(pointer: number) => { drain: (least: number) => boolean } | null} ringAt
+ */
+export function createDeviceRings(ringAt){
+    /** @type {number[]} */
+    const pointers = [];
+    return {
+        /** @param {number} pointer */
+        add(pointer){
+            const old = pointers.indexOf(pointer);
+            if (old >= 0)
+            {
+                pointers.splice(old, 1);
+            }
+            pointers.push(pointer);
+        },
+        /** @param {number} least  bytes a ring must hold to be played */
+        drain(least){
+            let played = 0;
+            for (let index = 0; index < pointers.length; index++)
+            {
+                const ring = ringAt(pointers[index]);
+                if (ring)
+                {
+                    played += ring.drain(least) ? 1 : 0;
+                }
+                else
+                {
+                    pointers.splice(index, 1);
+                    index--;
+                }
+            }
+            return played;
+        },
+    };
 }
 
 /**
@@ -564,30 +629,21 @@ export function settledAfter(shadow, call){
  * @property {(out: { parameters?: any }) => number} [GetCreationParameters]
  * @property {(sampler: number, type: number, out: { value?: number }) => number
  *     } [GetSamplerState]
- * @property {() => ShadowRingState} [ringState]
+ * @property {(write: RingWriter) => void} [ringState]
  *
  * @typedef {{ left: number, top: number, right: number, bottom: number }} ScissorRect
+ * @typedef {(visit: (token: number, draws: boolean) => void) => void} VisitBlocks
  *
- * @typedef {Object} ShadowRingState  What the command routines check a call against.
- * @property {number} drawable  the `DRAW` bits the device has
- * @property {number} targetWidth @property {number} targetHeight
- * @property {number} clipPlanes
- * @property {readonly number[]} taken  per table of `SHADOW.VALIDATED`, a value the
- *     device holds that it takes for its value alone, zero for none
- * @property {readonly ((value: number) => boolean)[]} [takes]  per table, whether it
- *     still takes one
- * @property {number} [cooperative]  zero while TestCooperativeLevel answers D3D_OK
- * @property {number} [elsewhere]  one when the device records for one drawing elsewhere,
- *     or draws nothing (`SHADOW.ELSEWHERE`)
- * @property {readonly [number, number][]} [strides]  vertex formats drawn with and their
- *     widths, the latest first (`SHADOW.FVF_STRIDES`)
- * @property {(visit: (token: number, draws: boolean) => void) => void} [visitStateBlocks]
- *     the blocks held by token and whether each changes what a draw checks
- * @property {readonly [number, number]} [shaders]  the vertex and pixel shader as
- *     Direct3D 8's getters answer them (`SHADOW.SHADERS`)
- * @property {readonly [any, any]} [targets]  the render target and the depth
- *     surface, null for none, as GetRenderTarget and GetDepthStencilSurface
- *     answer them (`SHADOW.TARGETS`)
+ * @typedef {Object} RingWriter  What the guest checks a command against.
+ * @property {(drawable: number, width: number, height: number, planes: number,
+ *     cooperative: number, elsewhere: number) => void} draw
+ * @property {(table: number, value: number, takes?: (value: number) => boolean) => void} validate
+ *     a value the device took for its value alone, and which of the others it still takes
+ * @property {(pairs: readonly [number, number][]) => void} strides
+ * @property {(visit: VisitBlocks) => void} blocks
+ * @property {(vertex: number, pixel: number) => void} shaders
+ * @property {(target: any, depth: any) => void} targets
+ * @property {(rect: ScissorRect) => void} scissor
  */
 
 /**
@@ -607,10 +663,8 @@ export function settledAfter(shadow, call){
  *     address 0: the command ring read where it lies (`createCommandReader`)
  * @property {() => number} [pumpMemory]  answer page requests of a lock holder
  * @property {ShadowDevice} device
- * @property {(surface: any) => number[]} [handedOut]  the pointer the program was
- *     handed for a surface and the word its count is kept in, zeros for one it
- *     was not handed or whose count the host keeps: the targets the guest's
- *     getters answer with (`SHADOW.TARGETS`)
+ * @property {(surface: any) => number} [surfacePointer]  zero until handed to the program
+ * @property {(surface: any) => number} [countCell]  zero for a count held by the host
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  * @property {string} [name]  The device interface a refusal names.
  * @property {ShadowCommands} [commands]  The methods the device's command
@@ -955,68 +1009,72 @@ export function createShadow(deps){
     };
 
     /**
-     * What the command routines check a call against (`commandChecks`):
-     * whether a draw would be taken, the target's size, the clip planes,
-     * and the values the device has taken that are taken for their value.
+     * A surface the guest can hand out needs both its pointer and the word
+     * holding its count. No depth surface is itself an answer the guest gives.
+     * @param {number} at @param {any} surface
      */
-    const mirrorCommandState = ()=>{
-        const state = device.ringState?.();
-        if (!state)
-        {
-            return;
-        }
-        mirrorScissor();
-        guest.set32(address + SHADOW.DRAWABLE, state.drawable);
-        guest.set32(address + SHADOW.TARGET_WIDTH, state.targetWidth);
-        guest.set32(address + SHADOW.TARGET_HEIGHT, state.targetHeight);
-        guest.set32(address + SHADOW.CLIP_PLANES, state.clipPlanes);
-        for (let table = 0; table < SHADOW.VALIDATED_TABLES; table++)
-        {
+    const writeTarget = (at, surface)=>{
+        const pointer = surface ? deps.surfacePointer?.(surface) ?? 0 : 0;
+        const cell = pointer ? deps.countCell?.(surface) ?? 0 : 0;
+        guest.set32(at, cell ? pointer : 0);
+        guest.set32(at + 4, cell);
+        return cell !== 0;
+    };
+
+    /** @type {RingWriter} */
+    const write = {
+        draw(drawable, width, height, planes, cooperative, elsewhere){
+            guest.set32(address + SHADOW.DRAWABLE, drawable);
+            guest.set32(address + SHADOW.TARGET_WIDTH, width);
+            guest.set32(address + SHADOW.TARGET_HEIGHT, height);
+            guest.set32(address + SHADOW.CLIP_PLANES, planes);
+            guest.set32(address + SHADOW.COOPERATIVE, cooperative);
+            guest.set32(address + SHADOW.ELSEWHERE, elsewhere);
+        },
+        validate(table, value, takes){
             validate(address + SHADOW.VALIDATED + table * SHADOW.VALIDATED_SLOTS * 4,
-                state.taken[table] >>> 0, state.takes?.[table]);
-        }
-        guest.set32(address + SHADOW.COOPERATIVE, state.cooperative ?? 1);
-        guest.set32(address + SHADOW.ELSEWHERE, state.elsewhere ?? 0);
-        if (state.strides)
-        {
-            const length = Math.min(SHADOW.FVF_STRIDE_PAIRS, state.strides.length);
+                value >>> 0, takes);
+        },
+        strides(pairs){
+            const length = Math.min(SHADOW.FVF_STRIDE_PAIRS, pairs.length);
             let at = address + SHADOW.FVF_STRIDES;
             for (let index = 0; index < length; index++, at += 8)
             {
-                const pair = state.strides[index];
-                guest.set32(at, pair[0]);
-                guest.set32(at + 4, pair[1]);
+                guest.set32(at, pairs[index][0]);
+                guest.set32(at + 4, pairs[index][1]);
             }
             if (length < SHADOW.FVF_STRIDE_PAIRS)
             {
                 guest.fill(at, 0, (SHADOW.FVF_STRIDE_PAIRS - length) * 8);
             }
-        }
-        if (state.visitStateBlocks)
-        {
+        },
+        blocks(visit){
             guest.fill(address + SHADOW.STATE_BLOCKS, 0, SHADOW.STATE_BLOCK_TOKENS / 4);
-            state.visitStateBlocks(noteBlock);
-        }
-        if (state.shaders)
-        {
-            guest.set32s(address + SHADOW.SHADERS,
-                [state.shaders[0] >>> 0, state.shaders[1] >>> 0, 1]);
-        }
-        if (state.targets && deps.handedOut)
-        {
-            /** A surface's pair, or null for one the guest cannot hand out. @param {any} surface */
-            const pairOf = surface=>{
-                const [pointer, cell] = /** @type {(surface: any) => number[]} */ (deps.handedOut)(
-                    surface);
-                return pointer !== 0 && cell !== 0 ? [pointer >>> 0, cell >>> 0] : null;
-            };
-            const target = state.targets[0] ? pairOf(state.targets[0]) : null;
-            // No depth surface is an answer the guest gives too.
-            const depth = state.targets[1] ? pairOf(state.targets[1]) : [0, 0];
-            guest.set32s(address + SHADOW.TARGETS, [...target ?? [0, 0],
-                ...depth ?? [0, 0], (target ? 1 : 0) | (depth ? 2 : 0)]);
-        }
+            visit(noteBlock);
+        },
+        shaders(vertex, pixel){
+            guest.set32(address + SHADOW.SHADERS, vertex);
+            guest.set32(address + SHADOW.SHADERS + 4, pixel);
+            guest.set32(address + SHADOW.SHADERS + 8, 1);
+        },
+        targets(target, depth){
+            if (deps.surfacePointer)
+            {
+                const at = address + SHADOW.TARGETS;
+                const color = writeTarget(at, target);
+                const z = writeTarget(at + 8, depth);
+                guest.set32(at + 16, (color ? 1 : 0) | (z || !depth ? 2 : 0));
+            }
+        },
+        scissor(rect){
+            guest.set32(address + SHADOW.SCISSOR, rect.left);
+            guest.set32(address + SHADOW.SCISSOR + 4, rect.top);
+            guest.set32(address + SHADOW.SCISSOR + 8, rect.right);
+            guest.set32(address + SHADOW.SCISSOR + 12, rect.bottom);
+        },
     };
+
+    const mirrorCommandState = ()=>device.ringState?.(write);
 
     /**
      * What the device answers its scissor rectangle in, kept: it is asked every frame.
@@ -1031,11 +1089,7 @@ export function createShadow(deps){
         {
             return;
         }
-        const { left, top, right, bottom } = scissor.rect;
-        guest.set32(address + SHADOW.SCISSOR, left >>> 0);
-        guest.set32(address + SHADOW.SCISSOR + 4, top >>> 0);
-        guest.set32(address + SHADOW.SCISSOR + 8, right >>> 0);
-        guest.set32(address + SHADOW.SCISSOR + 12, bottom >>> 0);
+        write.scissor(scissor.rect);
     };
 
     /** What GetCreationParameters answers in the guest, once: it never changes. */
@@ -1103,17 +1157,16 @@ export function createShadow(deps){
             levels.delete(block);
             return;
         }
-        const fields = guestFields(guest, block, LEVEL.SIZE);
-        const locked = fields.getUint32(LEVEL.LOCKED, true) !== 0;
-        if (fields.getUint32(LEVEL.TAKEN, true) !== 0)
+        const locked = guest.u32(block + LEVEL.LOCKED) !== 0;
+        if (guest.u32(block + LEVEL.TAKEN) !== 0)
         {
-            const at = LEVEL.BOX;
-            const box = fields.getUint32(LEVEL.BOXED, true) === 0 ? null : {
-                left: fields.getUint32(at, true), top: fields.getUint32(at + 4, true),
-                right: fields.getUint32(at + 8, true), bottom: fields.getUint32(at + 12, true),
-                front: fields.getUint32(at + 16, true), back: fields.getUint32(at + 20, true),
+            const at = block + LEVEL.BOX;
+            const box = guest.u32(block + LEVEL.BOXED) === 0 ? null : {
+                left: guest.u32(at), top: guest.u32(at + 4),
+                right: guest.u32(at + 8), bottom: guest.u32(at + 12),
+                front: guest.u32(at + 16), back: guest.u32(at + 20),
             };
-            const flags = fields.getUint32(LEVEL.LOCK_FLAGS, true);
+            const flags = guest.u32(block + LEVEL.LOCK_FLAGS);
             if (entry.hostLocked)
             {
                 // The host's own lock, let go of in the guest before this one.
@@ -1271,10 +1324,9 @@ export function createShadow(deps){
             renamedPending.add(block);
             return;
         }
-        const fields = guestFields(guest, block, BUFFER.SIZE);
-        const locked = fields.getUint32(BUFFER.LOCKED, true) !== 0;
-        const from = fields.getUint32(BUFFER.FROM, true);
-        const to = fields.getUint32(BUFFER.TO, true);
+        const locked = guest.u32(block + BUFFER.LOCKED) !== 0;
+        const from = guest.u32(block + BUFFER.FROM);
+        const to = guest.u32(block + BUFFER.TO);
         if (to > from)
         {
             if (entry.hostLocked)
@@ -1282,8 +1334,8 @@ export function createShadow(deps){
                 entry.buffer.Unlock();
                 entry.hostLocked = false;
             }
-            if (entry.buffer.Lock(from, to - from, {},
-                replayedFlags(fields.getUint32(BUFFER.LOCK_FLAGS, true))) === 0)
+            if (entry.buffer.Lock(from, to - from, null,
+                replayedFlags(guest.u32(block + BUFFER.LOCK_FLAGS))) === 0)
             {
                 entry.hostLocked = true;
                 if (locked)
@@ -1295,7 +1347,7 @@ export function createShadow(deps){
                     // writing comes at its unlock, under a lock taken again
                     // that keeps what the buffer holds.
                     entry.buffer.Unlock();
-                    entry.hostLocked = entry.buffer.Lock(from, to - from, {},
+                    entry.hostLocked = entry.buffer.Lock(from, to - from, null,
                         D3DLOCK_NOOVERWRITE) === 0;
                 }
             }
@@ -1334,7 +1386,10 @@ export function createShadow(deps){
         const locks = guest.u32(address + SHADOW.LOCK_CALLS);
         if (locks + hostTaken === guest.u32(address + SHADOW.UNLOCK_CALLS) + hostReleased)
         {
-            heldLocks.clear();
+            if (heldLocks.size)
+            {
+                heldLocks.clear();
+            }
             heldSince = locks;
             return;
         }
@@ -1426,8 +1481,7 @@ export function createShadow(deps){
         {
             return true;
         }
-        const fields = guestFields(guest, block, BUFFER.SIZE);
-        const flags = fields.getUint32(BUFFER.LOCK_FLAGS, true);
+        const flags = guest.u32(block + BUFFER.LOCK_FLAGS);
         if (((entry.buffer.usage ?? 0) & D3DUSAGE_DYNAMIC) !== 0
             && (flags & (D3DLOCK_DISCARD | LOCK_IN_PLACE)) === 0)
         {
@@ -1447,14 +1501,14 @@ export function createShadow(deps){
             renamedPending.add(block);
             return true;
         }
-        const from = fields.getUint32(BUFFER.FROM, true);
-        const to = fields.getUint32(BUFFER.TO, true);
-        if (fields.getUint32(BUFFER.LOCKED, true) === 0 || to <= from)
+        const from = guest.u32(block + BUFFER.FROM);
+        const to = guest.u32(block + BUFFER.TO);
+        if (guest.u32(block + BUFFER.LOCKED) === 0 || to <= from)
         {
             return true;
         }
         heldReplays.replayed++;
-        if (entry.buffer.Lock(from, to - from, {}, replayedFlags(flags)) === 0)
+        if (entry.buffer.Lock(from, to - from, null, replayedFlags(flags)) === 0)
         {
             entry.buffer.Unlock();
         }
@@ -1466,39 +1520,26 @@ export function createShadow(deps){
         return true;
     };
 
-    /** What settleUnlocked read: the two counts, a word of room, the ring. */
-    const settledWords = new Uint32Array(3 + SHADOW.RING_CAPACITY);
-    const settledBytes = new Uint8Array(settledWords.buffer);
-    /** @param {number} read @param {number} at @param {Uint8Array} part */
-    const saveLocks = (read, at, part)=>{
-        settledBytes.set(part, at);
-        return read + part.length;
-    };
     /** The command ring's reader, once the block has one. @type {ReturnType<typeof createCommandReader> | null} */
     let commandReader = null;
 
     /**
      * Replays the locks and unlocks of buffers the guest let go of since the
-     * host last looked, and empties the ring of them. The routines' two
-     * counts lie just before the ring, so one read takes them with it.
+     * host last looked. HELD keeps the guest from changing the ring until
+     * it is empty. The guest already has the pointer the lock hands out.
      *
      * @param {number} heads  how many the ring holds
      */
     const settleUnlocked = heads=>{
         const count = Math.min(heads, SHADOW.RING_CAPACITY);
-        // Save before replay writes the counters. A stopped machine can
-        // hand back fewer bytes than the ring holds.
-        const length = (3 + count) * 4;
-        if (guest.foldBytes(address + SHADOW.LOCK_CALLS, length, saveLocks, 0) < length)
+        // Read both counts before replay can change them.
+        guest.assertRange?.(address + SHADOW.LOCK_CALLS,
+            SHADOW.RING + count * 4 - SHADOW.LOCK_CALLS, 'read');
+        lockCalls = guest.u32(address + SHADOW.LOCK_CALLS);
+        unlockCalls = guest.u32(address + SHADOW.UNLOCK_CALLS);
+        for (let at = 0; at < count; at++)
         {
-            return;
-        }
-        const words = settledWords;
-        lockCalls = words[0];
-        unlockCalls = words[1];
-        for (let at = 3; at < 3 + count; at++)
-        {
-            const buffer = words[at];
+            const buffer = guest.u32(address + SHADOW.RING + at * 4);
             guest.set32(buffer + BUFFER.QUEUED, 0);
             const level = levels.get(buffer);
             if (level)
@@ -1623,6 +1664,11 @@ export function createShadow(deps){
         {
             syncAll();
         }
+    };
+
+    const settleCommands = ()=>{
+        caughtUp();
+        mirrorCommandState();
     };
 
     /** The block, made and mirrored on first use. */
@@ -1820,10 +1866,7 @@ export function createShadow(deps){
         settled(){
             if (address !== 0)
             {
-                holding(()=>{
-                    caughtUp();
-                    mirrorCommandState();
-                });
+                holding(settleCommands);
             }
         },
 

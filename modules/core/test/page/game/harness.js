@@ -23,8 +23,10 @@
  * the engine says about itself and leaves the judgement to whoever is driving.
  */
 
-import { createApp, pagePacing } from '../../../src/app.js';
-import { WORKER_YIELD_MS, placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { createApp } from '../../../src/app.js';
+import { placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { enginePacing } from '../../../src/host/engine-pacing.js';
+import { openEngineEnd, openPageEnd, placePageLink } from '../../../src/host/page-link.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
@@ -1567,6 +1569,37 @@ function recordStretch(app, { afterSeconds, to, ...asked }, ended){
 }
 
 /**
+ * A run's waits and its input as the engine's own worker has them (`serve.js`): one pacing
+ * (`enginePacing`) over a link with a page, whose end is here too. Measured on a pacing of the
+ * harness's own, a run said nothing of the sleep an idle machine takes for a player.
+ *
+ * @param {Pick<import('../../../src/host/engine-pacing.js').PacingDeps,
+ *     'run' | 'turn' | 'concurrency' | 'cork'>} deps
+ */
+export function asPlayed(deps){
+    const memory = placePageLink(deps.run);
+    /** @type {((event: any) => void) | null} */
+    let take = null;
+    const engine = openEngineEnd(memory.a, { engine: {
+        input: event=>take?.(event),
+    } }, console.error, deps.run);
+    const page = openPageEnd(memory.b, ()=>{});
+    return {
+        options: enginePacing({ ...deps, link: engine.link, threaded: true, hidden: ()=>false }),
+        /** Puts what the harness sends on the link. @param {{ send: (event: any) => void }} input */
+        inputTo(input){
+            const { send } = input;
+            take = event=>send(event);
+            input.send = event=>page.tell('engine', 'input', [event]);
+        },
+        close(){
+            page.close();
+            engine.close();
+        },
+    };
+}
+
+/**
  * Whether the page's canvas shows each frame as it comes (`--headed`). Not over the stand-in GPU
  * (`--fake-gpu`): it draws nothing, and a canvas takes no device but the browser's own.
  *
@@ -1865,6 +1898,14 @@ export function createHarness(canvas, how = {}){
             .map(([app, ticket])=>[app, fromBase64(ticket)]));
         const win32 = request.win32?.steam ? { ...request.win32, steam: { ...request.win32.steam,
             ...clientFiles ? { clientFiles } : {}, ownershipTickets } } : request.win32;
+        /** @type {ReturnType<typeof asPlayed> | null} */
+        let player = null;
+        /** @type {NonNullable<import('../../../src/app-options.js').AppOptions['onRunMemory']>} */
+        const onRunMemory = (memory, turn)=>{
+            player = asPlayed({ run: memory, turn,
+                concurrency: request.concurrency ?? undefined, cork: request.cork || undefined });
+            return player.options;
+        };
         const app = await createApp({
             win32: network || win32 ? { ...win32, ...network ? { network } : {} }
                 : undefined,
@@ -1930,14 +1971,7 @@ export function createHarness(canvas, how = {}){
                     ...request.cpu } }
                 : {},
             sample: request.profile || request.quantum ? recordSample : undefined,
-            // In a worker the loop goes to its event loop as often as the engine's own worker
-            // does (`serve.js`): on the page's interval a run measured trips no player makes.
-            onRunMemory: typeof window === 'undefined'
-                ? (/** @type {unknown} */ _run, /** @type {() => Promise<void>} */ macrotask,
-                    /** @type {import('../../../src/app-options.js').Nap} */ nap)=>({
-                    pacing: pagePacing({ macrotask, hidden: ()=>false, nap,
-                        yieldMs: WORKER_YIELD_MS }) })
-                : undefined,
+            onRunMemory: typeof window === 'undefined' ? onRunMemory : undefined,
             device: {
                 device: handle.device,
                 queue: handle.device.queue,
@@ -2090,6 +2124,7 @@ export function createHarness(canvas, how = {}){
         // Published before the run, not after: the whole point of the frame report
         // is to be asked while the frames are still happening.
         running = app;
+        player?.inputTo(app.input);
         // The pointer spec, reachable from outside so a driver can change the
         // intended turn mid-run rather than holding one velocity for the whole
         // run. Null when no pointer was asked for.
@@ -2476,6 +2511,7 @@ export function createHarness(canvas, how = {}){
 
         stopPresses();
         await app.dispose();
+        player?.close();
         // Nothing is running any more, and a report asked for now must say
         // so: left set, `frameReport` reaches into a disposed machine and
         // throws, which a driver polling it reads as a page that hangs.

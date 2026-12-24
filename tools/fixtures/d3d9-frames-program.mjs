@@ -46,11 +46,11 @@ const INTERVAL_IMMEDIATE = 0x80000000;
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
- *     loading?: number, reserve?: number }} [shape]  `reserve`, `buildExe`'s
+ *     loading?: number, reserve?: number, high?: boolean }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
 export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
-    loading = 0, reserve = 0 } = {})
+    loading = 0, reserve = 0, high = false } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -60,6 +60,7 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
     }
     return buildExe({
         reserve,
+        high,
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
             'D3D9.dll': ['Direct3DCreate9'],

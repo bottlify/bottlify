@@ -83,8 +83,8 @@ import { readGuid } from '../../../system/guid.js';
 import { cursorMoved } from './d3d8.js';
 import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import {
-    createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
-    levelIndex,
+    createShadow, syncedMethods, HOST_MIRRORS, appendCommand, createLevelLocks,
+    levelIndex, createDeviceRings,
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
@@ -453,6 +453,10 @@ export function createDirect3D9Seam(
     const handBack = (object, interfaces, id, out, failure = E_OUTOFMEMORY, owner = null)=>{
         const pointer = publishOwned(object, interfaces, id, owner);
         guest.setPtr(out, pointer);
+        if (pointer && (interfaces === deviceInterfaces || interfaces === exDeviceInterfaces))
+        {
+            rings.add(pointer);
+        }
         return pointer === 0 ? failure : D3D_OK;
     };
 
@@ -518,14 +522,9 @@ export function createDirect3D9Seam(
      * @type {WeakMap<any, ReturnType<typeof createShadow>>}
      */
     const shadows = new WeakMap();
-    /**
-     * Every device's block, for the rings played between turns (`drainRings`).
-     *
-     * @type {Set<WeakRef<ReturnType<typeof createShadow>>>}
-     */
-    const drained = new Set();
     /** @param {any} device */
     const shadowOf = device=>shadows.get(device) ?? null;
+    const rings = createDeviceRings(pointer=>shadowOf(publisher.objectAt(pointer)));
     /**
      * The program let go of a resource. A call in the command ring that names
      * it is made now, while its pointer still resolves; after this the pointer
@@ -3096,21 +3095,8 @@ export function createDirect3D9Seam(
 
     /** A device method's failure, said once as a divergence (refusals.js). */
     const refusedLoudly = loudRefusals('Direct3D 9', divergence);
-    /**
-     * Every method first makes what the guest did since the host last looked
-     * -- the buffers it let go of, then the calls in the command ring -- so a
-     * read, a draw or a present sees the state the program set last, through
-     * the same methods a trap would have called; and after it, what the
-     * guest's routines check a call against is the device's again.
-     *
-     * @param {Record<string, any>} methods
-     * @returns {Record<string, any>}
-     */
-    const synced = methods=>Object.fromEntries(Object.entries(methods)
-        .map(([name, method])=>[name, (/** @type {any} */ device, /** @type {number[]} */ args)=>{
-            return refusedLoudly(name, settledAfter(shadowOf(device), ()=>method(device, args)),
-                args);
-        }]));
+    /** @param {Record<string, any>} methods */
+    const synced = methods=>syncedMethods(methods, shadowOf, refusedLoudly);
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
         ? {
@@ -3647,10 +3633,10 @@ export function createDirect3D9Seam(
                 // What the guest's GetRenderTarget and GetDepthStencilSurface
                 // hand out: a surface the program was handed already, whose
                 // pointer and count word are there to give.
-                handedOut: surface=>((publisher.adapterFor(surface)?.pointers.size ?? 0) === 0
-                    ? [0, 0]
-                    : [publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface9),
-                        publisher.countCell(surface)]),
+                surfacePointer: surface=>(publisher.adapterFor(surface)?.pointers.size
+                    ? publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface9)
+                    : 0),
+                countCell: surface=>publisher.countCell(surface),
                 name: 'IDirect3DDevice9',
                 commands: { take: records=>{
                     const objects = commandObjects(records, publisher.objectAt, null,
@@ -3679,7 +3665,6 @@ export function createDirect3D9Seam(
                 } },
             });
             shadows.set(held.device, shadow);
-            drained.add(new WeakRef(shadow));
             held.device.guestState = ()=>shadow.address();
             // The device's count holds what is bound at a count of zero
             // until it is unbound, which may be a record in the ring.
@@ -3839,29 +3824,7 @@ export function createDirect3D9Seam(
     const chainOwners = new WeakMap();
 
     return {
-        /**
-         * Each device's command ring played where it holds `least` bytes or more
-         * (`createShadow` `drain`): between the engine's turns. Answers how many
-         * were played.
-         *
-         * @param {number} least
-         */
-        drainRings(least){
-            let played = 0;
-            for (const ref of drained)
-            {
-                const shadow = ref.deref();
-                if (shadow)
-                {
-                    played += shadow.drain(least) ? 1 : 0;
-                }
-                else
-                {
-                    drained.delete(ref);
-                }
-            }
-            return played;
-        },
+        drainRings: rings.drain,
 
         /**
          * Publishes the object Direct3DCreate9 hands back.

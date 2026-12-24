@@ -398,7 +398,7 @@ export function createLogModule(){
                         profiler?.compiled(count);
                     }
                 },
-                /** @param {string} name @param {number} amount */
+                /** @param {string | (() => string)} name @param {number} amount */
                 note: (name, amount)=>{
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && live())
                     {

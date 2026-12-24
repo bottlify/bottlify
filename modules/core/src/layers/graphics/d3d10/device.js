@@ -2578,9 +2578,10 @@ function createDevice(options = {}){
          * @param {import('../internal/guest-span.js').ByteSource} records  whole records (`d3d8/commands.js`)
          * @param {readonly any[]} objects  what their object arguments name, in order
          * @returns {number} how many calls were made
+         * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
-        commands(records, objects){
-            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{});
+        commands(records, objects, from, to){
+            return D3D10_COMMANDS.runCommands(this, records, objects, ()=>{}, from, to);
         },
 
         /** @returns {Promise<void>} settled when every presented frame has been submitted */
