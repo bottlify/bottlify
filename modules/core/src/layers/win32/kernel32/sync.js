@@ -155,6 +155,8 @@ const FILETIME_EPOCH_MS = 11644473600000;
  * @property {() => Record<string, number>} [registers]  the running thread's
  * @property {import('./own-context.js').OwnContextHost['longRegisters']} [longRegisters]
  * @property {import('./own-context.js').OwnContextHost['continueAt']} [continueAt]
+ * @property {() => Promise<any> | null} [testAlert]  The APCs queued to the calling thread run
+ *     now; null where none is.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {import('./changes.js').WatchedVolume} [volume]
  *           The volume, for the directories a change notification watches;
@@ -1312,9 +1314,17 @@ export function createSyncFunctions(host){
                  */
                 NtContinue: {
                     sig: 'NTSTATUS NtContinue(PCONTEXT ContextRecord, BOOLEAN TestAlert)',
-                    /** @param {number[]} args */
-                    handler: ([context])=>(wholeAddress(context) === 0 || !own.able()
-                        ? STATUS_ACCESS_VIOLATION : own.goOn(wholeAddress(context), 'NtContinue')),
+                    /** @param {number[]} args  `alert`: the APCs that wait run first */
+                    handler: ([context, alert])=>{
+                        const at = wholeAddress(context);
+                        if (at === 0 || !own.able())
+                        {
+                            return STATUS_ACCESS_VIOLATION;
+                        }
+                        const run = (alert & 0xff) !== 0 ? host.testAlert?.() : null;
+                        return run ? run.then(()=>own.goOn(at, 'NtContinue'))
+                            : own.goOn(at, 'NtContinue');
+                    },
                 },
             },
             /**

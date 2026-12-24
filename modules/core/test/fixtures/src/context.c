@@ -55,6 +55,10 @@ static Native ntGet, ntSet;
 static Continue ntContinue;
 static void(__stdcall *capture)(void *record);
 
+__declspec(dllimport) unsigned __stdcall QueueUserAPC(void(__stdcall *routine)(word), void *thread,
+    word data);
+__declspec(dllimport) unsigned __stdcall SleepEx(unsigned ms, int alertable);
+
 static void cleared(Record *record, unsigned flags)
 {
     for (int at = 0; at < SIZE; at++)
@@ -229,6 +233,32 @@ static void continue_answers(void)
     check("NtContinue's record gives the answer's register too", pass == 2 && answer == 0x1234);
 }
 
+static volatile int alerted;
+static void __stdcall alert(word count) { alerted += (int)count; }
+
+/* An APC that waits runs before the thread goes on, where NtContinue is told to look. */
+static void continue_alerts(void)
+{
+    for (int look = 0; look < 2; look++)
+    {
+        Record record;
+        volatile int pass = 0, ran = -1;
+        alerted = 0;
+        QueueUserAPC(alert, GetCurrentThread(), 1);
+        cleared(&record, CONTROL | INTEGER);
+        capture(&record);
+        if (pass++ == 0)
+        {
+            DWORD_AT(record, FLAGS) = CONTROL | INTEGER;
+            ntContinue(&record, (unsigned char)look);
+        }
+        ran = alerted;
+        SleepEx(0, 1);
+        check(look ? "NtContinue that looks for an APC runs it first"
+            : "one that does not leaves it waiting", pass == 2 && ran == look && alerted == 1);
+    }
+}
+
 static unsigned __stdcall nothing(void *unused) { (void)unused; return 0; }
 
 static unsigned __stdcall asks(void *unused)
@@ -250,6 +280,7 @@ static unsigned __stdcall asks(void *unused)
     }
     control_group(0, 2);
     continue_answers();
+    continue_alerts();
     /* Another thread, stopped: its debug registers are its own. */
     Record record;
     void *other = CreateThread(0, 0, nothing, 0, 4, 0);
