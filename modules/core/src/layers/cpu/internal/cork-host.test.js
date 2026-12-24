@@ -330,6 +330,45 @@ test('a slice that interprets ends once it has taken its time, and the next goes
         assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
     });
 
+test('an interpreted slice looks at its time after a chunk of work or a call into the host', t=>{
+    // Each look makes a number, and a slice interprets many short stretches.
+    let ms = 1000;
+    let looks = 0;
+    t.mock.method(performance, 'now', ()=>{
+        looks++;
+        return ms;
+    });
+    const timed = ()=>{
+        const made = host({ cork: { translate: false, sliceMs: undefined } });
+        made.useGuestClock(()=>0, null, { at: new Float64Array([ms]), look(){}, machine: true });
+        return made;
+    };
+    const h = timed();
+    // dec ecx; jnz -3, for ever.
+    load(h, 0x12000, [0x49, 0x75, 0xfd]);
+    looks = 0;
+    for (let slice = 0; slice < 50; slice++)
+    {
+        assert.equal(h.runSlice(100, false, true), 100);
+    }
+    // One is the first slice's own, whatever it runs; its start is the reading the thread has.
+    assert.ok(looks <= 1, `${looks} looks in fifty short slices`);
+    looks = 0;
+    h.runSlice(1 << 16, false, true);
+    assert.ok(looks >= 4 && looks <= 8, `${looks} looks in 65536 instructions`);
+
+    // mov dx, 0x1234; out dx, eax; jmp -3: calls of five milliseconds each.
+    const calling = timed();
+    load(calling, 0x12000, [0x66, 0xba, 0x34, 0x12, 0xef, 0xeb, 0xfd]);
+    let calls = 0;
+    calling.onTrap(()=>{
+        calls++;
+        ms += 5;
+    });
+    calling.runSlice(1 << 16, false, true);
+    assert.equal(calls, 2, 'the slice ends once its eight milliseconds are past');
+});
+
 test('an instruction no tier carries is an invalid-opcode fault, and the slice counts what ran',
     ()=>{
         // A fault the program's own handlers can take, as a processor raises

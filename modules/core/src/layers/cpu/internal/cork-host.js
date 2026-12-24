@@ -131,8 +131,9 @@ const DEFAULT_EFLAGS = 0x2;
  * quantum of it held the engine thread for tens of milliseconds while frames,
  * the translator's answers and the other threads waited. The interpreter runs
  * in chunks of this many instructions, and a slice that has interpreted ends
- * once it has taken `SLICE_MS`, as a time slice would; translated code, which
- * runs a quantum in a fraction of that, is not looked at.
+ * once it has taken `SLICE_MS`, as a time slice would: looked at once it has
+ * interpreted a chunk more or called the host, as each look makes a number. Translated
+ * code, which runs a quantum in a fraction of that, is not looked at.
  */
 const INTERPRET_CHUNK = 8192;
 const SLICE_MS = 8;
@@ -4166,6 +4167,9 @@ export function createCorkHost(config){
         // itself: the instructions it took and the time they cost.
         let interpreted = 0;
         let interpretMs = 0;
+        // How much of that, and which crossing, the slice's time was last looked at after.
+        let lookedAfter = 0;
+        let trapsLooked = trapsBefore;
         // And on forming regions, which the call below does before it hands
         // the batch to the worker.
         let formMs = 0;
@@ -4388,9 +4392,14 @@ export function createCorkHost(config){
                     break;
                 }
             }
-            if (now() - wallAt >= sliceMs)
+            if (interpreted - lookedAfter >= INTERPRET_CHUNK || trapCrossings !== trapsLooked)
             {
-                break;
+                lookedAfter = interpreted;
+                trapsLooked = trapCrossings;
+                if (now() - wallAt >= sliceMs)
+                {
+                    break;
+                }
             }
         }
         fold();
