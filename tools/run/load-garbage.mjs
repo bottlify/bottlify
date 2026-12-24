@@ -23,7 +23,7 @@ import '../../modules/cork/src/testing/workspace.preload.js';
 import { createApp } from '../../modules/core/src/app.js';
 import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixture.js';
 import { createFakeDevice }
-    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
+    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { countedBundle, patterned } from '../fixtures/file-programs.mjs';
 import { FILES, MB, loadProgram } from '../fixtures/load-program.mjs';
 import { isMain, number } from '../lib/common.mjs';
