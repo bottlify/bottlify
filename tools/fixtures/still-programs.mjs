@@ -116,7 +116,7 @@ const openGl = asleep=>callProgram({
     bits: 32,
     imports: {
         'KERNEL32.dll': ['Sleep'],
-        'USER32.dll': window.imports,
+        'USER32.dll': [...window.imports, 'InvalidateRect'],
         'GDI32.dll': ['ChoosePixelFormat', 'SetPixelFormat', 'SwapBuffers'],
         'OPENGL32.dll': ['wglCreateContext', 'wglMakeCurrent', 'glClearColor', 'glClear',
             'glEnable', 'glDisable', 'glScissor', 'glBegin', 'glColor3ub', 'glVertex2f', 'glEnd'],
@@ -163,6 +163,9 @@ const openGl = asleep=>callProgram({
             p.call('glEnd');
             p.call('SwapBuffers', { of: 'dc' });
         }
+        // Painted once more: its picture is OpenGL's, whatever GDI has of the window.
+        p.call('InvalidateRect', { of: 'window' }, 0, 1);
+        p.call('UpdateWindow', { of: 'window' });
         p.call('Sleep', asleep);
     },
 });
