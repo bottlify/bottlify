@@ -4984,6 +4984,8 @@ async function startApp(options, onFailure){
          * @param {any} call
          */
         answerCall: (/** @type {any} */ call)=>mainLine.current.answerCall(call),
+        // Its parent's TerminateProcess: this process's, not a server's that stands beside it.
+        terminate: (/** @type {number} */ code)=>mainLine.current.terminate(code),
         /**
          * Every process standing, each with its image and its own diagnostics:
          * the facade speaks for one of them, and an install several processes
