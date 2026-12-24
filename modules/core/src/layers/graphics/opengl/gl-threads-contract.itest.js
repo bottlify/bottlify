@@ -72,8 +72,8 @@ const TRAP = 0x7800;
 /** Each thread's program, a page of its own: one is rewritten while the other stands in it. */
 const PROGRAMS = [0x8000, 0x9000];
 /** Every routine at a place of its own, so both threads may be inside the same one. */
-const ROUTINES = 0x10000;
-const ROUTINE_SPAN = 0x200;
+const ROUTINES = 0x60000;
+const ROUTINE_SPAN = 0x380;
 const TEBS = [0x20000, 0x22000];
 const STACKS = [0xf0000, 0xe0000];
 /** What each thread's calls point at: written as its call starts, so never under the other's. */
@@ -1116,8 +1116,13 @@ function generate(seed, length, shared, indices = false){
      * @param {number} on @param {string} context
      */
     const useObjects = (on, context)=>{
-        const roll = below(14);
-        if (roll < 2)
+        const roll = below(15);
+        if (roll === 14)
+        {
+            ring(on, 'glCopyTexSubImage2D', [GL.TEXTURE_2D, 0, below(3), below(3), below(4),
+                below(4), 1 + below(3), 2]);
+        }
+        else if (roll < 2)
         {
             ring(on, 'glBindTexture', [pick([GL.TEXTURE_2D, GL.TEXTURE_2D, GL.TEXTURE_2D,
                 GL.TEXTURE_1D]), pick([0, ...TEXTURE_NAMES])]);
@@ -1655,6 +1660,57 @@ for (const mode of /** @type {const} */ (['device', 'worker']))
         // indices written after the call went whole.
         assert.ok(named.kept > 0 && named.handed > 0 && named.written > 0,
             `ring draws by their indices' address: ${JSON.stringify(named)}`);
+    });
+}
+
+/**
+ * Batches of 16-bit indices one right behind another, an odd count in each, so that two share
+ * a word of the program's memory: written batch by batch as a program streams them, and drawn
+ * by each way a draw's indices go to the side that draws - in the record, named by their
+ * address with the copy handed or kept, and lent by a call of the host's with a base vertex.
+ */
+for (const mode of /** @type {const} */ (['device', 'worker']))
+{
+    test(`batches of indices that share a word are drawn whole ${mode === 'device'
+        ? 'on a device' : 'through a graphics worker'}`, async()=>{
+        const SHORT = 9;
+        // Long enough to be named by its address (`KEPT_RECORD_WORDS`).
+        const LONG = 1023;
+        /** @param {string} name @param {number[]} args @param {Uint8Array} [data] @returns {Step} */
+        const ring = (name, args, data)=>({ on: 0, ring: name, args, budget: WHOLE, data });
+        /** @type {Step[]} */
+        const steps = [
+            ring('glBindBufferARB', [GL.ARRAY_BUFFER, 1]),
+            ring('glBufferDataARB', [GL.ARRAY_BUFFER, VERTICES * VERTEX_BYTES, DATA[0],
+                GL.STATIC_DRAW], vertexBytes(3)),
+            ring('glVertexPointer', [2, GL.FLOAT, VERTEX_BYTES, 0]),
+            ring('glEnableClientState', [GL.VERTEX_ARRAY]),
+        ];
+        for (let round = 0; round < 15; round++)
+        {
+            let at = KEPT_INDICES[0] + 2;
+            for (const [k, count] of [LONG, SHORT, SHORT, SHORT].entries())
+            {
+                // The rounds between draw what lies there: unwritten, it is handed, then kept.
+                if (round % 5 === 0)
+                {
+                    steps.push({ on: 0, write: at,
+                        data: Uint8Array.from(indexBytes(round * 7 + k, count), (byte, i)=>
+                            (i % 2 ? byte : byte % (VERTICES - 3))) });
+                }
+                steps.push(ring('glDrawElements', [GL.TRIANGLES, count, GL.UNSIGNED_SHORT, at]));
+                if (k !== 0)
+                {
+                    steps.push({ on: 0, host: 'glDrawElementsBaseVertex',
+                        args: [GL.TRIANGLES, count, GL.UNSIGNED_SHORT, at, 2] });
+                }
+                at += 2 * count;
+            }
+            steps.push({ on: 0, host: 'wglSwapBuffers', args: [HDCS[0]] });
+        }
+        const outcome = await play(steps, false, mode);
+        assert.deepEqual(outcome.wrong, []);
+        assert.ok(outcome.named.kept > 0 && outcome.named.handed > 0, 'by their address too');
     });
 }
 
