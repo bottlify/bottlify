@@ -29,6 +29,7 @@
  */
 
 import { putRows } from '../internal/guest-span.js';
+import { createHeldBy, heldKind } from './held-bytes.js';
 import {
     D3D10_BIND, D3D10_BLEND, D3D10_BLEND_OP, D3D10_CLEAR, D3D10_COMPARISON, D3D10_CULL_MODE,
     D3D10_DEPTH_WRITE_MASK, D3D10_FILL_MODE, D3D10_FILTER, D3D10_FILTER_ANISOTROPIC_BIT,
@@ -1229,8 +1230,14 @@ export function createRenderer(services){
      */
     const offsetIn = (backing, view)=>view.byteOffset - backing.bytes.byteOffset;
 
-    /** @param {any} resource */
-    const backingOf = resource=>{
+    /** The bytes held now by what holds them (`heldKind`), for the report. */
+    const heldBy = createHeldBy();
+
+    /**
+     * @param {any} resource
+     * @param {boolean} [given]  the program is giving it first bytes
+     */
+    const backingOf = (resource, given = false)=>{
         let backing = backings.get(resource);
         if (backing)
         {
@@ -1242,6 +1249,7 @@ export function createRenderer(services){
         /** @type {import('../../cache/scratch.js').Held | null} */
         let held = null;
         let forgotten = false;
+        const kind = heldKind(resource, layout, given);
         backing = {
             id: nextBacking++, layout, gpu: null, texture: null, surface: null,
             size: length,
@@ -1258,14 +1266,19 @@ export function createRenderer(services){
                         lose('the bytes of a resource the program let go of are read again:'
                             + ' they are zeros');
                     }
-                    held = holds('d3d10/resource', length);
+                    held = holds(`d3d10/resource/${kind}`, length);
                     held.until(this);
+                    heldBy.held(this, kind, length);
                 }
                 return held.bytes;
             },
             /** Its bytes back to the bottle: nothing reaches them any more. */
             forget(){
-                held?.release();
+                if (held)
+                {
+                    held.release();
+                    heldBy.letGo(this);
+                }
                 held = null;
                 forgotten = true;
             },
@@ -4750,7 +4763,7 @@ export function createRenderer(services){
          * @param {SubresourceData[] | null} initialData
          */
         resourceCreated(resource, initialData){
-            const backing = backingOf(resource);
+            const backing = backingOf(resource, initialData !== null);
             if (resource.refCount > 0)
             {
                 this.retain(resource, resource);
@@ -6139,6 +6152,7 @@ export function createRenderer(services){
                 shaders: backend?.shaderStats?.() ?? null,
                 tessellation: tessellation ? tessellation.diagnostics() : null,
                 geometry: geometryPasses ? geometryPasses.diagnostics() : null,
+                held: heldBy.line(),
             }, 'lastFrame', { get: ()=>frameShown.map(withoutPromise) });
         },
     };

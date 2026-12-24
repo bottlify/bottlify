@@ -1998,6 +1998,9 @@ export function createGraphicsModule(){
                     workerAnswers: worker ? worker.answers : null,
                     // Direct3D 10's and 11's rings, flat for the same reason.
                     d3d10Rings: ringLine(seam?.direct3d10),
+                    // The bytes its resources hold in the bottle where they are drawn; the
+                    // recording side's are the cache's `heldByName`.
+                    d3d10Held: seam?.direct3d10?.renderer?.held ?? null,
                     // DXT textures kept as BC blocks on the GPU, or decoded first:
                     // as the device that draws took them, the worker's where it draws.
                     blockCompression: worker
