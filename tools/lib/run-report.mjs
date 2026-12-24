@@ -353,6 +353,57 @@ export function describeMappings(told){
 }
 
 /**
+ * What the other executors took off the process's own: how long a stretch would have taken one
+ * executor, against how long it took. One would not have waited for the others, and would have run
+ * their slices itself: by time, for as long as they computed there; by instructions, at the rate
+ * of its own slices. Neither is proven: a thread that spins counts as work in both, and in the
+ * second one whose code is of another kind.
+ *
+ * @param {{ own: any, remotes: any[] } | null | undefined} now
+ *     The scheduler's `sharedTime` and each other executor's `slicesMs` and `answerWaitMs`.
+ * @param {{ own: any, remotes: any[] } | null} [then]  The same as the stretch began.
+ * @returns {{ wall: number, byTime: number | null, byInstructions: number | null } | null}
+ *     The stretch in ms, and how many times as long one would have taken: 1 is nothing gained.
+ */
+export function takenOff(now, then = null){
+    if (!now?.own)
+    {
+        return null;
+    }
+    const since = (/** @type {string} */ name)=>now.own[name] - (then?.own?.[name] ?? 0);
+    const wall = since('hereMs') + since('answerMs') + since('waitMs') + since('betweenMs');
+    const computed = now.remotes.map(one=>{
+        const before = then?.remotes.find(other=>other.index === one.index);
+        return one.slicesMs === null || one.answerWaitMs === null ? NaN
+            : one.slicesMs - one.answerWaitMs
+                - ((before?.slicesMs ?? 0) - (before?.answerWaitMs ?? 0));
+    });
+    // One closed or not answering leaves the sum short, or behind what was said before.
+    const others = computed.some(ms=>!(ms >= 0)) || computed.length === 0 ? null
+        : computed.reduce((sum, ms)=>sum + ms, 0);
+    if (!(wall > 0))
+    {
+        return null;
+    }
+    return { wall,
+        byTime: others === null ? null : (wall - since('waitMs') + others) / wall,
+        byInstructions: since('hereRetired') > 0 ? (wall - since('waitMs')
+            + since('hereMs') * since('elsewhereRetired') / since('hereRetired')) / wall : null };
+}
+
+/**
+ * `takenOff` over a stretch, in a line.
+ * @param {string} when @param {ReturnType<typeof takenOff>} taken
+ */
+export function describeTakenOff(when, taken){
+    const worth = (/** @type {number | null | undefined} */ times)=>
+        (typeof times === 'number' ? times.toFixed(2) : 'not measured');
+    return `one executor would have taken ${when}, ${taken === null ? '-'
+        : (taken.wall / 1000).toFixed(1)} s, so many times as long: by time ${
+        worth(taken?.byTime)}, by instructions ${worth(taken?.byInstructions)}`;
+}
+
+/**
  * How much of its slices' time a process ran while another thread was ready to compute as well,
  * which is the most an executor more could take off it; then what each thread stood ready, ran
  * and retired. One that spins without a call stands ready and retires as if it computed: the
