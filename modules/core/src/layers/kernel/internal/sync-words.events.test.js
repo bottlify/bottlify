@@ -8,7 +8,7 @@ import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EVENT_WORD, createSyncWords } from './sync-words.js';
-import { EVENT_TAG, MIRROR, createEventMirror } from './event-mirror.js';
+import { EVENT_TAG, HANDLE_WORD, createHandleWords } from './handle-words.js';
 import { createHandleTable } from './handles.js';
 import { SyncKind, createSyncObjects } from './sync.js';
 
@@ -45,7 +45,7 @@ function machine(run){
         block: (/** @type {any} */ thread)=>void blocked.push(thread),
         wake(){}, addTimer: ()=>1, removeTimer(){},
     };
-    const sync = createSyncObjects({ scheduler, eventChanged(){}, words: events });
+    const sync = createSyncObjects({ scheduler, words: events });
     return { words, events, sync };
 }
 
@@ -84,7 +84,7 @@ test('the host reads what the guest left, keeps the word while a thread is queue
         'back to the guest, signalled');
     assert.deepEqual(events.diagnostics().event, { words: 1, slots: 4, hostKeeps: 0,
         detached: false,
-        givenBack: 3, taken: 2 });
+        givenBack: 3, taken: 2, pastRoom: 0 });
 });
 
 test('while the host keeps the word it writes there whether the event is signalled', ()=>{
@@ -151,13 +151,13 @@ test('a handle onto an event with a word names the word, and one onto another pr
     const { events, sync } = machine();
     /** @type {Map<number, number>} */
     const table = new Map();
-    const mirror = createEventMirror((address, value)=>void table.set(address, value),
+    const handleWords = createHandleWords((address, value)=>void table.set(address, value),
         object=>sync.owns(object));
-    const handles = createHandleTable({ watch: mirror });
+    const handles = createHandleTable({ watch: handleWords });
     events.attach(SyncKind.EVENT, BASE, 4);
-    mirror.attach(TABLE, 1024, handles.visit);
+    handleWords.attach(TABLE, 1024, handles.visit);
     /** @param {number} handle */
-    const wordOf = handle=>table.get(TABLE + (handle >>> 2) * 4) ?? MIRROR.NONE;
+    const wordOf = handle=>table.get(TABLE + (handle >>> 2) * 4) ?? HANDLE_WORD.NONE;
     const event = /** @type {any} */ (sync.createEvent());
     const handle = handles.open('event', event);
     assert.equal(wordOf(handle), (event.word | EVENT_TAG) >>> 0);
@@ -167,9 +167,9 @@ test('a handle onto an event with a word names the word, and one onto another pr
     elsewhere.events.attach(SyncKind.EVENT, BASE, 4);
     const theirs = /** @type {any} */ (elsewhere.sync.createEvent());
     assert.equal(theirs.word, BASE);
-    assert.equal(wordOf(handles.open('event', theirs)), MIRROR.NONE);
+    assert.equal(wordOf(handles.open('event', theirs)), HANDLE_WORD.NONE);
     handles.close(handle);
-    assert.equal(wordOf(handle), MIRROR.NONE, 'closed');
+    assert.equal(wordOf(handle), HANDLE_WORD.NONE, 'closed');
 });
 
 test('sync words share field accessors and keep their own state across guest writes', ()=>{
@@ -196,8 +196,6 @@ test('sync words share field accessors and keep their own state across guest wri
         }
     }
     const [one, two] = /** @type {any[]} */ (pairs[0]);
-    assert.equal('held' in one, false);
-    assert.equal('held' in two, false);
     words.set(one.word, EVENT_WORD.SIGNALLED);
     assert.equal(one.signalled, true);
     assert.equal(two.signalled, false);
@@ -216,13 +214,17 @@ test('a guest word needs no shadow record while ownership changes', ()=>{
     events.attach(SyncKind.SEMAPHORE, BASE + 32, 1);
     const objects = /** @type {any[]} */ ([sync.createEvent(), sync.createMutex(),
         sync.createSemaphore({ initial: 1, maximum: 3 })]);
-    objects.forEach(object=>assert.equal('held' in object, false));
+    const state = ['signalled', 'owner', 'count'];
+    /** @param {any} object @param {number} index */
+    const inWord = (object, index)=>assert.ok(
+        Object.getOwnPropertyDescriptor(object, state[index])?.get, 'read from the word');
+    objects.forEach(inWord);
     for (let turn = 0; turn < 3; turn++)
     {
         events.detach();
-        objects.forEach(object=>{
+        objects.forEach((object, index)=>{
             assert.ok(object.hostKeeps);
-            assert.equal('held' in object, false);
+            inWord(object, index);
         });
         events.reattach();
         assert.ok(objects.every(object=>!object.hostKeeps));
@@ -319,14 +321,14 @@ test('disposing a borrowing handle table releases its duplicate exactly once', (
 test('a duplicate replacing the only handle keeps its word while the rights change', ()=>{
     const { sync, events, words } = machine();
     events.attach(SyncKind.EVENT, BASE, 1);
-    const mirror = createEventMirror((at, value)=>words.set(at, value), sync.owns);
-    const handles = createHandleTable({ watch: mirror });
-    mirror.attach(TABLE, 128, handles.visit);
+    const handleWords = createHandleWords((at, value)=>words.set(at, value), sync.owns);
+    const handles = createHandleTable({ watch: handleWords });
+    handleWords.attach(TABLE, 128, handles.visit);
     const event = /** @type {any} */ (sync.createEvent({ handleOwned: true }));
     const h = handles.open('event', event);
     assert.equal(words.get(TABLE + h), BASE | EVENT_TAG);
     assert.ok(handles.replace(h, 0, 0));
-    assert.equal(words.get(TABLE + h), MIRROR.NONE);
+    assert.equal(words.get(TABLE + h), HANDLE_WORD.NONE);
     assert.equal(event.word, BASE);
     assert.ok(handles.replace(h, null, 2));
     assert.equal(words.get(TABLE + h), BASE | EVENT_TAG);
@@ -402,7 +404,6 @@ test('events and counts keep their only state in the word even while the kernel 
     events.attach(SyncKind.EVENT, BASE, 1);
     events.attach(SyncKind.SEMAPHORE, BASE + 16, 1);
     events.detach();
-    assert.equal('held' in event || 'held' in semaphore, false);
     event.signalled = true;
     semaphore.count = 3;
     assert.equal(words.get(BASE), EVENT_WORD.HOST | EVENT_WORD.MANUAL | EVENT_WORD.SIGNALLED);

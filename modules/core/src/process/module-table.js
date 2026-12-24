@@ -129,10 +129,8 @@ export function createModuleTable({ keyOf, placesNamed, importsOf, onLoaded }){
         named: key=>byName.get(key) ?? null,
         /** @param {string} key */
         hasName: key=>byName.has(key),
-        /** @param {number} base */
-        atBase: base=>byBase.get(base >>> 0) ?? null,
-        /** @param {number} base  A resource owner can be an image above 4 GiB. */
-        atWholeBase: base=>byBase.get(wholeAddress(base)) ?? null,
+        /** @param {number} base  Whole: a 64-bit image can lie above 4 GiB. */
+        atBase: base=>byBase.get(wholeAddress(base)) ?? null,
         /** Every module, in the order it came. */
         all: ()=>byBase.values(),
         /** Every module a bare name finds, each once. */

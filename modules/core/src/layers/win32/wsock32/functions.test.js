@@ -61,6 +61,8 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
     const posted = [];
     /** @type {number[]} */
     const signalled = [];
+    /** @type {number[]} */
+    const reset = [];
 
     const host = {
         guest,
@@ -96,6 +98,8 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
         post: message=>posted.push(message),
         /** @param {number} handle */
         signalEvent: handle=>signalled.push(handle),
+        /** @param {number} handle */
+        resetEvent: handle=>reset.push(handle),
         ...rest,
     };
 
@@ -112,7 +116,7 @@ function fixture(/** @type {Record<string, any>} */ extra = {}){
     call('WSAStartup', [0x0202, 0]);
 
     return {
-        bytes, host, winsock, call, extension, posted, signalled,
+        bytes, host, winsock, call, extension, posted, signalled, reset,
         registry: host.registry,
         /** @param {any} next */
         onThread(next){
@@ -1205,6 +1209,38 @@ test('an operation on a socket tells its completion port, also one finished at o
     assert.equal(fx.call('send', [client, TEXT, 3, 0]), 3);
     await new Promise(resolve=>setImmediate(resolve));
     assert.deepEqual(packets[2], [accepted, 3, OVERLAPPED, 0, false], 'when it completes');
+});
+
+test('an operation that waits clears its event first, whatever left it signalled', async()=>{
+    // A manual-reset event used again: still signalled from the last
+    // operation, it would end the wait for this one before it is done.
+    const fx = fixture();
+    const { client, accepted } = connected(fx);
+    const ov = overlapped(fx);
+    fx.setDword(WSABUF, 4);
+    fx.setDword(WSABUF + 4, BUFFER);
+    assert.equal(fx.call('WSARecv', [accepted, WSABUF, 1, OUT, OUT2, ov, 0]), SOCKET_ERROR);
+    assert.deepEqual([fx.reset, fx.signalled], [[EVENT], []], 'WSARecv');
+    assert.equal(fx.call('send', [client, BUFFER, 4, 0]), 4);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual([fx.reset, fx.signalled], [[EVENT], [EVENT]], 'and signalled as it is done');
+
+    fx.call('setsockopt', [client, SOL_SOCKET, SO_SNDBUF, OUT2, 4]);
+    fx.setDword(OUT2, 4);
+    fx.call('setsockopt', [accepted, SOL_SOCKET, SO_RCVBUF, OUT2, 4]);
+    fx.setDword(WSABUF, 64);
+    assert.equal(fx.call('WSASend', [client, WSABUF, 1, OUT, 0, ov, 0]), SOCKET_ERROR);
+    assert.equal(fx.reset.length, 2, 'WSASend');
+
+    const server = fx.call('socket', [AF_INET, SOCK_STREAM, 0]);
+    writeSockaddr(fx.host.guest, NAME2, { host: 0, port: PORT + 1 });
+    fx.call('bind', [server, NAME2, SOCKADDR_IN_SIZE]);
+    fx.call('listen', [server, 5]);
+    const other = OVERLAPPED + 0x40;
+    fx.setDword(other + 16, EVENT | 1);
+    assert.equal(fx.extension('AcceptEx', [server, fx.call('socket', [AF_INET, SOCK_STREAM, 0]),
+        0, 0, 0, 0, OUT, other]), 0);
+    assert.deepEqual(fx.reset, [EVENT, EVENT, EVENT], 'AcceptEx, the low bit no part of it');
 });
 
 test('ConnectEx connects, sends its first bytes and completes on the socket\'s port', async()=>{

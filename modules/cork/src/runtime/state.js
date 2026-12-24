@@ -59,7 +59,7 @@ function noTierEntry(){
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
 export function baseState({ memory, layout, sharedLayout = undefined, config = {},
-    read, readBytes, imports, features, now: nowMs = ()=>performance.now() })
+    read, imports, features, now: nowMs = ()=>performance.now() })
 {
     const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
@@ -68,9 +68,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     if (codeBase !== 0)
     {
         const byte = read;
-        const bytes = readBytes;
         read = byte && (address=>byte(address + codeBase));
-        readBytes = bytes && ((start, end)=>bytes(start + codeBase, end + codeBase));
     }
     const settings = runtimeSettings(config);
     // The version translations are kept under: the translator's own, or a higher one
@@ -94,11 +92,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
             ? settings.helpersAlso === undefined ? {}
                 : { helpers: [...RUNTIME_HELPERS, ...settings.helpersAlso.map(routineHelper)] }
             : { helpers: settings.helpers } };
-    /** The same on this thread, with the host's copy of a span at once where it has one; a
-     * worker is sent `formOptions`, which a function cannot cross in. This thread emits only
-     * what it forms again with records (`withRecords`), so it forms without them. */
-    const formHere = { ...formOptions, records: false,
-        ...readBytes === undefined ? {} : { bytesOf: readBytes } };
+    /** The same on this thread, which emits only what it forms again with records
+     * (`withRecords`), so it forms without them. */
+    const formHere = { ...formOptions, records: false };
     /** @type {Set<string>} instruction classes left to the other executor */
     const leaveOut = new Set(settings.leaveOut ?? []);
     if (layout.tables + tablesSize(layout) > memory.buffer.byteLength)
@@ -238,7 +234,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
      * them (`sharedStoreOf`). */
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
-        read, readBytes, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
+        read, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, facts, view, guestBytes, counterWord, profiling,
         transfersCounted, sharesStore };
@@ -364,14 +360,13 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  */
 
 /**
- * A region a batch publishes later (`publishOn`): it, its translation, and
- * the instance of its module -- or, for a store hit whose module this run
- * has not instantiated, null, with the bytes to compile and what they are
- * known by (`instanceFor`). With `relink`, `one` is a running region a
- * relink moves to the instance, and where the store keeps the module.
+ * A region a batch publishes later (`publishOn`): it, its translation and its module's instance,
+ * or null for a store hit of a module to compile first, by its `source` (`instanceFor`). With
+ * `relink`, `one` runs and moves to the instance; `keep`, one made anew goes to the store.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
- *     relink?: { store: any, key: string | undefined, options?: string } }} Waiting
+ *     relink?: { store: any, key: string | undefined, options?: string },
+ *     keep?: { store: any, key: string | undefined, options?: string } }} Waiting
  */
 
 /**
@@ -423,9 +418,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 /**
  * The state the runtime's parts are made over: the base and every part's
  * members, and what runtime.js lends the parts of its own (`Lent`): the
- * instructions translated code retired, which its run loop counts.
+ * instructions translated code retired and all there were, which its run loop counts.
  *
- * @typedef {{ readonly corkRetired: number }} Lent
+ * @typedef {{ readonly corkRetired: number, allRetired: () => number }} Lent
  * @typedef {ReturnType<typeof baseState>} Base  the base alone: what a part takes of it is
  *     typed by this, which no part's own return is in
  * @typedef {ReturnType<typeof baseState>

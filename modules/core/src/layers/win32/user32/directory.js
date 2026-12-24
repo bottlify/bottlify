@@ -21,7 +21,7 @@
  * hand out a number the other already did, in any process.
  */
 
-import { createWindowManager } from './manager.js';
+import { createWindowManager, windowCells } from './manager.js';
 import { PLACED_WINDOWS, windowsReader, windowsWriter } from '../../../system/placed-windows.js';
 
 /**
@@ -111,14 +111,15 @@ const WINDOW_STRIDE = 4;
  */
 
 /**
- * @param {Object} [options]
- * @param {import('./manager.js').WindowCells | null} [options.cells]  foreground, focus
+ * @param {Object} options
+ * @param {Parameters<typeof windowCells>[0]} options.run  where the foreground, focus
  *     and captured window are kept (`manager.js`), every process reading them
  * @param {import('../../../system/placed-windows.js').PlacedWindows | null} [options.placed]
  *     where a screen on any thread reads the windows showing; without it, from the manager
  * @param {(detail: string) => void} [options.onLoss]
  */
-export function createWindowDirectory({ cells = null, placed = null, onLoss } = {}){
+export function createWindowDirectory({ run, placed = null, onLoss }){
+    const cells = windowCells(run);
     let next = FIRST_WINDOW;
     /** The run's windows as their processes tell them, and their order (`manager.js`). */
     const manager = createWindowManager({ cells });

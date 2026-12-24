@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createOpengl } from './exports.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { createReceiver, createSender } from '../remote/channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from '../remote/ring.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
