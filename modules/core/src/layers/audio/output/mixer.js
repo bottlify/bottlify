@@ -6,7 +6,7 @@
 
 import { bufferReaching, spansBytes } from '@bottlify/cellar';
 import {
-    PCM_MASK,
+    PCM_MASK, SLOT_BYTES,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO, LEFT_CUT, RIGHT_CUT,
     KIND, KIND_QUEUE, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS, SEEK, SEEK_TO, FRESH, STREAM,
     STREAMS, MIXED_FRAMES, POSITION, LAPS, ENDS, HELD, ENDED, SOUGHT, GAVE_UP, FREED, OWNER_RUN,
@@ -36,6 +36,13 @@ const nextNumber = number=>number % 0x7fffffff + 1;
 
 /** How often a pump looks at every slot with no voice of its own waiting for it (`settle`). */
 const SETTLE_MS = 100;
+
+/**
+ * How long the device takes no block before it counts as standing still, ms: a page not yet
+ * clicked, whose sound the browser holds, or one whose card is gone. Longer than any gap
+ * between the bursts of a device that plays.
+ */
+const STANDS_MS = 500;
 
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
@@ -162,6 +169,8 @@ export function outputMemory(run){
  * @param {SoundMemory} [options.made]
  * @param {Run} [options.run]
  * @param {boolean} [options.beside]
+ * @param {() => number} [options.now]  the program's clock in ms, `performance.now` by default
+ * @param {(detail: string, severity?: 'loss') => void} [options.divergence]
  */
 export function createMixer(options){
     return createSharedMixer(options);
@@ -181,9 +190,12 @@ export function createMixer(options){
  * @param {boolean} [options.beside]
  *     A process beside another on the same table rather than in its place:
  *     the other's slots are left as they are.
+ * @param {() => number} [options.now]
+ * @param {(detail: string, severity?: 'loss') => void} [options.divergence]
  */
 function createSharedMixer(options){
-    const { sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, made, beside = false } = options;
+    const { sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, made, beside = false,
+        now: clock = ()=>performance.now(), divergence } = options;
     const run = options.run ?? made?.run;
     const isFresh = !memory?.table;
     const kept = memory?.table ? memory : made;
@@ -310,13 +322,17 @@ function createSharedMixer(options){
      * What the table's slots need of the engine, on whatever thread a mixer of
      * it runs: a voice's slot the device has freed has its claim released and
      * its mirror given back, by whichever mixer releases the claim - never
-     * before, as the device may still be reading it. On the table's maker, a
+     * before, as the device may still be reading it. While the device has begun
+     * no block it reads none, and every closed slot is freed here, or a program
+     * would run out of them before the page's first click. On the table's maker, a
      * slot left open by a thread said gone is closed, so its mirror, lent to
      * the maker and not given back by the gone, goes the same way.
      */
     const settle = ()=>{
         awaited = false;
         settledAt = performance.now();
+        // Looked at after the slot was closed: the device begins, then reads a slot's state.
+        const unread = counts.look()[BLOCKS] === 0;
         for (let slot = 0; slot < SLOTS; slot++)
         {
             const words = slots[slot].words.look();
@@ -330,13 +346,13 @@ function createSharedMixer(options){
                     closeLeft(slot, claim);
                 }
             }
-            else if (words[KIND] === KIND_DMA && claim !== 0)
+            else if (claim !== 0 && (words[KIND] === KIND_DMA || unread))
             {
-                if (slots[slot].device.look()[FREED] !== claim)
+                if (!unread && slots[slot].device.look()[FREED] !== claim)
                 {
                     awaited = true;
                 }
-                else if (claims.release(claim))
+                else if (claims.release(claim) && words[KIND] === KIND_DMA)
                 {
                     spans.give(arenaStart + words[BASE]);
                 }
@@ -354,6 +370,40 @@ function createSharedMixer(options){
         if (awaited || performance.now() - settledAt >= SETTLE_MS)
         {
             settle();
+        }
+    };
+
+    /**
+     * The device's count of blocks as last seen, and when it was seen to move: from the first
+     * look, as the program's clock may not be there yet when its mixer is made.
+     */
+    let blocksSeen = -1;
+    let movedAt = 0;
+    /** What `standing` last answered: a track reads it at every write, and no clock for it. */
+    let stands = false;
+    /** Whether the device takes nothing, and has not for `STANDS_MS`: looked at once a turn. */
+    const standing = ()=>{
+        const blocks = counts.look()[BLOCKS];
+        if (blocks !== blocksSeen)
+        {
+            blocksSeen = blocks;
+            movedAt = clock();
+            stands = false;
+        }
+        else
+        {
+            stands = clock() - movedAt >= STANDS_MS;
+        }
+        return stands;
+    };
+    /** Said once each: why what a track plays is not heard. @type {Set<string>} */
+    const silenced = new Set();
+    /** @param {string} why */
+    const saySilent = why=>{
+        if (!silenced.has(why))
+        {
+            silenced.add(why);
+            divergence?.(`a sound is played by the clock and not heard: ${why}`, 'loss');
         }
     };
 
@@ -400,14 +450,7 @@ function createSharedMixer(options){
             {
                 throw new Error('audio: a track needs a rate and a channel count');
             }
-            const claimed = claimSlot();
-            const track = claimed
-                ? createSlotTrack(format, claimed.slot, slots[claimed.slot], claimed.claim)
-                : createFallbackTrack(format);
-            if (!claimed)
-            {
-                fallbackTracks++;
-            }
+            const track = createTrack(format);
             openTracks.add(track);
             return track;
         },
@@ -674,6 +717,9 @@ function createSharedMixer(options){
         /** What the table's slots need of the engine now: a gone process's closed. */
         settle,
 
+        /** Whether the device takes nothing: what plays then plays by the program's clock. */
+        standing,
+
         /** Not meaningful for a table with no single output cursor. */
         consumed: ()=>counts.look()[BLOCKS],
 
@@ -683,6 +729,7 @@ function createSharedMixer(options){
          * does all of that now, on the audio thread, from this same table.
          */
         pump(){
+            standing();
             fill?.();
             settleDue();
             pumps++;
@@ -706,10 +753,18 @@ function createSharedMixer(options){
             starvedBlocks: counts.look()[STARVED_BLOCKS],
             starvedFrames: counts.look()[STARVED_FRAMES],
             shortfall: 0,
-            perTrack: [...openTracks].map(t=>`pending=${t.pending()} played=${t.played()}`),
+            perTrack: [...openTracks].map(t=>`slot=${t.slot} pending=${t.pending()}`
+                + ` played=${t.played()}`),
             idlePumps,
             pumps,
+            // Slots no open would get, those closed among them until the device frees them;
+            // tracks opened with none left, and those silent now, for want of one or as the
+            // device stands.
+            slotsHeld: [OWNER_RUN, OWNER_BESIDE]
+                .reduce((held, whose)=>held + claims.owned(whose).length, 0),
             fallbackTracks,
+            silentTracks: [...openTracks].filter(track=>track.silent).length,
+            standing: standing(),
             voices,
             refusedVoices,
             // The whole arena's, every process's on the table, and where it lies.
@@ -719,6 +774,8 @@ function createSharedMixer(options){
     };
 
     /**
+     * A track's place in the table: a slot's ring, which the device plays from.
+     *
      * @param {PcmFormat} format @param {number} slot
      * @param {EngineSlot} view @param {number} claim
      */
@@ -857,6 +914,9 @@ function createSharedMixer(options){
              */
             room: ()=>ring.free(),
 
+            /** Bytes written since the open or the last `reset`. */
+            writtenBytes: ()=>(ring.written() - bytesBase) | 0,
+
             /**
              * Tells the reader the rate to resample from. It applies to what
              * is still unread in the slot as well, a turn's worth at most,
@@ -925,77 +985,250 @@ function createSharedMixer(options){
              */
             close(){
                 closeSlot(writer);
-                openTracks.delete(track);
             },
         };
         return track;
     }
 
     /**
-     * Every slot already taken. A game of this era opens a handful of
-     * buffers, so this is not expected to be reached; when it is, this
-     * track's sound is silently dropped rather than mixed, which is the same
-     * choice a build with nothing draining the ring makes -- a program is
-     * never held up by a device that is not really there.
+     * What a program plays, whatever plays it: a slot of the table while there is one and the
+     * device takes blocks, else the program's clock, at the track's own rate and heard by
+     * nobody. One rule for every sound API: a program is never held up by a device that is not
+     * there, and never told it played faster than its rate, which a program that writes as room
+     * comes would follow. A slot is asked for again as it plays, and what was queued goes on
+     * from where it stands.
      *
      * @param {PcmFormat} format
      */
-    function createFallbackTrack(format){
-        let writtenBytes = 0;
-        let localGain = 1;
-        let localPaused = false;
+    function createTrack(format){
         const bytesPerSample = sampleBytes(sampleCodeOf(format));
         const stride = bytesPerSample * format.channels;
+        /** Silence, as the format has it, for what was queued with no slot to hold it. */
+        const silence = format.bitsPerSample === 8 ? 0x80 : 0;
+        const quiet = (/** @type {number} */ _from, /** @type {number} */ bytes,
+            /** @type {Uint8Array} */ into, /** @type {number} */ at)=>
+            into.fill(silence, at, at + bytes);
+        /** @type {ReturnType<typeof createSlotTrack> | null} */
+        let seat = null;
+        /** Whether the clock plays it now. */
+        let silent = true;
+        /** Bytes played, and output frames, before the seat it has now. */
+        let base = 0;
+        let baseFrames = 0;
+        /** By the clock: bytes written past `base`, those played of them, and since when. */
+        let written = 0;
+        let credit = 0;
+        let since = clock();
+        let askedAt = -Infinity;
+        let gain = 1;
+        /** @type {number[]} */
+        let balance = [1, 1];
+        let paused = false;
+        const whole = (/** @type {number} */ bytes)=>Math.floor(bytes / stride) * stride;
+        const framesOf = (/** @type {number} */ bytes)=>
+            Math.round(bytes / stride * sampleRate / track.format.sampleRate);
+        /** The clock's bytes up to now: none are saved up while it is dry or held. */
+        const advance = ()=>{
+            const at = clock();
+            if (!paused)
+            {
+                credit = Math.min(written, credit
+                    + Math.max(0, at - since) * track.format.sampleRate * stride / 1000);
+            }
+            since = at;
+            return credit >= written ? written : whole(credit);
+        };
+        const claimSeat = ()=>{
+            const claimed = claimSlot();
+            if (!claimed)
+            {
+                return null;
+            }
+            const taken = createSlotTrack(track.format, claimed.slot, slots[claimed.slot],
+                claimed.claim);
+            taken.gain = gain;
+            taken.balance = balance;
+            taken.paused = paused;
+            return taken;
+        };
+        /** Out of the slot's hands, whose backlog is dropped: heard late, it would be a repeat. */
+        const toClock = ()=>{
+            const held = /** @type {NonNullable<typeof seat>} */ (seat);
+            const taken = held.playedBytes();
+            base += taken;
+            baseFrames += held.played();
+            written = held.writtenBytes() - taken;
+            credit = 0;
+            since = clock();
+            silent = true;
+            held.reset();
+        };
+        /** Into the slot, silence standing for what was queued while nothing held it. */
+        const toSlot = ()=>{
+            const taken = advance();
+            const queued = written - taken;
+            const held = /** @type {NonNullable<typeof seat>} */ (seat);
+            if (held.room() < queued)
+            {
+                return;
+            }
+            base += taken;
+            baseFrames += framesOf(taken);
+            held.reset();
+            held.writeMade(queued, quiet);
+            written = 0;
+            credit = 0;
+            silent = false;
+        };
+        /** The seat it is to have now: looked at as it is used, for a slot each `SETTLE_MS`. */
+        const settleSeat = ()=>{
+            if (!silent)
+            {
+                if (stands)
+                {
+                    saySilent('the sound device takes nothing (a page not clicked yet, or no'
+                        + ' device)');
+                    toClock();
+                }
+                return;
+            }
+            if (standing())
+            {
+                return;
+            }
+            if (!seat)
+            {
+                const at = clock();
+                if (at - askedAt < SETTLE_MS)
+                {
+                    return;
+                }
+                askedAt = at;
+                seat = claimSeat();
+            }
+            seat && toSlot();
+        };
+
         const track = {
             format,
-            slot: -1,
+            /** Its slot in the table, -1 while it has none. */
+            get slot(){
+                return seat ? seat.slot : -1;
+            },
+            /** Whether nothing of it is heard now. */
+            get silent(){
+                return silent;
+            },
+            // In the track's own frames, as `pending()` counts: 200 ms of its rate.
             capacityFrames: Math.round(format.sampleRate / 5),
             rate: sampleRate,
             get gain(){
-                return localGain;
+                return seat ? seat.gain : gain;
             },
             set gain(value){
-                localGain = value;
+                gain = value;
+                seat && (seat.gain = value);
             },
-            /** @type {number[]} */
-            balance: [1, 1],
+            /** @returns {number[]} */
+            get balance(){
+                return seat ? seat.balance : balance;
+            },
+            set balance(sides){
+                balance = sides;
+                seat && (seat.balance = sides);
+            },
             get paused(){
-                return localPaused;
+                return paused;
             },
             set paused(value){
-                localPaused = value;
+                if (silent)
+                {
+                    advance();
+                }
+                paused = value;
+                seat && (seat.paused = value);
             },
             /**
              * @param {Uint8Array} data
-             * @returns {number} output frames the guest's bytes became, the
-             *          same unit the real slot track's `write()` answers in
+             * @returns {number} output frames the guest's bytes became
              */
             write(data){
-                writtenBytes += data.length;
-                return Math.round(data.length / stride * sampleRate / track.format.sampleRate);
+                settleSeat();
+                return silent ? count(data.length)
+                    : /** @type {NonNullable<typeof seat>} */ (seat).write(data);
             },
-            /** A silent slot counts the bytes without materialising samples.
+            /**
              * @param {number} length
+             * @param {(from: number, bytes: number, into: Uint8Array, at: number) => void} produce
+             * @param {number} [source]
              */
-            writeMade(length){
-                writtenBytes += length;
-                return Math.round(length / stride * sampleRate / track.format.sampleRate);
+            writeMade(length, produce, source = 0){
+                settleSeat();
+                return silent ? count(length)
+                    : /** @type {NonNullable<typeof seat>} */ (seat)
+                        .writeMade(length, produce, source);
+            },
+            /** Bytes the next `write` takes whole. */
+            room(){
+                settleSeat();
+                return silent ? SLOT_BYTES - (written - advance())
+                    : /** @type {NonNullable<typeof seat>} */ (seat).room();
             },
             /** @param {number} rate */
             retune(rate){
+                if (silent)
+                {
+                    advance();
+                }
                 track.format = { ...track.format, sampleRate: rate };
                 track.capacityFrames = Math.round(rate / 5);
+                seat?.retune(rate);
             },
-            played: ()=>0,
-            playedBytes: ()=>writtenBytes,
-            pending: ()=>0,
+            /** Output frames of it mixed, or gone by. */
+            played(){
+                settleSeat();
+                return baseFrames + (silent ? framesOf(advance())
+                    : /** @type {NonNullable<typeof seat>} */ (seat).played());
+            },
+            /** Guest bytes played since the open or the last `reset`: never back. */
+            playedBytes(){
+                settleSeat();
+                return base + (silent ? advance()
+                    : /** @type {NonNullable<typeof seat>} */ (seat).playedBytes());
+            },
+            /** Guest frames of it still queued, by its own rate. */
+            pending(){
+                settleSeat();
+                return silent ? Math.floor((written - advance()) / stride)
+                    : /** @type {NonNullable<typeof seat>} */ (seat).pending();
+            },
             reset(){
-                writtenBytes = 0;
+                base = 0;
+                baseFrames = 0;
+                written = 0;
+                credit = 0;
+                since = clock();
+                seat?.reset();
             },
             close(){
+                seat?.close();
                 openTracks.delete(track);
             },
         };
+        /** Bytes the clock is to play, as many as a slot would take. @param {number} length */
+        const count = length=>{
+            const take = Math.min(length, SLOT_BYTES - (written - advance()));
+            written += take;
+            return framesOf(take);
+        };
+        askedAt = clock();
+        seat = claimSeat();
+        if (!seat)
+        {
+            fallbackTracks++;
+            saySilent('every slot of the output is held');
+        }
+        silent = seat === null;
         return track;
     }
 }
