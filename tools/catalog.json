@@ -1105,7 +1105,7 @@
    "category": "run",
    "kind": "gate",
    "browser": false,
-   "question": "Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default.",
+   "question": "Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. Figures for sites of few large copies from before cf84db0bd are not to be cited: one copy could be counted as 256.",
    "command": "node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)",
    "tests": [
     "tools/run/copy-guard.test.js"
