@@ -93,4 +93,5 @@ Node 24.22, Linux, 4 cores, a machine shared with other work; one run a cell but
 Made programs over Cellar's own frames, 32 MiB of cache beside them (cooled away in the program
 that pages), the page file a stand-in in memory. A take: the median of 9 rounds of 20,000. With
 its option off the prototype passes Cellar's tests of frames, window and memory; five of
-`pages.test.js` fail, which write the account's words by number, and the prototype moved them.
+`pages.test.js` fail, which name the account's words and its length by number: the prototype
+adds a word.
