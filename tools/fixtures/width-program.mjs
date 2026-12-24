@@ -71,6 +71,7 @@ export const held = (/** @type {string} */ name)=>({ of: name });
  *     `data`: bytes by name, or how many zeros; `routines`: a procedure the program makes
  *     threads of or hands on, its address taken as `at(name)`, which returns 0 and pops its
  *     arguments.
+ * @param {(w: Writer) => void} main
  */
 export function widthProgram(bits, { imports, data = {}, text = {}, routines = {} }, main){
     const long = bits === 64;
