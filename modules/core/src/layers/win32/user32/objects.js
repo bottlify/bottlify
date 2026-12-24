@@ -29,7 +29,7 @@
  *   to open it.
  */
 
-import { MENU_HEIGHT, frameOf } from './frame.js';
+import { MENU_HEIGHT, WS_CHILD, WS_DISABLED, WS_MINIMIZE, WS_SYSMENU, frameOf } from './frame.js';
 import { layOutBar as layOutItems, paintBar } from './menu-bar.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
@@ -239,8 +239,15 @@ const FALT = 0x10;
 
 /** The key messages an accelerator may be translated out of. */
 const WM_KEYDOWN = 0x0100;
+const WM_CHAR = 0x0102;
 const WM_SYSKEYDOWN = 0x0104;
+const WM_SYSCHAR = 0x0106;
 const WM_COMMAND = 0x0111;
+const WM_SYSCOMMAND = 0x0112;
+const WM_INITMENU = 0x0116;
+const WM_INITMENUPOPUP = 0x0117;
+/** The high word of a command that says an accelerator made it, not a menu. */
+const FROM_ACCELERATOR = 1 << 16;
 
 /** Virtual keys the modifier flags refer to. */
 const VK_SHIFT = 0x10;
@@ -613,8 +620,9 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        comes or goes; answers what SetMenu answers once the window is told.
  * @param {(hwnd: number, message: number, wParam: number, lParam: number,
  *     thread?: unknown) => number | Promise<number>} [options.send]
- *        SendMessage, for what the clipboard viewer chain is told. Absent,
- *        the chain is kept and told nothing.
+ *        SendMessage, for an accelerator's command and what the clipboard viewer chain is
+ *        told. Absent, the chain is kept and told nothing.
+ * @param {() => number} [options.capture]  The window the mouse is captured to, 0 for none.
  * @param {(record: any) => { x: number, y: number, width: number,
  *     height: number }} [options.menuBar]
  *        Where a window's menu bar lies: its client area's top-left on the
@@ -641,7 +649,7 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  */
 export function createObjectFunctions(options){
     const { host, live, clipboardService, menuChanged, barChanged, trackPopup, openPopup, send,
-        menuBar, pictureOf }
+        capture, menuBar, pictureOf }
         = options;
     const { guest } = host;
     const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
@@ -1741,7 +1749,70 @@ export function createObjectFunctions(options){
         return count;
     };
 
-    /** @param {number[]} args */
+    /** Whether a key is down as the thread's messages have it (GetKeyState). @param {number} key */
+    const keyDown = key=>((host.queue?.syncedKeyState?.(key) ?? host.keyState?.(key) ?? 0)
+        & 0x8000) !== 0;
+
+    /**
+     * Whether an entry is what the message says was pressed: a virtual key with the modifiers
+     * held that the entry names and no others, or a character, whose entry names Alt alone.
+     *
+     * @param {AcceleratorEntry} entry @param {number} message @param {number} key
+     * @param {number} held  the modifiers down, as an entry's flags
+     */
+    const accelerates = (entry, message, key, held)=>{
+        const typed = message === WM_CHAR || message === WM_SYSCHAR;
+        const asked = typed ? FALT : FSHIFT | FCONTROL | FALT;
+        return entry.key === key && typed === ((entry.flags & FVIRTKEY) === 0)
+            && (entry.flags & asked) === (held & asked);
+    };
+
+    /**
+     * What an accelerator's command does to the window: nothing where the window is disabled or
+     * the mouse is captured, else its menu is asked to bring itself up to date, and the command
+     * is sent, not posted, unless its item is grayed. One of the system menu's is WM_SYSCOMMAND.
+     *
+     * @param {any} target @param {number} command
+     */
+    const runAccelerator = async(target, command)=>{
+        const thread = host.callerThread?.();
+        const tell = (/** @type {number} */ message, /** @type {number} */ wParam,
+            /** @type {number} */ lParam)=>send?.(target.hwnd, message, wParam, lParam, thread);
+        if ((target.style & WS_DISABLED) !== 0 || (capture?.() ?? 0) !== 0)
+        {
+            return 1;
+        }
+        const grayed = (/** @type {{ menu: any, at: number }} */ found)=>
+            (found.menu.items[found.at].state & (MF_GRAYED | MF_DISABLED)) !== 0;
+        const system = menuOf(target.systemMenu ?? 0);
+        const inSystem = system && findItem(system, command, 0);
+        if (inSystem || (target.style & WS_SYSMENU) !== 0
+            && SYSTEM_MENU_ITEMS.some(item=>item.id !== 0 && item.id === command))
+        {
+            await (inSystem && grayed(inSystem) ? 0
+                : tell(WM_SYSCOMMAND, command, FROM_ACCELERATOR));
+            return 1;
+        }
+        const bar = (target.style & WS_CHILD) === 0 ? menuOf(target.menu) : null;
+        if (bar && findItem(bar, command, 0))
+        {
+            await tell(WM_INITMENU, bar.handle, 0);
+            const at = bar.items.findIndex((/** @type {any} */ item)=>
+                menuOf(item.submenu) && findItem(menuOf(item.submenu), command, 0));
+            await (at < 0 ? 0 : tell(WM_INITMENUPOPUP, bar.items[at].submenu, at));
+            // Told that its menu is about to be used, the program may have changed it.
+            const found = live(target.hwnd) ? findItem(bar, command, 0) : null;
+            if (!live(target.hwnd) || (target.style & WS_MINIMIZE) !== 0
+                || found && grayed(found))
+            {
+                return 1;
+            }
+        }
+        await tell(WM_COMMAND, FROM_ACCELERATOR | command, 0);
+        return 1;
+    };
+
+    /** @param {number[]} args @returns {number | Promise<number>} */
     const translateAccelerator = ([hwnd, handle, msg])=>{
         const record = accelerators.get(handle >>> 0);
         const target = live(hwnd);
@@ -1751,28 +1822,17 @@ export function createObjectFunctions(options){
         }
         const { MSG } = userLayouts(guest.pointerSize);
         const message = guest.u32(wholeAddress(msg) + MSG.message);
-        if (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN)
+        if (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN
+            && message !== WM_CHAR && message !== WM_SYSCHAR)
         {
             return 0;
         }
         const key = guest.u32(wholeAddress(msg) + MSG.wParam) & 0xffff;
-        const match = record.entries.find((/** @type {any} */ entry)=>
-            entry.key === key
-            && (entry.flags & FVIRTKEY) !== 0
-            && (entry.flags & (FSHIFT | FCONTROL | FALT)) === 0);
-        if (!match)
-        {
-            return 0;
-        }
-        host.queue.post({
-            hwnd: target.hwnd,
-            message: WM_COMMAND,
-            // The high word says an accelerator produced this, not a
-            // menu, which is how a handler tells the two apart.
-            wParam: (1 << 16 | match.command) >>> 0,
-            lParam: 0,
-        });
-        return 1;
+        const held = (keyDown(VK_SHIFT) ? FSHIFT : 0) | (keyDown(VK_CONTROL) ? FCONTROL : 0)
+            | (keyDown(VK_MENU) ? FALT : 0);
+        const match = record.entries.find((/** @type {AcceleratorEntry} */ entry)=>
+            accelerates(entry, message, key, held));
+        return match ? runAccelerator(target, match.command) : 0;
     };
 
     /** @param {any} record @param {number} bar */
@@ -2737,18 +2797,9 @@ export function createObjectFunctions(options){
         },
 
         /**
-         * A match turns the key message into WM_COMMAND, and the caller must
-         * then *not* translate or dispatch it -- which is what the return value
-         * says. Reporting a match without producing the command would swallow
-         * the keystroke; producing it without reporting would deliver both.
-         *
-         * The modifier flags are compared against no keyboard state, because
-         * there is none: an accelerator that requires a modifier cannot be
-         * matched here, and saying so is better than firing a command on the
-         * unmodified key.
-         *
-         * The two spellings differ only in how a WM_CHAR's character is read,
-         * and only virtual-key entries are matched here, so they are one.
+         * A match sends the window WM_COMMAND before it returns, and the caller must then
+         * *not* translate or dispatch the key message, which is what the return value says.
+         * A match answers 1 where no command is sent too: its item grayed, the window disabled.
          */
         TranslateAccelerator: {
             text: true,

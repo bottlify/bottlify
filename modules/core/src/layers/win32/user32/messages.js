@@ -134,6 +134,8 @@ const MOD_HELD = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN;
 
 /** The virtual keys the held-modifier state is read from. */
 const VK_SHIFT = 0x10;
+/** The key of a character no key made (SendInput's KEYEVENTF_UNICODE). */
+const VK_PACKET = 0xe7;
 const VK_CONTROL = 0x11;
 const VK_MENU = 0x12;
 const VK_LWIN = 0x5b;
@@ -325,6 +327,11 @@ export function createMessageQueue(options = {}){
      * @param {{ message: number, wParam: number, lParam?: number, side?: number }} entry
      */
     const takeInput = (thread, { message, wParam, lParam = 0, side = undefined })=>{
+        if ((wParam & 0xffff) === VK_PACKET
+            && (message === WM_KEYDOWN || message === WM_SYSKEYDOWN))
+        {
+            packets.set(thread, lParam >>> 0);
+        }
         const change = inputChange(message, wParam);
         if (change === null)
         {
@@ -481,6 +488,8 @@ export function createMessageQueue(options = {}){
      * @type {{ character: number, lParam: number }[]}
      */
     const composed = [];
+    /** The last VK_PACKET press each thread took, by the lParam it came with. @type {Map<any, number>} */
+    const packets = new Map();
     const COMPOSED_LIMIT = 16;
 
     /**
@@ -552,6 +561,7 @@ export function createMessageQueue(options = {}){
             return;
         }
         synced.delete(id);
+        packets.delete(id);
         looks.delete(id);
         quits.delete(id);
         for (let at = pending.length - 1; at >= 0; at--)
@@ -1147,13 +1157,16 @@ export function createMessageQueue(options = {}){
         },
 
         /**
-         * The character composed for this key press, if the host made one.
+         * The character composed for this key press, if the host made one. A VK_PACKET's is the
+         * one of the last such press the thread took, whatever lParam it is translated with:
+         * PuTTY translates a MSG of its own making.
          *
-         * @param {number} lParam
+         * @param {number} lParam @param {number} [vk]
          * @returns {number | null}
          */
-        takeComposed(lParam){
-            const at = composed.findIndex(entry=>entry.lParam === (lParam >>> 0));
+        takeComposed(lParam, vk = 0){
+            const press = vk === VK_PACKET ? packets.get(running()) ?? lParam : lParam;
+            const at = composed.findIndex(entry=>entry.lParam === (press >>> 0));
             if (at === -1)
             {
                 return null;

@@ -414,6 +414,21 @@ test('ImageList_SetImageCount grows and cuts the list, keeping the images it kee
     assert.equal(drawn(1), 0x333333);
 });
 
+test('the places ImageList_SetImageCount makes in a masked list show nothing', ()=>{
+    // 7-Zip's toolbar shows one of comctl32's own pictures, which are not here: a black square.
+    const m = machine();
+    const list = maskedList(m, [[[0x111111, 0x222222], [false, true]]]);
+    assert.equal(m.fns.ImageList_SetImageCount.handler([list, 3]), 1);
+    const dest = m.target(2);
+    const drawn = (/** @type {number} */ index)=>{
+        dest.fill(0x777777);
+        assert.equal(m.fns.ImageList_Draw.handler([list, index, dest.dc, 0, 0, ILD_NORMAL]), 1);
+        return dest.pixels().slice(0, 2);
+    };
+    assert.deepEqual([0, 1, 2].map(drawn), [[0x111111, 0x777777], [0x777777, 0x777777],
+        [0x777777, 0x777777]]);
+});
+
 /**
  * A masked list of 2x1 images, each given as its two pixels and which of
  * them are transparent.

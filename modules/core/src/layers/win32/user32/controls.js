@@ -659,6 +659,8 @@ export const imagePlace = (record, rect, shape)=>{
  * @property {(hwnd: number, x: number, y: number, width: number, height: number)
  *     => number | Promise<number>} [move]
  *           MoveWindow, for a control that places itself in its parent.
+ * @property {(hwnd: number, parent: number) => number} [setParent]
+ *           SetParent, for a control that takes a window of the program's as its own.
  * @property {(hwnd: number, after: number, x: number, y: number, width: number,
  *     height: number, flags: number, thread?: unknown) => number | Promise<number>} [place]
  *           SetWindowPos with its flags, on the thread named: a frame
