@@ -933,6 +933,8 @@ export function engineContractProblem(engineModule, url){
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending
  *     Regions published; resolves when the batch is instantiated.
+ * @property {() => number} [letGoModules]  Lets go every module held, between slices, for a
+ *     tool that weighs them: how many.
  * @property {() => void} [releaseModules] Release this runtime's shared code at disposal.
  * @property {() => Promise<void>} flush  Writes the store's own bookkeeping (a directory
  *     store's index) before a run ends.

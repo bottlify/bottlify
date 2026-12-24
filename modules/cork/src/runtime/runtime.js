@@ -664,6 +664,8 @@ export function createCorkRuntime(env){
         translatedHere: rt.translatorDemand,
         collectTranslators: rt.collectTranslators,
         detachTranslator,
+        /** Between slices only. */
+        letGoModules: rt.letGoModules,
         /** The runtime's end: nothing of it runs after, and what it shared is given back. */
         releaseModules(){
             endStore();

@@ -197,6 +197,23 @@ threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 read
 
 From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
 
+### Whose memory does a game hold on JavaScriptCore, Safari's engine: the bottle, translated code, the engine's own, garbage?
+
+[`run/jsc-owners.mjs`](run/jsc-owners.mjs): `node tools/run/jsc-owners.mjs --bun PATH --bundle ID --calls N [--args '...'] [--memory MB] [--cork JSON] [--graphics worker] [--root DIR] [--minutes 6]`
+
+```
+Bun 1.5.0, WebKit 98ba5155977261a0fdb17431816ab17b7fff031b, doom3 stopped after 340109 calls, 85 s, the engine of <a98c0f221>
+as it stopped: resident 1052 MB: the bottle 452, malloc and the heaps 485, machine code 72, the rest 43; JS heap 56 live of 113, extra 1594; wasm 35.7 held in 38 modules, 46.4 alive
+    507 MB by size class in 1459943 allocations: 65536 x 2121, 16384 x 7733, 262144 x 238, 96 x 151707, 524288 x 21, 32 x 336351, 448 x 21347, 12288 x 667, 128 x 63171, 48 x 164497
+collected: resident 1010 MB: the bottle 452, malloc and the heaps 455, machine code 60, the rest 43; JS heap 54 live of 109, extra 3126; wasm 35.7 held in 38 modules, 36.0 alive
+    457 MB by size class in 1379965 allocations: 16384 x 7517, 65536 x 1734, 262144 x 218, 96 x 147673, 524288 x 21, 32 x 308470, 448 x 20811, 128 x 60972, 112 x 67632, 48 x 154624
+its modules let go of: resident 904 MB: the bottle 452, malloc and the heaps 365, machine code 44, the rest 43; JS heap 50 live of 93, extra 1078; wasm 0.0 held in 0 modules, 3.0 alive
+    327 MB by size class in 1325726 allocations: 16384 x 6620, 65536 x 701, 262144 x 151, 96 x 146372, 524288 x 19, 32 x 301796, 448 x 20548, 128 x 59053, 112 x 66730, 48 x 150811
+the price of 33.0 MB of wasm let go of: 90 MB of malloc (2.7 a byte), 16 MB of machine code (0.5 a byte)
+```
+
+From `node tools/run/jsc-owners.mjs --bun <bun 1.5.0 from npm> --bundle doom3 --calls 340000 --args '+set com_skipIntroVideos 1 +set r_fullscreen 0 +map game/demo_mc_underground', Doom 3's demo as its level begins, on a98c0f221 with Cellar e1c50ba5, a 4-core Linux VM, 2026-12-24 (the checkout's path shortened)`. Three readings at one place of the program. From `as it stopped` to `collected` is garbage; from there to `its modules let go of` is what the translated code cost, which the last line gives a byte of wasm. The parts of a reading add up to what is resident. `alive` far over `held` is modules a relink replaced and nothing collected. Extra is what JavaScriptCore counts as alive outside its heap and puts its collections off by: twice the bottle at rest. Two arms are compared at the same --calls, never at the same second; one run differs from the next by some 50 MB. No page, no network and no GPU are in it, and Linux is not macOS.
+
 ### How does a dialog's text look on 32 and on 8 bits as the engine draws it, beside smoothed glyphs laid on whole pixels and a plain cut; and does any letter lose its ink unsmoothed?
 
 [`run/text-look.mjs`](run/text-look.mjs): `node tools/run/text-look.mjs [--out DIR]`

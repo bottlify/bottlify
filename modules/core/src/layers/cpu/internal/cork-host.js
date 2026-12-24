@@ -6148,6 +6148,7 @@ function twoBlockRuntime(image, low){
             low.interpretWith?.(entry, entered);
             return image.interpretWith?.(entry, entered);
         },
+        letGoModules: ()=>(image.letGoModules?.() ?? 0) + (low.letGoModules?.() ?? 0),
         releaseModules(){
             image.releaseModules?.();
             low.releaseModules?.();
