@@ -823,9 +823,10 @@ function loadFloat(state, address, size){
     {
         // No IE for a signalling NaN in this format: the SDM's FLD raises it
         // for the narrower ones alone, and the NaN goes on as it is.
-        const high = state.memory.read(address + 8, 2);
+        // From the first byte on: a fault names the lowest that is not there.
         const lo = state.memory.read(address, 4) >>> 0;
         const hi = state.memory.read(address + 4, 4) >>> 0;
+        const high = state.memory.read(address + 8, 2);
         const value = f80ToF64(lo, hi, high);
         if (!Number.isNaN(value))
         {

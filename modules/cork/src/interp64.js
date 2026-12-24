@@ -146,9 +146,9 @@ class WindowMemory {
         if (at < 0)
         {
             let value = 0n;
-            for (let offset = size - 1; offset >= 0; offset--)
+            for (let offset = 0; offset < size; offset++)
             {
-                value = value << 8n | this.read(address + BigInt(offset), 1);
+                value |= this.read(address + BigInt(offset), 1) << BigInt(offset * 8);
             }
             return value;
         }
@@ -160,12 +160,11 @@ class WindowMemory {
             {
                 return BigInt(block.read(low, size) >>> 0);
             }
-            // The last dword first: a read across into a closed page faults before
-            // the value is put together.
+            // The first dword first: a fault names the lowest byte that is not there.
             let value = 0n;
-            for (let offset = size - 4; offset >= 0; offset -= 4)
+            for (let offset = 0; offset < size; offset += 4)
             {
-                value = value << 32n | BigInt(block.read(low + offset, 4) >>> 0);
+                value |= BigInt(block.read(low + offset, 4) >>> 0) << BigInt(offset * 8);
             }
             return value;
         }
