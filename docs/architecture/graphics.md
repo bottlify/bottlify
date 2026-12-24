@@ -330,11 +330,13 @@ flowchart TB
   program cannot map holds none (`unkept`), nor does the backend a copy of the buffer: its bytes go
   to the GPU out of the program's memory, a texture's through room held for the passing, and what is
   asked of them later is copied or read back there; a buffer's bytes that are no whole words are
-  merged with the words they lie in at the frame's end (`mergeBehind`). Kept as before are constant
-  buffers and an indirect draw's arguments (`keptBuffer`), the textures the GPU holds in another
+  merged with the words they lie in at the frame's end (`mergeBehind`). What the program maps lies
+  in its memory: a dynamic texture goes up from there, a dynamic buffer through the backend's copy,
+  the one kept of it, so that a ring's many maps go up as one write. Kept are constant buffers and an
+  indirect draw's arguments (`keptBuffer`), staging resources where they are drawn, the textures the GPU holds in another
   format than the program's, those of a depth buffer's typeless families, and multisampled ones. A
-  device recorded for the graphics worker holds no texture's bytes but the mapped ones', and of
-  buffers those named above; a staging resource copied into out of the GPU's is mapped through the
+  device recorded for the graphics worker holds of all these the constant buffers and arguments the
+  program does not map; a staging resource copied into out of the GPU's is mapped through the
   device that draws (`playedHolds`). It is zero when made, of its length rounded to a page (the cache places it in a block of a power of
   two, or past a quarter of a segment in a segment of its own), under the process's `scratch/<n>/`
   names on the program's thread (in a worker of its own too) and under the root's `resources/<n>/` names in the graphics
