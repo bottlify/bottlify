@@ -2262,35 +2262,42 @@ test('a draw under both programs keeps its block where only what the fixed stage
         assert.equal(last[UNIFORM.modelView + 12], 1);
     });
 
-test('seeded draws fixed, half and wholly under programs are given what each reads', async()=>{
+test('seeded draws fixed, half and wholly under programs, of two contexts in turns, are given'
+    + ' what each reads', async()=>{
     const r = rig();
-    programRig(r);
-    const { context } = r;
-    context.glEnable(GL.TEXTURE_2D);
-    context.glEnable(GL.DEPTH_TEST);
-    context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
-    context.glDisableClientState(GL.COLOR_ARRAY);
+    const second = createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(r.bytes) }, gpu: r.renderer,
+        divergence: detail=>r.divergences.push(detail) });
+    second.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
     let seed = 977;
     const below = (/** @type {number} */ n)=>{
         seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
         return Math.floor(seed / 2 ** 32 * n);
     };
-    // The state as the test keeps it: matrices that only scale, so a product is one of numbers.
-    const now = { projection: 1, modelview: 1, texture: 1, env: 0, colour: 1 };
     const eighths = ()=>(1 + below(4)) / 8;
-    /** @type {(typeof now & { vertex: boolean, fragment: boolean })[]} */
-    const expected = [];
-    const scaled = (/** @type {number} */ mode, /** @type {number} */ by)=>{
-        context.glMatrixMode(mode);
-        context.glLoadIdentity();
-        context.glScalef(by, by, by);
+    /** A context, and its state as the test keeps it: matrices that only scale, so a product is
+     * one of numbers. @param {any} context */
+    const sideOf = context=>{
+        programRig({ ...r, context });
+        context.glEnable(GL.TEXTURE_2D);
+        context.glEnable(GL.DEPTH_TEST);
+        context.glTexEnvi(GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.BLEND);
+        context.glDisableClientState(GL.COLOR_ARRAY);
+        const now = { projection: 1, modelview: 1, texture: 1, env: 0, colour: 1,
+            vertex: true, fragment: true };
+        const scaled = (/** @type {number} */ mode, /** @type {number} */ by)=>{
+            context.glMatrixMode(mode);
+            context.glLoadIdentity();
+            context.glScalef(by, by, by);
+        };
+        scaled(GL.PROJECTION, 1);
+        scaled(GL.MODELVIEW, 1);
+        return { context, now, scaled, expected: /** @type {(typeof now)[]} */ ([]) };
     };
-    scaled(GL.PROJECTION, 1);
-    scaled(GL.MODELVIEW, 1);
-    let vertex = true;
-    let fragment = true;
-    for (let step = 0; step < 3000; step++)
+    const sides = [sideOf(r.context), sideOf(second)];
+    for (let step = 0; step < 6000; step++)
     {
+        const { context, now, scaled, expected } = sides[below(2)];
         const roll = below(10);
         if (roll === 0)
         {
@@ -2316,23 +2323,27 @@ test('seeded draws fixed, half and wholly under programs are given what each rea
         }
         else if (roll === 5)
         {
-            vertex = below(2) === 1;
-            context[vertex ? 'glEnable' : 'glDisable'](GL.VERTEX_PROGRAM_ARB);
+            now.vertex = below(2) === 1;
+            context[now.vertex ? 'glEnable' : 'glDisable'](GL.VERTEX_PROGRAM_ARB);
         }
         else if (roll === 6)
         {
-            fragment = below(2) === 1;
-            context[fragment ? 'glEnable' : 'glDisable'](GL.FRAGMENT_PROGRAM_ARB);
+            now.fragment = below(2) === 1;
+            context[now.fragment ? 'glEnable' : 'glDisable'](GL.FRAGMENT_PROGRAM_ARB);
         }
         else
         {
             // Another depth test than the last draw's: two alike would be joined.
             context.glDepthFunc(expected.length % 2 ? GL.LESS : GL.LEQUAL);
             context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
-            expected.push({ ...now, vertex, fragment });
+            expected.push({ ...now });
         }
     }
-    await r.swap();
+    // Each context's frame is replayed whole, the first's before the second's.
+    r.renderer.present(r.context);
+    r.renderer.present(second);
+    await r.renderer.settled();
+    const expected = sides.flatMap(side=>side.expected);
     const { uniformsBuilt, uniformsReused } = r.renderer.diagnostics();
     assert.ok(uniformsBuilt > 100 && uniformsReused > 100, `${uniformsBuilt} ${uniformsReused}`);
     assert.deepEqual(r.divergences, []);
