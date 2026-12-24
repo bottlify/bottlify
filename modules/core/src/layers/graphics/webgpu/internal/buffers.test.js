@@ -759,7 +759,8 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
         assert.equal(dynamic.held.shadow, 0);
         dynamic.markRead();
         memory[at] ^= 0xff;
-        assert.throws(()=>dynamic.replace(source.subarray(1)), /complete replacement/);
+        assert.throws(()=>dynamic.replace(new GuestSpan(guest, at, size + 1)),
+            /more than the .* it has/);
         assert.equal(dynamic.gpu, first);
         dynamic.replace(source);
         assert.notEqual(dynamic.gpu, first);
@@ -774,6 +775,19 @@ test('full GPU uploads keep frame fragments aligned and retain unsubmitted draws
         assert.equal(write.bufferOffset % 4, 0);
         assert.equal(write.size % 4, 0);
     }
+});
+
+test('a GPU-only buffer filled by less than it holds has those bytes at its start', ()=>{
+    const fake = createFakeDevice();
+    const dynamic = createDynamicBuffer({ device: fake.device, queue: fake.queue, size: 16,
+        usage: 0, keep: false, gpuOnly: true });
+    dynamic.replace(new Uint8Array(16).fill(1));
+    dynamic.markRead();
+    const before = dynamic.gpu;
+    dynamic.replace(new Uint8Array(6).fill(2));
+    assert.notEqual(dynamic.gpu, before, 'a draw not yet submitted reads the one before');
+    assert.deepEqual([...dynamic.gpu.bytes.subarray(0, 6)], [2, 2, 2, 2, 2, 2]);
+    assert.equal(fake.of('writeBuffer').at(-1).size, 4);
 });
 
 test('a buffer\'s one lease, filled again by each lock, gives that lock\'s range alone',
