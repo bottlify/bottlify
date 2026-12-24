@@ -155,7 +155,7 @@ test('a store another thread makes while a look passes is found by that look or 
         const written = [];
         const seen = [0, 0];
         // Each thread's next store may be marked by now and not said: what the looks found
-        // since the one before it was.
+        // since the one before it was, the look under way then among them.
         const since = [new Set(), new Set()];
         let before = new Set();
         let looks = 0;
@@ -174,7 +174,7 @@ test('a store another thread makes while a look passes is found by that look or 
                     missed += now.has(log[n]) || (n === next ? since[thread] : before).has(log[n])
                         ? 0 : 1;
                 }
-                since[thread] = made[thread] < next ? new Set([...since[thread], ...now]) : now;
+                since[thread] = new Set([...made[thread] < next ? since[thread] : before, ...now]);
                 seen[thread] = made[thread];
             });
             before = now;
