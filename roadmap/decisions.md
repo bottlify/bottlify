@@ -3473,3 +3473,11 @@ IDirectDraw7 hands out no IDirect3D7 and refuses a texture with E_NOINTERFACE (W
 `is_ddraw64`); here both work as at 32 bits, one form for both widths. A program that asks and is
 answered draws, where on Windows it would have taken another way or stopped. Of Wine's checks at
 64 bits these stay failed: ddraw7.c 6354, 7792, 8456, 9614, 10530, 11134 and 13424. *2026-12-24.*
+
+**A342. An executor whose tables find no pages does not open, and nothing is moved for it.** Each past
+the first needs 16 MiB in a row, and a bottle long in use rarely has them free. Making them - the
+program's frames moved aside or put out - would be done on the process's thread in the middle of a
+frame, which the program shows as a hitch; without that executor it only runs as it did. So the
+pages are taken if they are free, else asked for again a second later, and the report counts the
+refusals (`executorRoom`). Until 2026-12-24 every process took the tables of all it was allowed at
+its birth: 49 MiB of a bottle at four, used or not. *2026-12-24.*

@@ -2439,6 +2439,7 @@ export function createHarness(canvas, how = {}){
         result.instructions = metrics('cpu').instructions ?? null;
         // Whether its threads would have had work for one executor more, or have it now.
         result.executorNeed = metrics('kernel').executorNeed ?? null;
+        result.executorRoom = metrics('cpu').executorRoom ?? null;
         result.together = metrics('kernel').parallel ? { ...metrics('kernel').parallel,
             threads: typeof metrics('kernel').threadTimes === 'string'
                 ? JSON.parse(metrics('kernel').threadTimes) : {} } : null;

@@ -1381,7 +1381,7 @@ function describe(result, context, calls, symbols){
     {
         say(`  ${line}`);
     }
-    for (const line of describeNeed(result.executorNeed))
+    for (const line of describeNeed(result.executorNeed, result.executorRoom))
     {
         say(`  ${line}`);
     }
