@@ -295,7 +295,8 @@ for the access keeps testing one window for several (`closedReached`).
   code lies on a thread's stack (`looseStacks`), and in one run while no frame may lie elsewhere,
   since a program's stack may lie in any memory of its own. In one run esp is compared with how far the
   run's memory reaches wherever it is moved anywhere (`looseInRun`): a stack past that has the process read the
-  frame table from then on, and an esp that is no address there is run by the interpreter. Once code is
+  frame table from then on, and an esp that is no address there is run by the interpreter, a
+  program that counts so for long reading the table as well. Once code is
   translated on a stack, every region checks
   those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
   code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
