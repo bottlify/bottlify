@@ -40,7 +40,6 @@ import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
-import { createRunStrays } from './run-strays.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -168,6 +167,10 @@ const UNTIERED_KEPT = 16;
  * run the whole stretch.
  */
 const WASM_AFTER = 8192;
+
+/** Instructions interpreted with esp off the run and no memory under it (`stackPastRun`) before
+ * the process's stacks are tested instead: a program that counts in esp is no slower for it. */
+const ESP_ASTRAY = 2 ** 16;
 /**
  * How long one access is asked again for a page other threads change each time, no
  * instruction run between: past it the access is the program's fault, and a loss said.
@@ -437,7 +440,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
  * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
- *     the frame table from then on (`flatSpace`), slower by a tenth.
+ *     the frame table from then on, all of it (`flatSpace`): one region that misses the run
+ *     goes to the table alone and is not told
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -2688,35 +2692,46 @@ export function createCorkHost(config){
     /** How many bytes of the space's one run its memory reaches, as last seen. */
     const runEnd = ()=>(topWord === null ? /** @type {NonNullable<typeof spaceRun>} */ (spaceRun)
         .bytes : topSeen * 0x10000);
+    /** Instructions interpreted while esp was a number off the run (`stackPastRun`). */
+    let espAstray = 0;
+    /** Whether esp lies in what the run's memory reaches, by the top last looked at. */
+    const espInRun = ()=>(!long || blockView.getUint32(inBlock.regs + 4 * 8 + 4, true) === 0)
+        && engine.runReaches(blockView.getUint32(inBlock.regs + 4 * (long ? 8 : 4), true),
+            runEnd());
     /**
-     * Whether esp lies where code read as the space's one run cannot go: its accesses through
-     * esp are plain ones, which trap past what the memory reaches. Where memory of the program's
-     * lies there it is a stack of its own, and the code gives way to the frame table at once;
-     * elsewhere esp is a number, and what runs until it is an address again is interpreted.
+     * What to do where esp lies off the space's one run, whose code makes plain accesses
+     * through it: 0, nothing, it does not or they are tested by now. 2, they are from here on:
+     * memory of the program's lies there, so it is a stack of its own. 1, interpret: no memory
+     * does, so it is a number for a while, or for so long that it is taken for a stack.
+     *
+     * @returns {0 | 1 | 2}
      */
     const stackPastRun = ()=>{
         if (spaceRun === null || runLeft !== null || runSeen !== RUN_WHOLE)
         {
-            return false;
+            return 0;
         }
-        const esp = blockView.getUint32(inBlock.regs + 4 * 4, true);
-        if (engine.runReaches(esp, runEnd()))
+        if (espInRun())
         {
-            return false;
+            return 0;
         }
         followTop();
-        if (engine.runReaches(esp, runEnd()))
+        if (espInRun() || !runtime.stacksLoose())
         {
-            return false;
+            return 0;
         }
+        const at = inBlock.regs + 4 * (long ? 8 : 4);
+        const esp = blockView.getUint32(at, true)
+            + (long ? blockView.getUint32(at + 4, true) * 2 ** 32 : 0);
+        const frame = Math.floor((esp - 1) / 0x10000);
         // The engine has memory of its own in the null range, where no stack lies.
-        if (esp > engine.NULL_RANGE && isBacked(esp - 1 >>> 16))
+        if (espAstray < ESP_ASTRAY
+            && !(esp > engine.NULL_RANGE && frame < spaceFrames && isBacked(frame)))
         {
-            leftFor = 'a stack lies where its run does not reach';
-            runtime.runLeft?.(true);
-            return false;
+            return 1;
         }
-        return true;
+        runtime.stackOffRun();
+        return 2;
     };
 
     /** The trap the call channel reaches: run the handler, answer whether to leave
@@ -2743,8 +2758,7 @@ export function createCorkHost(config){
         // A call that changed how the run is read ends the turn: the code that made it, and
         // its callers waiting in wasm, read as it was. So does one that comes back on a stack
         // past the run.
-        const left = runLeft;
-        const off = stackPastRun() || runLeft !== left;
+        const off = stackPastRun() !== 0;
         return followRun() || off || halted || stopped ? 2 : eip() !== at ? 1 : 0;
     };
 
@@ -2988,14 +3002,10 @@ export function createCorkHost(config){
         // To below the count a start is asked for at, which each comes to again as it runs.
         onRegionsDropped: ()=>halveCounts(hotWords,
             32 - Math.clz32(Math.floor(255 / hotThreshold))),
-        onFramesMapped: (/** @type {boolean} */ strayed)=>{
+        onFramesMapped: ()=>{
             if (spaceRun === null || runLeft !== null)
             {
                 return;
-            }
-            if (strayed && leftFor === NOT_FOUND)
-            {
-                leftFor = 'another executor of it met what its run does not have';
             }
             fold();
             runLeft = { why: leftFor, after: totals.retired, ...homesNow() };
@@ -3346,27 +3356,18 @@ export function createCorkHost(config){
         halted = true;
     };
 
-    const runStrays = createRunStrays(now, strays);
-    /** An access flat code left to the interpreter.
-     * @param {number} ran  the instructions the interpreter ran for it */
-    const noteStray = ran=>{
-        const why = runStrays.note(ran);
-        if (why !== null)
-        {
-            leftFor = why;
-            runtime.runLeft?.(true);
-        }
-    };
+    /** An access flat code left to the interpreter, which made it. @param {number} at */
+    const noteStray = at=>runtime.runMissed?.(at);
     /**
      * A fault translated code or the wasm tier left with, before the instruction: a #GP there
      * is for a page the program cannot reach, whose address neither carries, so the
      * instruction runs once more on the JavaScript interpreter, which raises it with the
      * address, or runs it if the page was opened meanwhile.
      *
-     * @param {number} vector
+     * @param {number} vector @param {boolean} [flat]  translated code left with it
      * @returns {number}  the instructions run
      */
-    const takeTieredFault = vector=>{
+    const takeTieredFault = (vector, flat = false)=>{
         if (vector !== GENERAL_PROTECTION)
         {
             takeFault(vector);
@@ -3374,10 +3375,11 @@ export function createCorkHost(config){
         }
         // Past the top its code was made to know, which may have risen since.
         followTop();
-        const ran = interpretJs(eip(), 1, true, false, false);
-        if (spaceRun !== null && ran > 0)
+        const at = eip();
+        const ran = interpretJs(at, 1, true, false, false);
+        if (flat && spaceRun !== null && ran > 0)
         {
-            noteStray(ran);
+            noteStray(at);
         }
         return ran;
     };
@@ -3974,12 +3976,12 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
-            const off = stackPastRun();
+            const astray = stackPastRun() === 1;
             const entry = exact ? -1 : runtime.entryOf(at, x87Top());
-            if (entry >= 0 && off)
+            if (entry >= 0 && astray)
             {
                 const forced = interpretRange(at, remaining, true);
-                noteStray(forced);
+                espAstray += forced;
                 remaining -= forced;
                 ran += forced;
                 jumpedIn = false;
@@ -4062,7 +4064,7 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'fault')
                 {
-                    ran += takeTieredFault(exit.vector);
+                    ran += takeTieredFault(exit.vector, true);
                     remaining--;
                     retried = true;
                     continue;
@@ -4101,7 +4103,7 @@ export function createCorkHost(config){
                         && (pastRun || runSeen === RUN_AWAY))
                     {
                         // Its window of accesses lies on such a page, or on code just written.
-                        noteStray(forced);
+                        noteStray(at);
                     }
                     remaining -= forced;
                     ran += forced;
@@ -5720,6 +5722,12 @@ function twoBlockRuntime(image, low){
         },
         noteHot: byRip('noteHot'),
         missAt: byRip('missAt'),
+        runMissed: byRip('runMissed'),
+        stacksLoose: ()=>image.stacksLoose() || low.stacksLoose(),
+        stackOffRun: ()=>{
+            image.stackOffRun();
+            low.stackOffRun();
+        },
         storesTested,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.
