@@ -550,7 +550,7 @@ export function createVersionFunctions(host){
             /** @param {number[]} args */
             handler: ([flags, fileName, , appDir, curDir, curDirLen, destDir, destDirLen])=>{
                 const leaf = narrow(fileName);
-                const shared = ((flags >>> 0) & VFFF_ISSHAREDFILE) !== 0;
+                const shared = (flags & VFFF_ISSHAREDFILE) !== 0;
                 const application = narrow(appDir);
                 const destination = shared ? SYSTEM_DIRECTORY : application;
                 // Where OpenFile would find a copy: the program's directory, the
@@ -706,7 +706,7 @@ export function createVersionFunctions(host){
                         : installed(poured);
                 }) ?? VIF_CANNOTREADSRC;
                 if (!files.stat(destination)?.exists
-                    || ((flags >>> 0) & VIFF_FORCEINSTALL) !== 0)
+                    || (flags & VIFF_FORCEINSTALL) !== 0)
                 {
                     return install();
                 }

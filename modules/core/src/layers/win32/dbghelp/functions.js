@@ -403,7 +403,7 @@ export function createDbghelpFunctions(host){
             sig: 'DWORD SymSetOptions(DWORD SymOptions)',
             /** @param {number[]} args */
             handler: ([value])=>{
-                options = value >>> 0;
+                options = value;
                 return options;
             },
         },
@@ -485,7 +485,7 @@ export function createDbghelpFunctions(host){
                 + 'DWORD SearchPathLength)',
             /** @param {number[]} args */
             handler: ([, out, room])=>{
-                if (!out || (room >>> 0) < searchPath.length + 1)
+                if (!out || room < searchPath.length + 1)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
@@ -563,12 +563,12 @@ export function createDbghelpFunctions(host){
                 + 'PCSTR ModuleName, DWORD BaseOfDll, DWORD SizeOfDll)',
             /** @param {number[]} args */
             handler: ([, , , , base])=>{
-                if ((base >>> 0) === 0)
+                if (base === 0)
                 {
                     return fail(0, ERROR_MOD_NOT_FOUND);
                 }
-                session.bases.add(base >>> 0);
-                return base >>> 0;
+                session.bases.add(base);
+                return base;
             },
         },
 
@@ -665,7 +665,7 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SymGetModuleInfo(HANDLE hProcess, DWORD dwAddr, '
                 + 'PIMAGEHLP_MODULE ModuleInfo)',
             /** @param {number[]} args */
-            handler: ([, address, info])=>describeModule(address >>> 0, info, MODULE),
+            handler: ([, address, info])=>describeModule(address, info, MODULE),
         },
         SymGetModuleInfo64: {
             sig: 'BOOL SymGetModuleInfo64(HANDLE hProcess, DWORD64 qwAddr, '
@@ -692,7 +692,7 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SymEnumerateSymbols(HANDLE hProcess, DWORD BaseOfDll, '
                 + 'PSYM_ENUMSYMBOLS_CALLBACK EnumSymbolsCallback, PVOID UserContext)',
             /** @param {number[]} args */
-            handler: ([, base])=>(moduleBase(base >>> 0) !== 0 ? 1 : fail(0, ERROR_MOD_NOT_FOUND)),
+            handler: ([, base])=>(moduleBase(base) !== 0 ? 1 : fail(0, ERROR_MOD_NOT_FOUND)),
         },
 
         /**
@@ -743,11 +743,11 @@ export function createDbghelpFunctions(host){
             /** @param {number[]} args */
             handler: ([name, output, size])=>{
                 const text = name === 0 ? '' : guest.cstr(name, 260);
-                if (text.startsWith('?') || !output || (size >>> 0) === 0)
+                if (text.startsWith('?') || !output || size === 0)
                 {
                     return fail(0, ERROR_INVALID_PARAMETER);
                 }
-                return guest.writeAnsi(output, text, size >>> 0);
+                return guest.writeAnsi(output, text, size);
             },
         },
     };

@@ -186,11 +186,11 @@ export function createWinhttpFunctions(host){
             sig: 'BOOL WinHttpCloseHandle(HINTERNET hInternet)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if (!handles.has(handle >>> 0))
+                if (!handles.has(handle))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                close(handle >>> 0);
+                close(handle);
                 return 1;
             },
         },
@@ -222,7 +222,7 @@ export function createWinhttpFunctions(host){
                 + 'DWORD dwBufferLength)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                if ((handle >>> 0) === 0)
+                if (handle === 0)
                 {
                     return 1;
                 }
@@ -255,7 +255,7 @@ export function createWinhttpFunctions(host){
                 + 'LPWSTR *ppwszAutoConfigUrl)',
             /** @param {number[]} args */
             handler: ([flags, out])=>{
-                if ((flags >>> 0) === 0 || !out)
+                if (flags === 0 || !out)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -298,7 +298,7 @@ export function createWinhttpFunctions(host){
                 + 'DWORD_PTR dwReserved)',
             /** @param {number[]} args */
             handler: ([handle, callback])=>{
-                const entry = handles.get(handle >>> 0);
+                const entry = handles.get(handle);
                 if (!entry)
                 {
                     return fail(ERROR_INVALID_HANDLE, INVALID_STATUS_CALLBACK);
@@ -325,8 +325,8 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const text = (length >>> 0) === 0 ? guest.wstr(url, MAX_URL * 2)
-                    : guest.text(url, true, (length >>> 0) * 2, true);
+                const text = length === 0 ? guest.wstr(url, MAX_URL * 2)
+                    : guest.text(url, true, length * 2, true);
                 const cracked = crackUrl(text);
                 if (!cracked)
                 {
@@ -388,7 +388,7 @@ export function createWinhttpFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                return open('connect', session >>> 0);
+                return open('connect', session);
             },
         },
 
@@ -399,7 +399,7 @@ export function createWinhttpFunctions(host){
             /** @param {number[]} args */
             handler: ([connect])=>{
                 const { error } = handleOf(connect, ['connect']);
-                return error ? fail(error) : open('request', connect >>> 0);
+                return error ? fail(error) : open('request', connect);
             },
         },
 
@@ -487,7 +487,7 @@ export function createWinhttpFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                guest.setPtr(out, open('resolver', session >>> 0));
+                guest.setPtr(out, open('resolver', session));
                 return 0;
             },
         },

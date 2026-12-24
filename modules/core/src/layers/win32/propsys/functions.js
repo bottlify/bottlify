@@ -580,7 +580,7 @@ export function createPropsysFunctions(host){
         PropVariantToString: { sig: 'HRESULT PropVariantToString(REFPROPVARIANT, PWSTR buffer, '
                                    + 'UINT cch)',
         handler: (/** @type {number[]} */ [pv, buffer, cch])=>{
-            if (!pv || !buffer || (cch >>> 0) === 0)
+            if (!pv || !buffer || cch === 0)
             {
                 return E_INVALIDARG;
             }
@@ -590,8 +590,8 @@ export function createPropsysFunctions(host){
                 guest.set16(buffer, 0);
                 return hr;
             }
-            guest.setText(buffer, value, true, cch >>> 0);
-            return value.length < (cch >>> 0) ? S_OK : INSUFFICIENT_BUFFER;
+            guest.setText(buffer, value, true, cch);
+            return value.length < cch ? S_OK : INSUFFICIENT_BUFFER;
         } },
         PropVariantToStringAlloc: { sig: 'HRESULT PropVariantToStringAlloc(REFPROPVARIANT, '
                                         + 'PWSTR *)',
@@ -633,16 +633,16 @@ export function createPropsysFunctions(host){
         InitPropVariantFromBuffer: { sig: 'HRESULT InitPropVariantFromBuffer(const void *, UINT, '
                                          + 'PROPVARIANT *)',
         handler: (/** @type {number[]} */ [data, size, out])=>{
-            return recordOf(out, VT.VECTOR | VT.UI1, taskFrom(data, size >>> 0), size >>> 0);
+            return recordOf(out, VT.VECTOR | VT.UI1, taskFrom(data, size), size);
         } },
         InitVariantFromBuffer: { sig: 'HRESULT InitVariantFromBuffer(const void *, UINT, '
                                      + 'VARIANT *)',
         handler: (/** @type {number[]} */ [data, size, out])=>{
-            if (size >>> 0)
+            if (size)
             {
-                verifyGuestRange(guest, data, size >>> 0);
+                verifyGuestRange(guest, data, size);
             }
-            return recordOf(out, VT.ARRAY | VT.UI1, host.byteArrayFrom?.(data, size >>> 0) ?? 0);
+            return recordOf(out, VT.ARRAY | VT.UI1, host.byteArrayFrom?.(data, size) ?? 0);
         } },
         InitPropVariantFromCLSID: { sig: 'HRESULT InitPropVariantFromCLSID(REFCLSID, '
                                         + 'PROPVARIANT *)',
@@ -656,16 +656,15 @@ export function createPropsysFunctions(host){
             sig: 'HRESULT InitPropVariantFromStringVector(PCWSTR *strings, '
             + 'ULONG count, PROPVARIANT *)',
             handler: (/** @type {number[]} */ [strings, count, out])=>{
-                const n = count >>> 0;
                 const step = guest.pointerSize;
-                const vector = host.heap.allocate(Math.max(n * step, 1));
+                const vector = host.heap.allocate(Math.max(count * step, 1));
                 if (vector === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 /** @type {number[]} */
                 const copies = [];
-                for (let i = 0; i < n; i++)
+                for (let i = 0; i < count; i++)
                 {
                     const copy = taskText(guest.wstr(guest.ptr(strings + i * step)));
                     if (copy === 0)
@@ -677,7 +676,7 @@ export function createPropsysFunctions(host){
                     copies.push(copy);
                 }
                 copies.forEach((copy, i)=>guest.setPtr(vector + i * step, copy));
-                return recordOf(out, VT.VECTOR | VT.LPWSTR, vector, n);
+                return recordOf(out, VT.VECTOR | VT.LPWSTR, vector, count);
             },
         },
         /**
