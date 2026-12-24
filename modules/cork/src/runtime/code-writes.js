@@ -582,7 +582,7 @@ export function createCodeWrites(state){
         }
         if ((raised & SharedSwitch.FRAMES_MAPPED) !== 0)
         {
-            rt.framesMapped(undefined, (raised & SharedSwitch.STRAYED) !== 0);
+            rt.framesMapped();
         }
         else if ((raised & SharedSwitch.CLOSED_UNDER_FLAT) !== 0)
         {

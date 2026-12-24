@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import { bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { Fault, interpret, blockState } from './interp.js';
+import { Fault, blockState, forgetRuns, interpret } from './interp.js';
 import { createState } from './ir.js';
 import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, tablesSize } from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
@@ -71,6 +71,45 @@ test('code rewritten in place is decoded again, not answered from the cache', ()
     m.state.halted = false;
     interpret(m.state, 100);
     assert.equal(m.state.reg[0], 9);
+});
+
+test('a run met since the last time runs were forgotten is kept, and one not met goes', ()=>{
+    // At 0x1000 and 0x2000 each: mov eax, 5; hlt. A decode reads the bytes; a run kept is
+    // only compared with them.
+    const m = machine();
+    let reads = 0;
+    const { memory } = m.state;
+    const { read } = memory;
+    memory.read = (address, size)=>{
+        reads++;
+        return read(address, size);
+    };
+    memory.same = (address, bytes)=>bytes.every((byte, at)=>m.ram[address + at] === byte);
+    /** Runs the program there; how many bytes were read for it. @param {number} at */
+    const run = at=>{
+        reads = 0;
+        m.state.eip = at;
+        m.state.halted = false;
+        interpret(m.state, 100);
+        assert.equal(m.state.reg[0], 5);
+        return reads;
+    };
+    for (const at of [0x1000, 0x2000])
+    {
+        m.ram.set([0xb8, 5, 0, 0, 0, 0xf4], at);
+        assert.ok(run(at) > 0, 'decoded as it is first met');
+    }
+    forgetRuns(m.state);
+    assert.equal(run(0x1000), 0, 'kept');
+    forgetRuns(m.state);
+    assert.equal(run(0x1000), 0, 'met in between, kept again');
+    assert.ok(run(0x2000) > 0, 'not met for two of them, gone');
+    m.ram[0x1001] = 6;
+    forgetRuns(m.state);
+    m.state.eip = 0x1000;
+    m.state.halted = false;
+    interpret(m.state, 100);
+    assert.equal(m.state.reg[0], 6, 'an old run is held against the bytes as they are now');
 });
 
 test('a budget bounds a loop', ()=>{
