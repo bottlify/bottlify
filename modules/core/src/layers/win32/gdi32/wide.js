@@ -115,13 +115,36 @@ export function ellipseAt({ x, y }, radiusX, radiusY){
 /** @param {Point} at @param {number} half */
 const discAt = (at, half)=>ellipseAt(at, half, half);
 
+/** @typedef {{ left: number, top: number, right: number, bottom: number }} Rect */
+
+/**
+ * How far along the line from `from` it enters a rectangle and leaves it, both its length where
+ * it never does.
+ *
+ * @param {Point} from @param {Point} to @param {number} length @param {Rect} rect
+ */
+function inside(from, to, length, rect){
+    let [enters, leaves] = [0, 1];
+    for (const [at, by, low, high] of [[from.x, to.x - from.x, rect.left, rect.right],
+        [from.y, to.y - from.y, rect.top, rect.bottom]])
+    {
+        const [one, other] = by === 0 ? at >= low && at <= high ? [0, 1] : [1, 0]
+            : [(low - at) / by, (high - at) / by];
+        enters = Math.max(enters, by === 0 ? one : Math.min(one, other));
+        leaves = Math.min(leaves, by === 0 ? other : Math.max(one, other));
+    }
+    return enters < leaves ? [enters * length, leaves * length] : [length, length];
+}
+
 /**
  * The painted runs of a dashed stroke, each a stroke of its own that turns where the line does.
+ * Dashes outside `within` are left out: a line may be millions of pixels long.
  *
- * @param {Point[]} points @param {number[]} dashes
+ * @param {Point[]} points @param {number[]} dashes @param {Rect | null} within
  * @returns {Point[][]}
  */
-function dashed(points, dashes){
+function dashed(points, dashes, within){
+    const all = dashes.reduce((sum, one)=>sum + one, 0);
     /** @type {Point[][]} */
     const runs = [];
     let [which, left] = [0, dashes[0]];
@@ -130,12 +153,23 @@ function dashed(points, dashes){
     {
         const [from, to] = [points[index - 1], points[index]];
         const length = Math.hypot(to.x - from.x, to.y - from.y);
+        const [enters, leaves] = within ? inside(from, to, length, within) : [0, length];
+        const pointAt = (/** @type {number} */ far)=>({ x: from.x + (to.x - from.x) * far / length,
+            y: from.y + (to.y - from.y) * far / length });
         let done = 0;
         while (length - done > left)
         {
+            // Whole rounds of the dashes, before where it enters or after where it left.
+            const rounds = Math.floor(((done < enters ? enters : done >= leaves ? length : done)
+                - done - left) / all);
+            if (rounds > 0)
+            {
+                done += rounds * all;
+                run = [pointAt(done)];
+                continue;
+            }
             done += left;
-            const at = { x: from.x + (to.x - from.x) * done / length,
-                y: from.y + (to.y - from.y) * done / length };
+            const at = pointAt(done);
             if (which % 2 === 0)
             {
                 runs.push([...run, at]);
@@ -155,9 +189,10 @@ function dashed(points, dashes){
  * that a filler that asks at the centres of pixels fills what the pen covers.
  *
  * @param {Point[]} through @param {boolean} closed @param {Nib} nib
+ * @param {Rect} [clip]  Where it is drawn: dashes that reach nothing of it may be left out.
  * @returns {Point[][]}
  */
-export function strokeFigures(through, closed, nib){
+export function strokeFigures(through, closed, nib, clip){
     const half = nib.width / 2;
     const points = through.map(({ x, y })=>({ x: x + 0.5, y: y + 0.5 }))
         .filter((point, index, all)=>index === 0 || point.x !== all[index - 1].x
@@ -181,7 +216,11 @@ export function strokeFigures(through, closed, nib){
     }
     if (nib.dashes)
     {
-        return dashed(closed ? [...points, points[0]] : points, nib.dashes)
+        // A dash reaches past its line by its corners, a round of the dashes past its place.
+        const by = nib.width * 2 + nib.dashes.reduce((sum, one)=>sum + one, 0);
+        const within = clip ? { left: clip.left - by, top: clip.top - by, right: clip.right + by,
+            bottom: clip.bottom + by } : null;
+        return dashed(closed ? [...points, points[0]] : points, nib.dashes, within)
             .flatMap(run=>outline(run, false, nib));
     }
     return outline(points, closed, nib);
