@@ -12,7 +12,7 @@
  * `copies` has them the same too and a `rep movsd` of the counter and what lies after it.
  * One that `adds` counts in an SSE register, `drawsAdds` does both, and `fills` writes what it
  * counts into the next of a ring's words and leaves it under esp. A
- * `moved` one does as the plain one on a stack of its own, past the counter.
+ * `moved` one waits on a stack of its own and counts in a word under its esp.
  *
  *     node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds | fills | moved]
  *
@@ -29,13 +29,15 @@ const u32 = value=>[...new Uint8Array(Uint32Array.of(value).buffer)];
 
 /** Where the waiting thread's code lies in the code section. */
 const WAITER = 0x200;
+/** Where a `moved` one's own stack lies, above every thread's. */
+const OWN = 0x20000000;
 
 /** @param {{ rounds?: number, turn?: 'draws' | 'still' | 'copies' | 'adds'
  *     | 'drawsAdds' | 'fills' | 'moved' }} [shape] @returns {Uint8Array} */
 export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
     return buildExe({
         imports: { 'KERNEL32.dll': ['CreateThread', 'WaitForSingleObject', 'GetACP',
-            'ExitProcess'] },
+            'ExitProcess', 'VirtualAlloc'] },
         // The data on pages of its own: a store beside code is checked against it.
         codeSize: 0x1000,
         data: { flag: u32(0), counter: u32(0), table: new Array(4 * 256).fill(0) },
@@ -55,7 +57,8 @@ export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
                 0xa1, ...u32(at('counter')), 0x83, 0xe0, 0x7f, // mov eax, [counter]; and eax, 7Fh
                 0x50, 0xff, 0x15, ...u32(iat('ExitProcess')));
             const wait = [
-                0xff, 0x05, ...u32(at('counter')), //  L: inc dword [counter]
+                ...turn === 'moved' ? [0xff, 0x44, 0x24, 0xc0] // L: inc dword [esp - 0x40]
+                    : [0xff, 0x05, ...u32(at('counter'))], //     L: inc dword [counter]
                 ...turn !== 'copies' ? [] : [
                     0x57, 0xbe, ...u32(at('counter')), // push edi; mov esi, counter
                     0xbf, ...u32(at('table') + 0x200), 0xb9, ...u32(0x40), // to the table's half
@@ -86,7 +89,11 @@ export function spinProgram({ rounds = 3, turn = 'draws' } = {}){
             ];
             const waiter = [
                 0x89, 0xe5, //                         mov ebp, esp
-                ...turn !== 'moved' ? [] : [0xbc, ...u32(at('table') + 0x3f0)], // mov esp, ...
+                ...turn !== 'moved' ? [] : [
+                    0x6a, 0x04, 0x68, ...u32(0x3000), 0x68, ...u32(0x10000), 0x68, ...u32(OWN),
+                    0xff, 0x15, ...u32(iat('VirtualAlloc')), // VirtualAlloc(OWN, 64 KB, ...)
+                    0xbc, ...u32(OWN + 0x8000), //          mov esp, OWN + 0x8000
+                ],
                 0xbf, ...u32(rounds), 0x31, 0xc0, //   mov edi, ROUNDS; xor eax, eax
                 ...round, 0x0f, 0x85, ...u32(-(round.length + 6)), // jnz R
                 0x89, 0xec, 0x31, 0xc0, 0xc2, 0x04, 0x00, // mov esp, ebp; xor eax, eax; ret 4
