@@ -1495,7 +1495,7 @@ export function createRecording(options){
 
     /**
      * A buffer's unlocked ranges as the one its device reads: from the first to the last of
-     * them, in the whole words the GPU's queue takes.
+     * them.
      *
      * @param {Locked[]} ranges  one at least, made one in place
      */
@@ -1507,14 +1507,38 @@ export function createRecording(options){
             from = Math.min(from, address);
             to = Math.max(to, address + extentOf(address, length));
         }
-        from -= from % 4;
         ranges.length = 1;
-        ranges[0] = { address: from, length: Math.ceil((to - from) / 4) * 4 };
+        ranges[0] = { address: from, length: to - from };
         return ranges;
     };
 
-    /** @param {any} target @param {Locked[]} ranges */
+    /**
+     * The ranges of `list` from its place `at` on, handed over in the whole words the GPU's
+     * queue takes: the played side reads the bytes beside them too, which the program may
+     * be writing unless they are lent as well.
+     *
+     * @param {NumberList} list @param {number} at
+     */
+    const inWholeWords = (list, at)=>{
+        for (let index = at; index < list.length; index += 2)
+        {
+            const address = list.at(index);
+            const start = address - address % 4;
+            const end = address + list.at(index + 1);
+            list.set(index, start);
+            list.set(index + 1, extentOf(start, Math.ceil((end - start) / 4) * 4));
+        }
+    };
+
+    /**
+     * What is noted as sent is the range to the byte (`changedIn`), not the words it is
+     * handed over in: the played side takes in what was locked, and the next lock may
+     * begin inside a word.
+     *
+     * @param {any} target @param {Locked[]} ranges
+     */
     const handOver = (target, ranges)=>{
+        const before = handed.length;
         const sent = sentTo(target);
         if (!sent)
         {
@@ -1540,6 +1564,7 @@ export function createRecording(options){
             handed.push(range.address);
             handed.push(extent);
         }
+        inWholeWords(handed, before);
     };
 
     /**
