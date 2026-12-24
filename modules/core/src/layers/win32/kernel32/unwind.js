@@ -68,7 +68,8 @@ const CHAIN_LIMIT = 32;
  * @property {bigint[]} gpr     rax..r15, in the encoding's order.
  * @property {number} rip
  * @property {number} eflags
- * @property {Uint8Array} xmm   Sixteen registers of sixteen bytes.
+ * @property {Uint8Array} xmm   Sixteen registers of sixteen bytes, shared by a
+ *     context's copies: whoever changes one gives its context another array (`ownXmm`).
  * @property {number} mxcsr
  */
 
@@ -78,8 +79,19 @@ const CHAIN_LIMIT = 32;
  */
 export const copyContext = context=>({
     gpr: context.gpr.slice(), rip: context.rip, eflags: context.eflags,
-    xmm: context.xmm.slice(), mxcsr: context.mxcsr,
+    xmm: context.xmm, mxcsr: context.mxcsr,
 });
+
+/**
+ * A context's XMM registers as an array of its own, to be written in: a walk copies
+ * its context for every frame, and hardly a frame saves one of them.
+ *
+ * @param {UnwindContext} context
+ */
+export const ownXmm = context=>{
+    context.xmm = context.xmm.slice();
+    return context.xmm;
+};
 
 /**
  * RSP as an address, whole: a stack is below 4 GiB as the kernel lays them
@@ -120,11 +132,18 @@ export const stackOf = context=>Number(BigInt.asUintN(64, context.gpr[RSP]));
  *     The routine of ours an address lies in: guest code with no unwind data of its own.
  * @property {(read: (at: number) => number, address: number) => any} [instructionAt]
  *     The instruction there, decoded.
- * @property {(entry: number, args: number[]) => Promise<number | bigint>} [callGuest]
- *     Calls a routine of the program's and answers RAX: how a range a program
- *     described with RtlInstallFunctionTableCallback is asked for its entry.
- *     Absent, such a range has none.
  */
+
+/**
+ * How a routine of the program's that finds a range's entry is called, RCX and
+ * RDX given: answers RAX.
+ *
+ * @typedef {(entry: number, rcx: number, rdx: number) => Generator<any, bigint, any>} Ask
+ */
+/** Where the thread's stack rests: for a lookup with nothing laid below it. @type {Ask} */
+const asked = function*(entry, rcx, rdx){
+    return yield { entry, args: [rcx, rdx], wide: true };
+};
 
 /**
  * How many slots an operation takes, its own included.
@@ -282,19 +301,19 @@ export function createUnwinder(host){
      * callback range holding `pc`, which answers a RUNTIME_FUNCTION relative
      * to the range's base or NULL.
      *
-     * @param {number} pc
-     * @returns {Promise<FunctionEntry | null>}
+     * @param {number} pc @param {Ask} [ask]
+     * @returns {Generator<any, FunctionEntry | null, any>}
      */
-    const resolve = async pc=>{
+    const resolve = function*(pc, ask = asked){
         const found = lookup(pc);
         const range = found ? undefined : callbackFor(pc);
-        if (!range || !host.callGuest)
+        if (!range)
         {
             return found;
         }
         // RAX whole: the RUNTIME_FUNCTION may lie past 4 GiB with the code.
-        const answered = await host.callGuest(range.callback, [wholeAddress(pc), range.context]);
-        const entry = Number(BigInt.asUintN(64, BigInt(answered)));
+        const entry = Number(BigInt.asUintN(64,
+            yield* ask(range.callback, wholeAddress(pc), range.context)));
         return entry === 0 ? null : entryAt(range.base, entry);
     };
 
@@ -323,17 +342,17 @@ export function createUnwinder(host){
     };
 
     /**
-     * The context once the rest of an epilogue has run, null where `pc` is in none: `add rsp, n`
-     * or `lea rsp, [frame register + n]` at most once, pops of non-volatile registers, then a
-     * return or a jump out of the function, all the specification allows.
+     * Whether the instructions at `pc` are the rest of an epilogue: `add rsp, n` or
+     * `lea rsp, [frame register + n]` at most once, pops of non-volatile registers, then a
+     * return or a jump out of the function, all the specification allows. If so `context` is
+     * left as it is once they have run; the code is read to its end first.
      *
      * @param {FunctionEntry} fn @param {number} pc @param {UnwindContext} context
      * @param {number} frameRegister
-     * @returns {UnwindContext | null}
+     * @returns {boolean}
      */
     const epilogue = (fn, pc, context, frameRegister)=>{
         const code = guestFields(guest, wholeAddress(pc), 48);
-        const after = copyContext(context);
         let at = 0;
         /** @param {number} offset */
         const s8 = offset=>code.getInt8(offset);
@@ -342,14 +361,17 @@ export function createUnwinder(host){
         /** @param {number} offset */
         const byte = offset=>offset < code.byteLength ? code.getUint8(offset) : -1;
         const wide = (byte(at) & 0xf8) === 0x48;
+        /** The register the stack pointer is made from, and what is added to it. */
+        let base = RSP;
+        let displacement = 0;
         if (wide && byte(at + 1) === 0x83 && byte(at + 2) === 0xc4)
         {
-            after.gpr[RSP] = BigInt(stackOf(after) + s8(at + 3));
+            displacement = s8(at + 3);
             at += 4;
         }
         else if (wide && byte(at + 1) === 0x81 && byte(at + 2) === 0xc4)
         {
-            after.gpr[RSP] = BigInt(stackOf(after) + s32(at + 3));
+            displacement = s32(at + 3);
             at += 7;
         }
         else if (wide && (byte(at) & 4) === 0 && byte(at + 1) === 0x8d
@@ -357,35 +379,31 @@ export function createUnwinder(host){
         {
             // lea rsp, [base + displacement]: only through the frame register.
             const modrm = byte(at + 2);
-            const base = (modrm & 7) | ((byte(at) & 1) << 3);
+            base = (modrm & 7) | ((byte(at) & 1) << 3);
             const mod = modrm >> 6;
             if (frameRegister === 0 || base !== frameRegister || (modrm & 7) === 4)
             {
-                return null;
+                return false;
             }
-            const displacement = mod === 1 ? s8(at + 3) : mod === 2 ? s32(at + 3) : 0;
-            after.gpr[RSP] = BigInt(addressIn(after, base) + displacement);
+            displacement = mod === 1 ? s8(at + 3) : mod === 2 ? s32(at + 3) : 0;
             at += 3 + (mod === 1 ? 1 : mod === 2 ? 4 : 0);
         }
-        for (;;)
+        const pops = at;
+        let popped = 0;
+        for (;; popped++)
         {
             const rex = (byte(at) & 0xf0) === 0x40 ? byte(at) : 0;
             const op = byte(at + (rex ? 1 : 0));
-            if (op >= 0x58 && op <= 0x5f && (rex & 0x0e) === 0)
+            if (op < 0x58 || op > 0x5f || (rex & 0x0e) !== 0)
             {
-                const register = (op - 0x58) | ((rex & 1) << 3);
-                const rsp = stackOf(after);
-                after.gpr[register] = guest.u64(rsp);
-                after.gpr[RSP] = BigInt(rsp + 8);
-                at += rex ? 2 : 1;
-                continue;
+                break;
             }
-            break;
+            at += rex ? 2 : 1;
         }
         const op = byte(at);
         const rexOp = (byte(at) & 0xf0) === 0x40 ? byte(at + 1) : -1;
-        const target = (/** @type {number} */ length, /** @type {number} */ displacement)=>
-            pc + at + length + displacement;
+        const target = (/** @type {number} */ length, /** @type {number} */ distance)=>
+            pc + at + length + distance;
         const outside = (/** @type {number} */ address)=>address < fn.begin || address >= fn.end;
         const ends = op === 0xc3
             || op === 0xc2
@@ -397,10 +415,19 @@ export function createUnwinder(host){
             || rexOp === 0xff && (byte(at + 2) === 0x25 || (byte(at + 2) & 0xf8) === 0xe0);
         if (!ends)
         {
-            return null;
+            return false;
         }
-        returnFrom(after);
-        return after;
+        context.gpr[RSP] = BigInt(addressIn(context, base) + displacement);
+        for (at = pops; popped > 0; popped--)
+        {
+            const rex = (byte(at) & 0xf0) === 0x40 ? byte(at) : 0;
+            const rsp = stackOf(context);
+            context.gpr[(byte(at + (rex ? 1 : 0)) - 0x58) | ((rex & 1) << 3)] = guest.u64(rsp);
+            context.gpr[RSP] = BigInt(rsp + 8);
+            at += rex ? 2 : 1;
+        }
+        returnFrom(context);
+        return true;
     };
 
     /**
@@ -436,10 +463,8 @@ export function createUnwinder(host){
             {
                 establisher = addressIn(context, head.frameRegister) - head.frameOffset * 16;
             }
-            const finished = epilogue(fn, at, context, head.frameRegister);
-            if (finished)
+            if (epilogue(fn, at, context, head.frameRegister))
             {
-                Object.assign(context, finished);
                 return { handler: 0, handlerData: 0, establisher };
             }
         }
@@ -503,12 +528,12 @@ export function createUnwinder(host){
                         context.gpr[opInfo] = guest.u64(frame + far(index + 1));
                         break;
                     case UWOP.SAVE_XMM128:
-                        guest.snapshot(frame + slot(index + 1) * 16, 16,
-                            context.xmm.subarray(opInfo * 16));
+                        guest.snapshot(frame + slot(index + 1) * 16, 16, ownXmm(context),
+                            opInfo * 16);
                         break;
                     case UWOP.SAVE_XMM128_FAR:
-                        guest.snapshot(frame + far(index + 1), 16,
-                            context.xmm.subarray(opInfo * 16));
+                        guest.snapshot(frame + far(index + 1), 16, ownXmm(context),
+                            opInfo * 16);
                         break;
                     case UWOP.PUSH_MACHFRAME:
                     {
