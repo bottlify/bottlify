@@ -16,12 +16,15 @@
 import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { IDIRECT3DDEVICE9EX_SLOTS } from '../d3d9/interfaces.js';
 import { D3D9, D3DSBT_ALL, OUT, machine, random, workerRun } from './guest-machine.itest.js';
 
 /** @typedef {[method: string, args: any[], read?: number]} Step  `read`: bytes it answers */
 
 /** D3DRS_ALPHAREF, D3DRS_FILLMODE and D3DRS_FOGCOLOR; D3DTS_WORLD. */
 const [ALPHAREF, FILLMODE, FOGCOLOR, WORLD] = [24, 8, 34, 256];
+// An Ex device's own methods follow the plain one's in its table.
+D3D9.slots.device = [...D3D9.slots.device, ...IDIRECT3DDEVICE9EX_SLOTS];
 const floats = (/** @type {number[]} */ ...values)=>
     ({ words: [...new Uint32Array(Float32Array.from(values).buffer)] });
 const many = (/** @type {number} */ count, /** @type {number} */ from)=>
@@ -69,20 +72,28 @@ const GETTERS = [
 ];
 
 /**
+ * How the device is made: as `Direct3DCreate9Ex` makes one, its behaviour flags, the process's
+ * width.
+ *
+ * @typedef {{ extended?: boolean, behaviour?: number, bits?: 32 | 64 }} Made
+ */
+/**
  * A machine whose device records, with the device itself on both sides.
  *
- * @param {boolean} guestCode
+ * @param {boolean} guestCode @param {Made} [made]
  */
-async function recorded(guestCode){
+async function recorded(guestCode, { extended = false, behaviour = 0x40, bits = 32 } = {}){
     /** @type {{ recording: any, drawing: any }} */
     const devices = { recording: null, drawing: null };
+    /** The recording device as the seam holds it. @type {any} */
+    let held = null;
     const { root: rootOf } = D3D9;
     // The machine knows the version by its table, so its root is watched there while it is made.
     D3D9.root = caps=>{
         const root = rootOf(caps);
         const make = root.CreateDevice;
         root.CreateDevice = (/** @type {any[]} */ ...args)=>{
-            const hr = make.apply(root, args);
+            const hr = make.apply(root, [...args.slice(0, 4), extended]);
             devices[/** @type {any} */ (caps).renderedElsewhere ? 'recording' : 'drawing']
                 = args[1]?.device;
             return hr;
@@ -94,14 +105,17 @@ async function recorded(guestCode){
     let m;
     try
     {
-        m = machine(D3D9, guestCode, { gpu: true, worker, caps: { maxUserClipPlanes: 6 } });
+        m = machine(D3D9, guestCode, { gpu: true, worker, caps: { maxUserClipPlanes: 6 }, bits,
+            onDevice: device=>{
+                held = device;
+            } });
     }
     finally
     {
         D3D9.root = rootOf;
     }
     m.run({ on: '#0', kind: 'root', method: 'CreateDevice',
-        args: [0, 1, 0x10044, 0x40, { words: D3D9.presentParameters }, 'out'] });
+        args: [0, 1, 0x10044, behaviour, { words: D3D9.presentParameters }, 'out'] });
     /** @type {string[]} */
     const answers = [];
     /** @param {Step} step @param {string} [on] @param {string} [kind] */
@@ -112,6 +126,8 @@ async function recorded(guestCode){
         return answer;
     };
     return { m, run, answers, devices,
+        /** As a hook on the focus window has it lost. */
+        lose: (/** @type {boolean} */ restorable)=>held.injectDeviceLoss(restorable),
         /** What the device that draws holds, the ring played. */
         drawn: ()=>{
             m.drain(1);
@@ -124,9 +140,12 @@ async function recorded(guestCode){
         } };
 }
 
-/** @param {(r: Awaited<ReturnType<typeof recorded>>) => void} program @param {string} what */
-async function same(program, what){
-    const [plain, ringed] = [await recorded(false), await recorded(true)];
+/**
+ * @param {(r: Awaited<ReturnType<typeof recorded>>) => void} program @param {string} what
+ * @param {Made} [made]
+ */
+async function same(program, what, made){
+    const [plain, ringed] = [await recorded(false, made), await recorded(true, made)];
     for (const one of [plain, ringed])
     {
         program(one);
@@ -219,6 +238,104 @@ test('a value set again after a state block brought it back is not taken for the
         }, 'after an Apply');
         assert.equal(m.pending(), 0);
     });
+
+/** A size no display mode has, full screen: refused before it reaches the device. */
+const NO_MODE = D3D9.presentParameters.map((word, k)=>(k < 2 ? 123 : k === 8 ? 0 : word));
+
+/**
+ * What leaves the state as it was, though the device answers for all of it.
+ * @type {[string, (r: Awaited<ReturnType<typeof recorded>>) => void][]}
+ */
+const LEAVES_STATE = [
+    ['a Reset refused for a buffer still held', r=>{
+        r.run(['CreateVertexBuffer', [256, 0, 0x42, 0, 'out', 0]]);
+        r.run(['Reset', [{ words: D3D9.presentParameters }]]);
+    }],
+    ['a Reset refused for its size', r=>void r.run(['Reset', [{ words: NO_MODE }]])],
+    ['a loss that a Reset mends', r=>r.lose(true)],
+    ['a loss for good', r=>r.lose(false)],
+];
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const [what, leaves] of LEAVES_STATE)
+    {
+        test(`after ${what} the guest answers what it set, and sets it anew, in a ${
+            bits}-bit process`, async()=>{
+            const { devices } = await same(r=>{
+                setAll(r, 45);
+                leaves(r);
+                r.run(['TestCooperativeLevel', []]);
+                r.run(['GetRenderState', [ALPHAREF, 'out'], 4]);
+                r.run(['GetTransform', [WORLD, 'out'], 64]);
+                r.run(['GetTextureStageState', [1, 1, 'out'], 4]);
+                r.run(['GetSamplerState', [2, 5, 'out'], 4]);
+                // What a new device has: the same as the block, were it written over.
+                r.run(['SetRenderState', [ALPHAREF, 0]]);
+                r.run(['SetRenderState', [FOGCOLOR, 0]]);
+                r.run(['SetTransform', [WORLD,
+                    floats(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)]]);
+                r.run(['SetTextureStageState', [1, 1, 1]]);
+                r.answers.push(String(r.drawn().renderStates.get(ALPHAREF)));
+            }, what, { bits });
+            assert.equal(devices.drawing.stateValues().renderStates.get(ALPHAREF), 0);
+        });
+    }
+}
+
+test('a Reset leaves nothing behind: the defaults are here, and nobody is asked for them',
+    async()=>{
+        const { devices } = await same(r=>{
+            setAll(r, 45);
+            r.run(['Reset', [{ words: D3D9.presentParameters }]]);
+            GETTERS.slice(0, 2).forEach(one=>void r.run(one));
+            r.run(['SetRenderState', [ALPHAREF, 0]]);
+            r.run(['SetRenderState', [ALPHAREF, 77]]);
+        }, 'a Reset');
+        assert.equal(devices.recording.valuesBehind(), true, 'left out again after it');
+    });
+
+for (const method of ['Reset', 'ResetEx'])
+{
+    test(`an Ex device's ${method} keeps what was set through the ring`, async()=>{
+        await same(r=>{
+            setAll(r, 52);
+            r.run(method === 'Reset' ? ['Reset', [{ words: D3D9.presentParameters }]]
+                : ['ResetEx', [{ words: D3D9.presentParameters }, 0]]);
+            r.run(['SetRenderState', [ALPHAREF, 51]]);
+            r.run(['GetRenderState', [ALPHAREF, 'out'], 4]);
+            GETTERS.forEach(one=>void r.run(one));
+            r.run(['SetRenderState', [ALPHAREF, 0]]);
+            GETTERS.forEach(one=>void r.run(one));
+        }, method, { extended: true });
+    });
+}
+
+test('ProcessVertices transforms and lights by what was set through the ring', async()=>{
+    const { answers } = await same(r=>{
+        const { memory } = r.m;
+        /** @param {number} fvf @returns {string} */
+        const buffer = fvf=>/** @type {string} */ (r.run(['CreateVertexBuffer',
+            [256, 0x10, fvf, 0, 'out', 0]]).out);
+        const [source, destination] = [buffer(0x42), buffer(0x44)];
+        /** @param {string} on @param {(at: number) => void} use */
+        const locked = (on, use)=>{
+            assert.equal(r.run(['Lock', [0, 0, 'out', 0]], on, 'vertices').eax, 0);
+            use(memory.readU32(OUT));
+            r.run(['Unlock', []], on, 'vertices');
+        };
+        locked(source, at=>memory.writeBytes(at, new Uint8Array(Float32Array.of(
+            0.5, 0.25, 0.5, 1, -0.5, 0.75, 0.25, 1, 0.125, -0.25, 0.75, 1).buffer)));
+        r.run(['SetTransform', [WORLD,
+            floats(0.5, 0, 0, 0, 0, 0.25, 0, 0, 0, 0, 1, 0, 0.125, 0.25, 0, 1)]]);
+        r.run(['SetRenderState', [137, 0]]);
+        r.run(['SetFVF', [0x42]]);
+        r.run(['SetStreamSource', [0, source, 0, 16]]);
+        assert.equal(r.run(['ProcessVertices', [0, 0, 3, destination, 0, 0]]).eax, 0);
+        locked(destination, at=>r.answers.push(
+            [...new Float32Array(memory.readBytes(at, 48).slice().buffer)].join()));
+    }, 'ProcessVertices', { behaviour: 0x20 });
+    assert.ok(answers.some(one=>one.startsWith('44,')), answers.at(-2));
+});
 
 test('seeded programs of setters, getters, state blocks and Resets answer the same, whichever'
     + ' call needs a value first', async()=>{

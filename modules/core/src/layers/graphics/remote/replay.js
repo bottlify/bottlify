@@ -72,7 +72,7 @@ const PURE_GETTERS = new Set([
     'ringMarks',
     // Direct3D 8's and 9's: whether this side has the values its rings left out
     // (`seam/left-out.js`), and those the played side answered.
-    'playWhole', 'takeStateValues',
+    'playWhole', 'takeStateValues', 'valuesBehind',
 ]);
 
 /**
