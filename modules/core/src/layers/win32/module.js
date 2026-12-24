@@ -3956,11 +3956,13 @@ export function createWin32Module(){
                             libraries['ADVAPI32.dll'])?.[RECORD_OBJECT_SECURITY]?.(object, sd),
                     }),
                     ...createFiberFunctions({
-                        readU32: address=>memory.readU32(address),
-                        writeU32: (address, value)=>memory.writeU32(address, value >>> 0),
-                        registers: ()=>Object.fromEntries(
-                            registerNames.map(name=>[name, cpuRegisters.read(name) >>> 0])),
-                        setRegisters,
+                        guest,
+                        register: name=>(pointerSize === 8 ? cpuRegisters.read64(name)
+                            : cpuRegisters.read(name)),
+                        setRegister: (name, value)=>(pointerSize === 8
+                            ? cpuRegisters.write64(name, value) : cpuRegisters.write(name, value)),
+                        readXmm: cpuRegisters.readXmm,
+                        writeXmm: cpuRegisters.writeXmm,
                         currentThread: ()=>kernel.currentThread(),
                         teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                         allocate: bytes=>heap.allocate(bytes),

@@ -75,7 +75,8 @@ const IMPORTS = {
             'RtlUnwindEx@24', 'SetFilePointer@16', 'GetFileSize@8', 'QueryPerformanceCounter@4',
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
-            'SetUnhandledExceptionFilter@4',
+            'SetUnhandledExceptionFilter@4', 'ConvertThreadToFiber@4', 'CreateFiber@12',
+            'SwitchToFiber@4', 'DeleteFiber@4',
         ],
     },
     'SHELL32.dll': {
@@ -222,6 +223,8 @@ const PROGRAMS = [
     { name: 'windows', source: 'windows.c', cxx: false },
     { name: 'overlap', source: 'overlap.c', cxx: false },
     { name: 'effect', source: 'effect.c', cxx: false },
+    { name: 'fibers', source: 'fibers.c', cxx: false },
+    { name: 'fibers64', source: 'fibers.c', cxx: false, x64: true },
     { name: 'archive64', source: 'archive.c', cxx: false, x64: true },
     { name: 'hello64', source: 'hello64.c', cxx: false, x64: true },
     { name: 'crt64', source: 'crt64.c', cxx: false, x64: true },
