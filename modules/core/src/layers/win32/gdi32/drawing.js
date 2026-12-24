@@ -2128,21 +2128,19 @@ export function createDrawingFunctions(
         },
 
         /**
-         * Answers with the colour actually set, which is not always the one
-         * asked for -- and with CLR_INVALID, not zero, when nothing was set,
-         * because zero is black and a program cannot tell the two apart.
+         * Answers with the colour asked for as the bitmap has it, whatever the
+         * raster operation makes of the pixel -- and with CLR_INVALID, not zero,
+         * when nothing was set, because zero is black and a program cannot tell
+         * the two apart.
          */
         SetPixel: {
             sig: 'COLORREF SetPixel(HDC hdc, int x, int y, COLORREF color)',
             /** @param {number[]} args */
             handler: ([handle, x, y, color])=>{
                 const interfaces = bound(handle);
-                if (!interfaces)
-                {
-                    return 0xffffffff;
-                }
-                interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0);
-                return interfaces.getPixel(handle >>> 0, x | 0, y | 0) >>> 0;
+                return interfaces
+                    ? interfaces.setPixel(handle >>> 0, x | 0, y | 0, color >>> 0) >>> 0
+                    : 0xffffffff;
             },
         },
 

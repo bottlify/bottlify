@@ -8,7 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CLR_INVALID, createGdiDrawing } from './context.js';
 import { COLORONCOLOR, HALFTONE } from './blit.js';
-import { DSTINVERT, PATCOPY, SRCCOPY } from './rop.js';
+import {
+    DSTINVERT, PATCOPY, R2_BLACK, R2_COPYPEN, R2_NOT, R2_XORPEN, SRCCOPY,
+} from './rop.js';
 import { BS_HATCHED, BS_SOLID, HS_HORIZONTAL, OPAQUE, TRANSPARENT } from './brush.js';
 import { PS_NULL, PS_SOLID } from './shapes.js';
 import { TA_CENTER, TA_UPDATECP } from './text.js';
@@ -2253,4 +2255,31 @@ test('Polyline, a curve and a stroked path are one stroke of a dashed pen each',
     fns.ExtCreatePen.handler([7, 1, POINTS, 2, 0x500]);
     fns.ExtCreatePen.handler([0x10001, 5, POINTS, 0, 0]);
     assert.deepEqual(said, ['Ellipse', 'ExtCreatePen', 'ExtCreatePen'], 'what is drawn whole');
+});
+
+test('SetPixel goes through the raster operation and answers the colour asked for', ()=>{
+    // Wine's dib.c "SetPixel": Windows' picture is the pen's operation, row by row.
+    const { drawing, surface, context } = fixture();
+    for (const [rop2, expected] of [[R2_COPYPEN, RED_PIXEL], [R2_XORPEN, BACKGROUND ^ RED_PIXEL],
+        [R2_NOT, ~BACKGROUND], [R2_BLACK, 0]])
+    {
+        surface.write(1, 1, BACKGROUND);
+        context.state.rop2 = rop2;
+        assert.equal(drawing.setPixel(HDC, 1, 1, RED_COLOR), RED_COLOR);
+        assert.equal(surface.read(1, 1) & 0xffffff, expected & 0xffffff, `operation ${rop2}`);
+    }
+});
+
+test('a colour with the low bit of its top byte is a palette index, whatever the others', ()=>{
+    // Wine's dib.c "Colors", every top byte over 256 indices.
+    const { objects, drawing, context } = fixture();
+    context.state.palette = objects.create('palette', { entries: [0x111111, RED_COLOR] });
+    for (const top of [0x01, 0x03, 0x05, 0x11, 0xff])
+    {
+        assert.equal(drawing.setPixel(HDC, 0, 0, (top << 24 | 1) >>> 0), RED_COLOR);
+    }
+    for (const top of [0x00, 0x02, 0x10, 0xfe])
+    {
+        assert.equal(drawing.setPixel(HDC, 0, 0, (top << 24 | 1) >>> 0), 1);
+    }
 });
