@@ -87,6 +87,9 @@ for (const [api, executable] of /** @type {[string, () => Uint8Array][]} */ ([
             assert.equal(guest.kind, 'guest');
             assert.ok(buffers.metrics.listed.some((/** @type {any} */ one)=>
                 one.realm === 'graphics worker'), 'and the graphics worker\'s');
-            assert.equal(buffers.metrics.unnamedBytes, 0, 'every one named');
+            // By the place that made each: one collected in time is not seen, so the red is rare.
+            assert.deepEqual(buffers.metrics.listed.filter((/** @type {any} */ one)=>!one.named)
+                .map((/** @type {any} */ one)=>`${one.bytes} of ${one.realm}: ${one.site}`), [],
+            'every one named');
         });
 }

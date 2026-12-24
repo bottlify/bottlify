@@ -444,10 +444,10 @@ export function createDiagnostics(state){
         }
         // Closed in a region's loop: it is that region's to give an entry by
         // forming again with copies, and no candidate of its own until then.
-        const holders = rt.closedIn.get(address);
-        if (holders !== undefined)
+        if (rt.closedIn.has(address))
         {
-            return [...holders].every(record=>record.copies === true) ? 'closed, copied' : 'closed';
+            return rt.closedIn.of(address).every(record=>record.copies === true)
+                ? 'closed, copied' : 'closed';
         }
         return 'unknown';
     };
@@ -664,10 +664,13 @@ export function createDiagnostics(state){
             // past `cacheBytes` those gone longest without running, and those
             // not entered for `coldMs`; their regions are brought back from the
             // store when asked for again.
+            // A module several executors run whole is one compiled code, counted by the one that
+            // pays for it, so a sum over executors has it once: `heldElsewhereBytes` are those
+            // it runs too and another counts.
             heldBytes: rt.heldBytes,
+            heldElsewhereBytes: rt.elsewhereBytes,
             // Of `heldBytes`, the modules read from the store (another executor's, an earlier
-            // run's, or its own let go): a sum over executors counts them again where another
-            // holds them too; the rest it made and holds itself.
+            // run's, or its own let go); the rest it made and holds itself.
             adoptedBytes: rt.takenBytes,
             heldModules: rt.heldModules.size,
             cacheBytes: settings.cacheBytes,
@@ -692,7 +695,6 @@ export function createDiagnostics(state){
             // The function table's length: what the regions' indices span.
             tableSize: table ? table.length : 0,
             entries: table ? entries.hashed() : entries.count(),
-            ...table ? { entryLooks: entries.looks() } : {},
             // Every entry, hashed or not: past the hash's room the rest are
             // reached from translated code only through the host.
             entriesAll: entries.count(),
@@ -942,6 +944,7 @@ export function createDiagnostics(state){
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && table ? { entryLooks: entries.looks() } : {},
             ...rt.madeLog ? { madeLog: rt.madeLog.report() } : {},
             ...spanned && settings.regionRows ? { regionRows: heldRows(rt.regions,
                 ({ facts })=>rt.facts.spans(facts), rt.keyOfInstance, {

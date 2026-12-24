@@ -39,12 +39,13 @@ import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
  * The run's cache as a bundle's blocks are kept in it: its reader; whether
  * what it keeps is the next run's (`persistent`); what writes it out with an
  * index naming it, every few seconds at most (`persist`); what is held under
- * a prefix (`under`); and why its disk refused a body for room, once it has
- * (`full`).
+ * a prefix (`under`); why its disk refused a body for room, once it has
+ * (`full`); and a body that stays, in memory or on the disk (`need`).
  *
  * @typedef {{ reader: import('@bottlify/cellar').Reader, persistent: boolean, disk?: boolean,
  *     persist: () => void, under: (prefix: string) => { bodies: number, bytes: number,
- *     hotBytes: number, placedBytes: number }, full: () => string | null }} BlocksHome
+ *     hotBytes: number, placedBytes: number }, full: () => string | null,
+ *     need: (name: string) => void, needNoMore: (name: string) => void }} BlocksHome
  */
 
 /**

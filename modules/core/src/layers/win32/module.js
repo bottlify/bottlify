@@ -1202,6 +1202,8 @@ export function createWin32Module(){
 
             /** Everything a table needs from the kernel's handle table. */
             const handles = {
+                /** Room for one more handle, or the refusal. */
+                room: ()=>void kernel.handles.room(),
                 /**
                  * @param {string} type @param {any} object @param {number | null} [access]
                  * @param {number} [flags]  HANDLE_FLAG_*
@@ -2269,6 +2271,7 @@ export function createWin32Module(){
                 // A font enumeration's callback is the program's own code.
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
+                answering: (thread, fn)=>bridge.answering(thread, fn),
                 setLastError: setError,
                 // A font file the program adds: read where its path leads.
                 withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
@@ -6804,7 +6807,7 @@ export function createWin32Module(){
                     'DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, '
                         + 'const HANDLE *pHandles, DWORD dwMilliseconds, DWORD dwWakeMask, '
                         + 'DWORD dwFlags)',
-                    apcs.user32.MsgWaitForMultipleObjectsEx);
+                    apcs.user32.MsgWaitForMultipleObjectsEx, -1);
             });
 
             // ole32 answers the error-information calls oleaut32 does, the

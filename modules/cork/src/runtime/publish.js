@@ -336,16 +336,12 @@ export function createPublish(state, onPublished){
         }
         for (const start of closed)
         {
-            let holders = closedIn.get(start);
-            if (holders === undefined)
+            if (closedIn.add(start, record))
             {
-                holders = new Set();
-                closedIn.set(start, holders);
                 const page = start >>> 12;
                 closedPages.set(page, (closedPages.get(page) ?? 0) + 1);
                 codePages.set(page, PageFlag.CLOSED);
             }
-            holders.add(record);
         }
         markCode(summary);
         // Only a low code page can coincide with an unchecked stack store.

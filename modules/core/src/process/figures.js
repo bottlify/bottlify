@@ -14,6 +14,8 @@ import { journalPlaces } from '../host/journal-places.js';
 
 /** What the run keeps rather than a process, by the name the app has it under. */
 const RUN_FIGURES = ['runCache', 'storeModules', 'translationPool'];
+/** Those that read every body or every byte the run holds: made only where asked by name. */
+const LONG_LOOKS = ['runCacheHeldFor', 'runPlaces'];
 
 /** A list longer than this is a table or a log: a name is not looked for inside it. */
 const LONGEST_LIST = 64;
@@ -182,8 +184,16 @@ export async function figuresOf(names, app, answerMs = ANSWER_MS){
         ? Object.assign({}, ...asked.map(name=>placesOf(tree, name)))
         : Object.fromEntries(Object.entries(tree).map(([name, held])=>
             [name, holdsNames(held) ? Object.keys(held) : typeof held])));
-    const run = read(Object.fromEntries(RUN_FIGURES.map(name=>
+    const looked = [...RUN_FIGURES, ...LONG_LOOKS.filter(name=>
+        asked.some(one=>one.split('.')[0] === name))];
+    const run = read(Object.fromEntries(looked.map(name=>
         [name, app[name]?.() ?? NOT_MEASURED])));
+    if (asked.length === 0)
+    {
+        LONG_LOOKS.forEach(name=>{
+            run[name] = 'asked by name alone';
+        });
+    }
     const listed = new Map(app.debug.processes().map((/** @type {any} */ one)=>[one.id, one]));
     const processes = await Promise.all([...listed.values()].map(async({ id, image })=>{
         try

@@ -114,9 +114,19 @@ export function createModules(state){
     let heldBytes = 0;
     /** The most of them since it was last set (a relink's wave, `relinkStep`). */
     let heldMost = 0;
-    /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`): what
-     * a sum over executors counts again where another holds them too. */
+    /** Of `heldBytes`, the modules read from the store or another runtime (`noteTaken`). */
     let takenBytes = 0;
+    /** Of the two, the modules another executor runs whole and pays for: it counts them. */
+    const elsewhere = { bytes: 0, taken: 0 };
+    /** @param {Held} held @param {boolean} is */
+    const setElsewhere = (held, is)=>{
+        if (held.elsewhere !== is)
+        {
+            held.elsewhere = is;
+            elsewhere.bytes += is ? held.bytes : -held.bytes;
+            elsewhere.taken += held.taken ? is ? held.bytes : -held.bytes : 0;
+        }
+    };
     /** Instances of modules this runtime did not make. @type {WeakSet<WebAssembly.Instance>} */
     const taken = new WeakSet();
     /** Each instance's wasm bytes, and the store key its batch is kept under.
@@ -349,16 +359,25 @@ export function createModules(state){
                 const key = source && instanceKeys.get(instance);
                 const sharedKey = source && key !== undefined && sharedModules?.retain(key, source)
                     ? key : undefined;
-                const charged = sharedKey === undefined ? chargeFor(bytes) : 0;
+                const runs = instanceKeys.get(instance);
+                // One compiled code for every executor that runs the module whole: one pays.
+                // Where the engine keeps no code by bytes it is not told, and each pays its own.
+                const whole = runs !== undefined && settings.codeByBytes
+                    ? rt.codeShared?.holdModule(runs) ?? null : null;
+                const charged = sharedKey !== undefined ? 0
+                    : chargeFor(whole === 'paid' ? partOf(bytes) : bytes);
                 const functions = regionFunctions(instance);
                 held = { instance, bytes, functions, records: new Set(), ran: rt.corkRetired,
                     ranAt: workMs(), keepUntil: 0, charged, sharedKey,
+                    wholeKey: whole === null ? undefined : runs,
+                    elsewhere: false,
                     taken: taken.has(instance),
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
                 heldMost = Math.max(heldMost, heldBytes);
                 takenBytes += held.taken ? bytes : 0;
+                setElsewhere(held, whole === 'paid');
             }
             held.records.add(record);
             record.held = held;
@@ -391,8 +410,21 @@ export function createModules(state){
             held.sharedKey = undefined;
         }
     };
+    /** A module this executor runs whole no more, for the others to know. @param {Held} held */
+    const leaveWhole = held=>{
+        if (held.wholeKey !== undefined)
+        {
+            rt.codeShared?.dropModule(held.wholeKey);
+            held.wholeKey = undefined;
+            setElsewhere(held, false);
+        }
+    };
     /** An engine ending can still have live regions on its table. */
     const releaseModules = ()=>{
+        for (const held of heldModules.values())
+        {
+            leaveWhole(held);
+        }
         if (sources)
         {
             for (const held of heldModules.values())
@@ -423,6 +455,7 @@ export function createModules(state){
             }
             takenBytes -= held.taken ? held.bytes : 0;
             unpin(held);
+            leaveWhole(held);
             if (held.charged > 0)
             {
                 settings.charge?.give(held.charged);
@@ -476,6 +509,44 @@ export function createModules(state){
         charge.overdraw(bytes);
         counts.overdrawnBytes += bytes;
         return bytes;
+    };
+    /** What a module another executor pays for costs this one. @param {number} bytes */
+    const partOf = bytes=>Math.ceil(bytes / settings.sharedModulePart);
+    let chargesAt = 0;
+    /**
+     * The whole charge of a module taken up where the executor that paid for its code let it
+     * go: at most a second later, and one of those that run it still.
+     */
+    const takeUpCharges = ()=>{
+        const now = rt.nowMs();
+        if (rt.codeShared === null || now - chargesAt < 1000)
+        {
+            return;
+        }
+        chargesAt = now;
+        for (const held of [...heldModules.values()])
+        {
+            if (held.elsewhere && heldModules.has(held.instance)
+                && rt.codeShared.payForModule(/** @type {string} */ (held.wholeKey)))
+            {
+                setElsewhere(held, false);
+                if (held.sharedKey !== undefined)
+                {
+                    // The store's holder on this thread pays.
+                    continue;
+                }
+                const rest = chargeFor(held.bytes - held.charged);
+                if (heldModules.has(held.instance))
+                {
+                    held.charged += rest;
+                }
+                else
+                {
+                    // Room for it was made of the module itself.
+                    settings.charge?.give(rest);
+                }
+            }
+        }
     };
     /**
      * Lets modules go until `bytes` more fit under `cacheBytes`: those gone
@@ -533,6 +604,7 @@ export function createModules(state){
      * of `coldMs` past that age; only between slices.
      */
     const evictCold = ()=>{
+        takeUpCharges();
         const after = settings.coldMs;
         const now = workMs();
         if (!(after > 0) || now - sweptAt < after / 4)
@@ -674,10 +746,12 @@ export function createModules(state){
         placedLive,
         recordAt,
         heldModules,
-        get heldBytes(){ return heldBytes; },
+        /** What it holds and counts itself; `elsewhereBytes`, what another executor counts. */
+        get heldBytes(){ return heldBytes - elsewhere.bytes; },
         get heldMost(){ return heldMost; },
         set heldMost(value){ heldMost = value; },
-        get takenBytes(){ return takenBytes; },
+        get takenBytes(){ return takenBytes - elsewhere.taken; },
+        get elsewhereBytes(){ return elsewhere.bytes; },
         /** An instance of a module read from the store or another runtime.
          * @param {WebAssembly.Instance} instance */
         noteTaken: instance=>taken.add(instance),

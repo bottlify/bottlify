@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    argBytesOf, declarationOf, isDeclared, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
-    returnsPointer, shapeOf, slotsOf,
+    argBytesOf, declarationOf, isDeclared, kindOf, noRoomFor, noRoomOf, parametersOf, partsOf,
+    pointersOf, resultKindOf, returnsPointer, shapeOf, slotsOf,
 } from './signature.js';
 
 test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
@@ -131,3 +131,23 @@ test('a spec is declared by a signature, a decorated name or a field, not by its
     assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8 }), { name: 'MsiLoadStringW' }),
         false);
 });
+
+test('what a function answers for want of memory is its result\'s type\'s to tell, or untold',
+    ()=>{
+        assert.equal(noRoomOf('HRESULT'), 0x8007000e);
+        assert.equal(noRoomOf('NTSTATUS WINAPI'), 0xc0000017);
+        assert.equal(noRoomOf('MMRESULT'), 7);
+        for (const zero of ['BOOL', 'BOOLEAN', 'HWND', 'HDC', 'LPVOID', 'char *', 'ATOM'])
+        {
+            assert.equal(noRoomOf(zero), 0, zero);
+        }
+        assert.equal(noRoomOf('HANDLE', 'CreateEventExW'), 0);
+        assert.equal(noRoomOf('HANDLE', 'FindFirstFileExA'), -1);
+        assert.equal(noRoomFor({ sig: 'HANDLE CreateFileW(LPCWSTR name)' }), -1);
+        assert.equal(noRoomFor({ sig: 'LONG RegOpenKeyA(HKEY key)', noRoom: 8 }), 8);
+        assert.equal(noRoomFor({}), null);
+        for (const untold of ['HFILE', 'DWORD', 'LONG', 'int', 'void', 'LRESULT'])
+        {
+            assert.equal(noRoomOf(untold), null, untold);
+        }
+    });
