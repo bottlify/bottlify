@@ -12,6 +12,7 @@ import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
 import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
+import { roomDenied } from '../../system/byte-range.js';
 import { argBytesOf } from '../../system/signature.js';
 
 /**
@@ -229,14 +230,14 @@ export function createBridgeModule(){
                     return;
                 }
                 const thread = kernel.currentThread();
-                const { name, zeroExtends } = frame;
+                const { name, zeroExtends, entry } = frame;
                 record?.({ t: 'park', name, thread: thread?.name });
                 // Where it returns to was read before the handler ran: a handler
                 // that called the guest back has since written over that part of
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
                 state.callbacks.suspended(thread, frame);
-                settleLater(answer, thread, name, zeroExtends);
+                settleLater(answer, thread, entry, zeroExtends);
             };
 
             /**
@@ -251,19 +252,20 @@ export function createBridgeModule(){
 
             /**
              * The answer of a suspended host call once it comes: the thread goes
-             * back with it, or on where it says.
+             * back with it, or on where it says. Refused memory is an answer too.
              *
-             * @param {Promise<any>} answer @param {any} thread @param {string} name
-             * @param {boolean} zeroExtends
+             * @param {Promise<any>} answer @param {any} thread
+             * @param {any} entry  the function called @param {boolean} zeroExtends
              */
-            const settleLater = (answer, thread, name, zeroExtends)=>{
+            const settleLater = (answer, thread, entry, zeroExtends)=>{
+                const { name } = entry;
                 answer.then(
                     value=>{
                         if (isDriven(value))
                         {
                             // Raised once the handler had waited: the thread is off the
                             // processor, so the steps run as the rest of the wait.
-                            settleLater(throughPromises(value.steps, thread, name), thread, name,
+                            settleLater(throughPromises(value.steps, thread, name), thread, entry,
                                 zeroExtends);
                             return;
                         }
@@ -286,6 +288,12 @@ export function createBridgeModule(){
                     // throws would otherwise vanish and leave the guest parked
                     // forever. Whoever is driving the machine asks for this.
                     (/** @type {Error} */ error)=>{
+                        if (roomDenied(error))
+                        {
+                            state.callbacks.finish(thread, lateAnswer(
+                                state.dispatcher.refuse(entry, thread, error), zeroExtends));
+                            return;
+                        }
                         state.failure ??= named(error, name);
                     });
             };
@@ -303,7 +311,7 @@ export function createBridgeModule(){
              */
             const driveNow = (token, frame)=>{
                 const thread = kernel.currentThread();
-                const { name, freeStack, zeroExtends } = frame;
+                const { name, freeStack, zeroExtends, entry } = frame;
                 record?.({ t: 'drive', name, thread: thread?.name });
                 state.drive.call = name;
                 // From the call's first guest routine to its answer: the steps'
@@ -320,7 +328,7 @@ export function createBridgeModule(){
                         // Not the guest's to answer: the thread is let go, and what is
                         // left of the steps runs through promises.
                         kernel.holdThread();
-                        settleLater(throughPromises(token.steps, thread, name, call), thread, name,
+                        settleLater(throughPromises(token.steps, thread, name, call), thread, entry,
                             zeroExtends);
                         return;
                     }
@@ -362,7 +370,7 @@ export function createBridgeModule(){
                         // machine is told, the thread waiting on no answer.
                         kernel.holdThread();
                         settleLater(Promise.resolve(token.raises?.(e) ?? Promise.reject(e)),
-                            thread, name, zeroExtends);
+                            thread, entry, zeroExtends);
                         return;
                     }
                     if (!next.done)
@@ -385,7 +393,7 @@ export function createBridgeModule(){
                     if (isPromise(value))
                     {
                         kernel.holdThread();
-                        settleLater(value, thread, name, zeroExtends);
+                        settleLater(value, thread, entry, zeroExtends);
                         return;
                     }
                     if (isContinuation(value) || isReturning(value))
@@ -416,7 +424,7 @@ export function createBridgeModule(){
                 }
                 catch (e){
                     kernel.holdThread();
-                    state.failure ??= named(e, name);
+                    settleLater(Promise.reject(e), thread, entry, zeroExtends);
                     return;
                 }
                 if (answered !== undefined)
@@ -616,6 +624,8 @@ export function createBridgeModule(){
                  *     declares `argBytes`, `quadwords`, `floats`, `structs`, `addresses`,
                  *     `sizes` and `returns` (`shapeOf`, system/signature.js); a field
                  *     named beside it takes its place.
+                 * @param {number} [fn.noRoom]  What it answers when there is no memory for
+                 *     it, where its result's type does not tell (`HostFunction.noRoom`).
                  * @param {number} [fn.argBytes]
                  * @param {Function} fn.handler
                  * @param {boolean} [fn.preserveResult]
