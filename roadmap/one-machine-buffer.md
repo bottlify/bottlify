@@ -33,24 +33,28 @@ above it - the page file is what absorbs a program that wants more (slower, but 
 This is also why "RAM = the keeper's own segments" is worse: each segment is a separate reservation
 (the iPhone fails on them) and program data would be copied between its memory and the segments.
 
-## What is broken (measured and read)
+## What was broken, and stands today (2026-12-24)
 
-1. **No limit.** The launcher passes no `machineMemory`: the run account's limit is `Infinity`; only
-   the cache kind has a ceiling (224 MiB). The guest memory's `maximum` is the guest's ceiling
-   (2048 MiB for a 32-bit process), not the bottle.
-2. **The cache is a second memory, not a page file.** The run cache's keeper (`process/run-cache.js`)
-   makes its own 16 MiB segments under its own 224 MiB limit, beside the RAM; what it holds are copies
-   (texels, bundle blocks, translation records, sound), not the machine's pages.
-3. **~40 separate shared buffers** (inventory below): every ring, link, journal, table, bell, the
-   graphics lending stash (16 MiB), the scheduler's page table, the window cells - each its own
-   reservation. *Measured*: the iPhone's Safari refused the machine's memory at start
-   (`RangeError: Out of memory - guest memory: initial 256.125 MiB, maximum 2048.125 MiB, shared`).
-4. **Our Windows keeps its state in JS heaps**: window, handle and COM objects, the registry, the
-   graphics models (GL/D3D state, uniform defaults, matrix pools, CPU shadows of dynamic buffers),
-   file reads. *Measured*: translator off, the tab held 979 MB hot for a 512 MB bottle whose program
-   was given 101-290 MB.
-5. **Instruments that lie or are missing**: the translation weight (x14) reports 1.6-2.0 GB for 36 MB
-   of modules; nothing reports the RAM's pages by owner.
+The list is of 2026-11-30; each line says what became of it and how that is known. Measured on dev
+393b1c5d4 in node, on programs of a few calls; no game and no phone was measured again.
+
+1. **No limit** - *mended*. The run's memory has the bottle for its `maximum` (`runMemoryOf` in
+   `app.js`): grown until it refuses, it holds 64, 256, 512, 1024, 2048 and 4096 MiB for bottles of
+   those, and begins at 1 to 2 MiB; 8 GiB was not measured. The machine's account is limited to the
+   smaller of `memorySize` and `machineMemory`, so a launcher that passes `memorySize` alone, as
+   ours does, has its limit (512 MiB alone, and with 1024 for the other either way: 512).
+2. **The cache was a second memory** - *mended*. Its segments are the machine's pages, under its
+   account's `cache` kind and no budget of its own; the bottle bounds it with the guest.
+3. **~40 separate shared buffers** - *mended*. `check-machine-buffer` knows three places outside:
+   a staging buffer for a queue that refuses a growable view (A299), the tests' stand-in device, and
+   a throwaway that wakes the collector. Whether the iPhone's Safari, which refused the memory of
+   2048 MiB at start, takes the bottle's: not measured.
+4. **Our Windows keeps its state in JS heaps** - *partly*. Handles, threads, processes and the names
+   of kernel objects are tables in the run's memory now (`openTable`, by reading); the registry is
+   still a tree of JS objects. How much is left nobody knows: most pools of the report's
+   `notAccounted` say "not measured", and the 979 MB of then was not measured again.
+5. **Instruments that lie or are missing** - *partly*. The machine's account says who holds its
+   pages, by kind. The translator's modules are still weighed by a factor, not measured.
 
 ## What is missing
 
