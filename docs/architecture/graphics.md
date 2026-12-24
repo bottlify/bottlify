@@ -372,7 +372,8 @@ flowchart TB
   matrix mode and its stacks' depths) and marks each name a routine binds, which may make an
   object (`GL_NAMES`), so that `glGen*` hands out none of them. It keeps each array's last
   pointer call too (`GL_POINTERS`). With a graphics worker the engine's own context plays a run
-  its routines had no doubt of without the calls whose effect it has otherwise (`PASSED`):
+  its routines had no doubt of without the calls whose effect it has otherwise (the command
+  table's `knownFrom`; `opengl/left-out.itest.js` holds all its state against every call made):
   draws and clears, binds, pointers and array enables, which it takes from the block once the
   run is played (`takeBound`), and program parameters and uniforms, whose getters the worker
   answers. The binds are played where the run also writes into what is bound, or is played

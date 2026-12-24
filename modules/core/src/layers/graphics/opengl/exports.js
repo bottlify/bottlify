@@ -867,6 +867,11 @@ export function createOpengl(services){
                     : settling === context ? PASSED.bound : PASSED.unread;
                 const calls = playRing(context, records, entry.since, ringIndices, left);
                 entry.unbound = left === PASSED.bound;
+                if (!entry.unbound)
+                {
+                    // The run made its pointer calls: what was taken before is not what is there.
+                    entry.pointers.fill(0);
+                }
                 ringLeft += left ? calls : 0;
                 ringCalls += calls;
                 return calls;
