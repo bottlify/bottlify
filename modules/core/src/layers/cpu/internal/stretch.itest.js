@@ -139,8 +139,9 @@ test('a 64-bit stretch past 8 GiB: stores of the system\'s, pages given, closed 
     const bytes = new Uint8Array(await taken({ from: 0, instructions: 4.5e7 }));
     const { header, journal } = openStretch(bytes);
     assert.equal(header.version, 5);
-    assert.ok(header.cuts >= 2 && header.cutAt.every((/** @type {any} */ { stores })=>
-        stores.length > 0 && stores[0] >= FAR), JSON.stringify(header.cutAt[0].stores));
+    // Its first round's registers are the same at every turn, so the memory is asked for.
+    const [{ stores }] = header.cutAt;
+    assert.ok(header.cuts >= 2 && stores.length > 0 && stores[0] >= FAR, JSON.stringify(stores));
     for (const cork of [{}, { helpers: false }, { flatSpace: false }, { translate: false }])
     {
         const { crossings, sums } = await played(openStretch(bytes), cork);
@@ -202,7 +203,7 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         const { record } = await asked;
         await app.dispose();
         const { cuts, cutAt } = record.header;
-        const tellsInRegisters = !['still', 'copies', 'moved'].includes(turn);
+        const tellsInRegisters = !['still', 'copies', 'moved', 'fills'].includes(turn);
         assert.ok(cuts >= 2, `${cuts} cuts`);
         assert.equal(cutAt.length, cuts);
         const bytes = Buffer.concat(packStretch(record));
@@ -217,8 +218,8 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
             cut.watched |= 1;
         });
         await played(odd, { translate: false });
-        // The memory is summed where the registers agree, not at every arrival: a ring's ranges
-        // are as many as its words.
+        // The memory is asked for where some turn's registers are another's alone: a ring's
+        // ranges are as many as its words, and what a frame was given uninitialised may be stale.
         const record0 = openStretch(new Uint8Array(bytes));
         const host = await bareHost(record0, {});
         const { readPhysical } = host;
@@ -230,7 +231,8 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         playStretch(host, record0, { proof: false });
         const ranges = cutAt.reduce((/** @type {number} */ all, /** @type {any} */ cut)=>
             all + cut.stores.length / 2, 0);
-        turn === 'fills' && assert.ok(ranges > 200, `${ranges} ranges`);
+        // An SSE register may be a stale one, so where it alone tells the memory is asked too.
+        assert.equal(ranges === 0, tellsInRegisters && turn !== 'adds', `${ranges} ranges`);
         // What lies under esp is no part of the loop's memory: a known routine leaves it other.
         for (const { state: held, stores } of cutAt)
         {
@@ -287,7 +289,8 @@ for (const turn of /** @type {const} */ (['draws', 'still', 'copies', 'adds',
         // Words the loop never has.
         const elsewhere = openStretch(new Uint8Array(bytes));
         elsewhere.header.cutAt[0].sum ^= 1;
-        await assert.rejects(played(elsewhere, {}), /arrivals at the place, [1-9]\d* in its state, .* the loop's memory other/);
+        await assert.rejects(played(elsewhere, {}),
+            /arrivals at the place, [1-9]\d* in its state, .* the loop's memory other/);
         const other = openStretch(new Uint8Array(bytes));
         other.header.cutAt[0].state[EDI] ^= 0x40;
         await assert.rejects(played(other, {}), /, 0 in its state, .* from the count, regs\+28 4 for 44(, |$)/);
@@ -366,3 +369,39 @@ test('a stretch the run ends before is an answer that says so', async()=>{
     await app.dispose();
     await asked;
 });
+
+test('a cut whose place was not met again is met, the address before EIP left to the tier',
+    async()=>{
+        await engine.loadInterpreter();
+        // One long loop with a branch of its own in every turn, and no crossing but at the end.
+        const executable = buildExe({ imports: { 'KERNEL32.dll': ['GetACP', 'ExitProcess'] },
+            codeSize: 0x1000, data: { sum: [0, 0, 0, 0] },
+            code: ({ iat, at })=>{
+                const u32 = (/** @type {number} */ value)=>[...new Uint8Array(
+                    Uint32Array.of(value).buffer)];
+                // esi = 9e6 turns; L: imul eax, eax, a; add eax, c; mov edx, eax; shr edx, 28;
+                // jnz over; push edx; pop edx; over: add [sum], edx; dec esi; jnz L
+                const turn = [0x69, 0xc0, ...u32(1103515245), 0x05, ...u32(12345), 0x89, 0xc2,
+                    0xc1, 0xea, 0x1c, 0x75, 0x02, 0x50, 0x5a, 0x01, 0x15, ...u32(at('sum')), 0x4e];
+                return [0x31, 0xc0, 0xbe, ...u32(9e6), 0xff, 0x15, ...u32(iat('GetACP')), ...turn,
+                    0x0f, 0x85, ...u32(-(turn.length + 6)), 0xff, 0x15, ...u32(iat('GetACP')),
+                    0x6a, 0x00, 0xff, 0x15, ...u32(iat('ExitProcess'))];
+            } });
+        const app = await createApp({ executable, exitNotice: false, cpu: { cores: 1,
+            stretch: true },
+        cork: { config: { clock: 'virtual' } } });
+        const asked = app.debug.stretch({ from: 0, instructions: 5e7, proof: 1 });
+        await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+        const { record } = await asked;
+        await app.dispose();
+        const { cutAt } = record.header;
+        assert.ok(cutAt.length > 0);
+        // As of a place not met again, where nothing is known to tell nothing.
+        cutAt[0].tells = [...cutAt[0].state.keys()];
+        const bytes = Buffer.concat(packStretch(record));
+        for (const cork of [{}, { translate: false }])
+        {
+            const { excused } = await played(openStretch(new Uint8Array(bytes)), cork);
+            assert.ok(excused.every(what=>what === 'previousIp'), `${excused}`);
+        }
+    });

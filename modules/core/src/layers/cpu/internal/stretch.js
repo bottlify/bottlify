@@ -39,8 +39,9 @@ const TURN = 1e6;
  * How long past its budget a turn may go without a crossing before it is cut: a wait in the
  * program's own loop, which may store at every turn, so a play stops at that very turn. The
  * last `WATCHED` instructions are interpreted, and the record has the thread's state at the cut
- * and what tells it from the loop's other turns (`header.cutAt`): which of its bytes, and of the
- * memory's, had other values there. The play goes on an instruction at a time until those meet.
+ * and what tells it from the loop's other turns (`header.cutAt`): which of its bytes had other
+ * values there, and where some turn's were the same which of the memory's. The play goes on an
+ * instruction at a time until those meet.
  */
 const PATIENCE = 2e7;
 /** How many instructions before a cut are watched, at the least. A play looks for the cut within
@@ -543,12 +544,13 @@ export function stretchRecorder(host, engine, config){
         if (how === Stop.CUT)
         {
             header.cuts++;
-            const stores = rangesOf(stored, form.stackOf(before));
             // Of a place not met again no byte is known to tell nothing. What may be stale tells
-            // only where some other turn is the same without it.
+            // only where some other turn is the same without it, and so does the memory: what a
+            // known routine left under esp is a frame's of its own later, never written yet.
+            const met = form.eip(own) === place && watched > 0;
+            const stores = met && alike ? rangesOf(stored, form.stackOf(before)) : [];
             header.cutAt.push({ state: [...before], watched, stores, sum: sumAt(own, stores),
-                tells: form.eip(own) === place && watched > 0
-                    ? [...tells].filter(k=>alike || form.excuse(before, k) === null)
+                tells: met ? [...tells].filter(k=>alike || form.excuse(before, k) === null)
                     : [...before.keys()] });
         }
         if (count >= instructions)
@@ -1010,8 +1012,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         {
             const { tells } = cut;
             const own = Uint8Array.from(cut.state);
-            Object.assign(wanted, { cut, state: own, excused: form.fieldOf.map((_, k)=>
-                tells.includes(k) ? null : form.excuse(own, k)) });
+            // The address before EIP is the tier's, whatever the loop's turns say of it.
+            Object.assign(wanted, { cut, state: own, excused: form.fieldOf.map((field, k)=>
+                tells.includes(k) && field !== 'previousIp' ? null : form.excuse(own, k)) });
         }
         let told = 0;
         for (let k = 0; k < form.fieldOf.length; k++)

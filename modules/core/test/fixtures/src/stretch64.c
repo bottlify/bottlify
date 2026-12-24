@@ -76,6 +76,14 @@ static DWORD __stdcall waiter(void *parameter)
     for (int round = 0; round < ROUNDS; round++)
     {
         shared->flag = 0;
+        if (round == 0)
+        {
+            /* Its registers the same at every turn: the memory alone tells one from another. */
+            __asm__ volatile("1: incl %0\n\tcmpl $0, %1\n\tje 1b"
+                : "+m"(shared->counter) : "m"(shared->flag) : "cc");
+            GetSystemInfo(shared->info);
+            continue;
+        }
         do
         {
             shared->counter++;
