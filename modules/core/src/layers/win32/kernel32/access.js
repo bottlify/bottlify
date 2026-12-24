@@ -24,6 +24,8 @@ export const KEYEDEVENT_WAKE = 0x0002;
 
 /** DELETE, READ_CONTROL, WRITE_DAC, WRITE_OWNER and SYNCHRONIZE. */
 const STANDARD_RIGHTS_ALL = 0x001f0000;
+/** The same without SYNCHRONIZE, for a kind nothing waits on. */
+const STANDARD_RIGHTS_REQUIRED = 0x000f0000;
 /** READ_CONTROL, which each of STANDARD_RIGHTS_READ, _WRITE and _EXECUTE is. */
 const READ_CONTROL = 0x00020000;
 const ACCESS_SYSTEM_SECURITY = 0x01000000;
@@ -60,11 +62,12 @@ const FILE_RIGHTS = { own: 0x01ff, read: READ_CONTROL | SYNCHRONIZE | 0x0089,
 /**
  * Each kind's own rights, and what its generic rights stand for (winnt.h's
  * MUTANT_*, EVENT_*, SEMAPHORE_*, TIMER_*, KEYEDEVENT_*, THREAD_*, FILE_* and the objects'
- * generic mappings); `implied`, a right that carries a lesser one with it; `bounded`, a kind
+ * generic mappings); `implied`, a right that carries a lesser one with it; `beside`, a right its
+ * *_ALL_ACCESS leaves out; `bounded`, a kind
  * whose duplicate cannot be granted a right its source handle lacks.
  *
  * @type {Record<string, { own: number, read: number, write: number, execute: number,
- *     implied?: [number, number][], bounded?: boolean }>}
+ *     implied?: [number, number][], bounded?: boolean, beside?: number }>}
  */
 const KINDS = {
     mutex: { own: QUERY_STATE, read: READ_CONTROL | QUERY_STATE, write: READ_CONTROL,
@@ -79,10 +82,10 @@ const KINDS = {
     keyedevent: { own: KEYEDEVENT_WAIT | KEYEDEVENT_WAKE, read: READ_CONTROL | KEYEDEVENT_WAIT,
         write: READ_CONTROL | KEYEDEVENT_WAKE, execute: READ_CONTROL },
     // THREAD_TERMINATE and on, the low word. Read is GET_CONTEXT and
-    // QUERY_INFORMATION; write TERMINATE, SUSPEND_RESUME, SET_CONTEXT and
+    // QUERY_INFORMATION; write TERMINATE, SUSPEND_RESUME, 0x4, SET_CONTEXT and
     // SET_INFORMATION; QUERY_INFORMATION and SET_INFORMATION carry their
     // limited forms with them.
-    thread: { own: THREAD_RIGHTS, read: READ_CONTROL | 0x0048, write: READ_CONTROL | 0x0033,
+    thread: { own: THREAD_RIGHTS, read: READ_CONTROL | 0x0048, write: READ_CONTROL | 0x0037,
         execute: READ_CONTROL | SYNCHRONIZE,
         implied: [[THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION],
             [THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION]] },
@@ -95,8 +98,10 @@ const KINDS = {
         execute: READ_CONTROL | SYNCHRONIZE | 0x1001,
         implied: [[0x0400, 0x1000], [0x0200, 0x2000]] },
     // A section's: QUERY, MAP_WRITE, MAP_READ, MAP_EXECUTE and EXTEND_SIZE,
-    // FILE_MAP_* by another name; a section has no SYNCHRONIZE of its own.
-    mapping: { own: 0x001f, read: READ_CONTROL | 0x0005, write: READ_CONTROL | 0x0002,
+    // FILE_MAP_* by another name; a section has no SYNCHRONIZE of its own. FILE_MAP_EXECUTE
+    // is a right beside them, which SECTION_ALL_ACCESS leaves out.
+    mapping: { own: 0x001f, beside: 0x0020, read: READ_CONTROL | 0x0005,
+        write: READ_CONTROL | 0x0002,
         execute: READ_CONTROL | 0x0008 },
     // FILE_READ_DATA and on, FILE_ALL_ACCESS's low bits. FILE_GENERIC_READ is
     // READ_DATA, READ_ATTRIBUTES, READ_EA; _WRITE WRITE_DATA, APPEND_DATA,
@@ -107,6 +112,30 @@ const KINDS = {
     // A pipe end is a file object of the pipe file system, with a file's rights.
     pipe: FILE_RIGHTS,
 };
+
+/** The *_ALL_ACCESS of a kind not in `KINDS`, or without a right to be waited on (winnt.h). */
+const WHOLE = Object.freeze({
+    keyedevent: STANDARD_RIGHTS_REQUIRED | KEYEDEVENT_WAIT | KEYEDEVENT_WAKE,
+    mapping: STANDARD_RIGHTS_REQUIRED | 0x001f,
+    token: STANDARD_RIGHTS_REQUIRED | 0x01ff,
+    iocp: STANDARD_RIGHTS_ALL | 0x0003,
+    job: STANDARD_RIGHTS_ALL | 0x001f,
+});
+/** The kinds of handle that are a file object, and one that is a thread, by another name. */
+const ALIASES = Object.freeze({ 'pipe-read': 'file', 'pipe-write': 'file', mailslot: 'file',
+    'mailslot-client': 'file', device: 'file', directory: 'file', socket: 'file',
+    'process-thread': 'thread' });
+
+/**
+ * Every right a kind has, as a handle granted all of them (null) says it: its *_ALL_ACCESS.
+ *
+ * @param {string} kind
+ */
+export function everyRight(kind){
+    const whole = /** @type {Record<string, number>} */ (WHOLE)[kind];
+    const own = KINDS[/** @type {Record<string, string>} */ (ALIASES)[kind] ?? kind]?.own;
+    return whole ?? (STANDARD_RIGHTS_ALL | (own ?? 0xffff));
+}
 
 /**
  * The rights `desired` stands for once its generic rights are mapped to the
@@ -124,7 +153,8 @@ export function mappedAccess(kind, desired){
         return null;
     }
     const all = (STANDARD_RIGHTS_ALL | rights.own) >>> 0;
-    let granted = (asked & all) | ((asked & GENERIC_READ) ? rights.read : 0)
+    let granted = (asked & (all | (rights.beside ?? 0)))
+        | ((asked & GENERIC_READ) ? rights.read : 0)
         | ((asked & GENERIC_WRITE) ? rights.write : 0)
         | ((asked & GENERIC_EXECUTE) ? rights.execute : 0);
     for (const [right, lesser] of rights.implied ?? [])
@@ -175,8 +205,8 @@ export function grantedAccess(kind, desired){
     {
         return { error: ERROR_PRIVILEGE_NOT_HELD };
     }
-    const known = all | MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_EXECUTE | GENERIC_WRITE
-        | GENERIC_READ;
+    const known = all | (rights.beside ?? 0) | MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_EXECUTE
+        | GENERIC_WRITE | GENERIC_READ;
     if (asked === 0 || (asked & ~known) !== 0)
     {
         return { error: ERROR_ACCESS_DENIED };

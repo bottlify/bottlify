@@ -176,6 +176,8 @@ export function assemble(parts){
  *        before its own first instruction: what it is given after lies past them, as in a
  *        game that loaded a level. A browser's V8 makes a number above 2^30 on the heap at
  *        each call it is handed to, so a path that works by address costs garbage there alone.
+ * @param {boolean} [options.high]  The same for node, whose V8 does so above 2^31: a 32-bit
+ *        program linked /LARGEADDRESSAWARE that reserves pieces until they lie past 2 GiB.
  * @param {boolean} [options.dynamicBase]  Linked for ASLR (DLL characteristics DYNAMIC_BASE).
  * @param {2 | 3} [options.subsystem]  2: a window program (/SUBSYSTEM:WINDOWS); a console
  *        program, 3, otherwise.
@@ -199,12 +201,14 @@ export function assemble(parts){
  * @returns {Uint8Array}
  */
 export function buildExe(options){
-    const { data = {}, exports = [], codeSize = 0x40, code, bits = 32, reserve = 0 } = options;
-    if (reserve > 0 && (bits !== 32 || options.dll))
+    const { data = {}, exports = [], codeSize = 0x40, code, bits = 32, reserve = 0,
+        high = false } = options;
+    if ((reserve > 0 || high) && (bits !== 32 || options.dll))
     {
         throw new Error('a reserve is a 32-bit program\'s');
     }
-    const imports = reserve > 0 ? { ...options.imports, 'KERNEL32.dll': [...new Set([
+    const first = reserve > 0 || high;
+    const imports = first ? { ...options.imports, 'KERNEL32.dll': [...new Set([
         ...options.imports['KERNEL32.dll'] ?? [], 'VirtualAlloc'])] } : options.imports;
     const imageBase = options.imageBase ?? IMAGE_BASE;
     const pointer = bits === 64 ? 8 : 4;
@@ -391,12 +395,23 @@ export function buildExe(options){
         code: offset=>va(offset),
     }));
     // The program's first instructions where it reserves: then on to its own.
-    const firstAt = reserve > 0 ? text.length : 0;
-    if (reserve > 0)
+    const firstAt = first ? text.length : 0;
+    if (first)
     {
-        // VirtualAlloc(NULL, reserve, MEM_RESERVE, PAGE_NOACCESS)
-        text.push(0x6a, 0x01).push(0x68).u32(0x2000).push(0x68).u32(reserve).push(0x6a, 0x00)
+        // VirtualAlloc(NULL, bytes, MEM_RESERVE, PAGE_NOACCESS)
+        const reserving = (/** @type {number} */ bytes)=>text.push(0x6a, 0x01).push(0x68)
+            .u32(0x2000).push(0x68).u32(bytes).push(0x6a, 0x00)
             .push(0xff, 0x15).u32(iatEntryVa('VirtualAlloc'));
+        if (reserve > 0)
+        {
+            reserving(reserve);
+        }
+        for (const piece of high ? [0x1000000, 0x100000, 0x10000] : [])
+        {
+            reserving(piece);
+            // test eax, eax; jnz +1; int3; jns the piece again: none left is a fault.
+            text.push(0x85, 0xc0, 0x75, 0x01, 0xcc, 0x79, 0x100 - 27);
+        }
         const back = -(text.length + 5);
         text.push(0xe9).u32(back >>> 0); // jmp to the code's start
     }
@@ -541,7 +556,7 @@ export function buildExe(options){
     head.u16(bits === 64 ? 0xf0 : 0xe0); // size of optional header
     // EXECUTABLE_IMAGE with 32BIT_MACHINE or LARGE_ADDRESS_AWARE, and DLL
     head.u16((bits === 64 ? 0x0022 : 0x0102) | (options.dll ? 0x2000 : 0)
-        | (options.largeAddressAware ? 0x0020 : 0));
+        | (options.largeAddressAware || high ? 0x0020 : 0));
 
     // Optional header (PE32, or PE32+: no BaseOfData, the base and the four
     // stack and heap sizes eight bytes)

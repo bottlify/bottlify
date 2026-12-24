@@ -17,6 +17,7 @@
 
 import { createRecording, playedInPlace } from './replay.js';
 import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
+import { GL_COUNTS } from './counted.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -93,6 +94,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
         transport,
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
+        counting: GL_COUNTS,
         readsAs: glReadsAs,
         // Everything a call reads is lent and held, client arrays too: a store of the
         // program's into them before the worker read them waits for it, or stashes them.
@@ -126,7 +128,7 @@ export function playedOpengl(factory, services){
         allocate: memory.allocate,
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower });
+        borrower: services.borrower, counting: GL_COUNTS });
     /** Apart from `spent`, which made what this closes over at every batch.
      * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
     const spentAfter = (sent, buffer, give)=>{

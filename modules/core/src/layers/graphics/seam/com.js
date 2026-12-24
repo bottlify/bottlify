@@ -35,120 +35,172 @@ import { createComPublisher } from '../../bridge/com-seam.js';
  */
 
 /**
- * @param {(api: any) => void} withdraw  Removes every interface on a late unbind.
- * @param {CountCells | null} cells
- * @param {() => unknown} settleOwed  Makes the calls into the program a
- *        release left owing (`createPublisher`'s `owe`).
- * @returns {(seat: import('../../bridge/com-seam.js').ComSeat) =>
- *     import('../../bridge/com-seam.js').ComCounting}
+ * How an API's object is counted: as it counts itself.
  */
-const countedByTheApi = (withdraw, cells, settleOwed)=>({ api, declared, pointers,
-    remember, forgetAll })=>{
+class CountedByTheApi {
+    #shared;
+    #seat;
+    /** Whether the latest release ended the object, which the bridge asks next. */
+    #gone = false;
+
+    /**
+     * @param {{ withdraw: (api: any) => void, cells: CountCells | null,
+     *     settleOwed: () => unknown }} shared  `withdraw` removes every interface on a late
+     *     unbind; `settleOwed` makes the calls into the program a release left owing
+     *     (`createPublisher`'s `owe`)
+     * @param {import('../../bridge/com-seam.js').ComSeat} seat
+     */
+    constructor(shared, seat){
+        this.#shared = shared;
+        this.#seat = seat;
+    }
+
     /**
      * What the guest did that the object's count has to meet before it is
      * read or lowered here -- a binding it made in a command ring that holds
      * the object -- is made first.
      */
-    const settle = ()=>api.settleGuestRefs?.(pointers);
-    /** Whether the latest release ended the object, which the bridge asks next. */
-    let gone = false;
-    const finish = ()=>{
-        gone = true;
+    #settle(){
+        this.#seat.api.settleGuestRefs?.(this.#seat.pointers);
+    }
+
+    #finish(){
+        const { api, declared, pointers } = this.#seat;
+        this.#gone = true;
         for (const descriptor of declared.values())
         {
             descriptor.released?.(api, pointers);
         }
-        forgetAll();
-    };
-    return {
-        // Every interface pointer goes with the object at the bridge then,
-        // and not while the object says it outlives the count that went, as
-        // a DirectDraw object does while another generation is held.
-        destroyed: ()=>gone,
-        // Whether an interface whose count went to zero may still be called
-        // through the pointer the program kept: an object its device owns
-        // says so, and the bridge then keeps the interface published.
-        reachable: id=>(typeof api.unbound === 'function' && api.refCount > 0)
-            || (typeof api.reachable === 'function' && api.reachable(id) === true),
-        // Where a method that runs in the guest finds the object's memory:
-        // the object's own answer, or nothing for an object that keeps none.
-        guestState: ()=>(typeof api.guestState === 'function' ? api.guestState() : 0),
-        // Where the guest's AddRef and Release find the object's count, or
-        // nothing for an object that keeps it on the host.
-        countCell: ()=>(cells ? cells.of(api.counter) : 0),
-        // Where the count its crossings of zero move is kept, for an object
-        // whose first reference is one on another (`ReferenceCount.owner`).
-        ownerCell: ()=>(cells && api.counter?.owner ? cells.of(api.counter.owner) : 0),
-        // The calls into the program a release left owing (`owe`), which the
-        // bridge makes and waits for before it answers the Release.
-        afterRelease: settleOwed,
+        this.#seat.forgetAll();
+    }
 
-        // Forwarded with the interface it was called through, because an API
-        // whose generations count separately needs to know which one. A
-        // reference taken through an interface puts its pointer on the way
-        // back: the bridge answers a query from the object's own interfaces
-        // without coming through `publish`, and a program then hands that
-        // pointer back -- an IDirect3DTexture2 exists only as a query's
-        // answer, and SetTexture takes one.
-        addRef(id){
-            settle();
-            if (id !== undefined)
-            {
-                remember(id);
-            }
-            return api.addRef?.(id) ?? 1;
-        },
+    /**
+     * Every interface pointer goes with the object at the bridge then,
+     * and not while the object says it outlives the count that went, as
+     * a DirectDraw object does while another generation is held.
+     */
+    destroyed(){
+        return this.#gone;
+    }
 
-        /**
-         * The object's own release, and the one moment this file learns that an
-         * object is over.
-         *
-         * An API that does not count references at all is left alone: nothing
-         * it answers means "gone", and reading its zero that way would forget a
-         * live object on its first Release.
-         *
-         * A count of zero is not the whole test either. DirectDraw counts per
-         * interface generation, so one generation reaching zero says nothing
-         * about the object -- three others may still be held, and the program
-         * still holds their pointers. Those objects report `destroyed`, and
-         * that is what decides it for them.
-         */
-        release(id){
-            if (typeof api.release !== 'function')
-            {
-                return 0;
-            }
-            settle();
-            const left = api.release(id);
+    /**
+     * Whether an interface whose count went to zero may still be called
+     * through the pointer the program kept: an object its device owns
+     * says so, and the bridge then keeps the interface published.
+     *
+     * @param {string} id
+     */
+    reachable(id){
+        const { api } = this.#seat;
+        return (typeof api.unbound === 'function' && api.refCount > 0)
+            || (typeof api.reachable === 'function' && api.reachable(id) === true);
+    }
+
+    /**
+     * Where a method that runs in the guest finds the object's memory:
+     * the object's own answer, or nothing for an object that keeps none.
+     */
+    guestState(){
+        const { api } = this.#seat;
+        return typeof api.guestState === 'function' ? api.guestState() : 0;
+    }
+
+    /**
+     * Where the guest's AddRef and Release find the object's count, or
+     * nothing for an object that keeps it on the host.
+     */
+    countCell(){
+        const { cells } = this.#shared;
+        return cells ? cells.of(this.#seat.api.counter) : 0;
+    }
+
+    /**
+     * Where the count its crossings of zero move is kept, for an object
+     * whose first reference is one on another (`ReferenceCount.owner`).
+     */
+    ownerCell(){
+        const { cells } = this.#shared;
+        const owner = this.#seat.api.counter?.owner;
+        return cells && owner ? cells.of(owner) : 0;
+    }
+
+    /** The calls into the program a release left owing (`owe`). */
+    afterRelease(){
+        return this.#shared.settleOwed();
+    }
+
+    /**
+     * Told the interface it came through, since DirectDraw's generations count apart. Its
+     * pointer goes on the way back: one QueryInterface answered never came through `publish`,
+     * and a program hands it to SetTexture.
+     *
+     * @param {string | undefined} id
+     */
+    addRef(id){
+        this.#settle();
+        if (id !== undefined)
+        {
+            this.#seat.remember(id);
+        }
+        return this.#seat.api.addRef?.(id) ?? 1;
+    }
+
+    /**
+     * The object's own release, and the one moment this file learns that an
+     * object is over.
+     *
+     * An API that does not count references at all is left alone: nothing
+     * it answers means "gone", and reading its zero that way would forget a
+     * live object on its first Release.
+     *
+     * A count of zero is not the whole test either. DirectDraw counts per
+     * interface generation, so one generation reaching zero says nothing
+     * about the object -- three others may still be held, and the program
+     * still holds their pointers. Those objects report `destroyed`, and
+     * that is what decides it for them.
+     *
+     * @param {string | undefined} id
+     */
+    release(id){
+        const { api } = this.#seat;
+        const { cells } = this.#shared;
+        if (typeof api.release !== 'function')
+        {
+            return 0;
+        }
+        this.#settle();
+        const left = api.release(id);
+        if (api.counter?.destroyed)
+        {
+            cells?.giveBack(api.counter);
+        }
+        if (left === 0 && api.destroyed !== false)
+        {
+            this.#finish();
+        }
+        else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
+            && !api[AFTER_UNBIND])
+        {
+            // A zero crossing can precede the last binding. A getter
+            // can also restore a reference before that binding goes.
+            api[AFTER_UNBIND] = ()=>this.#afterUnbind();
+        }
+        return left;
+    }
+
+    #afterUnbind(){
+        const { api } = this.#seat;
+        if (api.destroyed === true && !this.#gone)
+        {
+            this.#finish();
+            this.#shared.withdraw(api);
             if (api.counter?.destroyed)
             {
-                cells?.giveBack(api.counter);
+                this.#shared.cells?.giveBack(api.counter);
             }
-            if (left === 0 && api.destroyed !== false)
-            {
-                finish();
-            }
-            else if (left === 0 && api.bound > 0 && typeof api.unbound === 'function'
-                && !api[AFTER_UNBIND])
-            {
-                // A zero crossing can precede the last binding. A getter
-                // can also restore a reference before that binding goes.
-                api[AFTER_UNBIND] = ()=>{
-                    if (api.destroyed === true && !gone)
-                    {
-                        finish();
-                        withdraw(api);
-                        if (api.counter?.destroyed)
-                        {
-                            cells?.giveBack(api.counter);
-                        }
-                    }
-                };
-            }
-            return left;
-        },
-    };
-};
+        }
+    }
+}
 
 /**
  * What an object counts its references with, which can keep the count in a
@@ -302,10 +354,12 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
         return next();
     };
 
+    const shared = { withdraw: (/** @type {any} */ api)=>publisher.unpublish(api),
+        cells: cells ?? null, settleOwed };
     const publisher = createComPublisher({
         publishInterface,
         unpublishInterface,
-        counting: countedByTheApi(api=>publisher.unpublish(api), cells ?? null, settleOwed),
+        counting: seat=>new CountedByTheApi(shared, seat),
         offers: (api, id)=>typeof api.supports !== 'function' || api.supports(id),
         answers: (api, id, through)=>typeof api.answers !== 'function'
             || api.answers(id, through),

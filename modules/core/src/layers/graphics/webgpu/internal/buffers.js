@@ -7,36 +7,17 @@
 /**
  * Dynamic buffers and the lock contract.
  *
- * A dynamic vertex or index buffer is locked dozens of times per frame, and the
- * flags on the lock are a promise about what the guest is going to do with the
- * bytes. Honouring them is the difference between uploading the ranges that
- * changed and uploading the whole buffer every time:
+ * A draw keeps its backing through submission. DISCARD gives the guest
+ * another backing. A plain lock does too if a pending draw reads this
+ * one. With NOOVERWRITE only an overlap with such a read needs a rename.
  *
- * - `DISCARD` -- the guest gives the old contents up, yet its memory still
- *   holds them, and a draw after the discard may read bytes written before it:
- *   a driver hands back the same memory once the GPU is done with it. The
- *   buffer is renamed with its contents carried over, and only the bytes
- *   written since the rename have to travel.
- * - `NOOVERWRITE` -- the guest promises not to touch bytes that recorded draws
- *   still read. Nothing is renamed and the newly written ranges are enough.
- * - neither -- the guest may write anywhere. Only if a draw of a frame not yet
- *   submitted reads this buffer is that a hazard; the buffer is then renamed,
- *   and because the old contents stay observable through the new one the whole
- *   buffer has to be resent. When no such draw has read it, the write goes into
- *   the live backing and only the locked range travels, which is the ordinary
- *   case of a program that fills a buffer and then draws from it. `markRead` is
- *   how a recorder says a draw has read the current backing, and the frame
- *   it was recorded in is what has to be submitted before a write goes in
- *   place again.
+ * A draw after DISCARD can still read bytes written before it. The guest
+ * keeps those bytes and drivers can return the same memory. Preserve
+ * them unless the owner supplies all the bytes its draws will read.
  *
- * A rename that keeps the old contents need not send them again: with a
- * `carry` the old backing is copied into the new one on the GPU, all but the
- * ranges written through the new one since, and only those travel -- what a
- * driver does for a lock with neither flag on a buffer the GPU still reads.
- *
- * Two consequences that are easy to get subtly wrong and are asserted in the
- * tests: the uploaded range is aligned *outward*, because trimming it inward
- * loses written bytes; and it is uploaded from its own offset, not from zero.
+ * Each upload rounds outwards to whole words. Copy the gaps between
+ * uploads from the old backing on the GPU, or resend everything when
+ * the caller provides no way to copy.
  */
 
 import { verifyGuestRange } from '../../../../system/port.js';
@@ -109,39 +90,131 @@ export function alignOutward(start, end, alignment, into = { start: 0, end: 0 })
 }
 
 /**
- * The old backing's bytes owed to the new one: all of it but the ranges
- * `written` through the new one, which the queue writes and the copy must not
- * overwrite. Complete once the frame's uploads are flushed.
- *
- * @typedef {{ from: any, to: any, size: number,
- *     written: { start: number, end: number }[] }} Carry
+ * Until submission the new backing owes the old one's bytes except
+ * where the queue wrote. The first write is usually the only one.
+ * @typedef {{ start: number, end: number, more: Written | null }} Written
+ * @typedef {Written & { gpu: any, at: number, size: number, from: any,
+ *     next: Backing | null }} Backing
  */
 
 /**
- * The ranges of `[0, size)` a carry copies: the complement of what was
- * written, in whole words.
- *
- * @param {Carry} carry
- * @returns {{ start: number, end: number }[]}
+ * Flushes can arrive out of order. Join touching writes so each gap
+ * where the previous contents must survive gets one copy.
+ * @param {Written} run @param {number} start @param {number} end
  */
-export function carriedRanges(carry){
-    const written = carry.written.slice().sort((a, b)=>a.start - b.start);
-    /** @type {{ start: number, end: number }[]} */
-    const ranges = [];
-    let at = 0;
-    for (const range of written)
+function wrote(run, start, end){
+    if (run.end === 0)
     {
-        if (range.start > at)
+        run.start = start;
+        run.end = end;
+        return;
+    }
+    while (run.end < start)
+    {
+        if (!run.more)
         {
-            ranges.push({ start: at, end: range.start });
+            run.more = { start, end, more: null };
+            return;
         }
-        at = Math.max(at, range.end);
+        run = run.more;
     }
-    if (at < carry.size)
+    if (end < run.start)
     {
-        ranges.push({ start: at, end: carry.size });
+        run.more = { start: run.start, end: run.end, more: run.more };
+        run.start = start;
+        run.end = end;
+        return;
     }
-    return ranges;
+    run.start = Math.min(run.start, start);
+    run.end = Math.max(run.end, end);
+    while (run.more && run.end >= run.more.start)
+    {
+        run.end = Math.max(run.end, run.more.end);
+        run.more = run.more.more;
+    }
+}
+
+/**
+ * Copies precede the draws and follow all uploads. A backing can itself
+ * feed another rename in the same frame, so keep them in rename order.
+ * @param {import('../contract.js').GpuDeviceLike} device
+ */
+export function createCarries(device){
+    /** @type {Backing | null} */
+    let first = null;
+    /** @type {Backing | null} */
+    let last = null;
+    const label = { label: 'carries' };
+    return {
+        /** @param {Backing} backing */
+        add(backing){
+            if (last)
+            {
+                last.next = backing;
+            }
+            else
+            {
+                first = backing;
+            }
+            last = backing;
+        },
+
+        /**
+         * A buffer about to be destroyed: no frame reads what is copied from or into it, and
+         * a submit that names it would be refused whole, another owner's frame with it.
+         * @param {any} gpu
+         */
+        forget(gpu){
+            let backing = first;
+            first = last = null;
+            while (backing)
+            {
+                const next = backing.next;
+                backing.next = null;
+                if (backing.gpu === gpu || backing.from === gpu)
+                {
+                    backing.more = backing.from = null;
+                }
+                else
+                {
+                    this.add(backing);
+                }
+                backing = next;
+            }
+        },
+
+        finish(){
+            let backing = first;
+            first = last = null;
+            let copier;
+            while (backing)
+            {
+                let at = 0;
+                /** @type {Written | null} */
+                let run = backing;
+                for (;;)
+                {
+                    const end = run ? run.start : backing.size;
+                    if (at < end)
+                    {
+                        copier ??= device.createCommandEncoder(label);
+                        copier.copyBufferToBuffer(backing.from, at, backing.gpu, at, end - at);
+                    }
+                    if (!run)
+                    {
+                        break;
+                    }
+                    at = run.end;
+                    run = run.more;
+                }
+                /** @type {Backing} */
+                const done = backing;
+                backing = done.next;
+                done.next = done.more = done.from = null;
+            }
+            return copier?.finish();
+        },
+    };
 }
 
 /**
@@ -190,7 +263,7 @@ let nextDynamicId = 1;
  * @param {string} [options.label]
  * @param {number} [options.alignment]
  * @param {(label: string, bytes: number)=>void} [options.onUpload]
- * @param {(carry: Carry)=>void} [options.carry]  Takes the GPU copy a rename
+ * @param {(backing: Backing)=>void} [options.carry]  Takes the GPU copy a rename
  *     that keeps the contents needs; without it, the whole buffer is resent.
  * @param {boolean} [options.keep]  False for a buffer whose draws read only
  *     what was written since its last DISCARD -- a renderer's own scratch
@@ -246,7 +319,7 @@ export function createDynamicBuffer(options){
 
     // The device owns one backing per outstanding version. Renames
     // retire them in frame order, so only the oldest need be checked.
-    /** @type {{ gpu: any, at: number }[]} */
+    /** @type {Backing[]} */
     const retired = [];
     // A backend's frames when it counts them for all its buffers, else this
     // buffer's own.
@@ -261,8 +334,7 @@ export function createDynamicBuffer(options){
     // The submits counted at the last rename, and the spares given back.
     let renamedAt = 0;
     let sparesFreed = 0;
-    // What the uploads cost, for a report: each write is a trip to the GPU
-    // process, and a rename without DISCARD resends the whole buffer.
+    // Count trips to the GPU process separately from the bytes sent.
     let writes = 0;
     let written = 0;
     let discards = 0;
@@ -275,8 +347,6 @@ export function createDynamicBuffer(options){
     let marked = 0;
     let locks = 0;
     let wholeLocks = 0;
-    /** The carry whose copy fills the live backing, while it can still be written. @type {Carry | null} */
-    let carryInto = null;
     let dirtyStart = -1;
     let dirtyEnd = -1;
     // The frame (counted in presents) of the last draw recorded to read the
@@ -389,15 +459,17 @@ export function createDynamicBuffer(options){
         return false;
     };
 
+    /** @returns {Backing} */
     const allocate = ()=>({
         gpu: options.device.createBuffer({
             label: `${label}#${generation++}`,
             size: capacity,
             usage: options.carry ? options.usage | COPY_SRC : options.usage,
         }),
-        at: -1,
+        at: -1, size: capacity, from: null, next: null, start: 0, end: 0, more: null,
     });
     let live = allocate();
+    let exposed = false;
 
     /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
     const upload = (part, at, run, first)=>{
@@ -437,7 +509,10 @@ export function createDynamicBuffer(options){
         }
         writes++;
         written += bytes;
-        carryInto?.written.push({ start: range.start, end: range.start + bytes });
+        if (live.from && bytes > 0)
+        {
+            wrote(live, range.start, range.start + bytes);
+        }
         dirtyStart = -1;
         dirtyEnd = -1;
         if (options.onUpload)
@@ -465,15 +540,22 @@ export function createDynamicBuffer(options){
         // Nothing has read the replacement yet.
         readIn = -1;
         readCount = 0;
-        carryInto = null;
         if (options.keep === false)
         {
             return;
         }
         if (options.carry)
         {
-            carryInto = { from: old.gpu, to: live.gpu, size: capacity, written: [] };
-            options.carry(carryInto);
+            // Before the first upload both backings read as zero.
+            // Once the device has seen one it may have written it itself.
+            if (written === 0 && !exposed)
+            {
+                return;
+            }
+            live.from = old.gpu;
+            live.start = live.end = 0;
+            live.more = live.next = null;
+            options.carry(live);
             return;
         }
         dirtyStart = 0;
@@ -504,10 +586,7 @@ export function createDynamicBuffer(options){
         }
         else if (!(flags & LockFlags.NOOVERWRITE) && readIn >= frames.submits)
         {
-            // A draw not yet submitted read the bytes this lock may
-            // overwrite, and the old contents stay observable, so the
-            // backing is renamed and all of it is resent through the new
-            // one.
+            // The guest may overwrite bytes an unsubmitted draw still reads.
             hazards++;
             rename();
         }
@@ -528,6 +607,7 @@ export function createDynamicBuffer(options){
         /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
         touched: false,
         get gpu(){
+            exposed = true;
             return live.gpu;
         },
         /**
@@ -578,17 +658,22 @@ export function createDynamicBuffer(options){
         },
 
         /**
-         * A full replacement with no shadow: `length` bytes of `bytes` from `from`. Each
+         * A full replacement with no shadow: `length` bytes of `bytes` from `from`, nothing
+         * said of what a buffer larger than that holds past them. Each
          * write reaches the queue before the frame is released. Only a split or final
          * partial word needs scratch, and an unsubmitted draw keeps its old backing.
          * @param {import('../../internal/guest-span.js').ByteSource} bytes
          * @param {number} [from] @param {number} [length]
          */
         replace(bytes, from = 0, length = bytes.length - from){
-            if (!options.gpuOnly || options.keep !== false || length !== options.size
-                || from + length > bytes.length)
+            if (!options.gpuOnly || options.keep !== false)
             {
-                throw new Error('Expected a complete replacement of a GPU-only buffer');
+                throw new Error('Only a GPU-only buffer is replaced whole');
+            }
+            if (length > options.size || from + length > bytes.length)
+            {
+                throw new RangeError(`"${label}" is replaced by ${length} bytes from ${from} of`
+                    + ` ${bytes.length}, more than the ${options.size} it has or the source`);
             }
             if (bytes instanceof GuestSpan)
             {
@@ -614,9 +699,10 @@ export function createDynamicBuffer(options){
                 options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
                 writes++;
             }
-            written += capacity;
+            const sent = Math.ceil(length / alignment) * alignment;
+            written += sent;
             touch();
-            options.onUpload?.(label, capacity);
+            options.onUpload?.(label, sent);
         },
 
         /**
@@ -755,8 +841,6 @@ export function createDynamicBuffer(options){
                 frames.presents = Math.max(frames.presents, frames.submits);
             }
             const submits = frames.submits;
-            // Its carry was copied with the frame; later writes go in place.
-            carryInto = null;
             // Kept in place: a list made again at each buffer's every frame was garbage.
             let kept = 0;
             for (let index = 0; index < readCount; index++)

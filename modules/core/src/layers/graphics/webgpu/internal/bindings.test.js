@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import {
     UniformSlot, createBindingCache, createUniformPool, dynamicOffsetsOf, resourceId,
 } from './bindings.js';
-import { createFakeDevice } from './checked-device.js';
+import { UniformBlock } from './kept-block.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { freshSpace, testScratch } from '../../../cache/testing.fixture.js';
 import { createScratches } from '../../../cache/scratch.js';
 
@@ -63,7 +64,7 @@ const FINDS_PROGRAM = `
 import { Session } from 'node:inspector/promises';
 const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
 const { createBindingCache } = await at('./bindings.js');
-const { createFakeDevice } = await at('./fake-device.js');
+const { createFakeDevice } = await at('./fake-device.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
 const cache = createBindingCache({ device: gpu.device });
 const layout = gpu.device.createBindGroupLayout({});
@@ -230,21 +231,24 @@ test('the ring wraps rather than growing, and a block larger than it gets a larg
 });
 
 test('a block handed twice in a frame keeps its slot; in the next frame, it is laid again', ()=>{
-    // A shader draw's integer and boolean blocks are the last draw's while the
-    // registers hold still: laid once a frame, not once a draw.
+    // A draw whose constants are the last draw's reads its block: laid once a frame, however
+    // many others are laid meanwhile.
     const gpu = createFakeDevice();
     const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging(),
-        capacity: 1024 });
-    const kept = new Uint8Array(64).fill(7);
+        capacity: 8192 });
+    const kept = new UniformBlock(new Float32Array(16).fill(7));
     const first = { ...pool.allocate(kept) };
-    pool.allocate(new Uint8Array(64).fill(1));
+    for (let other = 0; other < 12; other++)
+    {
+        pool.allocate(new Uint8Array(64).fill(1));
+    }
     const again = { ...pool.allocate(kept) };
     assert.equal(again.dynamicOffset, first.dynamicOffset, 'the same slot');
     assert.equal(again.buffer, first.buffer);
-    assert.deepEqual(pool.stats(), { created: 1, reused: 2, writes: 0, shared: 1, written: 0,
-        laid: 128 });
+    assert.deepEqual(pool.stats(), { created: 1, reused: 13, writes: 0, shared: 1, written: 0,
+        laid: 13 * 64 });
     pool.flush();
-    assert.equal(first.buffer.bytes[first.dynamicOffset], 7);
+    assert.equal(new DataView(first.buffer.bytes.buffer).getFloat32(first.dynamicOffset, true), 7);
 
     pool.endFrame();
     const next = pool.allocate(kept);
@@ -256,13 +260,13 @@ test('a block handed twice in a frame keeps its slot; in the next frame, it is l
     // from the new.
     const grown = createUniformPool({ device: gpu.device, queue: gpu.queue, staging: staging(),
         capacity: 256 });
-    const small = new Uint8Array(64).fill(5);
+    const small = new UniformBlock(new Float32Array(16).fill(5));
     grown.allocate(small);
     grown.allocate(new Uint8Array(512));
     const after = grown.allocate(small);
     assert.equal(grown.stats().shared, 0);
     grown.flush();
-    assert.equal(after.buffer.bytes[after.dynamicOffset], 5);
+    assert.equal(new DataView(after.buffer.bytes.buffer).getFloat32(after.dynamicOffset, true), 5);
 });
 
 test('a frame whose blocks outgrow the ring gets a larger one, not a wrap onto itself', ()=>{
@@ -500,7 +504,7 @@ const LAYS_PROGRAM = `
 import { Session } from 'node:inspector/promises';
 const at = path=>import(new URL(path, ${JSON.stringify(import.meta.url)}).href);
 const { createUniformPool } = await at('./bindings.js');
-const { createFakeDevice } = await at('./fake-device.js');
+const { createFakeDevice } = await at('./fake-device.fixture.js');
 const { testScratch } = await at('../../../cache/testing.fixture.js');
 const gpu = createFakeDevice({ quiet: true });
 const pool = createUniformPool({ device: gpu.device, queue: gpu.queue,

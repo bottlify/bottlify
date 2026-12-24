@@ -24,6 +24,9 @@ import {
 /** What `run` rejects with once it was stopped: no failure, so no trace and no event. */
 export const runStopped = ()=>Object.assign(new Error('the run was stopped'),
     { reason: 'stopped' });
+/** What it rejects with once its time is over. @param {number | null} timeoutMs */
+export const runLate = timeoutMs=>Object.assign(
+    new Error(`program did not finish within ${timeoutMs} ms`), { reason: 'runaway' });
 
 /**
  * A promise settled once, awaited for a microtask's turn: awaiting a value
@@ -656,9 +659,8 @@ export function processController(deps){
             {
                 throw runStopped();
             }
-            throw fail('runaway', new Error(worked < maxTurns
-                ? `program did not finish within ${timeoutMs} ms`
-                : `program did not finish within ${maxTurns} turns`));
+            throw fail('runaway', worked < maxTurns ? runLate(timeoutMs)
+                : new Error(`program did not finish within ${maxTurns} turns`));
         },
 
         /** The program's first thread. */
@@ -933,6 +935,13 @@ export function processController(deps){
              * @param {number} [count]
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
+            /**
+             * What plays the Direct3D 8 and 9 command rings and where the time goes:
+             * `true` counts from now on, `false` stops; answers the lines so far.
+             *
+             * @param {boolean} [on]
+             */
+            ringPlay: on=>core.api('graphics').ringPlay?.(on) ?? [],
             /**
              * A stretch of the run recorded, to be run again with nothing of the engine
              * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
@@ -1449,8 +1458,7 @@ export function processController(deps){
             if (asked('buffers'))
             {
                 const graphics = tables.find(table=>table.name === 'graphics');
-                const across = graphics?.metrics?.worker?.buffers;
-                tables.push(buffersTable(Array.isArray(across) ? across : []));
+                tables.push(buffersTable(graphics?.metrics?.worker?.buffers ?? undefined));
             }
             return only === null ? withZones(tables) : tables;
         },

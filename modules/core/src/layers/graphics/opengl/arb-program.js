@@ -1269,7 +1269,7 @@ function parse(tokens, text){
         const from = expectIdentifier();
         if (from.value !== 'vertex')
         {
-            fail('an attribute binds to vertex.…', from.position);
+            fail('an attribute binds to vertex....', from.position);
         }
         const binding = parseVertexBinding();
         establish(name.value, { table: 'attrib', binding }, name.position);
@@ -1282,7 +1282,7 @@ function parse(tokens, text){
         const from = expectIdentifier();
         if (from.value !== 'result')
         {
-            fail('an output binds to result.…', from.position);
+            fail('an output binds to result....', from.position);
         }
         const binding = parseResultBinding(from.position);
         establish(name.value, { table: 'output', result: binding }, name.position);

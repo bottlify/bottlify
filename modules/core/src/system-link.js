@@ -22,12 +22,14 @@
  * (`sync.js`).
  */
 
+import { liesIn } from './system/buffer-now.js';
 import { volumeHandlers, remoteVolume } from './layers/filesystem/internal/volume-link.js';
 import { takeId } from './layers/kernel/internal/processes.js';
 import { openWords } from '@bottlify/cellar';
 import { wordsAt } from './system/placed-words.js';
 import { WINDOW_CELLS } from './layers/win32/user32/manager.js';
 import { ObjectNames } from './system/object-names.js';
+import { waitWords } from './system/wait-words.js';
 import { GuestSpan, putBytes } from './system/byte-source.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { takeBytes } from './system/owned-bytes.js';
@@ -61,7 +63,7 @@ export function askSystem(link, run, target, method, args){
     const source = carried.bytes;
     // A synchronous ask can pump another guest call. Only a placement
     // owned for the duration of the outer call survives that re-entry.
-    if (!(source instanceof GuestSpan) && source.buffer === run.memory.buffer)
+    if (!(source instanceof GuestSpan) && liesIn(source, run.memory))
     {
         return link.ask(target, method, args);
     }
@@ -90,8 +92,8 @@ export function askSystem(link, run, target, method, args){
 const WINDOWS = ['open', 'close', 'ownerOf', 'describe', 'find', 'register', 'registeredName',
     'holdClass', 'releaseClass', 'hold', 'send', 'answer', 'withdraw', 'post', 'detach',
     'publish', 'raise', 'lower',
-    'insertAfter', 'stateOf', 'topLevel', 'fromPoint', 'foreground', 'setForeground',
-    'foregroundElsewhere', 'noteCapture', 'noteFocus', 'focus'];
+    'insertAfter', 'stateOf', 'topLevel', 'fromPoint', 'setForeground',
+    'foregroundElsewhere', 'noteCapture', 'noteFocus'];
 
 /** What a process asks of the run's pipes (`pipes.js`'s `PipesAcross`). */
 const PIPES = ['create', 'open', 'query', 'wait', 'read', 'write', 'peek', 'connect',
@@ -249,13 +251,22 @@ export function systemHandlers(system, askBack, attached){
  *     reads of a drive is kept until the drive changes, and its opens are
  *     settled against every other process's there
  * @param {import('./layers/win32/user32/manager.js').WindowCells | null} [windowCells]
- *     the foreground window, focus and capture when the run's memory is shared
+ *     the run's foreground window, focus and capture
  * @param {import('./system/object-names.js').NameMemory | null} [objectNames]
+ * @param {import('./system/wait-words.js').Memory} [run]  the run's memory, as joined
  */
 export function remoteSystem(ask, handlers = {}, link = undefined, volume = null,
-    windowCells = null, objectNames = null)
+    windowCells = null, objectNames = null, run = undefined)
 {
     const windowWords = windowCells && openWords(windowCells);
+    /** @param {number} at */
+    const windowWord = at=>{
+        if (!windowWords)
+        {
+            throw new Error('windows: a process was started without the run\'s cells');
+        }
+        return windowWords.load(at) >>> 0;
+    };
     const call = link ? link.call.bind(link) : null;
     /** @param {string} target @param {string} method @param {any[]} args */
     const tell = (target, method, args)=>{
@@ -294,11 +305,9 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             ...asking('windows', WINDOWS),
             // Read where the run keeps them, every process alike, rather than
             // asked: one word each (`manager.js`'s WINDOW_CELLS).
-            ...windowWords ? {
-                foreground: ()=>windowWords.load(WINDOW_CELLS.foreground) >>> 0,
-                focus: ()=>windowWords.load(WINDOW_CELLS.focus) >>> 0,
-                cells: windowCells,
-            } : {},
+            foreground: ()=>windowWord(WINDOW_CELLS.foreground),
+            focus: ()=>windowWord(WINDOW_CELLS.focus),
+            cells: windowCells,
             /** @param {number} processId @param {any} endpoint */
             attach(processId, endpoint){
                 endpoints.set(processId >>> 0, endpoint);
@@ -316,7 +325,7 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             /** @param {number} processId @param {Int32Array} words */
             mirror: (processId, words)=>ask('windows', 'mirror', [processId, words.byteOffset]),
         },
-        objects: remoteObjects(ask, objectNames),
+        objects: remoteObjects(ask, objectNames, run),
         // The run's pipes (`system-pipes.js`): what the run answers at once
         // comes back at once; what waits there is a token whose answer is
         // waited on as the network is, its thread parked and the link looked at.
@@ -415,7 +424,7 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
  * A stopped machine may keep its unsubscribe function until disposal.
  * Release both the callback and its link on the first unsubscribe.
  *
- * @typedef {(token: number, result: number) => void} Wake
+ * @typedef {(threadId: number, token: number) => void} Wake
  * @typedef {{ handler: Wake, stop: () => void }} Subscription
  * @param {((handler: Wake) => void) | null} remove
  * @param {Wake | null} handler
@@ -432,8 +441,8 @@ function stopWake(remove, handler){
 }
 
 /** What a process asks of the run's named objects (`system-objects.js`). */
-const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'poll', 'set', 'reset',
-    'release', 'releaseMutex', 'abandon', 'process', 'exitCode'];
+const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'giveBack', 'poll', 'set',
+    'reset', 'release', 'releaseMutex', 'abandon', 'lend', 'process', 'exitCode'];
 
 /**
  * The run's named objects, asked across a link; and where the word that one
@@ -442,14 +451,14 @@ const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'poll', 'set'
  *
  * @param {(target: string, method: string, args: any[]) => any} ask
  * @param {import('./system/object-names.js').NameMemory | null} [objectNames]
+ * @param {import('./system/wait-words.js').Memory} [run]  where its waits' results are written
  */
-export function remoteObjects(ask, objectNames = null){
+export function remoteObjects(ask, objectNames = null, run = undefined){
     const directory = objectNames && new ObjectNames(objectNames);
     /**
      * Every machine on this link: a child started beside its parent in one
-     * worker shares its parent's link, and the run keeps the link's waits by
-     * token alone, so the tokens are counted here, once for all of them,
-     * and each word goes to every machine, which takes the tokens it holds.
+     * worker shares its parent's link, so each word goes to every machine,
+     * which takes those for its own threads.
      *
      * @type {Subscription[]}
      */
@@ -477,18 +486,17 @@ export function remoteObjects(ask, objectNames = null){
             }
         }
     };
-    let nextToken = 1;
     return {
         ...Object.fromEntries(OBJECTS.map(name=>
             [name, (/** @type {any[]} */ ...args)=>ask('objects', name, args)])),
+        ...run && waitWords(run, ()=>ask('objects', 'lend', [])),
         /** @param {string} kind @param {string} name @param {boolean} [probe] */
         peek(kind, name, probe = false){
             return directory?.peek(kind, name, probe)
                 ?? ask('objects', 'peek', probe ? [kind, name, true] : [kind, name]);
         },
-        token: ()=>nextToken++,
         /**
-         * @param {(token: number, result: number) => void} handler
+         * @param {Wake} handler
          * @returns {() => void} what stops it hearing them
          */
         onWake(handler){
@@ -504,15 +512,15 @@ export function remoteObjects(ask, objectNames = null){
             listeners.push({ handler, stop });
             return stop;
         },
-        /** @param {number} token @param {number} result */
-        deliver(token, result){
+        /** @param {number} threadId @param {number} token */
+        deliver(threadId, token){
             const previous = delivering;
             const current = delivering = listeners;
             try
             {
                 for (const { handler } of current)
                 {
-                    handler(token, result);
+                    handler(threadId, token);
                 }
             }
             finally

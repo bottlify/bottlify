@@ -47,7 +47,7 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
-import { deadlineOf } from '@bottlify/cellar';
+import { bufferReaching, deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
@@ -166,8 +166,12 @@ function crossable(value, depth = 0){
  * @param {any[] | Record<string, any>} value
  */
 function ownViews(value){
-    for (const key of Object.keys(value))
+    // Argument lists and arrays arrive dense, in index order.
+    const keys = Array.isArray(value) ? null : Object.keys(value);
+    const count = keys ? keys.length : value.length;
+    for (let index = 0; index < count; index++)
     {
+        const key = keys ? keys[index] : index;
         const member = /** @type {any} */ (value)[key];
         if (ArrayBuffer.isView(member))
         {
@@ -280,6 +284,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             flush();
             mark(number);
         }
+        if (open === 0)
+        {
+            lender?.recordEnded();
+        }
     };
     let serial = 0;
     /** The fences sent, and the last the played side reached. */
@@ -376,7 +384,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     // If the run is full the frame must still release its caller.
     const sampleAt = run?.place(8 * SAMPLE_WORDS, { wait: false }) ?? -1;
     const sample = !run ? new Float64Array(SAMPLE_WORDS)
-        : sampleAt < 0 ? null : new Float64Array(run.memory.buffer, sampleAt, SAMPLE_WORDS);
+        : sampleAt < 0 ? null : new Float64Array(bufferReaching(run.memory,
+            sampleAt + 8 * SAMPLE_WORDS), sampleAt, SAMPLE_WORDS);
     if (sample)
     {
         sample.fill(0);
@@ -844,6 +853,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         },
 
+        /** Takes what the played side has said by now, for a poll that finds nothing yet. */
+        heard(){
+            if (!ended && !failure)
+            {
+                back.drain();
+            }
+        },
+
         /** @param {(counts: import('./replay.js').OcclusionCount[]) => void} listener */
         hearCounts(listener){
             countListeners.push(listener);
@@ -970,6 +987,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             // Before the rings: the played side gives its places back once they close.
             grants?.finish();
             ended = true;
+            letPass(Infinity);
             if (sampleAt >= 0)
             {
                 run?.give(sampleAt);
@@ -1130,7 +1148,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * diagnostics listed them (`system/buffers.js`), or null where it
          * lists none.
          */
-        buffers: ()=>(Array.isArray(diagnostics?.buffers) ? diagnostics.buffers : null),
+        buffers: ()=>diagnostics?.buffers ?? null,
 
         /** The calls waited on, by name, with the milliseconds they took. */
         waits: ()=>Object.fromEntries([...waits].map(([name, sum])=>[name, {

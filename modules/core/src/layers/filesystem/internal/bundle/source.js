@@ -166,6 +166,51 @@ export function createBundleSource({
         }
     }
 
+    /** The blocks the read under way found not here. @type {MissingBlock[] | null} */
+    let notHere = null;
+    /** The part of a kept block being handed over, for `handPart`: a function made for each
+     * would be garbage at every read. */
+    const part = { from: 0, to: 0, into: 0,
+        put: /** @type {import('../memory-store.js').Put | null} */ (null) };
+    /** @param {Uint8Array} body */
+    const handPart = body=>{
+        // Taken before `put` is called: a read made inside it sets its own.
+        const { from, to, into, put } = part;
+        part.put = null;
+        put?.(body.subarray(from, to), into);
+        return true;
+    };
+    /**
+     * One block's part of a read to `put`, or the block among those missing.
+     *
+     * @param {import('../memory-store.js').Put} put
+     * @param {import('./format.js').BlockRange['block']} block
+     * @param {number} from @param {number} to @param {number} into
+     */
+    const handOver = (put, block, from, to, into)=>{
+        if (device?.(block.index, from, to, put, into))
+        {
+            return;
+        }
+        part.from = from;
+        part.to = to;
+        part.into = into;
+        part.put = put;
+        if (blocks.with(block.index, handPart) !== true)
+        {
+            (notHere ??= []).push({ index: block.index, offset: block.offset,
+                packed: block.packed });
+        }
+        else if (to === block.length)
+        {
+            blocks.readThrough?.(block.index);
+        }
+    };
+    /** @param {string} path @param {MissingBlock[]} lacking */
+    const missed = (path, lacking)=>Object.assign(/** @type {BlockMissError} */ (new Error(
+        `${lacking.length} block(s) of "${path}" are not resident yet`)),
+    { code: BLOCK_MISS, blocks: lacking });
+
     const source = {
         unplaced,
 
@@ -197,45 +242,22 @@ export function createBundleSource({
             {
                 throw fsError(ErrorCode.NOT_FOUND, `No file "${path}" in this bundle`);
             }
-            /** @type {MissingBlock[]} */
-            const missing = [];
-            let at = 0;
-            for (const range of bundle.rangesFor(file, offset, length))
+            // A read may be made inside another's `put`, which touches a page a file lies under.
+            const outer = notHere;
+            notHere = null;
+            try
             {
-                const { block } = range;
-                const into = at;
-                at += range.to - range.from;
-                if (device?.(block.index, range.from, range.to, put, into))
+                const count = bundle.eachRange(file, offset, length, handOver, put);
+                if (notHere !== null)
                 {
-                    continue;
+                    throw missed(path, notHere);
                 }
-                if (blocks.with(block.index, body=>{
-                    put(body.subarray(range.from, range.to), into);
-                    return true;
-                }) === true)
-                {
-                    if (range.to === block.length)
-                    {
-                        blocks.readThrough?.(block.index);
-                    }
-                }
-                else
-                {
-                    missing.push({
-                        index: block.index, offset: block.offset, packed: block.packed,
-                    });
-                }
+                return count;
             }
-
-            if (missing.length > 0)
+            finally
             {
-                const miss = /** @type {BlockMissError} */ (new Error(
-                    `${missing.length} block(s) of "${path}" are not resident yet`));
-                miss.code = BLOCK_MISS;
-                miss.blocks = missing;
-                throw miss;
+                notHere = outer;
             }
-            return at;
         },
 
         /**
@@ -275,12 +297,8 @@ export function createBundleSource({
          */
         read(path, offset, length){
             const file = byPath.get(foldName(path));
-            let total = 0;
-            for (const range of file ? bundle.rangesFor(file, offset, length) : [])
-            {
-                total += range.to - range.from;
-            }
-            const out = new Uint8Array(total);
+            const out = new Uint8Array(file
+                ? bundle.eachRange(file, offset, length, ()=>{}, null) : 0);
             source.readInto(path, offset, length, (bytes, into)=>out.set(bytes, into));
             return out;
         },

@@ -12,7 +12,6 @@
 
 import { bufferReaching } from '@bottlify/cellar';
 import { tellOpen } from '../../../system/link-tell.js';
-import { writeTextureFrom } from '../webgpu/internal/uploadable.js';
 import { sharedNow } from './channel.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 
@@ -21,27 +20,94 @@ const USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04, RENDER_AT
 
 /**
  * @typedef {(frame: { surface: any, frameIndex: number, source?: number }) => void} Present
- * @param {any} device @param {Present | undefined} presentTo @param {() => void} refused
+ * @typedef {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
+ *     height?: number, frameIndex: number, format: string, source?: number }} Picture
+ * @typedef {{ texture: any, view: any, width: number, height: number, format: string,
+ *     destination: { texture: any }, extent: number[] }} Upload
+ * @typedef {ReturnType<typeof import(
+ *     '../webgpu/internal/presenter.js').createPresenter>['uploadLayer']} UploadLayer
  */
-export function framePresenter(device, presentTo, refused){
-    /**
-     * The one texture frames go into, with what a copy into it is handed, made with it.
-     * @type {{ texture: any, view: any, width: number, height: number, format: string,
-     *     destination: { texture: any }, extent: number[] } | null}
-     */
-    let surface = null;
+
+/**
+ * @param {any} device @param {Present | undefined} presentTo @param {() => void} refused
+ * @param {UploadLayer} [uploadLayer]
+ */
+export function framePresenter(device, presentTo, refused, uploadLayer){
+    /** An unnamed frame or a sink with no layers needs a texture here. @type {Upload | null} */
+    let own = null;
     let frames = 0;
     // A copy's source and a write's layout, filled again a frame: the queue reads them
     // before it returns.
     /** @type {{ source: any }} */
     const external = { source: null };
     const layout = { bytesPerRow: 0 };
+    /** What `presentTo` is handed, read before it returns and filled again for the next. */
+    const shown = { surface: /** @type {Upload | null} */ (null), frameIndex: 0,
+        source: /** @type {number | undefined} */ (undefined) };
     /**
-     * @param {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
-     *     height?: number, frameIndex: number, format: string, source?: number }} frame
+     * The queue orders the upload after the previous use of the layer. Keep
+     * the old picture through a resize until the queue accepts the new one.
+     * @param {Upload | null | undefined} previous @param {Picture} frame
      */
+    const write = (previous, frame)=>{
+        const { bitmap, pixels, bytesPerRow, format } = frame;
+        let surface = previous;
+        let texture;
+        try
+        {
+            const width = bitmap ? bitmap.width : /** @type {number} */ (frame.width);
+            const height = bitmap ? bitmap.height : /** @type {number} */ (frame.height);
+            if (!surface || surface.width !== width || surface.height !== height
+                || surface.format !== format)
+            {
+                const extent = [width, height];
+                texture = device.createTexture({
+                    label: frame.source === undefined ? 'graphics-worker-frame'
+                        : `layer of process ${frame.source >>> 0}`,
+                    size: extent,
+                    format,
+                    usage: USAGE.COPY_SRC | USAGE.COPY_DST | USAGE.TEXTURE_BINDING
+                        | USAGE.RENDER_ATTACHMENT,
+                });
+                surface = { texture, view: texture.createView(), width, height, format,
+                    destination: { texture }, extent };
+            }
+            if (bitmap)
+            {
+                external.source = bitmap;
+                device.queue.copyExternalImageToTexture(external, surface.destination,
+                    surface.extent);
+            }
+            else
+            {
+                layout.bytesPerRow = bytesPerRow ?? width * 4;
+                device.queue.writeTexture(surface.destination,
+                    /** @type {Uint8Array} */ (pixels), layout, surface.extent);
+            }
+        }
+        catch (e){
+            texture?.destroy();
+            // Safari can refuse a picture taken from the worker's WebGPU
+            // canvas. From the next frame the worker sends pixels instead.
+            if (external.source && /** @type {any} */ (e)?.name === 'InvalidStateError')
+            {
+                refused();
+                return null;
+            }
+            throw e;
+        }
+        return surface;
+    };
+    /** @param {Upload | null} surface @param {number} frameIndex @param {number} [source] */
+    const hand = (surface, frameIndex, source)=>{
+        shown.surface = surface;
+        shown.frameIndex = frameIndex;
+        shown.source = source;
+        /** @type {Present} */ (presentTo)(shown);
+    };
+    /** @param {Picture} frame */
     const present = frame=>{
-        const { bitmap, pixels, bytesPerRow, frameIndex, format, source: drewFor } = frame;
+        const { bitmap, pixels, frameIndex, source: drewFor } = frame;
         if (!device || !presentTo)
         {
             bitmap?.close?.();
@@ -51,69 +117,39 @@ export function framePresenter(device, presentTo, refused){
         if (!bitmap && !pixels)
         {
             frames++;
-            presentTo(drewFor === undefined ? { surface: null, frameIndex }
-                : { surface: null, frameIndex, source: drewFor });
+            hand(null, frameIndex, drewFor);
             return;
         }
-        const width = bitmap ? bitmap.width : /** @type {number} */ (frame.width);
-        const height = bitmap ? bitmap.height : /** @type {number} */ (frame.height);
-        if (!surface || surface.width !== width || surface.height !== height
-            || surface.format !== format)
+        let surface;
+        try
         {
-            surface?.texture.destroy();
-            const texture = device.createTexture({
-                label: 'graphics-worker-frame',
-                size: [width, height],
-                format,
-                usage: USAGE.COPY_SRC | USAGE.COPY_DST | USAGE.TEXTURE_BINDING
-                    | USAGE.RENDER_ATTACHMENT,
-            });
-            surface = { texture, view: texture.createView(), width, height, format,
-                destination: { texture }, extent: [width, height] };
-        }
-        // The queue keeps the copy behind the presenter's use of the last
-        // frame, so one texture serves every frame.
-        if (bitmap)
-        {
-            try
+            surface = drewFor === undefined ? undefined
+                : uploadLayer?.(device, drewFor, frame, write);
+            if (surface === undefined)
             {
-                external.source = bitmap;
-                device.queue.copyExternalImageToTexture(external, surface.destination,
-                    surface.extent);
-            }
-            catch (e){
-                // Safari refuses a picture taken from the worker's WebGPU
-                // canvas as an external image (InvalidStateError). The worker
-                // sends the frames as bytes from the next on; this one is not
-                // shown.
-                if (/** @type {any} */ (e)?.name !== 'InvalidStateError')
+                surface = write(own, frame);
+                if (surface && own !== surface)
                 {
-                    throw e;
+                    own?.texture.destroy();
+                    own = surface;
                 }
-                refused();
-                return;
-            }
-            finally
-            {
-                external.source = null;
-                bitmap.close?.();
             }
         }
-        else
+        finally
         {
-            // Held where there is no bitmap: a frame of neither is not presented.
-            layout.bytesPerRow = bytesPerRow ?? width * 4;
-            writeTextureFrom(device.queue, surface.destination, /** @type {Uint8Array} */ (pixels),
-                layout, surface.extent);
+            external.source = null;
+            bitmap?.close?.();
         }
-        frames++;
-        presentTo(drewFor === undefined ? { surface, frameIndex }
-            : { surface, frameIndex, source: drewFor });
+        if (surface)
+        {
+            frames++;
+            hand(surface, frameIndex, drewFor);
+        }
     };
 
     return { present, frames: ()=>frames, dispose(){
-        surface?.texture.destroy();
-        surface = null;
+        own?.texture.destroy();
+        own = null;
     } };
 }
 
@@ -123,12 +159,12 @@ export function framePresenter(device, presentTo, refused){
  *
  * @param {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'give'>} run
  * @param {any} device @param {Present} presentTo
+ * @param {number} [source] @param {UploadLayer} [uploadLayer]
  */
-export function processDisplay(run, device, presentTo){
+export function processDisplay(run, device, presentTo, source, uploadLayer){
     const at = run.place(SHOWN_BYTES);
-    const shown = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        run.memory.buffer)), at, true);
-    const presentation = framePresenter(device, presentTo, ()=>{});
+    const shown = openShown(run.memory, at, true);
+    const presentation = framePresenter(device, presentTo, ()=>{}, uploadLayer);
     return {
         at,
         handlers: {
@@ -143,7 +179,7 @@ export function processDisplay(run, device, presentTo){
                     const pixels = new Uint8Array(bufferReaching(run.memory, start + length),
                         start, length);
                     presentation.present({ pixels, width, height, bytesPerRow, format,
-                        frameIndex });
+                        frameIndex, source });
                 }
                 finally
                 {
@@ -212,8 +248,7 @@ export const handPictures = (memory, at, hold, lost)=>{
     let writing = null;
     let serial = 0;
     let refused = 0;
-    const takenBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
-        bufferReaching(memory, at + SHOWN_BYTES))), at);
+    const takenBy = openShown(memory, at);
     const letGoTaken = ()=>{
         const taken = takenBy.serial();
         while (sent.length && ((taken - sent[0].serial) | 0) >= 0)

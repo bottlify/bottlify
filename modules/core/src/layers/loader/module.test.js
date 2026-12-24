@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs';
 import { bindImports, mapImage } from './internal/image.js';
 import { synthesiseModule } from './internal/synth.js';
 import { portOver } from '../memory/pointers.fixture.js';
+import { stackByEsp } from '../cpu/stack-pointer.fixture.js';
 
 const IMAGE = {
     name: 'program.exe', base: 0x400000, sizeOfImage: 0x271f000, timeDateStamp: 0x414221a3,
@@ -224,6 +225,7 @@ test('bindHooks wired to the real bridge.hook writes the address the bridge actu
     /** @type {any} */
     const bridgeApis = {
         cpu: {
+            ...stackByEsp,
             readReg32: ()=>0,
             writeReg32: ()=>{},
             registerTrap: ()=>{
@@ -557,6 +559,7 @@ test('bindHooks wired to the real bridge.siteHook writes a stub address the brid
     /** @type {any} */
     const bridgeApis = {
         cpu: {
+            ...stackByEsp,
             readReg32: ()=>0,
             writeReg32: ()=>{},
             registerTrap: ()=>{

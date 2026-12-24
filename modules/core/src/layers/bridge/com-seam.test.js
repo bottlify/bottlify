@@ -403,12 +403,10 @@ test('the way back knows which interface a pointer is, and forwards what a relea
     const m = machine();
     let owed = 0;
     const seam = publisherOn(m, {
-        counting: (/** @type {import('./com-seam.js').ComSeat} */ seat)=>({
-            ...countedByTheObject(seat),
-            afterRelease: ()=>{
+        counting: (/** @type {import('./com-seam.js').ComSeat} */ seat)=>
+            Object.assign(countedByTheObject(seat), { afterRelease: ()=>{
                 owed++;
-            },
-        }),
+            } }),
     });
     const api = counted();
     const one = seam.publish(api, [ONE, TWO], IID_ONE);

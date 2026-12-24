@@ -103,10 +103,12 @@ const CONDITION_MODES = new Set(Object.entries(QUERY)
 
 /**
  * A query object: what it counts, what it has counted, and whether that is
- * known yet. `done` settles once it is.
+ * known yet. `done` settles once it is; `ended` is which of the context's measurements it
+ * is, 0 before its end; `polls` how often it was asked for while not known.
  *
  * @typedef {{ name: number, target: number, samples: number, available: boolean,
- *     result: number, started: number, done: Promise<void>, finish: () => void }} QueryObject
+ *     result: number, started: number, ended: number, polls: number,
+ *     done: Promise<void>, finish: () => void }} QueryObject
  */
 
 /** @returns {number} the page's clock in nanoseconds */
@@ -125,6 +127,20 @@ export function installQueryCalls(context, kernel){
     const active = new Map();
     /** @type {QueryObject | null} the query rendering is conditional on */
     let condition = null;
+    /** The measurements ended so far: a context and its twin elsewhere end the same ones. */
+    let ends = 0;
+    /** Where the twin counts: those ended here and not told yet, by their number. */
+    const untold = /** @type {Map<number, QueryObject>} */ (new Map());
+    /** Where this one counts for a twin: what is known and not taken yet (`countsKnown`). */
+    let known = /** @type {[ended: number, value: number][]} */ ([]);
+    /** A measurement at its end, before what may finish it. @param {QueryObject} query */
+    const ending = query=>{
+        query.ended = ++ends;
+        if (kernel.twinCounts)
+        {
+            untold.set(query.ended, query);
+        }
+    };
 
     /**
      * A new count for `name`: begun, not finished.
@@ -137,6 +153,7 @@ export function installQueryCalls(context, kernel){
         /** @type {QueryObject} */
         const query = {
             name, target, samples: 0, available: false, result: 0, started: now(),
+            ended: 0, polls: 0,
             done: new Promise(resolve=>{
                 settle = ()=>resolve(undefined);
             }),
@@ -150,6 +167,11 @@ export function installQueryCalls(context, kernel){
                     : OCCLUSION.has(target) ? (query.samples > 0 ? 1 : 0) : query.result;
                 query.available = true;
                 settle();
+                if (kernel.countKnown && query.ended > 0)
+                {
+                    known.push([query.ended, query.result]);
+                    kernel.countKnown();
+                }
             },
         };
         return query;
@@ -190,6 +212,21 @@ export function installQueryCalls(context, kernel){
     };
 
     /**
+     * A query asked for without waiting, whatever is told: the second time in vain its
+     * recording is replayed if it is still open, as a program that asks until it is counted
+     * would ask for ever (4.1.7 of 3.3: it is available in the end). Not the first, which
+     * would cut a frame that only looks.
+     *
+     * @param {QueryObject} query
+     */
+    const polled = query=>{
+        if (!query.available && ++query.polls === 2)
+        {
+            kernel.queries?.replay(query);
+        }
+    };
+
+    /**
      * A query's answer as the bytes a query buffer takes: a 32-bit form
      * clamped to its range, a 64-bit one whole.
      *
@@ -211,6 +248,30 @@ export function installQueryCalls(context, kernel){
     };
 
     Object.assign(context, {
+        /** What was counted since it was last asked, for a twin (`remote/counted.js`). */
+        countsKnown(){
+            const all = known;
+            known = [];
+            return all;
+        },
+
+        /** The twin's count of the measurement `ended` here. @param {number} ended @param {number} value */
+        countTold(ended, value){
+            const query = untold.get(ended);
+            if (query)
+            {
+                untold.delete(ended);
+                query.samples = query.result = value;
+                query.finish();
+            }
+        },
+
+        /** The query of `name` where its count is the twin's and not told. @param {number} name */
+        countWaited(name){
+            const query = queries.get(name);
+            return query && untold.has(query.ended) ? query : null;
+        },
+
         /**
          * glBeginQueryIndexed (4.0): stream zero is glBeginQuery's.
          *
@@ -318,13 +379,13 @@ export function installQueryCalls(context, kernel){
 
         /**
          * A query's answer written into a buffer (4.4's query buffer, 4.5's
-         * glGetQueryBufferObject): at once when it is known or only its
-         * availability is asked, when it is counted otherwise; a result
-         * asked without waiting and not yet known leaves the bytes alone.
+         * glGetQueryBufferObject): a result waited for is there once the call is
+         * over; one not known and not waited for leaves the bytes alone.
          *
          * @param {number} name @param {number} pname @param {number} offset
          * @param {boolean} wide @param {boolean} signed
          * @param {number | null} bufferName  null: the bound GL_QUERY_BUFFER
+         * @returns {Promise<void> | void}
          */
         queryIntoBuffer(name, pname, offset, wide, signed, bufferName){
             if (!enter('queryIntoBuffer', name, pname, offset, wide, signed, bufferName))
@@ -368,6 +429,10 @@ export function installQueryCalls(context, kernel){
                 widenWritten(buffer, offset, offset + size);
                 buffer.version++;
             };
+            if (pname !== QUERY.QUERY_RESULT)
+            {
+                polled(query);
+            }
             if (pname === QUERY.QUERY_RESULT_AVAILABLE)
             {
                 put(query.available ? 1 : 0);
@@ -378,8 +443,8 @@ export function installQueryCalls(context, kernel){
             }
             else if (pname === QUERY.QUERY_RESULT)
             {
-                kernel.queries?.flush();
-                query.done.then(()=>put(query.result));
+                kernel.queries?.replay(query);
+                return query.done.then(()=>put(query.result));
             }
         },
 
@@ -512,6 +577,11 @@ export function installQueryCalls(context, kernel){
                 return;
             }
             active.delete(target);
+            ending(query);
+            if (kernel.twinCounts)
+            {
+                return;
+            }
             if (PRIMITIVE_COUNTS.has(target))
             {
                 if (kernel.feedback)
@@ -561,8 +631,12 @@ export function installQueryCalls(context, kernel){
             }
             const query = begin(name, QUERY.TIMESTAMP);
             query.result = query.started;
-            query.finish();
             queries.set(name, query);
+            ending(query);
+            if (!kernel.twinCounts)
+            {
+                query.finish();
+            }
         },
 
         /** @param {number} target @param {number} pname @returns {number[] | null} */
@@ -610,15 +684,17 @@ export function installQueryCalls(context, kernel){
             switch (pname)
             {
                 case QUERY.QUERY_RESULT_AVAILABLE:
+                    polled(query);
                     return [query.available ? GL.TRUE : GL.FALSE];
                 case QUERY.QUERY_RESULT_NO_WAIT:
+                    polled(query);
                     return query.available ? [query.result] : null;
                 case QUERY.QUERY_RESULT:
                     if (query.available)
                     {
                         return [query.result];
                     }
-                    kernel.queries?.flush();
+                    kernel.queries?.replay(query);
                     return query.done.then(()=>[query.result]);
                 default:
                     setError(GL.INVALID_ENUM);

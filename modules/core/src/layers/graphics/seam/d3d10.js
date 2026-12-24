@@ -35,8 +35,10 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { describe as describeSlots } from './vtables.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import { createDeviceRing } from './d3d10-ring.js';
+import { createPresentedWindow } from './present-window.js';
 import { createDirect3D11Seam } from './d3d11.js';
 import { COMPILED as IN_GUEST } from './d3d10-inguest.calls.js';
+import { heldToSlots } from '../d3d10/slot-calls.js';
 import { ID3D10DEVICE_SLOTS } from '../d3d10/slots.js';
 import { createEffectSeam } from './d3d10-effect.js';
 import { readGuid } from '../../../system/guid.js';
@@ -935,16 +937,16 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         }
     };
     /**
-     * Each method of a map, after the rings are played.
+     * Each method of a map, after the rings are played, and none past the pipeline's slots.
      *
      * @template {Record<string, any>} T @param {T} implemented @returns {T}
      */
     const synced = implemented=>/** @type {T} */ (Object.fromEntries(Object.entries(implemented)
         .map(([name, method])=>[name, typeof method !== 'function' ? method
-            : (/** @type {any} */ target, /** @type {number[]} */ args)=>{
+            : heldToSlots(name, (/** @type {any} */ target, /** @type {number[]} */ args)=>{
                 syncRings();
                 return method(target, args);
-            }])));
+            }, detail=>divergence?.('Direct3D', detail))])));
     /**
      * An interface whose methods the host makes after the rings are played.
      *
@@ -2217,14 +2219,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** The device each swap chain presents for, for `GetDevice`. */
     /** @type {WeakMap<object, any>} */
     const swapChainDevices = new WeakMap();
-    /**
-     * The window the last swap chain that showed a frame presents into, and
-     * whether it is full screen: what the screen shows there is that frame,
-     * not the window's own surface (`presentedWindow`). Null until one has.
-     *
-     * @type {{ window: number, fullscreen: boolean } | null}
-     */
-    let presentedInto = null;
+    const picture = createPresentedWindow(shownIn);
     /**
      * A present's answer, the window it showed in remembered: one that only
      * tests (DXGI_PRESENT_TEST) or failed shows nothing. A present held until
@@ -2246,9 +2241,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (hr >= 0 && (flags & DXGI_PRESENT_TEST) === 0 && swapChain.GetDesc?.(held) >= 0
                 && held.desc)
             {
-                presentedInto = { window: held.desc.outputWindow >>> 0,
-                    fullscreen: !held.desc.windowed };
-                shownIn?.(presentedInto.window, presentedInto.fullscreen);
+                picture.shownIn(held.desc.outputWindow, !held.desc.windowed);
             }
         };
         if (answer instanceof Promise)
@@ -2328,7 +2321,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (address === 0)
             {
                 resource.Unmap(subresource);
-                return { hr: E_INVALIDARG, address: 0, rowPitch: 0, depthPitch: 0 };
+                return { hr: E_OUTOFMEMORY, address: 0, rowPitch: 0, depthPitch: 0 };
             }
             block = { address, data: held.data };
             held2.set(subresource, block);
@@ -5194,7 +5187,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
          * it is full screen, or null: full screen, or windowed over the whole
          * screen, its frames are the screen.
          */
-        presentedWindow: ()=>presentedInto,
+        presentedWindow: picture.read,
         deviceInterfaces,
         swapChainInterfaces,
         factoryInterfaces,

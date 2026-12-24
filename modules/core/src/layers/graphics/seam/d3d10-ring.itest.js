@@ -32,7 +32,7 @@ import { createHash } from 'node:crypto';
 import { createGraphicsLibraries } from './exports.js';
 import { TRAPS, callMachine } from './call-machine.itest.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';

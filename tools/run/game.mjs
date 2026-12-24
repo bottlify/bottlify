@@ -50,7 +50,8 @@
  * carries is pressed.
  */
 
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync,
+    writeFileSync }
     from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -61,6 +62,7 @@ import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { commitHere } from '../lib/commit.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
 import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise,
@@ -72,10 +74,11 @@ import { diffLines, dumpMemory, followWorkers, footprintNow, memoryLines }
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
-    describeRelinked,
+    describePageFile, describeRelinked, describeShare,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
-    describeSpoiled, describeStoresOnCode, describeFootprint, describeTabMemory, describeWriteWatch,
+    describeSpoiled, describeStoresOnCode, describeFootprint, describeMappings,
+    describeTabMemory, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -665,10 +668,14 @@ function parse(argv){
             : null,
         // Everything the graphics worker is sent, written to FILE for
         // `tools/read/graphics-replay.mjs`: `--graphics-capture FILE`, with the
-        // frames to keep marked during the run (`captureFrames(n)`).
-        graphicsCapture: argv.includes('--graphics-capture')
-            ? argv[argv.indexOf('--graphics-capture') + 1]
-            : null,
+        // frames to keep marked during the run (`captureFrames(n)`); with
+        // `--capture-memory` the program's memory the calls read as well, and it
+        // stops at `--capture-limit` megabytes before compression.
+        graphicsCapture: argv.includes('--graphics-capture') ? {
+            file: argv[argv.indexOf('--graphics-capture') + 1],
+            memory: argv.includes('--capture-memory'),
+            limit: number('--capture-limit', 4096) * 2 ** 20,
+        } : null,
         // A stretch of the run to run again without the engine: `--stretch FILE`, begun
         // `--stretch-after` seconds in, of `--stretch-millions` million instructions.
         stretch: argv.includes('--stretch') ? {
@@ -945,6 +952,24 @@ function symbolName(at, symbols){
 }
 
 /**
+ * How long a turn of the engine's thread went to the translator, by what held it, the longest
+ * first: past `heldOver` it is time a frame has not got.
+ * @param {any} cork
+ */
+function describeHeld({ held, heldOver }){
+    if (held === undefined)
+    {
+        return 'the engine\'s thread held by the translator: not measured (timings off)';
+    }
+    const rows = Object.entries(held).sort(([, a], [, b])=>b.longestMs - a.longestMs);
+    return rows.length === 0
+        ? `the engine's thread held by the translator: never ${heldOver} ms`
+        : `ABOVE ${heldOver} MS, the engine's thread held by the translator: ${rows.map(
+            ([what, { times, longestMs }])=>`${what} ${times} times, ${longestMs.toFixed(1)} ms at`
+                + ' most').join('; ')}`;
+}
+
+/**
  * The translator's own account: the share of retired instructions it ran, why
  * the rest ran interpreted (the refused opcodes and the untranslated exits by
  * target), and how much translating cost. The loading-phase question -- is a
@@ -956,10 +981,8 @@ function symbolName(at, symbols){
  * @param {(text: string) => void} say
  */
 function describeCork(cork, say){
-    const share = cork.translatedShare ?? 0;
     say(`  cork: ${cork.regions} regions, ${cork.entries} entries, ${cork.modules} modules`
-        + `, share ${(share * 100).toFixed(1)}%`
-        + ` (retired ${cork.retired ?? 0})`
+        + `, ${describeShare(cork)}`
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
@@ -1222,6 +1245,7 @@ function describeCork(cork, say){
                 + ` ${row.perInstruction.toFixed(0).padStart(5)} B ${part}`);
         }
     }
+    say(`    ${describeHeld(cork)}`);
     if (cork.stalls?.length)
     {
         // The engine thread's long holds (host ms): laid beside the audio
@@ -1359,7 +1383,8 @@ function describe(result, context, calls, symbols){
             }
             if (one.unanswered)
             {
-                say(`    e${one.index}: its last report ${one.unanswered}; the one before:`);
+                say(`    e${one.index}: its last report ${one.unanswered}; the one before,`
+                    + ` ${seconds(one.answeredMsAgo)} old:`);
             }
             const computing = spent.slicesMs - spent.answerWaitMs;
             // Where this executor's interpreter spent its instructions (`timings`).
@@ -1435,6 +1460,7 @@ function describe(result, context, calls, symbols){
             say('    held by the process: not measured');
         }
     }
+    say(`  browser: ${result.browser ?? 'not recorded'}`);
     say(`  adapter: ${JSON.stringify(result.adapter)}`);
     say(`  ran for ${result.elapsedMs}ms, ${result.instructions} guest instructions`);
     say(`stopped: ${result.stopped ?? result.error ?? 'no answer'}`);
@@ -1539,6 +1565,7 @@ function describe(result, context, calls, symbols){
         : 'not measured'}`);
     say(`  ${describeFootprint(result.footprint ?? [])}`);
     say(`  ${describeTabMemory(result.tabMemory)}`);
+    say(`  ${describeMappings(result.fileMappings)}`);
     for (const line of describeLinks(result))
     {
         say(`  ${line}`);
@@ -1573,6 +1600,7 @@ function describe(result, context, calls, symbols){
         : '  page holds: not measured');
     say('');
 
+    say(`  ${describePageFile(result.layers)}`);
     if (result.cork)
     {
         describeCork({ ...result.cork, staleAt: result.staleAt, staleTrail: result.staleTrail },
@@ -2418,7 +2446,8 @@ export async function game(options){
         port: options.port,
         // What the page hands back that no answer over the protocol carries.
         receive: [...options.graphicsCapture
-            ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture }] : [],
+            ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture.file, pieces: true }]
+            : [],
         ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
     const browser = await launchWithGpu({ profileDir: options.userDataDir ?? undefined,
@@ -2573,8 +2602,9 @@ export async function game(options){
             probeTexture: options.probeTexture,
             fog: options.fog,
             graphics: options.graphics,
-            captureGraphics: Boolean(options.graphicsCapture),
-            captureGraphicsTo: options.graphicsCapture ? GRAPHICS_CAPTURE_PATH : undefined,
+            captureGraphics: options.graphicsCapture ? { to: GRAPHICS_CAPTURE_PATH,
+                memory: options.graphicsCapture.memory, limit: options.graphicsCapture.limit,
+                commit: commitHere() } : undefined,
             graphicsApi: options.graphicsApi ?? undefined,
             audio: options.audio ?? undefined,
             captureAudio: options.captureAudio ?? undefined,
@@ -3064,6 +3094,7 @@ export async function game(options){
             memoryTimers.forEach(clearTimeout);
             clearInterval(footprintTimer);
             result.footprint = footprint;
+            result.browser = browser.browser;
             result.memoryDumps = await Promise.all(options.memoryDumps.map(async at=>({ at,
                 dump: await memoryDumped.find(one=>one.at === at)?.dumped
                     ?? 'not measured: the run ended first' })));
@@ -3093,17 +3124,18 @@ export async function game(options){
             if (options.graphicsCapture && result.graphicsCapture)
             {
                 const capture = result.graphicsCapture;
-                const counts = capture.counts ?? {};
+                const { counts } = capture;
+                const { file } = options.graphicsCapture;
                 const mb = (/** @type {number} */ bytes)=>(bytes / 1048576).toFixed(0);
-                console.log(capture.posted?.bytes > 0
-                    ? `graphics capture: ${options.graphicsCapture} (${
-                        (capture.posted.bytes / 1048576).toFixed(1)} MB; ${counts.batches}`
-                        + ` batches, ${counts.presents} presents, ${mb(counts.sent)} MB sent, ${
-                            mb(counts.zeroed)} MB of it zeroed${
-                            counts.stopped ? '' : '; never marked: the whole run'})`
-                    : `graphics capture: none written (${capture.posted?.failed
-                        ?? capture.notAnswered ?? `${capture.bytes} bytes captured`}${counts.failed
-                        ? `; it stopped: ${counts.failed}` : ''})`);
+                console.log(counts
+                    ? `graphics capture: ${file} (${(statSync(file).size / 1048576).toFixed(1)}`
+                        + ` MB; ${counts.batches} batches, ${counts.presents} presents, ${
+                            mb(counts.sent)} MB sent${options.graphicsCapture.memory
+                            ? `, ${counts.ranges} ranges of memory, ${mb(counts.rangeBytes)} MB`
+                            : ''}${counts.left < 0 ? '; never marked: the whole run' : ''}${
+                            counts.failed ? `; it stopped: ${counts.failed}` : ''})`
+                    : `graphics capture: ${file} is not known to be whole (${
+                        capture.notAnswered ?? 'the graphics worker made none'})`);
             }
         }
         catch (e){
@@ -3458,6 +3490,7 @@ the run as it stands: ${path}`;
             ok: result.ok === true,
             measured: true,
             adapter: gpu.adapter,
+            browser: browser.browser,
             pageUrl,
             report: text,
             reportPath,

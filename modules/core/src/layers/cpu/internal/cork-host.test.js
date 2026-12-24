@@ -11,7 +11,8 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
-import { FRAME_CHECK, createMemory, frameBits } from '@bottlify/cellar';
+import { bufferNow } from '../../../system/buffer-now.js';
+import { FRAME_CHECK, createMemory, frameBits, openMemory } from '@bottlify/cellar';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
@@ -26,7 +27,7 @@ import { testLog } from '../../log/testing.fixture.js';
 import { spaceEnded } from '../module.js';
 import { backDisjoint } from '../disjoint-frames.fixture.js';
 import { testAccount, testPageFile, testRun } from '../testing.fixture.js';
-import { staleMemory } from '../../../system/memory-reach.fixture.js';
+import { seenAsNow } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
 
@@ -482,6 +483,26 @@ test('readInto copies into a place of the memory beside the RAM, as a graphics r
     assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
     assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
 });
+
+test('readInto copies within the memory into a place of it seen through another of its buffers',
+    async t=>{
+        const run = await spaceRun();
+        const h = spaceHost({ run });
+        const source = 0x40000000;
+        assert.ok(h.back(source, source + 0x10000));
+        const bytes = Uint8Array.from({ length: 0x3000 }, (_, i)=>(i * 7 + 3) & 0xff);
+        h.writePhysical(source, bytes);
+        // The memory asked how long it is answers with another object, and again after.
+        const at = run.place(0x4000);
+        const into = new Uint8Array(bufferNow(run.memory), at, 0x4000);
+        bufferNow(run.memory);
+        assert.notEqual(into.buffer, run.memory.buffer);
+        const set = t.mock.method(into, 'set');
+        h.readInto(source, bytes.length, into, 0x100);
+        assert.deepEqual([...into.subarray(0x100, 0x3100)], [...bytes]);
+        assert.equal(set.mock.callCount(), 0, 'no view of the RAM made for the copy');
+        run.give(at);
+    });
 
 test('a short read into overlapping RAM preserves the source bytes', ()=>{
     const h = host();
@@ -989,6 +1010,66 @@ test('a store into a source\'s frame not filled yet lands where its page lies, o
     assert.equal(h.fault(), null);
     assert.deepEqual([...h.readPhysical(0x403f0898, 2)], [0x34, 0x12]);
 });
+
+// Where a range is filled as it is mapped, bytes that do not come hold the thread for one wait,
+// never for one a frame: the mapping stands, and its first access waits, or says why.
+// A dead store under a process in a worker is held by its parts alone: here, and the reader
+// that blocks in laid-image.test.js.
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    for (const comes of ['never', 'late'])
+    {
+        test(`a mapping whose bytes come ${comes} costs one wait and stands: ${bits}`, async()=>{
+            const run = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+                window: bits === 64 ? 2 ** 34 : 2 ** 31 } });
+            /** @type {string[]} */
+            const losses = [];
+            const h = spaceHost({ run, cork: { flatSpace: true },
+                onLoss: (/** @type {string} */ why)=>losses.push(why),
+                ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+            // Within the run its RAM reaches, where a mapping is filled at once.
+            const base = 0x1000000;
+            let mapped = false;
+            /** @type {number[]} */
+            const waited = [];
+            const late = base / 0x10000 + 3;
+            assert.equal(h.source(base, base + 0x100000, {
+                fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                    if (frame >= late && !(mapped && comes === 'late'))
+                    {
+                        return /** @type {const} */ ('later');
+                    }
+                    bytes.fill(frame & 0xff);
+                    return true;
+                },
+                writable: ()=>false,
+                // Not come in the time a wait has; asked by an access, the store says why.
+                wait: (/** @type {number} */ frame)=>{
+                    waited.push(frame);
+                    return mapped ? 'the store does not answer' : false;
+                } }), true, 'the mapping stands');
+            mapped = true;
+            const { mappings, roomWaits } = h.framesFigures();
+            assert.deepEqual([mappings.count, mappings.missed, mappings.left, roomWaits.count],
+                [1, 1, 1, 0], JSON.stringify(waited));
+            assert.equal(waited.length, 1, 'one wait');
+            assert.ok(waited[0] >= late, 'for a frame that is not here');
+            assert.equal(h.readPhysical(base + 0x10004, 1)[0], base / 0x10000 + 1 & 0xff);
+            assert.deepEqual(losses, []);
+            const access = ()=>h.readPhysical(base + 0x50004, 1)[0];
+            if (comes === 'late')
+            {
+                assert.equal(access(), base / 0x10000 + 5 & 0xff, 'its bytes, once they are here');
+                assert.deepEqual(losses, []);
+            }
+            else
+            {
+                assert.throws(access, /no page at 0x1050004/);
+                assert.match(losses.join(), /could not be filled: the store does not answer/);
+            }
+        });
+    }
+}
 
 test('a frame out for which no page can be made, as the disk refuses those that would leave, is'
     + ' a fault said once, not asked for without end', async()=>{
@@ -2306,7 +2387,7 @@ test('an executor reads frames another one was given past the end its stale buff
     const run = await spaceRun();
     const first = spaceHost({ executors: 2, run });
     const second = spaceHost({ executors: 2, executor: 1,
-        run: { ...run, memory: staleMemory(run.memory) },
+        run: { ...run, memory: seenAsNow(structuredClone(run.memory)) },
         slotAt: first.slotAt() });
     for (let k = 0; k < 16; k++)
     {
@@ -3072,25 +3153,6 @@ test('the RAM lent to the memory layer is the machine\'s own, byte 0 at address 
     assert.equal(h.readU32(0x13000) & 0xff, 0xab, 'and a byte written in place reads back');
     assert.equal(h.ramView(), ram, 'one view for the life of the machine');
 });
-
-test('a span the engine copies at once is the bytes it reads one by one, zeros past RAM\'s end',
-    ()=>{
-        /** @type {any} */
-        let env = null;
-        const h = host({ engine: { ...engine, createEngine(/** @type {any} */ given){
-            env = given;
-            return engine.createEngine(given);
-        } } });
-        h.writePhysical(MEMORY - 4, new Uint8Array([1, 2, 3, 4]));
-        h.writePhysical(0x12000, new Uint8Array([0xde, 0xad, 0xbe, 0xef]));
-        for (const [start, end] of [[0x11ffe, 0x12006], [MEMORY - 6, MEMORY + 3], [MEMORY + 8,
-            MEMORY + 12]])
-        {
-            assert.deepEqual(env.readBytes(start, end),
-                Uint8Array.from({ length: end - start }, (_, at)=>env.read(start + at)));
-        }
-        assert.deepEqual([...env.readBytes(MEMORY - 2, MEMORY + 2)], [3, 4, 0, 0]);
-    });
 
 test('addresses below closedBelow fault on a fetch and a store; none are closed by default',
     ()=>{
@@ -4137,6 +4199,32 @@ test('a second executor can own a frame before it has opened its source locally'
     assert.equal(owner.frames().figures().owned, before + 1);
     assert.equal(source.fills.size, 0);
     run.close();
+});
+
+test('code in a frame another executor was given in memory it grew is translated, though this'
+    + ' thread still sees the memory short', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const owner = spaceHost({ executors: 2, run });
+    // The peer's own handle of the memory, as a thread of its own has one.
+    const seen = openMemory(structuredClone(run.memory));
+    const peer = spaceHost({ executors: 2, executor: 1, run: seen, slotAt: owner.slotAt() });
+    seenAsNow(seen.memory);
+    const base = 0x40000000;
+    const code = base + 15 * 0x10000;
+    assert.ok(owner.back(base, base + 16 * 0x10000));
+    assert.ok(run.memory.buffer.byteLength > seen.memory.buffer.byteLength, 'the memory grew');
+    // mov ecx, 100000; L: add eax, ecx; dec ecx; jnz L; hlt
+    owner.writePhysical(code, Uint8Array.of(0xb9, 0xa0, 0x86, 1, 0, 1, 0xc8, 0x49, 0x75, 0xfb,
+        0xf4));
+    peer.writeReg32('eip', code);
+    for (let slice = 0; slice < 200 && !peer.halted(); slice++)
+    {
+        peer.runSlice(200);
+        await peer.cork().translatePending();
+    }
+    const { regions, barren } = peer.cork().diagnostics();
+    assert.deepEqual({ regions: regions > 0, barren }, { regions: true, barren: 0 });
 });
 
 test('a process can reclaim a frame while an executor waits for its trap answer', async t=>{

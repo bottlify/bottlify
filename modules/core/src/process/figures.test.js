@@ -30,8 +30,8 @@ test('a figure is read by name in every process and in the run, a table in text 
     const { run, processes, missing } = await figuresOf('runCache, sharedTime,nowhere', app);
     assert.deepEqual(run, { runCache: { budget: 9, spaces: {} } });
     assert.deepEqual(processes, [
-        { id: 1, image: 'a.exe', figures: { 'kernel.sharedTime': { heldMs: 2 } } },
-        { id: 2, image: 'b.exe', figures: { 'kernel.sharedTime': { heldMs: 3 } } },
+        { id: 1, image: 'a.exe', from: 'process', figures: { 'kernel.sharedTime': { heldMs: 2 } } },
+        { id: 2, image: 'b.exe', from: 'process', figures: { 'kernel.sharedTime': { heldMs: 3 } } },
         { id: 3, image: 'gone.exe', figures: {}, failed: 'no process 3 stands' }]);
     assert.deepEqual(missing, ['nowhere']);
 });
@@ -57,6 +57,25 @@ test('a worker\'s and an executor\'s answer is to this question, not to the last
         } } });
     assert.deepEqual(processes[0].figures, { 'cpu.executors.0.retired': 3 });
 });
+
+test('a process that never answers holds nobody up: its counters are read where they lie',
+    async()=>{
+        const { processes, missing } = await figuresOf('retired,sharedTime', { debug: {
+            processes: ()=>[{ id: 1, image: 'a.exe' }, { id: 2, image: 'stuck.exe' },
+                { id: 3, image: 'beside.exe' }],
+            diagnosticsOf: (/** @type {number} */ id)=>(id === 1 ? TABLES[1]
+                : new Promise(()=>{})),
+            countersOf: (/** @type {number} */ id)=>(id === 2 ? { cpu: { retired: 9 } }
+                : Promise.reject(new Error('gone as it was read'))),
+        } }, 250);
+        assert.deepEqual(processes, [
+            { id: 1, image: 'a.exe', from: 'process',
+                figures: { 'kernel.sharedTime': { heldMs: 2 } } },
+            { id: 2, image: 'stuck.exe', from: 'counters', figures: { 'cpu.retired': 9 },
+                failed: 'no answer in 0.25 s' },
+            { id: 3, image: 'beside.exe', figures: {}, failed: 'no answer in 0.25 s' }]);
+        assert.deepEqual(missing, []);
+    });
 
 test('without a name the answer is the names there are', async()=>{
     const { run, processes, missing } = await figuresOf('', app);

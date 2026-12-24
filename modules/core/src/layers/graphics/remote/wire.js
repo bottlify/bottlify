@@ -42,7 +42,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16, PIECES: 17, LIST: 18,
+    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19,
 };
 
 /**
@@ -104,6 +104,12 @@ const encoder = new TextEncoder();
  * @property {(least: number) => number} room  where `least` bytes or more lie at its end
  * @property {(run: Uint8Array) => void} run  all of `run` at the record's end, across parts
  */
+
+/**
+ * An object whose methods are its class's, which a walk of its own members does not meet: every
+ * class of a device's objects counts its references, as COM's do. @param {any} value
+ */
+export const isCounted = value=>typeof value.addRef === 'function';
 
 /**
  * The writer fills each reservation in place. A new reservation may move the record
@@ -274,6 +280,31 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     };
 
     /**
+     * Whether a list is of objects the other side has by number and of nulls alone, as a run's
+     * is, its numbers then in `numbers`: one more than each, and none for a null.
+     *
+     * @param {readonly any[]} items @param {RefOf} refOf
+     */
+    const numbered = (items, refOf)=>{
+        if (items.length > numbers.length)
+        {
+            numbers = new Uint32Array(items.length * 2);
+        }
+        for (let index = 0; index < items.length; index++)
+        {
+            const item = items[index];
+            const ref = item === null ? -1 : typeof item === 'object' ? refOf(item) : undefined;
+            if (ref === undefined || (ref === SERVICE_REF && item !== null))
+            {
+                return false;
+            }
+            numbers[index] = ref + 1;
+        }
+        return true;
+    };
+    let numbers = new Uint32Array(64);
+
+    /**
      * `size` bytes of a source from `start` into the batch, a part at a time: each part's room
      * is reserved before guest memory is read, since waiting for room can run other work and
      * must not hold a Cellar read open.
@@ -407,6 +438,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                 return false;
             }
             at = start;
+        }
+        if (isCounted(item))
+        {
+            emit8(depth === 0 ? TAG.SERVICE : TAG.NULL);
+            return depth === 0;
         }
         // A late key change or a method can change the tag after the first part
         // has already gone. Check both before writing any member.
@@ -582,6 +618,16 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
          * @param {readonly any[]} items @param {RefOf} refOf
          */
         list(items, refOf){
+            if (numbered(items, refOf))
+            {
+                emit8(TAG.REFS);
+                emit32(items.length);
+                for (let index = 0; index < items.length; index++)
+                {
+                    emit32(numbers[index]);
+                }
+                return;
+            }
             emit8(TAG.LIST);
             emit32(items.length);
             for (let index = 0; index < items.length; index++)
@@ -734,10 +780,12 @@ const NO_CUTS = new Uint32Array(0);
  * @param {Object} options
  * @param {(number: number) => any} options.ref      a device object by its number
  * @param {() => any} options.service                 what stands in for a caller's service
+ * @param {string} [options.run]  A synchronous method taking records and objects.
+ *     For byte records it accepts the batch bytes and two trailing bounds.
  * @param {boolean} [options.owned]  bytes are copied out of the batch rather than
  *     viewed where they lie: for values kept past the reading, as answers are
  */
-export function createReader({ ref, service, owned = false }){
+export function createReader({ ref, service, owned = false, run }){
     /** @type {string[]} */
     const strings = [];
     /**
@@ -835,12 +883,20 @@ export function createReader({ ref, service, owned = false }){
         strings.push(text);
         return text;
     };
-    const typed = ()=>{
+    /** @param {any[]} [bounds]  The command reader takes its range in bytes. */
+    const typed = bounds=>{
         need(5);
         const kind = bytes[at];
         const length = view.getUint32(at + 1, true);
         at = aligned(at + 5);
         need(length);
+        if (bounds)
+        {
+            bounds[2] = at;
+            at += length;
+            bounds[3] = at;
+            return bytes;
+        }
         const type = ARRAYS[kind];
         const array = new type(/** @type {ArrayBuffer} */ (buffer), at,
             length / type.BYTES_PER_ELEMENT);
@@ -953,6 +1009,20 @@ export function createReader({ ref, service, owned = false }){
             case TAG.REF: return ref(emit32());
             case TAG.SERVICE: return service();
             case TAG.FLAT: return flat(shapes[emit32()]);
+            case TAG.REFS:
+            {
+                const length = emit32();
+                need(length * 4);
+                const out = owned ? new Array(length)
+                    : sizedList(depths[depth - 1].runs, length);
+                for (let index = 0; index < length; index++)
+                {
+                    const number = view.getUint32(at, true);
+                    at += 4;
+                    out[index] = number === 0 ? null : ref(number - 1);
+                }
+                return out;
+            }
             case TAG.LIST:
             {
                 const length = emit32();
@@ -1108,8 +1178,16 @@ export function createReader({ ref, service, owned = false }){
         need(1);
         const count = bytes[at++];
         const lists = depths[depth - 1].lists;
-        const args = call.a = lists[count] ??= new Array(count);
-        for (let index = 0; index < count; index++)
+        const range = run !== undefined && call.m === run && count === 2 && !owned
+            && at + 2 <= end && bytes[at] === TAG.BYTES && bytes[at + 1] === BYTE_KIND;
+        const size = range ? 4 : count;
+        const args = call.a = lists[size] ??= new Array(size);
+        if (range)
+        {
+            at++;
+            args[0] = typed(args);
+        }
+        for (let index = range ? 1 : 0; index < count; index++)
         {
             if (bytes[at] === TAG.INT)
             {
@@ -1145,6 +1223,10 @@ export function createReader({ ref, service, owned = false }){
         }
         need(1);
         const wait = call.wait = bytes[at++];
+        if (range && wait !== WAIT.NONE)
+        {
+            throw new TypeError('remote: a command run cannot keep its batch for an answer');
+        }
         if (wait === WAIT.ANSWER)
         {
             call.serial = emit32();

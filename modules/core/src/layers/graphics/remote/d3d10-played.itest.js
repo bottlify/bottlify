@@ -31,7 +31,7 @@ import {
 import { defaultSwapChainDesc } from '../d3d10/dxgi.js';
 import { colouredPixelShader, colouredVertexShader } from '../d3d10/shader-fixtures.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { gpuReads, idle } from '../seam/frames-contract.itest.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
@@ -240,7 +240,7 @@ async function run(seed, steps, recorded, bits){
             query.query.Begin();
             draw();
             query.query.End();
-            /** @type {{ value?: any }} */
+            /** @type {{ data?: Uint8Array | null }} */
             const counted = {};
             let hr;
             for (let tries = 0; tries < 64; tries++)
@@ -252,7 +252,7 @@ async function run(seed, steps, recorded, bits){
                 }
                 await idle(gpu);
             }
-            answered('GetData', [hr, String(counted.value)]);
+            answered('GetData', [hr, ...counted.data ?? []]);
         },
         present: async()=>{
             answered('Present', await swapChain.Present(0, 0));

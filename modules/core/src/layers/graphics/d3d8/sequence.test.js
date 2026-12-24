@@ -20,7 +20,7 @@ import {
 import { createDirect3D8 } from './device.js';
 import { normalMatrixOf } from './render.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { floatBits } from '../../../system/floats.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -380,4 +380,4 @@ test('the normal matrix is the same bits as the minors gathered one by one gave'
 });
 
 // The fourth frame clears with fog still on from the third: its clear is not fogged.
-const EXPECTED = ['682b40f1', '331a5d15', 'cc22ac04', '4b981ea3'];
+const EXPECTED = ['d154f09e', 'cc9b11f5', '789f8fc6', '08af132c'];

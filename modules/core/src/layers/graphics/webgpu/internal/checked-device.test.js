@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFakeDevice, takeRefusals } from './checked-device.js';
+import { createFakeDevice, takeRefusals } from './checked-device.fixture.js';
 
 const SIZE = { width: 4, height: 4 };
 

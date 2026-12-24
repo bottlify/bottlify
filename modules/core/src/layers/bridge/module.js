@@ -11,7 +11,7 @@ import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';
-import { shapeOf } from '../../system/signature.js';
+import { argBytesOf } from '../../system/signature.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -144,9 +144,9 @@ export function createBridgeModule(){
              *
              * @type {{ dispatcher: any, parking: any, callbacks: any, vtables: any,
              *          failure: Error | null, disposed: boolean,
-             *          drive: { steps: number, ms: number, worstMs: number, worst: string,
-             *              call: string, calls: number, callMs: number, worstCallMs: number,
-             *              worstCall: string, inPlace: number } }}
+             *          drive: { steps: number, parked: number, ms: number, worstMs: number,
+             *              worst: string, call: string, calls: number, callMs: number,
+             *              worstCallMs: number, worstCall: string, inPlace: number } }}
              */
             const state = {
                 dispatcher: null,
@@ -157,8 +157,8 @@ export function createBridgeModule(){
                 disposed: false,
                 // The steps run from the sentinel (`drive`): outside every
                 // crossing's phase, and so, unmeasured, taken for the guest's.
-                drive: { steps: 0, ms: 0, worstMs: 0, worst: '', call: '', calls: 0, callMs: 0,
-                    worstCallMs: 0, worstCall: '', inPlace: 0 },
+                drive: { steps: 0, parked: 0, ms: 0, worstMs: 0, worst: '', call: '', calls: 0,
+                    callMs: 0, worstCallMs: 0, worstCall: '', inPlace: 0 },
             };
             const driveProfiler = import.meta.BOTTLIFY_DIAGNOSTICS !== false
                 ? /** @type {any} */ (host.requireApi('log')) : null;
@@ -465,10 +465,7 @@ export function createBridgeModule(){
                     convention = Convention.STDCALL, handler,
                     preserveResult = false, lastError = true,
                 } = spec;
-                const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
-                    numbers } = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
-                    // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) });
+                const argBytes = argBytesOf(spec);
                 if (argBytes === undefined)
                 {
                     throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
@@ -490,10 +487,7 @@ export function createBridgeModule(){
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
                 state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                    ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
-                    ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                    ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
-                    ...numbers ? { numbers } : {} });
+                    spec });
                 state.dispatcher.placed(address, name);
                 return address;
             };
@@ -918,6 +912,7 @@ export function createBridgeModule(){
                                 call.args ?? []);
                             if (answered === undefined)
                             {
+                                state.drive.parked++;
                                 return this.callGuest(call);
                             }
                             state.drive.inPlace++;
@@ -1317,6 +1312,8 @@ export function createBridgeModule(){
                     ...instance.callbacks.diagnostics(),
                     ...instance.vtables ? instance.vtables.diagnostics() : {},
                     driveSteps: instance.drive.steps,
+                    // Their guest calls made through promises instead (`driveGuestCalls` off).
+                    driveParked: instance.drive.parked,
                     // The steps answered in place, with no entry into the guest.
                     driveInPlace: instance.drive.inPlace,
                     driveMs: Math.round(instance.drive.ms),

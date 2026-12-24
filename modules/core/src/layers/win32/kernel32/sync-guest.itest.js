@@ -245,6 +245,112 @@ for (const bits of /** @type {const} */ ([32, 64]))
     });
 }
 
+/**
+ * How each kind of object is handed from one thread to another: the call that gives it, and what
+ * the taker does once its wait has it, before it answers.
+ *
+ * @type {[string, Give, Give | null][]}
+ * @typedef {[string, (string | number)[]]} Give  a call, and its object's name and numbers
+ */
+const HANDED = [
+    ['an auto-reset event', ['SetEvent', ['auto']], null],
+    ['a manual-reset event', ['SetEvent', ['manual']], ['ResetEvent', ['manual']]],
+    ['a semaphore', ['ReleaseSemaphore', ['counted', 1, 0]], null],
+    ['a mutex', ['ReleaseMutex', ['owned']], ['ReleaseMutex', ['owned']]],
+];
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    for (const [kind, give, after] of HANDED)
+    {
+        test(`${kind} changed on another executor is seen by a wait and by a poll, with what was`
+            + ` written before it, at ${bits} bits`, { timeout: 120_000 }, async()=>{
+            const ROUNDS = 300;
+            for (const timeout of [FOREVER, 0])
+            {
+                let labels = 0;
+                /** @param {any} w @param {string} name */
+                const take = (w, name)=>{
+                    const again = `take${labels++}`;
+                    w.label(again);
+                    w.call('WaitForSingleObject', [held(name), timeout]);
+                    w.test();
+                    w.jump('jnz', again);
+                };
+                /** @param {any} w @param {Give} what */
+                const call = (w, [name, args])=>w.call(name,
+                    args.map(arg=>(typeof arg === 'string' ? held(arg) : arg)));
+                const object = /** @type {string} */ (give[1][0]);
+                const executable = widthProgram(bits, {
+                    imports: { 'KERNEL32.dll': ['CreateMutexA', 'CreateEventA',
+                        'CreateSemaphoreA', 'CreateThread', 'WaitForSingleObject', 'SetEvent',
+                        'ResetEvent', 'ReleaseMutex', 'ReleaseSemaphore', 'ExitProcess'] },
+                    data: Object.fromEntries(['auto', 'manual', 'counted', 'owned', 'back', 'next',
+                        'thread', 'value', 'mine', 'wrong', 'left', 'rounds']
+                        .map(name=>[name, 8])),
+                    routines: { taker: { args: 1, body: w=>{
+                        w.store('left', 0, ROUNDS);
+                        w.label('round');
+                        take(w, object);
+                        // Written with no lock before the object was given.
+                        w.add('mine', 1);
+                        w.compareWords('value', 'mine');
+                        w.jump('jz', 'same');
+                        w.add('wrong', 1);
+                        w.label('same');
+                        if (after)
+                        {
+                            call(w, after);
+                        }
+                        w.call('SetEvent', [held('back')]);
+                        take(w, 'next');
+                        w.add('left', -1);
+                        w.jump('jnz', 'round');
+                    } } },
+                }, w=>{
+                    for (const [name, manual] of /** @type {[string, number][]} */ ([['auto', 0],
+                        ['manual', 1], ['back', 0], ['next', 0]]))
+                    {
+                        w.call('CreateEventA', [0, manual, 0, 0]);
+                        w.keep(name);
+                    }
+                    w.call('CreateSemaphoreA', [0, 0, 1, 0]);
+                    w.keep('counted');
+                    w.call('CreateMutexA', [0, 1, 0]);
+                    w.keep('owned');
+                    w.call('CreateThread', [0, 0, at('taker'), 0, 0, 0]);
+                    w.keep('thread');
+                    w.store('rounds', 0, ROUNDS);
+                    w.label('round');
+                    w.add('value', 1);
+                    call(w, give);
+                    take(w, 'back');
+                    if (object === 'owned')
+                    {
+                        take(w, object);
+                    }
+                    w.call('SetEvent', [held('next')]);
+                    w.add('rounds', -1);
+                    w.jump('jnz', 'round');
+                    take(w, 'thread');
+                    w.foldWord('mine');
+                    w.foldWord('wrong');
+                    // Given once and taken once: nothing is left of it.
+                    w.call('WaitForSingleObject', [held(object), 0]);
+                    w.fold();
+                    w.exit();
+                });
+                const { inGuest, inHost } = await bothPaths(executable,
+                    timeout === 0 ? 'polled' : 'waited', { cpu: { cores: 3 } });
+                assert.equal(inHost.code, folded([ROUNDS, 0,
+                    object === 'owned' ? 0 : WAIT_TIMEOUT]));
+                assert.ok(inGuest.calls < inHost.calls, `${inGuest.calls} calls crossed with the`
+                    + ` guest's answers, ${inHost.calls} without`);
+            }
+        });
+    }
+}
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`two threads spin on a sleep of zero for each other's word, in the guest while none waits`

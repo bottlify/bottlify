@@ -44,7 +44,7 @@
 import {
     commandSet, commandWord, placedRecords, recordWords, walkWords, wordBase,
 } from '../d3d8/commands.js';
-import { SpanWords } from '../internal/span-words.js';
+import { lastingSpanWords, SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
 import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
@@ -319,6 +319,16 @@ const ringed = (context, c, name, count, type, indices)=>{
     return AT_INDICES;
 };
 
+/**
+ * Whether an elements draw is a twin's alone (`passedOn`). One that names its indices by
+ * address is made on both sides, which keep the same ranges by it.
+ *
+ * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
+ * @param {number} count @param {number} type
+ */
+const elementsPassedOn = (context, c, count, type)=>c !== AT_ADDRESS
+    && context.passedOn(c.arg(0) >>> 0, count, type);
+
 /** What `ringed` hands a draw by address, filled again by the next. */
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
     copy: undefined, from: 0 });
@@ -392,18 +402,35 @@ const TABLE = {
     // --- draws from buffer objects, their indices copied ---
     glDrawArrays: { args: 3, arrays: true,
         make: (context, c)=>{
+            if (context.passedOn(c.arg(0) >>> 0, Math.min(c.arg(1) | 0, c.arg(2) | 0)))
+            {
+                return;
+            }
             context.ringArrays('glDrawArrays');
-            return context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
+            context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
         } },
     glDrawElements: { args: 4, kept: true,
         elements: { count: 1, type: 2, indices: 3, most: ELEMENT_BYTES },
-        make: (context, c)=>context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
-            ringed(context, c, 'glDrawElements', 1, 2, 3)) },
+        make: (context, c)=>{
+            if (elementsPassedOn(context, c, c.arg(1) | 0, c.arg(2) >>> 0))
+            {
+                return;
+            }
+            context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
+                ringed(context, c, 'glDrawElements', 1, 2, 3));
+        } },
     glDrawRangeElementsEXT: { args: 6, kept: true,
         elements: { count: 3, type: 4, indices: 5, most: ELEMENT_BYTES },
-        make: (context, c)=>context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            c.arg(2) >>> 0, c.arg(3) | 0, c.arg(4) >>> 0,
-            ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5)) },
+        make: (context, c)=>{
+            if (c.arg(2) >>> 0 >= c.arg(1) >>> 0
+                && elementsPassedOn(context, c, c.arg(3) | 0, c.arg(4) >>> 0))
+            {
+                return;
+            }
+            context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0, c.arg(2) >>> 0,
+                c.arg(3) | 0, c.arg(4) >>> 0,
+                ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5));
+        } },
     // --- buffer data: the bytes copied, up to what a record holds ---
     glBufferDataARB: { args: 4, pointer: 2, nullable: 'any', kept: true,
         count: { arg: 1, shift: 0, most: BUFFER_BYTES },
@@ -663,13 +690,14 @@ export function markRing(records, since, keep){
     const words = Math.floor(records.byteLength / 4);
     for (let at = 0; at < words;)
     {
+        // In their order: the words are copied from the one asked for on (`SpanWords`).
+        const slot = near ? near.at(at) : placed[base + at];
         const length = (near ? near.at(at + 1) : placed[base + at + 1]) >>> 2;
         if (length === 0 || at + length > words)
         {
             break;
         }
-        const entry = length < KEPT_RECORD_WORDS ? undefined
-            : ELEMENTS[commandWord(all, base + at)];
+        const entry = length < KEPT_RECORD_WORDS ? undefined : ELEMENTS[slot];
         const elements = entry?.elements;
         if (entry && elements)
         {
@@ -700,8 +728,8 @@ export function markRing(records, since, keep){
 }
 
 /** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
-const WALKED = new SpanWords();
-const PIECES = new SpanWords();
+const WALKED = lastingSpanWords();
+const PIECES = lastingSpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };

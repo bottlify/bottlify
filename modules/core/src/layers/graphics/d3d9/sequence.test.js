@@ -21,7 +21,7 @@ import { createDirect3D9 } from './device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
@@ -305,6 +305,6 @@ test('recorded: Direct3D 9 frames of lit and shader draws ask the same of the GP
         assert.deepEqual(frames, EXPECTED);
     });
 
-// A shader draw keeps the integer and boolean blocks while they hold still.
+// A draw reads the constants' block of the draw before while they hold still.
 // constant-blocks.itest.js checks the bytes each draw reads at its offsets.
-const EXPECTED = ['acdf54dc', '58f82fb4', 'd4e63050'];
+const EXPECTED = ['9a1f7212', '11bcd5ad', '0d7c69ad'];

@@ -179,18 +179,31 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
                 await wait();
             }
         };
-        /** Presses on a row of the list. @param {number} row @param {number} times */
-        const press = async(row, times)=>{
+        /** Presses on a row of the list. @param {number} row @param {number} times @param {string} [held] */
+        const press = async(row, times, held = '')=>{
             const { client } = await seen(each=>each.className === 'SysListView32');
-            await pressAt({ x: client.left + 20, y: client.top + 24 + row * 18 + 9 }, times);
+            await pressAt({ x: client.left + 20, y: client.top + 24 + row * 18 + 9 }, times, held);
         };
-        /** @param {{ x: number, y: number }} point @param {number} times */
-        const pressAt = async(point, times)=>{
+        /**
+         * The whole of it before the program has a turn: a key `held` for the click is up
+         * again by the time the click is looked at, as a person's is on a slow program.
+         *
+         * @param {{ x: number, y: number }} point @param {number} times @param {string} [held]
+         */
+        const pressAt = async(point, times, held = '')=>{
+            if (held)
+            {
+                key(held, true);
+            }
             app.input.send({ kind: 'pointerMove', ...point, dx: 1, dy: 1 });
             for (let time = 0; time < times; time++)
             {
                 app.input.send({ kind: 'pointerButton', button: 'left', down: true });
                 app.input.send({ kind: 'pointerButton', button: 'left', down: false });
+            }
+            if (held)
+            {
+                key(held, false);
             }
             await wait();
         };
@@ -203,17 +216,7 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
             await seen(each=>each.className === 'Edit');
             await person({ type,
                 /** @param {number} row @param {string} [held] */
-                click: async(row, held)=>{
-                    if (held)
-                    {
-                        key(held, true);
-                    }
-                    await press(row, 1);
-                    if (held)
-                    {
-                        key(held, false);
-                    }
-                },
+                click: (row, held)=>press(row, 1, held),
                 twice: (/** @type {number} */ row)=>press(row, 2),
                 button: async(/** @type {string} */ title)=>{
                     const { rect } = await seen(each=>each.className === 'Button'

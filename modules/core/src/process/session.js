@@ -141,7 +141,11 @@ export async function openSession(deps){
                 files: filesystem.export(),
                 links: filesystem.exportLinks?.() ?? null,
                 // The bottle's revision it was saved under rides with the hive.
-                registry: { ...registry.toJSON(), revision: options.bundle?.revision ?? 0 },
+                // Made when a store reads it: a save of a file alone needs none of it, and
+                // a hive an installer filled is megabytes as JSON.
+                get registry(){
+                    return { ...registry.toJSON(), revision: options.bundle?.revision ?? 0 };
+                },
             }),
             // One that throws past its own report, by a listener of the host's, stops no other.
             persist: (session, changes)=>(queue.saved = queue.saved.then(

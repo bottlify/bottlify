@@ -19,12 +19,13 @@
  *
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
  *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
- *       [--digest [--dump <dir>]] [--profile <file>]
+ *       [--digest [--dump <dir>]] [--profile <file>] [--capture <file> [--capture-memory]]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
- * frames after `--warm`; the worker's is the time spent in the receiver's takes, the
- * engine's the time in the device's calls less the takes made in them, and not what the
- * bench spends writing the ring); then a
+ * frames after `--warm`; the worker's is the time spent in the receiver's takes, its replay
+ * what the frame takes after its last one until the device is idle - the draws recorded
+ * played onto the device, which no take holds -, the engine's the time in the device's calls
+ * less the takes made in them, and not what the bench spends writing the ring); then a
  * run more under V8's sampling heap profiler, garbage included, for the bytes a frame and a
  * draw each side allocates (`side-allocations.mjs`), and the `--sites` functions that
  * allocate most a side; a line says whether each is told apart from its caller, as it is under
@@ -33,13 +34,17 @@
  * strips and fans, points and wireframe, user pointers, one shader without the other, fog under a
  * shader, a further stream, and a texture written between two draws of the frame.
  * `--digest` prints instead a hash of everything each frame asked of
- * the GPU, with the fake GPU keeping its log: a remote run and a direct one of a seed ask
- * the same (`d3d9-garbage.itest.js`).
+ * the GPU, with the fake GPU keeping its log. The calls after the first frame agree
+ * for a direct run and a remote one of the same seed (`d3d9-ring-replay.itest.js`).
+ * `--capture` writes instead what the worker was sent, the frames after the warm ones marked,
+ * for `tools/read/graphics-replay.mjs`; with `--capture-memory`, the memory they read too.
  */
 
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector/promises';
+import { commitHere } from '../lib/commit.mjs';
+import { pieceFile } from '../lib/piece-file.mjs';
 import { MARKS, allocatedBySide, createMarks } from '../lib/side-allocations.mjs';
 
 const graphics = new URL('../../modules/core/src/layers/graphics/', import.meta.url);
@@ -53,8 +58,9 @@ const { indexedBytes } = await import(inGraphics('d3d8/commands.js'));
 const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
-const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
+const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.fixture.js'));
 const { FVF } = await import(inGraphics('webgpu/internal/vertexformat.js'));
+const { createCapture } = await import(inGraphics('remote/capture.js'));
 const { createReceiver, createSender } = await import(inGraphics('remote/channel.js'));
 const { placeRings } = await import(inGraphics('remote/ring.js'));
 const { playedDirect3D, recordedDirect3D } = await import(inGraphics('remote/direct3d.js'));
@@ -78,6 +84,11 @@ const cases = Number(flag('--cases', '0'));
 const digest = args.includes('--digest');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
 const dump = flag('--dump', '');
+const captureOut = flag('--capture', '');
+if (captureOut !== '' && !remote)
+{
+    throw new Error('--capture writes down what a worker is sent: --mode remote');
+}
 if (!(frames > warm))
 {
     throw new Error(`--frames ${frames} --warm ${warm}: more frames than warm ones`);
@@ -129,10 +140,11 @@ const marks = createMarks();
 /**
  * What a GPU call log says, as text a hash is taken of: objects by their id, views by
  * their bytes.
- * @param {any} value @param {number} [depth]
+ * @param {any} value @param {{ last: number, start: number }} ids
+ * @param {number} [depth]
  * @returns {any}
  */
-function plain(value, depth = 0){
+function plain(value, ids, depth = 0){
     if (value === null || typeof value !== 'object')
     {
         return value;
@@ -144,6 +156,15 @@ function plain(value, depth = 0){
     }
     if (typeof value.id === 'string' && typeof value.kind === 'string' && depth > 0)
     {
+        const number = Number(value.id.slice(value.kind.length + 1));
+        if (number >= ids.start)
+        {
+            return `${value.kind}+${number - ids.start}`;
+        }
+        if (number > ids.last)
+        {
+            ids.last = number;
+        }
         return value.id;
     }
     if (depth > 6)
@@ -152,7 +173,7 @@ function plain(value, depth = 0){
     }
     if (Array.isArray(value))
     {
-        return value.map(item=>plain(item, depth + 1));
+        return value.map(item=>plain(item, ids, depth + 1));
     }
     /** @type {Record<string, any>} */
     const out = {};
@@ -160,7 +181,7 @@ function plain(value, depth = 0){
     {
         if (typeof value[key] !== 'function')
         {
-            out[key] = plain(value[key], depth + 1);
+            out[key] = plain(value[key], ids, depth + 1);
         }
     }
     return out;
@@ -170,8 +191,9 @@ function plain(value, depth = 0){
  * One run: the engine's and the worker's ms a frame; profiled, the frames after the warm
  * ones are sampled; with `--digest`, each frame's GPU calls hashed.
  * @param {Session | null} [profiler]
+ * @param {ReturnType<typeof createCapture> | null} [capture]  what the worker is sent is written to
  */
-async function run(profiler = null){
+async function run(profiler = null, capture = null){
     const next = random(seed);
     const shared = await sharedGuest({ ramBytes: 32 << 20, cacheBytes: CACHE_BYTES });
     const cache = await testCache({ budget: CACHE_BYTES - (16 << 20), segmentBytes: 16 << 20,
@@ -217,9 +239,17 @@ async function run(profiler = null){
     if (remote)
     {
         const rings = placeRings(shared.run);
-        const played = playedDirect3D(createDirect3D9, { ...services, borrower: shared.borrower,
+        let captured = 0;
+        const { borrower } = shared;
+        borrower.reading = capture
+            ? (/** @type {any} */ inPlace)=>capture.reading(()=>captured, inPlace) : undefined;
+        const played = playedDirect3D(createDirect3D9, { ...services, borrower,
             writeBack: shared.raw.setBytes });
-        const receiver = createReceiver({ played, rings, run: shared.run });
+        captured = capture?.root({ api: 'd3d9', options: {}, lending: true,
+            memory: bytes.length }) ?? 0;
+        const receiver = createReceiver({ played, rings, run: shared.run,
+            seen: (/** @type {ArrayBufferLike} */ buffer, /** @type {number} */ start,
+                /** @type {number} */ length)=>capture?.calls(captured, buffer, length, start) });
         take = ()=>{
             const t0 = performance.now();
             marks.side('worker', ()=>receiver.take());
@@ -580,10 +610,17 @@ async function run(profiler = null){
     const engineMs = [];
     /** @type {number[]} */
     const workerFrameMs = [];
+    /** @type {number[]} */
+    const replayMs = [];
     /** @type {string[]} */
     const digests = [];
+    const ids = { last: -1, start: Infinity };
     for (let f = 0; f < frames; f++)
     {
+        if (f === warm)
+        {
+            capture?.mark(frames - warm);
+        }
         if (f === warm && profiler)
         {
             await profiler.post('HeapProfiler.startSampling', { samplingInterval: 256,
@@ -617,17 +654,28 @@ async function run(profiler = null){
         });
         take?.();
         marks.mark(MARKS.worker);
+        const replay0 = performance.now();
+        const taken0 = workerMs;
         await presented;
         await device.idle?.();
+        const replayed = performance.now() - replay0 - (workerMs - taken0);
         marks.mark(MARKS.worker);
         if (f >= warm)
         {
             engineMs.push(engineTotal - engine0);
             workerFrameMs.push(workerMs - worker0);
+            replayMs.push(replayed);
         }
         if (digest)
         {
-            const text = JSON.stringify(plain(gpu.calls), null, 1);
+            const text = JSON.stringify(plain(gpu.calls, ids), null, 1);
+            // On the first upload a partial buffer may need a copy encoder on
+            // just one side. Keep the ids made then. Count all later objects
+            // from that boundary so every frame sees the same id for each one.
+            if (f === 0)
+            {
+                ids.start = ids.last + 1;
+            }
             digests.push(createHash('sha256').update(text).digest('hex').slice(0, 16));
             if (dump)
             {
@@ -642,7 +690,7 @@ async function run(profiler = null){
     {
         end();
     }
-    return { engineMs, workerFrameMs, digests, profile, errors: digest ? gpu.errors : [],
+    return { engineMs, workerFrameMs, replayMs, digests, profile, errors: digest ? gpu.errors : [],
         drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
@@ -659,18 +707,31 @@ if (digest)
     }
     process.exit(0);
 }
+if (captureOut !== '')
+{
+    const capture = createCapture({ out: pieceFile(captureOut), commit: commitHere(),
+        memory: process.argv.includes('--capture-memory') });
+    capture.open('count');
+    await run(null, capture);
+    capture.finish();
+    const { batches, presents, failed } = capture.counts();
+    console.log(`${captureOut}: ${batches} batches, ${presents} presents, the last`
+        + ` ${frames - warm} marked${failed ? `; it stopped: ${failed}` : ''}`);
+    process.exit(failed ? 1 : 0);
+}
 console.log(`${remote ? 'remote' : 'direct'}, ${draws} draws a frame, ${batch} a ring run,`
     + `${cases > 0 ? ` ${cases} cases,` : ''}`
     + ` ${frames} frames (median of the last ${frames - warm}), seed ${seed};`
     + ` node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
 {
-    const { engineMs, workerFrameMs } = await run();
+    const { engineMs, workerFrameMs, replayMs } = await run();
     const sorted = [...engineMs].sort((a, b)=>a - b);
     console.log(`run ${r + 1}: engine ${median(engineMs).toFixed(2)} ms a frame (min `
         + `${sorted[0].toFixed(2)}, max ${sorted[sorted.length - 1].toFixed(2)})`
         + (remote ? `; worker ${median(workerFrameMs).toFixed(2)} ms a frame (min `
-            + `${Math.min(...workerFrameMs).toFixed(2)})` : ''));
+            + `${Math.min(...workerFrameMs).toFixed(2)})` : '')
+        + `; replay ${median(replayMs).toFixed(2)} (min ${Math.min(...replayMs).toFixed(2)})`);
 }
 const profiler = new Session();
 profiler.connect();

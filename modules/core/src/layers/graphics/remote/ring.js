@@ -26,7 +26,7 @@
  * reading nothing after it meanwhile, as a ring frees only from its head.
  */
 
-import { GatherRefused, RingClosed, createRingMemory, openRing, ringBytes,
+import { bufferReaching, GatherRefused, RingClosed, createRingMemory, openRing, ringBytes,
     ringMemoryAt } from '@bottlify/cellar';
 import { ByteRange } from '../../../system/byte-range.js';
 import { writeRange } from '../../../system/port.js';
@@ -84,11 +84,13 @@ export function placeRings(run, { calls = CALLS_BYTES, replies = REPLIES_BYTES,
         if (write)
         {
             writeAt = run.place(WRITE_BYTES);
-            new Uint8Array(run.memory.buffer, writeAt, WRITE_BYTES).fill(0);
+            new Uint8Array(bufferReaching(run.memory, writeAt + WRITE_BYTES), writeAt, WRITE_BYTES)
+                .fill(0);
         }
         // Placement can grow memory. Use the same view for both headers so
         // Cellar can locate the reply ring's own bell from either offset.
-        const memory = run.memory.buffer;
+        const memory = bufferReaching(run.memory, Math.max(callsAt
+            + ringBytes({ capacity: calls }), repliesAt + ringBytes({ capacity: replies })));
         if (typeof SharedArrayBuffer === 'undefined' || !(memory instanceof SharedArrayBuffer))
         {
             throw new TypeError('remote: graphics rings need shared memory');
@@ -695,6 +697,52 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
         return count;
     };
 
+    /**
+     * Reads as `serve` does until there is something to wait for: that, or null once the ring
+     * is closed and read to its end.
+     *
+     * @returns {Promise<unknown> | null}
+     */
+    const readOn = ()=>{
+        for (;;)
+        {
+            if (gone)
+            {
+                return null;
+            }
+            if (held)
+            {
+                return released();
+            }
+            const seen = ring.bell.seen();
+            // A record a task, as a batch a message was: the thread's other tasks run between
+            // two - the GPU's count of an occlusion query the program spins on, a present's
+            // end - rather than once a whole run of batches is played. Played back to back, a
+            // worker-bound program's frames came unevenly (a frame's present gaps p90 13-14 ms
+            // against 9.5-10).
+            if (drain(1) > 0)
+            {
+                if (!gone && !held && ring.held() > 0)
+                {
+                    return ring.bell.turn();
+                }
+            }
+            else if (ring.closed() || ring.otherGone())
+            {
+                // Records written before the close are still read.
+                drain();
+                if (!held)
+                {
+                    return null;
+                }
+            }
+            else
+            {
+                return ring.waitBellAsync(seen);
+            }
+        }
+    };
+
     return {
         drain,
         released,
@@ -731,51 +779,29 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
          *
          * @returns {Promise<void>}
          */
-        async serve(){
+        serve(){
             serving = true;
-            for (;;)
-            {
-                if (gone)
-                {
-                    break;
-                }
-                if (held)
-                {
-                    await released();
-                    continue;
-                }
-                const seen = ring.bell.seen();
-                // A record a task, as a batch a message was: the thread's other
-                // tasks run between two -- the GPU's count of an occlusion query
-                // the program spins on, a present's end -- rather than once a
-                // whole run of batches is played. Played back to back, a
-                // worker-bound program's frames came unevenly (a frame's
-                // present gaps p90 13-14 ms against 9.5-10).
-                if (drain(1) > 0)
-                {
-                    if (!gone && !held && ring.held() > 0)
+            return new Promise((resolve, reject)=>{
+                // One function kept for every wait: an `await` makes two of its own at each.
+                const goOn = ()=>{
+                    try
                     {
-                        await ring.bell.turn();
+                        const wait = readOn();
+                        if (wait !== null)
+                        {
+                            wait.then(goOn, reject);
+                            return;
+                        }
                     }
-                    continue;
-                }
-                if (held)
-                {
-                    continue;
-                }
-                // Records written before the close are still read.
-                if (ring.closed() || ring.otherGone())
-                {
-                    drain();
-                    if (held)
-                    {
-                        continue;
+                    catch (e){
+                        reject(e);
+                        return;
                     }
-                    break;
-                }
-                await ring.waitBellAsync(seen);
-            }
-            serving = false;
+                    serving = false;
+                    resolve(undefined);
+                };
+                goOn();
+            });
         },
 
         /** The doorbell's count, read before a `drain` that `wait` follows. */
