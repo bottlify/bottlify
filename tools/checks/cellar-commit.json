@@ -1,4 +1,4 @@
 {
- "commit": "06dab4e",
- "needs": "a commit limit without the run's own pages, a written frame that moves aside for a run, a place that does not wait, a worker that left with nothing repaired after it, the cache's bodies counted by prefix, what came back from its disk by age, what its memory is held for, a space that ends once nobody looks at it, bodies held needed while an image is mapped (`need`), a body the disk does not take yet that stays, a watch for writes into memory given back, small ranges past the first segment sharing pages, and a page found for an image on a small disk that is full"
+ "commit": "7282176",
+ "needs": "a commit limit without the run's own pages, a written frame that moves aside for a run, a place that does not wait, a worker that left with nothing repaired after it, the cache's bodies counted by prefix, what came back from its disk by age, what its memory is held for, a space that ends once nobody looks at it, bodies held needed while an image is mapped (`need`), a body the disk does not take yet that stays, a watch for writes into memory given back, small ranges past the first segment sharing pages, a page found for an image on a small disk that is full, and a growth past a range's page that answers no room"
 }
