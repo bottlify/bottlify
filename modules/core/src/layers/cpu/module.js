@@ -139,6 +139,12 @@ export const EXECUTORS_OPENED_KEY = 'cpu/executors-opened';
  * every frame of a game that runs fewer threads at once than it has processors.
  */
 export const EXECUTOR_IDLE_MS = 10_000;
+/**
+ * The most a new executor takes of the process's code before its first thread, in bytes of wasm
+ * (`cpu.executorTakesBytes`): it holds them beside the process's own. Chosen, not measured yet:
+ * a thousand regions at the sixteen kilobytes one weighs in Doom 3, a fifth of what it holds.
+ */
+const EXECUTOR_TAKES_BYTES = 16 << 20;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired
@@ -782,6 +788,7 @@ export function createCpuModule(){
                 executors: Math.min(MAX_EXECUTORS, Math.max(1, config?.executors ?? 1)),
                 // How long one past the first runs no thread before it is closed.
                 executorIdleMs: config?.executorIdleMs ?? EXECUTOR_IDLE_MS,
+                executorTakesBytes: config?.executorTakesBytes ?? EXECUTOR_TAKES_BYTES,
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
@@ -895,7 +902,7 @@ export function createCpuModule(){
                     if (walk && remote.takeAhead && state.openExecutor === open)
                     {
                         state.taking.add(remote);
-                        await remote.takeAhead(walk).catch(()=>{});
+                        await remote.takeAhead(walk, settings.executorTakesBytes).catch(()=>{});
                         state.taking.delete(remote);
                     }
                     state.closedRows.delete(index);

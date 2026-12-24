@@ -1611,7 +1611,7 @@ test('an executor closed while it takes the process\'s code takes no more of it'
         {
             // A list that never ends: only the closing ends the taking.
             const taking = assert.rejects(remote.takeAhead({ more: ()=>true,
-                taken: ()=>({ keys: [], bytes: 0, of: 0, ofBytes: 0 }) }), /closed/);
+                taken: ()=>({ keys: [], bytes: 0, of: 0, ofBytes: 0 }) }, 0), /closed/);
             await settle();
             await remote.close();
             await taking;

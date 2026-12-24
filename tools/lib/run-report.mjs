@@ -58,7 +58,7 @@ export function describeOpening({ opened, ahead }){
 
 /**
  * What of the regions an executor took before its first thread it ran since: ten seconds
- * and thirty after its first slice, and at its last report. A region is told by a mark it shares
+ * and thirty after its opening, and at its last report. A region is told by a mark it shares
  * with those of the same slot, so a few may be counted that did not run.
  *
  * @param {{ after?: number, regions: number, bytes: number, entered: number,
