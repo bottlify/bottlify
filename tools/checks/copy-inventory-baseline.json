@@ -229,7 +229,8 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/graphics/d3d8/device.js": {
-   "block copied (TypedArray.from)": 5
+   "block copied (TypedArray.from)": 3,
+   "block copied (new TypedArray)": 2
   },
   "src/layers/graphics/d3d8/render.js": {
    "block copied (.slice)": 2,
@@ -241,7 +242,7 @@
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
-   "block copied (TypedArray.from)": 2
+   "block copied (new TypedArray)": 2
   },
   "src/layers/graphics/d3d8/verify-dynamic.js": {
    "block into a JS array (Array.from)": 1,
@@ -253,7 +254,8 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/d3d9/device.js": {
-   "block copied (TypedArray.from)": 9,
+   "block copied (TypedArray.from)": 7,
+   "block copied (new TypedArray)": 2,
    "block into block (.set)": 3,
    "host -> guest (writeMemory)": 1
   },
@@ -270,7 +272,7 @@
    "block into block (.set)": 3
   },
   "src/layers/graphics/d3d9/stateblock.js": {
-   "block copied (TypedArray.from)": 2
+   "block copied (new TypedArray)": 2
   },
   "src/layers/graphics/d3d9/wgsl.js": {
    "block into a JS array ([...])": 2
@@ -2176,6 +2178,9 @@
    "block into block (.set)": 2
   },
   "src/system/deadlines.js": {
+   "block into block (.set)": 1
+  },
+  "src/system/floats.js": {
    "block into block (.set)": 1
   },
   "src/system/guest-code.js": {
