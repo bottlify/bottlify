@@ -79,7 +79,8 @@ const IMPORTS = {
             'QueryPerformanceFrequency@4', 'InitializeCriticalSectionAndSpinCount@8',
             'AcquireSRWLockExclusive@4', 'ReleaseSRWLockExclusive@4',
             'SetUnhandledExceptionFilter@4', 'ConvertThreadToFiber@4', 'CreateFiber@12',
-            'SwitchToFiber@4', 'DeleteFiber@4', 'TerminateProcess@8',
+            'SwitchToFiber@4', 'DeleteFiber@4', 'TerminateProcess@8', 'VirtualProtect@16',
+            'AddVectoredExceptionHandler@8',
         ],
     },
     'SHELL32.dll': {
@@ -240,6 +241,7 @@ const PROGRAMS = [
     { name: 'big64', source: 'big64.c', cxx: false, x64: true },
     { name: 'far64', source: 'far.c', cxx: false, x64: true },
     { name: 'pages64', source: 'pages.c', cxx: false, x64: true },
+    { name: 'stretch64', source: 'stretch64.c', cxx: false, x64: true },
     { name: 'jit64', source: 'jit64.c', cxx: false, x64: true },
     { name: 'seh64', source: 'seh64.c', cxx: false, x64: true,
         guestHandler: 'via_guest_handler' },

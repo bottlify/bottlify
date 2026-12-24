@@ -19,7 +19,7 @@ import { createForming } from './forming.js';
 import { createRelink } from './relink.js';
 import { memoryTranslationStore } from './cache.js';
 import { features as probeFeatures } from '../wasm/features.js';
-import { machine, observe, piece, translateUntil, untilTranslatorsLoaded }
+import { callingLoop, machine, observe, piece, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
 
 /** Why a test of the entry hash cannot run here. */
@@ -185,9 +185,9 @@ test('a region formed before the guest wrote its code over is not what runs', as
         m.write(0x2000, written);
         await translateUntil(m, ()=>m.runtime.entryOf(0x3000) >= 0);
         assert.ok(m.runtime.entryOf(0x3000) >= 0, 'the batch was published');
-        assert.ok(m.runtime.entryOf(0x2000) < 0, 'not the region of the bytes written over');
-        m.runtime.noteHot(0x2000, 0, 64);
+        // Asked for again by itself, and by now it may be there: of the bytes there now.
         await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+        assert.ok(m.runtime.entryOf(0x2000) >= 0, 'formed again');
 
         reference.write(0x2000, written);
         reference.runtime.noteHot(0x2000, 0, 64);
@@ -243,6 +243,8 @@ function heldTranslator(){
         held,
         ready: ()=>answer?.({ ready: true }),
         lose: ()=>lost?.('gone'),
+        /** Answers the last batch with none. */
+        fail: ()=>answer?.({ id: held.at(-1).id, message: 'failed' }),
         adapter: {
             post: (/** @type {any} */ message)=>{
                 if (message?.ready !== true)
@@ -263,8 +265,44 @@ function heldTranslator(){
 
 const turn = ()=>new Promise(resolve=>setTimeout(resolve, 5));
 
+/**
+ * Has a batch of two half formed, and the translator it was taken for taken back before the
+ * runtime's own call forms the other. On a loaded machine that call may come within a turn
+ * here, and the batch is out: false, and the caller begins again with another machine.
+ *
+ * @param {ReturnType<typeof machine>} m @param {ReturnType<typeof heldTranslator>} translator
+ */
+async function takenHalfFormed(m, translator){
+    const formedInPart = ()=>/** @type {any} */ (m.runtime.diagnostics()).formedInPart;
+    // Asked until the credit an earlier batch spent has come back.
+    while (formedInPart() === 0 && translator.held.length === 0)
+    {
+        await turn();
+        await m.runtime.translatePending();
+    }
+    if (translator.held.length > 0)
+    {
+        return false;
+    }
+    assert.equal(formedInPart(), 1, 'one of the two formed');
+    m.runtime.detachTranslator?.(translator.adapter);
+    return true;
+}
+
+/** @param {() => Promise<boolean>} attempt  whether it met the moment it is about */
+async function untilMet(attempt){
+    for (let tries = 0; tries < 50; tries++)
+    {
+        if (await attempt())
+        {
+            return;
+        }
+    }
+    assert.fail('the batch was out before its translator was taken, fifty times');
+}
+
 test('a batch formed whole after the pool took its translator back waits for another one',
-    async()=>{
+    ()=>untilMet(async()=>{
         const m = machine({ worker: true, translators: 0, batchRegions: 2, maxBatchRegions: 2,
             ...ONE_A_CALL });
         const busy = heldTranslator();
@@ -282,15 +320,10 @@ test('a batch formed whole after the pool took its translator back waits for ano
             m.runtime.noteHot(0x3000, 0, 2);
             m.runtime.noteHot(0x4000, 0, 2);
             const diagnostics = ()=>/** @type {any} */ (m.runtime.diagnostics());
-            // Asked until the credit the first batch spent has come back.
-            while (diagnostics().formedInPart === 0)
+            if (!await takenHalfFormed(m, taken))
             {
-                await turn();
-                await m.runtime.translatePending();
+                return false;
             }
-            assert.equal(diagnostics().formedInPart, 1, 'one of the two formed');
-            // The pool takes back the translator the batch was taken for, idle meanwhile.
-            m.runtime.detachTranslator?.(taken.adapter);
             while (diagnostics().formedWaiting === 0)
             {
                 await turn();
@@ -308,15 +341,16 @@ test('a batch formed whole after the pool took its translator back waits for ano
             }
             assert.equal(lent.held.length, 1, 'the translator lent next takes it');
             assert.equal(lent.held[0].relink.jobs.length, 2);
+            return true;
         }
         finally
         {
             await m.runtime.flush();
         }
-    });
+    }));
 
 test('a batch formed whole while the only translator is replaced waits for the one loading',
-    async()=>{
+    ()=>untilMet(async()=>{
         const m = machine({ worker: true, translators: 0, batchRegions: 2, maxBatchRegions: 2,
             ...ONE_A_CALL });
         const first = heldTranslator();
@@ -328,16 +362,11 @@ test('a batch formed whole while the only translator is replaced waits for the o
             m.runtime.noteHot(0x3000, 0, 2);
             m.runtime.noteHot(0x4000, 0, 2);
             const diagnostics = ()=>/** @type {any} */ (m.runtime.diagnostics());
-            // Taken back right after the call that formed one of the two, before
-            // the runtime's own call back forms the other.
-            while (diagnostics().formedInPart === 0)
+            if (!await takenHalfFormed(m, first))
             {
-                await turn();
-                await m.runtime.translatePending();
+                return false;
             }
-            assert.equal(diagnostics().formedInPart, 1, 'one of the two formed');
-            // The pool takes the idle translator back and lends another, still loading.
-            m.runtime.detachTranslator?.(first.adapter);
+            // The pool lends another in its place, still loading.
             const next = heldTranslator();
             m.runtime.attachTranslator?.(next.adapter);
             while (diagnostics().formedWaiting === 0)
@@ -355,12 +384,13 @@ test('a batch formed whole while the only translator is replaced waits for the o
             }
             assert.equal(next.held.length, 1, 'the translator loaded takes it');
             assert.equal(next.held[0].relink.jobs.length, 2);
+            return true;
         }
         finally
         {
             await m.runtime.flush();
         }
-    });
+    }));
 
 test('nothing is emitted here while the translator loads: the batch waits for it', async()=>{
     const config = { worker: true, translators: 0, batchRegions: 4, maxBatchRegions: 4 };
@@ -505,21 +535,6 @@ test('a batch\'s store hits start compiling their modules a share at a call', as
     }
 });
 
-/**
- * At `at`: mov ecx, n; L: mov eax, ecx; and eax, 1; call [TABLE + eax*4]; dec ecx; jnz L; hlt;
- * F: add edx, 1; ret; G: add edx, 3; ret -- an indirect call going to F and G in turn.
- * @param {number} at
- */
-const callingLoop = at=>{
-    const table = at + 0x100;
-    const [f, g] = [at + 21, at + 25];
-    const code = [0xb9, 0x40, 0x06, 0, 0, 0x89, 0xc8, 0x83, 0xe0, 0x01,
-        0xff, 0x14, 0x85, table & 0xff, table >>> 8 & 0xff, table >>> 16 & 0xff, 0,
-        0x49, 0x75, 0xf1, 0xf4, 0x83, 0xc2, 0x01, 0xc3, 0x83, 0xc2, 0x03, 0xc3];
-    const slots = [f, g].flatMap(slot=>[slot & 0xff, slot >>> 8 & 0xff, slot >>> 16 & 0xff, 0]);
-    return { code, table, slots, f, g };
-};
-
 test('regions formed again with their calls\' callees are formed a share at a call', async t=>{
     if (!probeFeatures().tailCalls)
     {
@@ -572,6 +587,65 @@ test('regions formed again with their calls\' callees are formed a share at a ca
         await m.runtime.flush();
     }
 });
+
+test('running regions are formed again by a translator alone, however long one is away',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        // The pool takes an idle translator back in quiet play: forming again then emitted
+        // here, up to a batch of regions in one frame.
+        const m = machine({ worker: true, translators: 0, callTargets: true, callReturn: false,
+            predictAfter: 1, ...ONE_A_CALL });
+        const idle = heldTranslator();
+        const at = 0x2000;
+        const run = ()=>{
+            m.setReg(1, 0);
+            m.setReg(2, 0);
+            m.setReg(4, 0x80000);
+            assert.equal(m.runtime.run(m.runtime.entryOf(at), 1_000_000).kind, 'halt');
+        };
+        try
+        {
+            m.runtime.attachTranslator?.(idle.adapter);
+            idle.ready();
+            m.runtime.detachTranslator?.(idle.adapter);
+            const { code, table, slots, f, g } = callingLoop(at);
+            m.write(at, code);
+            m.write(table, slots);
+            for (const hot of [f, g, at])
+            {
+                m.runtime.noteHot(hot, 0, 64);
+            }
+            await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
+            const { reforms } = /** @type {any} */ (m.runtime.diagnostics());
+            for (let i = 0; i < 20; i++)
+            {
+                run();
+                await m.runtime.translatePending();
+                await turn();
+            }
+            assert.equal(/** @type {any} */ (m.runtime.diagnostics()).reforms, reforms,
+                'none on this thread');
+            const lent = heldTranslator();
+            m.runtime.attachTranslator?.(lent.adapter);
+            lent.ready();
+            for (let i = 0; i < 200 && lent.held.length === 0; i++)
+            {
+                run();
+                await m.runtime.translatePending();
+                await turn();
+            }
+            assert.equal(lent.held.length, 1, 'the translator lent next takes it');
+            assert.deepEqual(lent.held[0].relink.jobs.map((/** @type {any} */ job)=>job.entry), [at]);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
 
 test('regions formed again with copies of their loops are formed a share at a call', async()=>{
     const m = machine({ worker: true, translators: 1, ...ONE_A_CALL });
@@ -743,3 +817,52 @@ test('regions their records stand for, sent to a translator for want of their mo
     assert.equal(translator.held[0]?.relink.jobs.length, 2, 'both sent to the translator');
     assert.equal(again.storedFormed, 0, 'the translator forms them; this thread does not');
 });
+
+for (const how of /** @type {const} */ (['written', 'lost', 'failed']))
+{
+    test(`a region that did not come of its batch is sent again: ${how}`, async()=>{
+        const m = machine({ worker: true, translators: 0, ...ONE_A_CALL });
+        const first = heldTranslator();
+        const next = heldTranslator();
+        const at = 0x2000;
+        const sent = (/** @type {typeof first} */ { held })=>held.flatMap(message=>
+            message.relink?.jobs ?? []).map((/** @type {any} */ job)=>job.entry);
+        const until = async(/** @type {() => boolean} */ done)=>{
+            for (let i = 0; i < 60 && !done(); i++)
+            {
+                await m.runtime.translatePending();
+                await turn();
+            }
+        };
+        try
+        {
+            m.runtime.attachTranslator?.(first.adapter);
+            m.write(at, piece(1, 100, 3).code);
+            how !== 'written' && first.ready();
+            m.runtime.noteHot(at, 0, 256);
+            const waits = ()=>/** @type {any} */ (m.runtime.diagnostics()).formedWaiting > 0;
+            await until(how === 'written' ? waits : ()=>first.held.length > 0);
+            if (how === 'written')
+            {
+                // Formed, it waits for the translator to load.
+                assert.ok(waits());
+                m.write(at, piece(2, 100, 5).code);
+                m.runtime.codeWritten(at, 0x20);
+                first.ready();
+                await until(()=>first.held.length > 0);
+                assert.deepEqual(sent(first), [at]);
+                return;
+            }
+            assert.deepEqual(sent(first), [at]);
+            how === 'lost' ? first.lose() : first.fail();
+            m.runtime.attachTranslator?.(next.adapter);
+            next.ready();
+            await until(()=>next.held.length + first.held.length > 1);
+            assert.deepEqual([...sent(first).slice(1), ...sent(next)], [at]);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+}

@@ -123,7 +123,11 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {[number, number][]} [bases]  the switch table bases forming took from `baseOf`,
  *                                       by register, which forming it again is told
  * @property {number[]} [stops]          the addresses forming was told not to take in
- *                                       (`stops`), which a region formed again is told too
+ *                                       (`stops`), and the code it left out for never having
+ *                                       run (`ran`): what a region formed again is told
+ * @property {true} [moved]  formed with a cap met, and code taken after it was left out
+ *                                       (`ran`) or left out where the cap had cut a block
+ *                                       before it: what these stops form may be another
  * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
  *                                       block's again (`recorded`)
  */
@@ -1429,7 +1433,7 @@ const NO_FORMATION = Object.freeze({});
 const BLOCK_LIMIT = REGION_BLOCKS + PREDICTED_ROOM.blocks;
 const INSTRUCTION_LIMIT = REGION_BYTES + PREDICTED_ROOM.bytes;
 const BUCKET = 0, LINK = 1, BLOCK = 2, FLAGS = 3, STRIDE = 4;
-const HELD = 1, PROMISED = 2;
+const HELD = 1, PROMISED = 2, FELL = 4;
 
 class Starts {
     rows = NO_ROWS;
@@ -1607,23 +1611,25 @@ export function formationOf(region, targets){
 }
 
 /**
- * What a region was formed with that its bytes do not say - by indirect call the callees
- * formed in (`targets`), the code other regions held (`stops`), the switch table bases it
- * took from the registers (`bases`) - as `formRegion` takes it, so a region formed again
- * from its record, job or shape is the same region.
+ * What a region was formed with that its bytes do not say, as `formRegion` takes it: by
+ * indirect call the callees formed in (`targets`), the code left out (`stops`), the switch
+ * tables' bases (`bases`). Formed again from its record, job or shape it is the same region.
  *
- * @param {{ targets?: [number, number[]][], stops?: number[], bases?: [number, number][] }} of
+ * @param {{ targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
+ *     ran?: (address: number) => boolean }} of  `ran`: of a region formed for the first time
  * @returns {{ callTargets?: Map<number, number[]>, stops?: number[],
- *     baseOf?: (reg: number) => number | null }}
+ *     ran?: (address: number) => boolean, baseOf?: (reg: number) => number | null }}
  */
-export function formedWith({ targets, stops, bases }){
-    if (targets === undefined && stops === undefined && bases === undefined)
+export function formedWith({ targets, stops, bases, ran }){
+    if (targets === undefined && stops === undefined && bases === undefined
+        && ran === undefined)
     {
         return NO_FORMATION;
     }
     const known = bases === undefined ? null : new Map(bases);
     return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
         ...stops === undefined ? {} : { stops },
+        ...ran === undefined ? {} : { ran },
         ...known === null ? {} : { baseOf: (/** @type {number} */ reg)=>known.get(reg) ?? null } };
 }
 
@@ -1969,7 +1975,8 @@ export function withBlocks(region, blocks){
     return { blocks, entry: region.entry, entries: region.entries, bytes: region.bytes,
         pages: region.pages, reads: region.reads, formable: region.formable,
         tables: region.tables, hash: region.hash, sources: region.sources,
-        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode };
+        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode,
+        moved: region.moved };
 }
 
 /**
@@ -2018,7 +2025,8 @@ export function withRecords(region, form, targets){
  *     bytesOf?: (start: number, end: number) => Uint8Array,
  *     mode?: { bits: 32 | 64 }, slotHelpers?: boolean, coldReach?: number,
  *     translates?: (instruction: import('./decode/decoder.js').Instruction) => boolean,
- *     baseOf?: (reg: number) => number | null, stops?: number[], records?: boolean,
+ *     baseOf?: (reg: number) => number | null, stops?: number[],
+ *     ran?: (address: number) => boolean, records?: boolean,
  *     workspace?: import('./decode/decoder.js').DecodeWorkspace }}
  *     [options]
  *     leafCalls: a small leaf callee is formed into its caller (see `isLeaf`), of
@@ -2062,6 +2070,10 @@ export function withRecords(region, form, targets){
  *     it runs, never on a worker forming it again from copies of its pages;
  *     The workspace bounds a walk to BLOCK_LIMIT starts (promises included) and
  *     INSTRUCTION_LIMIT records, including instructions a helper expands to.
+ *     ran: whether code at an address was jumped to: a branch's target and a callee that never
+ *     were are left out, and are the region's `stops`, but for a target the entry's own function
+ *     runs on into, whose having run no jump tells, and for all of them where the entry's loop
+ *     was never left (`goesOn`);
  *     stops: addresses of the entry's own function not taken in, and callees not formed
  *     in (`apart` 'translated'): each a way out, to the region that holds it (`stopsOf` in
  *     runtime/translated-once.js);
@@ -2250,6 +2262,8 @@ function newForming(){
     let candidate = 0;
     /** @type {Block['exit'] | undefined} */
     let calling;
+    /** Whether the block being left runs on into the candidate, with no jump to count. */
+    let falls = false;
     /** @param {Block['exit']} exit @param {boolean} [callees] @param {boolean} [predicted] */
     const follow = (exit, callees = false, predicted = false)=>{
         const level = depth + Number(callees);
@@ -2283,8 +2297,12 @@ function newForming(){
                 const targets = exit.targets;
                 const resume = !calling && !exit.table && TERMINAL.has(exit.kind);
                 const forward = calling || exit.table;
+                cased = !calling && exit.table !== undefined;
                 candidate = resume ? exit.next
                     : targets[forward ? index : targets.length - index - 1];
+                falls = !forward && candidate === exit.next
+                    && (exit.kind === 'fallthrough' || exit.kind === 'jcc'
+                        || exit.kind === 'loop' || exit.kind === 'trap');
                 if (resume || index + 1 === targets.length)
                 {
                     heads[queue] = pending[at];
@@ -2305,14 +2323,126 @@ function newForming(){
         }
         return false;
     };
+    /**
+     * Whether the region goes on where nothing jumped to: a loop is hot before it is first
+     * left, so the code after the entry's says nothing by not having run. Where no jump was
+     * counted past that loop, what waits is taken, and nothing after it is judged.
+     */
+    const goesOn = ()=>{
+        if (ran === undefined || judged || waiting.length === 0)
+        {
+            return false;
+        }
+        judged = true;
+        /** The entry's function, callees left out, and of it what leads back to the entry. */
+        const own = new Set([first]);
+        for (const start of own)
+        {
+            const block = blockAt(start);
+            if (block)
+            {
+                waysOn(block, WAY).forEach(way=>own.add(way));
+            }
+        }
+        /** @type {Set<number>} */
+        const loop = new Set();
+        for (let grown = -1; grown < loop.size;)
+        {
+            grown = loop.size;
+            for (const block of blocks)
+            {
+                if (own.has(block.start)
+                    && waysOn(block, WAY).some(way=>way === first || loop.has(way)))
+                {
+                    loop.add(block.start);
+                }
+            }
+        }
+        if (!loop.has(first))
+        {
+            return false;
+        }
+        for (const start of own)
+        {
+            if (!loop.has(start) && ran(start))
+            {
+                return false;
+            }
+        }
+        const leaving = blocks.filter(block=>own.has(block.start) && block.exit.table === undefined
+            && waysOn(block, WAY).some(way=>waiting.includes(way)));
+        if (leaving.length === 0)
+        {
+            return false;
+        }
+        open = late = true;
+        depth = 0;
+        inPredicted = false;
+        for (const block of leaving)
+        {
+            for (const way of waysOn(block, WAY))
+            {
+                const at = waiting.indexOf(way);
+                at >= 0 && waiting.splice(at, 1);
+            }
+            follow(block.exit);
+        }
+        return true;
+    };
     /** @type {number[] | undefined} */
     let stopped;
+    /** @type {((address: number) => boolean) | undefined} */
+    let ran;
+    /** Branches' targets that never ran, left out unless a block of the entry's own function
+     * runs on into one. @type {number[]} */
+    const waiting = [];
+    /** Callees that never ran: out of the region however they are met. @type {number[]} */
+    const shut = [];
+    /** Whether the entry's loop was looked at, and code that never ran is taken (`goesOn`). */
+    let judged = false;
+    let open = false;
+    /** Whether the candidate is a switch's case. */
+    let cased = false;
+    /** Whether one that waited was taken after all, and whether a cap left something out. */
+    let late = false;
+    let capped = false;
+    /** Whether a callee is left out for never having run. @param {number} target */
+    const unran = target=>{
+        if (ran === undefined || open || target === first || ran(target)
+            || starts.rows[starts.find(target) + FLAGS] & FELL)
+        {
+            return false;
+        }
+        const inside = containing(target);
+        if (inside === null || inside.start === target || waiting.includes(target))
+        {
+            return true;
+        }
+        let at = instructionCount(inside);
+        while (at > 0 && startAt(inside, at - 1) !== target)
+        {
+            at--;
+        }
+        return at === 0;
+    };
+    /** The entry. */
+    let first = 0;
     /** @param {number} eip @param {number} target */
     const hot = (eip, target)=>callTargets?.get(eip)?.includes(target) === true;
     /** @param {number} target @param {boolean} calls @returns {List | number[] | Apart} */
     const leafOf = (target, calls)=>{
         if (stopped?.includes(target))
         {
+            return 'translated';
+        }
+        // Left out at one call, it is at every one: the region's stops say it for all of them.
+        if (shut.includes(target))
+        {
+            return 'translated';
+        }
+        if (unran(target))
+        {
+            shut.push(target);
             return 'translated';
         }
         const key = target * 2 + (calls ? 1 : 0);
@@ -2698,7 +2828,7 @@ function newForming(){
         ownRoom,
         switchEntries: entriesFollowed = SWITCH_ENTRIES, bytesOf, mode: decoding,
         translates: emitted, baseOf: base, slotHelpers = true, coldReach: reach = COLD_REACH,
-        stops, records: recording = true, workspace: borrowed } = {})=>
+        stops, ran: hasRun, records: recording = true, workspace: borrowed } = {})=>
     {
         source = given;
         asked = answers;
@@ -2735,6 +2865,12 @@ function newForming(){
             scratch.marks = markTable(INSTRUCTION_LIMIT);
         }
         stopped = stops?.length ? [...new Set(stops)].sort(ascending) : undefined;
+        ran = hasRun;
+        waiting.length = shut.length = 0;
+        judged = open = false;
+        late = capped = false;
+        first = entry;
+        falls = false;
         touched = borrowed ? NO_PAGES : new Set();
         lastTouched = -1;
         granted = borrowed ? NO_PAGES : new Set();
@@ -2772,12 +2908,36 @@ function newForming(){
             const row = starts.find(start);
             if (starts.rows[row + BLOCK] || !row && starts.end === starts.rows.length)
             {
+                capped ||= !row;
+                if (falls && row)
+                {
+                    starts.rows[row + FLAGS] |= FELL;
+                }
                 continue;
             }
             const inside = containing(start);
             if (inside && split(inside, start))
             {
+                starts.rows[starts.find(start) + FLAGS] |= FELL;
                 continue;
+            }
+            if (ran !== undefined && depth === 0 && !calling && start !== entry)
+            {
+                if (shut.includes(start))
+                {
+                    continue;
+                }
+                const at = waiting.indexOf(start);
+                if (falls && at >= 0)
+                {
+                    waiting.splice(at, 1);
+                    late = true;
+                }
+                else if (!falls && (!open || cased) && !ran(start))
+                {
+                    at < 0 && waiting.push(start);
+                    continue;
+                }
             }
             if (inside)
             {
@@ -2794,6 +2954,7 @@ function newForming(){
                 || depth === 0 && start !== entry && stopped?.includes(start))
             {
                 // Not followed: whoever jumps here exits to the runtime.
+                capped ||= blocksNow >= blocksMost;
                 continue;
             }
             if (leaf && !(starts.rows[row + FLAGS] & PROMISED))
@@ -2821,6 +2982,7 @@ function newForming(){
                 if (blocksNow + owed + more > blocksMost
                     || starts.end + more * STRIDE > rows.length)
                 {
+                    capped = true;
                     continue;
                 }
                 for (let k = 0; k < leaf.length; k++)
@@ -2829,6 +2991,10 @@ function newForming(){
                 }
             }
             const block = addBlock(start);
+            if (falls)
+            {
+                starts.rows[starts.find(start) + FLAGS] |= FELL;
+            }
             written = 0;
             const probe = reusableExit(block);
             if (inPredicted)
@@ -2837,6 +3003,9 @@ function newForming(){
                 predictedBlocks++;
             }
             let eip = start;
+            // The next block's start: none is made while this one is decoded.
+            const after = place(start + 1);
+            const limit = after < sortedCount ? blocks[scratch.sorted[after]].start : Infinity;
             for (;;)
             {
                 // The exclusive end can be 4 GiB even when the next 32-bit
@@ -2846,9 +3015,10 @@ function newForming(){
                     block.exit = exitRecord(probe, 'cut', eip);
                     break;
                 }
-                if (eip !== start && (blockAt(eip) || containing(eip)
-                    || depth === 0 && eip !== entry
-                        && stopped?.includes(eip)))
+                if (eip !== start && (eip === limit
+                    || overlapping && (blockAt(eip) || containing(eip))
+                    || depth === 0 && eip !== entry && (waiting.includes(eip)
+                        || shut.includes(eip) || stopped?.includes(eip))))
                 {
                     // Ran into a block already decoded, or code another region holds: fall
                     // through to it.
@@ -2859,6 +3029,7 @@ function newForming(){
                 if (instructions >= INSTRUCTION_LIMIT
                     || (inPredicted ? bytes : bytes - predictedBytes) >= bytesMost)
                 {
+                    capped = true;
                     block.exit = exitRecord(probe, 'cut', eip);
                     break;
                 }
@@ -2883,6 +3054,7 @@ function newForming(){
                         : helpers, !wide || slotHelpers);
                     if (result === 'cut')
                     {
+                        capped = true;
                         block.exit = exitRecord(probe, 'cut', eip);
                         break;
                     }
@@ -2941,9 +3113,7 @@ function newForming(){
                 take(block, decoded, thunked !== null);
                 took(decoded.length);
                 // A block that starts inside this instruction's bytes shares them.
-                const after = place(decoded.eip + 1);
-                if (after < sortedCount && blocks[scratch.sorted[after]].start
-                    < decoded.eip + decoded.length)
+                if (limit < decoded.eip + decoded.length)
                 {
                     overlapping = true;
                 }
@@ -3046,7 +3216,7 @@ function newForming(){
             {
                 block.instructions.length = written;
             }
-        } while (blocks.length < BLOCK_LIMIT && next());
+        } while (blocks.length < BLOCK_LIMIT && (next() || goesOn() && next()));
 
         // In address order, as their starts are kept: no copy of the blocks to sort.
         /** @type {Block[]} */
@@ -3088,6 +3258,8 @@ function newForming(){
         const usedHelpers = helpersOf(ordered);
         // The hash reads the code again, through `read`: its spans are the region's too.
         const hash = hashBlocks(read, ordered, tables, usedHelpers);
+        const stopsKept = waiting.length + shut.length === 0 ? stopped
+            : [...new Set([...stopped ?? [], ...waiting, ...shut])].sort(ascending);
         const kept = borrowed ? NOTHING_KEPT : keptOf(ordered, usedHelpers, tables);
         return {
             entry,
@@ -3101,7 +3273,9 @@ function newForming(){
             hash,
             sources: sourcesOf(bytesOf),
             refused: refused ?? NO_REFUSED,
-            ...stopped ? { stops: stopped } : {},
+            ...stopsKept ? { stops: stopsKept } : {},
+            ...(capped || blocks.length >= BLOCK_LIMIT) && (late || blocks.some(({ exit, end })=>
+                exit.kind === 'cut' && stopsKept?.includes(end))) ? { moved: true } : {},
             ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
             ...records || mode === undefined ? {} : { mode },
         };
@@ -3123,7 +3297,7 @@ function newForming(){
         tails.fill(0);
         exits.fill(undefined, 0, queued);
         queued = 0;
-        calling = stopped = undefined;
+        calling = stopped = ran = undefined;
     };
     return { run, release };
 }

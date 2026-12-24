@@ -543,7 +543,7 @@ export function surfaceForDibSection(attributes, memory, base = 0){
         // A section over memory the program laid out itself says its stride.
         pitch: attributes.pitch ?? dibPitch(attributes.width, depth),
         bytes: memory,
-        offset: (attributes.bits >>> 0) - base,
+        offset: /** @type {number} */ (attributes.bits) - base,
         bitCount: depth,
         palette: attributes.palette,
         format: formatOf(attributes),

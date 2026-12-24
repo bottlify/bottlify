@@ -690,6 +690,10 @@ export function createMemoryModule(){
                     live() ? state.accessors.contiguous(address, length) : null,
                 window: (/** @type {number} */ address, /** @type {number} */ length)=>
                     live() ? state.accessors.window(address, length) : EMPTY,
+                /** @param {Uint8Array} bytes @param {number} address  a kept window's */
+                windowStands: (bytes, address)=>
+                    live() && state.accessors.windowStands(bytes, address),
+                layoutEpoch: ()=>live() ? state.accessors.layoutEpoch() : 0,
                 /**
                  * Watches the range for writes, the program's and the host's: the
                  * caller reads the bytes after this, and the watch's `take`

@@ -147,6 +147,22 @@ export function createSharedCode(memory, at, index, codeBase = 0){
         stacksAt: at + STACKS_AT,
         /** Whether the page holds a thread's stack. @param {number} page */
         onStack: page=>(Atomics.load(stacks, page >>> 5) & 1 << (page & 31)) !== 0,
+        /**
+         * The first page from `page` to `last` that holds a thread's stack, or `last + 1`.
+         * @param {number} page @param {number} last
+         */
+        stackFrom(page, last){
+            for (let word = page >>> 5; word <= last >>> 5; word++)
+            {
+                const from = word === page >>> 5 ? page & 31 : 0;
+                const bits = Atomics.load(stacks, word) & -1 << from;
+                if (bits !== 0)
+                {
+                    return Math.min(word * 32 + lowest(bits), last + 1);
+                }
+            }
+            return last + 1;
+        },
         /** Flips switches for every executor (`SharedSwitch`). @param {number} bits */
         raise(bits){
             Atomics.or(head, SWITCHES, bits);
