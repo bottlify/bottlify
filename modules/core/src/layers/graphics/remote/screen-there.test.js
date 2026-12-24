@@ -76,6 +76,8 @@ async function arm(there){
     const crossed = [];
     /** @type {any} */
     let way = null;
+    /** What the worker posted of its screen. @type {any[]} */
+    const seen = [];
     /** Where the first process is told which of its pictures was taken. */
     let display = 0;
     if (there)
@@ -83,7 +85,8 @@ async function arm(there){
         /** @type {((event: any) => void)[]} */
         const listeners = [];
         const scope = { addEventListener: (/** @type {string} */ _type, /** @type {any} */ take)=>
-            listeners.push(take), removeEventListener(){} };
+            listeners.push(take), removeEventListener(){},
+        postMessage: (/** @type {any} */ data)=>seen.push(data) };
         /** @type {Record<string, any>} */
         const handlers = {};
         played = screenHere({ scope, opened: async()=>({ run,
@@ -125,7 +128,8 @@ async function arm(there){
             windows: ()=>reader.windows(), foreground: ()=>reader.foreground(),
             onPresentFailed: ({ message })=>losses.push(message) });
     }
-    return { gpu, losses, run, crossed, link: way, answers: played?.answers, lost: played?.lost,
+    return { gpu, losses, run, crossed, seen, link: way, answers: played?.answers,
+        lost: played?.lost,
         /** The last picture handed over that was taken. */
         taken: ()=>openShown(/** @type {any} */ (run.memory.buffer), display).serial(),
         presenter, writeWindows,
@@ -563,6 +567,42 @@ test('the surfaces of a second process on the engine\'s thread are its own', asy
     there.presenter.forget(2);
     assert.deepEqual(there.figures().layers, []);
 });
+
+test('a tool that asks is told each frame presented and reads what is seen, windows and all',
+    async()=>{
+        const there = await arm(true);
+        const settled = ()=>new Promise(resolve=>{
+            setTimeout(resolve, 5);
+        });
+        /** @type {number[][]} */
+        const presented = [];
+        there.link.handlers.screen.presented = (/** @type {number[]} */ ...told)=>
+            presented.push(told);
+        there.frame(filled(there.gpu, 1, 1));
+        await settled();
+        assert.deepEqual([presented, there.seen], [[], []], 'nothing where nobody asked');
+        await there.answers.screenWatch();
+        there.answers.screenRead(1, 0);
+        await settled();
+        there.frame(filled(there.gpu, 2, 1));
+        const view = there.presenter.attach({ backend: ()=>null, source: 1,
+            readMemory: (_address, length)=>new Uint8Array(length).fill(9) });
+        await settled();
+        view.overlay({ buffer: 0, width: 16, height: 8, pitch: 64, bitCount: 32, palette: null },
+            [{ left: 0, top: 0, right: 2, bottom: 1 }]);
+        there.answers.screenRead(2, 0);
+        there.answers.screenRead(3, 2);
+        for (const value of [3, 4, 5])
+        {
+            there.frame(filled(there.gpu, value, 1));
+            await settled();
+        }
+        assert.deepEqual(presented.map(([count])=>count), [1, 2, 3, 4]);
+        assert.deepEqual(there.seen.map(({ id, reason, presents, pixels })=>
+            [id, reason, presents, pixels[0], pixels[8]]),
+        [[1, undefined, 0, 1, 1], [2, undefined, 1, 9, 2], [3, undefined, 2, 9, 3],
+            [3, undefined, 3, 9, 4]]);
+    });
 
 test('of several frames of one process in a task the newest is shown, once', async()=>{
     const { gpu, frame, figures } = await arm(true);
