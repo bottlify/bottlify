@@ -113,9 +113,7 @@ const writing = { painter: /** @type {Pen["painter"] | null} */ (null), x: 0, y:
 /**
  * Composites one glyph's coverage at the pen. Fully covered pixels go
  * through the painter as any other ink does; partly covered ones are mixed
- * with what is under them first, which is what anti-aliasing is. On eight bits
- * a pixel and fewer nothing is smoothed: a pixel half covered is ink (Wine's
- * dib.c draw_text_2).
+ * with what is under them first, which is what anti-aliasing is.
  *
  * A glyph read in place (`fonts.js` `StringReader`): `pen` is where, one
  * object a run of text, moved on past each character.
@@ -127,7 +125,6 @@ function compositeGlyph(glyph, pen){
     const { painter, x, y, ink } = pen;
     const { clip, surface } = painter;
     const { bytes, offset } = glyph;
-    const smooths = (surface.bitCount ?? 32) > 8;
     for (let row = 0; row < glyph.height; row++)
     {
         const at = y + glyph.top + row;
@@ -139,12 +136,12 @@ function compositeGlyph(glyph, pen){
         {
             const alpha = bytes[offset + row * glyph.width + column];
             const across = x + glyph.left + column;
-            if (alpha < (smooths ? 1 : 128) || across < clip.left || across >= clip.right)
+            if (alpha === 0 || across < clip.left || across >= clip.right)
             {
                 continue;
             }
             painter.plot(across, at,
-                alpha === 255 || !smooths ? ink : mix(ink, surface.read(across, at), alpha));
+                alpha === 255 ? ink : mix(ink, surface.read(across, at), alpha));
         }
     }
     pen.x += pen.dx?.[pen.index++] ?? glyph.advance;

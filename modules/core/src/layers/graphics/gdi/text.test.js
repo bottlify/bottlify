@@ -221,21 +221,3 @@ test('a space advances the pen and paints nothing', ()=>{
     assert.equal(surface.read(6, 3), BACKGROUND, 'the space cell stays empty');
     assert.equal(surface.read(12, 3), INK);
 });
-
-test('a glyph is smoothed on a deep surface, and on a palette is ink where half covered', ()=>{
-    const glyph = { left: 0, top: 0, width: 4, height: 1, advance: 4, offset: 0,
-        bytes: Uint8Array.of(0, 127, 128, 255) };
-    const metrics = /** @type {any} */ ({ ...METRICS,
-        glyphs: (/** @type {string} */ _, /** @type {Function} */ read, /** @type {any} */ arg)=>
-            read(glyph, arg) });
-    const greys = Array.from({ length: 256 }, (_, index)=>index * 0x010101);
-    const shown = (/** @type {number} */ bitCount)=>{
-        const surface = createSurface({ width: 4, height: 1, bitCount,
-            palette: bitCount === 8 ? greys : bitCount === 1 ? [0, 0xffffff] : undefined });
-        draw(surface, { text: 'a', metrics, textColor: 0xffffff });
-        return [0, 1, 2, 3].map(x=>surface.read(x, 0) & 0xff);
-    };
-    assert.deepEqual(shown(32), [0, 127, 128, 255]);
-    assert.deepEqual(shown(8), [0, 0, 255, 255]);
-    assert.deepEqual(shown(1), [0, 0, 255, 255]);
-});
