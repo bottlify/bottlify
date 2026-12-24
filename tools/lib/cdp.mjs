@@ -115,15 +115,17 @@ export class CdpEndpoint {
             {
                 throw new Error('CDP: not open');
             }
-            this.pending.set(id, { resolve, reject });
-            this.ws.send(JSON.stringify(message));
-            setTimeout(()=>{
-                if (this.pending.has(id))
-                {
-                    this.pending.delete(id);
-                    reject(new Error(`CDP command timed out: ${method}`));
-                }
+            const timer = setTimeout(()=>{
+                this.pending.delete(id);
+                reject(new Error(`CDP command timed out: ${method}`));
             }, timeoutMs);
+            // An answered command's timer would keep the process up till its time.
+            const settled = (/** @type {Function} */ settle)=>(/** @type {any} */ value)=>{
+                clearTimeout(timer);
+                settle(value);
+            };
+            this.pending.set(id, { resolve: settled(resolve), reject: settled(reject) });
+            this.ws.send(JSON.stringify(message));
         });
     }
 
