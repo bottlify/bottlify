@@ -14,11 +14,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRuntime } from './runtime.js';
-import { FC, POINTER, PROXY_PHASE, RPC_MESSAGE, STUB_MESSAGE } from './ndr.js';
+import { PROXY_PHASE } from './ndr.js';
+import { FC, POINTER } from './ndr-format.js';
+import * as layouts from './layouts.js';
 import { HKEY_CLASSES_ROOT, createHive } from '../advapi32/registry.js';
 import { parseGuid } from '../../../system/guid.js';
 import { guestOver } from '../common/guest.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, shapeOf } from '../../../system/signature.js';
+
+const RPC_MESSAGE = layouts.RPC_MESSAGE.at(4);
+const STUB_MESSAGE = layouts.STUB_MESSAGE.at(4);
 
 const IID_PROBE = '{8C5E2F10-4B1D-4E7A-9A61-3D2F0C9B7E01}';
 const IID_IPSFACTORYBUFFER = '{D5F569D0-593B-101A-B569-08002B2DBF7A}';
@@ -69,7 +74,7 @@ function guest(){
             {
                 throw new Error(`no function at 0x${entry.toString(16)}`);
             }
-            return (await routine(args)) | 0;
+            return (await routine(args.map(Number))) | 0;
         },
         callerThread: ()=>'main',
         register: (_name, fn)=>define(fn.handler),
@@ -299,7 +304,7 @@ test('a proxy is a CStdProxyBuffer aggregated on its outer object', async()=>{
     assert.equal(g.u32(dll.factory + 4), 1);
 });
 
-test('a stubless proxy table is refused, and said to be', async()=>{
+test('a stubless procedure of the first interpreter is refused, and said to be', async()=>{
     const g = guest();
     const dll = proxyDll(g, { tableVersion: 2, stubless: true });
     const out = g.allocate(4);
@@ -308,13 +313,13 @@ test('a stubless proxy table is refused, and said to be', async()=>{
     const results = g.allocate(8);
     assert.equal(await callSlot(g, g.u32(out), 3, [0, dll.iid, results, results + 4]) >>> 0,
         0x80004001, 'E_NOTIMPL');
-    assert.match(g.said[0], /stubless/);
+    assert.match(g.said.join('\n'), /first NDR interpreter/);
 });
 
 test('a call forwarded to a base stub that was never built is raised, and said to be', ()=>{
     const g = guest();
     assert.equal(argBytesOf(g.runtime.NdrStubForwardingFunction), 16);
-    g.runtime.NdrStubForwardingFunction.handler();
+    /** @type {(args: number[]) => any} */ (g.runtime.NdrStubForwardingFunction.handler)([]);
     assert.deepEqual(g.raised.map(one=>one.code), [1764], 'RPC_S_CANNOT_SUPPORT');
     assert.match(g.said[0], /NdrStubForwardingFunction/);
 });
@@ -557,14 +562,12 @@ test('an engine entry point that fails raises its status on the calling thread',
 
 test('the engine\'s entry points take the stub message, the memory and the format whole', ()=>{
     const { runtime } = guest();
-    /** @type {Record<string, any>} */
-    const specs = runtime;
-    const family = new Set(['BufferSize', 'Marshall', 'Unmarshall', 'Free']
-        .map(pass=>specs[`NdrPointer${pass}`]));
-    const passes = Object.keys(specs).filter(name=>family.has(specs[name]));
-    assert.ok(passes.length >= 30, `${passes.length} entry points`);
-    for (const name of passes)
+    const passes = Object.entries(runtime)
+        .filter(([name])=>/(?:BufferSize|Marshall|Unmarshall|Free)$/.test(name)
+            && !/SimpleType|NdrOleFree/.test(name));
+    assert.ok(passes.length >= 35, `${passes.length} entry points`);
+    for (const [name, spec] of passes)
     {
-        assert.deepEqual(specs[name].addresses, [0, 1, 2], name);
+        assert.deepEqual(shapeOf(/** @type {any} */ (spec)).addresses, [0, 1, 2], name);
     }
 });

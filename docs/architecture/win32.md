@@ -436,6 +436,11 @@ flowchart TD
   link, both beside the installation and in a separate worker. A fetched record names its
   database streams. An input record serves ranges on demand during a call. The installation
   releases the link after the server exits.
+- **An interface between processes** crosses by what describes it: its type library
+  (`oleaut32/marshal.js`), or the proxy and stub MIDL made, whose generated code and format
+  strings run over the engine's NDR runtime ([`core/src/layers/win32/rpcrt4/`](../../modules/core/src/layers/win32/rpcrt4/)).
+  Memory is each process's width and what is sent has none, so a client and a server of
+  different widths reach each other.
 - **The Windows Imaging Component** (`windowscodecs.dll`) is the engine's too, its factory a COM
   class as on Windows: its decoders reuse the D3DX and media layers' readers, and a bitmap's
   pixels live in guest memory, since its lock hands the program a pointer into them. The
