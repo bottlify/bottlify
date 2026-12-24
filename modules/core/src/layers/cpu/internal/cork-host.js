@@ -3683,8 +3683,8 @@ export function createCorkHost(config){
         asked: false,
         /** @type {boolean | undefined} set by the interpreter on return */
         jumped: false,
-        // One run and no more: an instruction the wasm tier left, and the rest
-        // of its run, before the wasm tier goes on.
+        // One run and no more: an instruction the wasm tier left, and at 32 bits, whose runs
+        // are kept compiled, the rest of its run, before the wasm tier goes on.
         once: false,
     };
     /**
@@ -3947,7 +3947,9 @@ export function createCorkHost(config){
             hooks.asked = once || state.trapped.length === 0;
             if (long)
             {
-                engine.interpret64(state, budget, hooks);
+                // One, and the tier has the rest: nothing of long mode's is kept from a run to
+                // the next here, and each instruction makes garbage.
+                engine.interpret64(state, once ? 1 : budget, hooks);
             }
             else
             {
