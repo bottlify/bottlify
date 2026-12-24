@@ -1693,7 +1693,7 @@ export function createGraphicsModule(){
                     // draw there, as Direct3D 8 and 9 devices do.
                     remote: remote
                         ? (/** @type {any} */ ddraw, /** @type {any} */ renderServices)=>
-                            remote.root('d3d7', ()=>null, { ...renderServices, ddraw })
+                            remote.root('d3d7', ()=>null, { ...renderServices, ddraw }, cache)
                         : undefined,
                     backend: device && !remote ? api.backend() : undefined,
                     // A DXT surface's blocks, kept as Direct3D 8 and 9 keep them.
@@ -1715,6 +1715,7 @@ export function createGraphicsModule(){
                     scratches,
                     holds,
                     texelCache: device && !remote ? ownTexels() : null,
+                    divergence: config?.divergence,
                 }),
 
                 // Enumeration is the one thing here that runs guest code: the

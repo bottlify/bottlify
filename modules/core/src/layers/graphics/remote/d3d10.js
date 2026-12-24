@@ -98,8 +98,8 @@ export function recordedDirect3D10(factory, options, transport){
                 return address;
             },
             free: (/** @type {number} */ address)=>{
-                /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
-                    ()=>guest.free?.(address));
+                recording?.freed(address);
+                guest.free?.(address);
             },
             // What the device reads and writes there the played side is told of.
             memory: createPort(observed(guest.memory, {

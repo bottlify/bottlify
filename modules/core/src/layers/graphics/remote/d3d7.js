@@ -266,8 +266,8 @@ export function recordedDirect3D7(ddraw, services, transport){
         return address;
     };
     seen.freeStorage = (/** @type {number} */ address)=>{
-        /** @type {NonNullable<typeof recording>} */ (recording).freed(address,
-            ()=>ddraw.freeStorage(address));
+        recording?.freed(address);
+        ddraw.freeStorage(address);
     };
     const root = direct3D7Root(seen, { guest });
     recording = createRecording({
