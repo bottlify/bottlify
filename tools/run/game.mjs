@@ -2529,7 +2529,10 @@ export async function game(options){
             fakePipelineMs: options.fakePipelineMs,
             ...options.journalCalls ? { logCapacity: 100000, logCategories: {
                 'call.cpu': 'trace', 'call.gpu': 'trace', 'call.net': 'trace' } } : {},
-            ...options.journal ? { logCapacity: 1000000, logBytes: 256 * 2 ** 20,
+            // The ring lies in the bottle's memory: a share of it, or the run measured is
+            // one short of memory for its own journal.
+            ...options.journal ? { logCapacity: options.memory * 512,
+                logBytes: Math.min(256, options.memory / 32) * 2 ** 20,
                 journalLines: 1000000,
                 logCategories: options.journal } : {},
             log: Boolean(options.log),
@@ -2615,7 +2618,8 @@ export async function game(options){
         let nativeHeld = null;
         const nativeTimer = options.nativeHeap > 0 && nativeHeapStarted === null ? setTimeout(()=>{
             const raw = join(REPORTS_DIR, `game-${new Date().toISOString().replace(/[:.]/g, '-')}-native-heap.json`);
-            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw)
+            nativeHeld = fetchNativeHeap(/** @type {CdpEndpoint} */ (cdp), sessionId, raw,
+                page.workers.keys())
                 .then(profile=>nameNativeHeap(profile, SYMBOLS_DIR))
                 .then(named=>[`raw profile: ${raw}`, ...nativeHeapLines(named)])
                 .catch(e=>`not measured: ${e?.message ?? e}`);
@@ -3186,9 +3190,11 @@ the run as it stands: ${path}`;
             frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.
-        const shot = await cdp.send('Page.captureScreenshot',
-            { format: 'png', captureBeyondViewport: true }, sessionId);
-        writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+        // A window that is not drawn (Electron's hidden one) has none; the report stands.
+        await cdp.send('Page.captureScreenshot',
+            { format: 'png', captureBeyondViewport: true }, sessionId)
+            .then(shot=>writeFileSync(shotPath, Buffer.from(shot.data, 'base64')))
+            .catch(e=>console.log(`screenshot: not taken, ${e?.message ?? e}`));
         // The last presented frame as the engine read it back, beside the
         // page's screenshot: the screenshot is what the compositor showed at
         // the moment of the stop, the frame is what the program drew.

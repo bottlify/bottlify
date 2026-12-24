@@ -846,6 +846,36 @@ test('cloning and locking a narrow crop reads only its pixels, even on a wide bi
     }
 });
 
+test('a clone in the same format keeps whole bytes of a row, the bits past its width too', ()=>{
+    // Wine's gdiplus image.c, test_CloneBitmapAreaSameFormat: rows of 0xaa, widths 1 to 16.
+    for (const width of /** @type {const} */ ([4, 8]))
+    {
+        const { guest, memory, fns } = machine(width);
+        for (const [format, bits] of [[0x30101, 1], [0x30402, 4]])
+        {
+            for (let pixels = 1; pixels <= 16; pixels++)
+            {
+                const bytes = Math.ceil(pixels * bits / 8);
+                const stride = 12;
+                memory.fill(0xaa, 0x1000, 0x1000 + stride * 4);
+                assert.equal(fns.GdipCreateBitmapFromScan0.handler(
+                    [pixels, 4, stride, format, 0x1000, 0x100]), Ok);
+                assert.equal(fns.GdipCloneBitmapAreaI.handler(
+                    [0, 0, pixels, 4, format, guest.ptr(0x100), 0x110]), Ok);
+                assert.equal(fns.GdipBitmapLockBits.handler(
+                    [guest.ptr(0x110), 0, 1, format, 0x180]), Ok);
+                const pitch = guest.i32(0x188);
+                for (let y = 0; y < 4; y++)
+                {
+                    const row = guest.ptr(0x190) + y * pitch;
+                    assert.deepEqual([...memory.subarray(row, row + bytes)],
+                        new Array(bytes).fill(0xaa), `${bits} bits, width ${pixels}, row ${y}`);
+                }
+            }
+        }
+    }
+});
+
 test('overlapping packed locks carry a shared bit across bounded writes in either direction', ()=>{
     const { guest, memory, fns } = machine();
     const indexed = 0x30101;

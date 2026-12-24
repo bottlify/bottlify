@@ -3228,8 +3228,13 @@ export function createWindowFunctions(host){
 
     /** The window that has the mouse, or zero. */
     let captured = 0;
-    /** @param {number} hwnd */
-    const setCapture = hwnd=>{
+    /**
+     * Gives the mouse to a window, or to none, and tells the window that had it - the same one
+     * taking it again too (Wine's msg.c, test_DoubleSetCapture). Answers which that was.
+     *
+     * @param {number} hwnd @param {unknown} [thread] @returns {number | Promise<number>}
+     */
+    const setCapture = (hwnd, thread = host.callerThread?.())=>{
         const previous = captured;
         captured = live(hwnd) ? hwnd >>> 0 : 0;
         // The run routes the page's pointer to the window holding it.
@@ -3238,18 +3243,11 @@ export function createWindowFunctions(host){
         {
             endDrag();
         }
-        return previous;
+        return live(previous) ? andThen(tellOwner(previous, WM_CAPTURECHANGED, 0, captured, thread),
+            ()=>previous) : previous;
     };
-    const releaseCapture = ()=>{
-        const previous = captured;
-        captured = 0;
-        directory.noteCapture?.(0, processId);
-        endDrag();
-        if (previous !== 0 && live(previous))
-        {
-            host.queue.post({ hwnd: previous, message: WM_CAPTURECHANGED, wParam: 0, lParam: 0 });
-        }
-    };
+    /** @param {unknown} [thread] */
+    const releaseCapture = thread=>setCapture(0, thread);
 
     /**
      * The class's menu by its id or its name, the name read now: the program may write over it
@@ -6694,11 +6692,7 @@ export function createWindowFunctions(host){
             // What was going on in the window by the mouse is given up: a menu, a drag.
             case WM_CANCELMODE:
                 menuTracking.cancel(record.hwnd);
-                if (captured === record.hwnd)
-                {
-                    releaseCapture();
-                }
-                return 0;
+                return captured === record.hwnd ? andThen(releaseCapture(thread), ()=>0) : 0;
             case WM_SYSCOMMAND:
                 // A CBT hook hears the command before it is carried out.
                 return andThen(askCbt(HCBT_SYSCOMMAND, message.wParam, message.lParam,
@@ -6879,7 +6873,7 @@ export function createWindowFunctions(host){
         const scroll = vertical ? WM_VSCROLL : WM_HSCROLL;
         const held = scrollOf(record, vertical ? SB_VERT : SB_HORZ);
         let value = held.pos;
-        setCapture(record.hwnd);
+        await setCapture(record.hwnd, thread);
         try
         {
             while (live(record.hwnd) && captured === record.hwnd)
@@ -6930,7 +6924,7 @@ export function createWindowFunctions(host){
         {
             if (captured === record.hwnd)
             {
-                releaseCapture();
+                await releaseCapture(thread);
             }
         }
         if (live(record.hwnd))
@@ -7173,9 +7167,7 @@ export function createWindowFunctions(host){
             .handler([hwnd, address]),
         setFocus,
         focus: focusWindow,
-        setCapture: hwnd=>{
-            setCapture(hwnd);
-        },
+        setCapture,
         capture: ()=>captured,
         releaseCapture,
         sysColor,
@@ -8609,6 +8601,7 @@ export function createWindowFunctions(host){
                 focus: focusWindow, setFocus, active: activeWindow, activate,
                 activeOfThread, activateInThread,
                 capture: ()=>captured, setCapture, releaseCapture, colors: systemColors,
+                menuTracked: menuTracking.holder,
                 heldByCaller, lowLevelHook, winEvent, procAs, procBehind, entryReads,
                 send, sendAcross, callProcedure, geometry, windowFromPoint, askedFromPoint,
                 isChild, repaint, comboInfo: controls.helpers.comboInfo,
@@ -8700,6 +8693,7 @@ export function createWindowFunctions(host){
             trackPopup: (handle, flags, x, y, hwnd)=>menuTracking.popup(handle, flags, x, y, hwnd,
                 host.callerThread?.()),
             endMenu: menuTracking.end,
+            openPopup: menuTracking.popupOf,
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {
@@ -8727,12 +8721,7 @@ export function createWindowFunctions(host){
                     /** @type {number} */ type)=>table.LoadImageW.handler([instance, name, type,
                     0, 0, 0]),
                 translate,
-                releaseCapture: ()=>{
-                    if (captured !== 0)
-                    {
-                        releaseCapture();
-                    }
-                },
+                releaseCapture,
                 msgFilter: (/** @type {number} */ msg, /** @type {number} */ code,
                     /** @type {unknown} */ thread)=>msgFilter(msg, code, thread),
                 // GetMessage, as the dialog manager's loop is: what other

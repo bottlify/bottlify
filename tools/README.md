@@ -217,11 +217,11 @@ machine's data. Run `node tools/run/play.mjs <bundle-id> (then open the page it 
 
 ### Do Wine's conformance tests pass in the engine?
 
-[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--browser] [--baseline FILE]`
+[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]`
 
 ```
-winetest build 4e819f054dd2d9ee855ee3f1e30d8c1bb8f80fcf, 2 at a time, 120 s each
-  kernel32:sync                pass            executed 355430 failures     0   11.7 s
+winetest build 8233e7e4bd1561efabb57705300cf413f03c2f64, i386, 2 at a time, 120 s each
+  kernel32:sync                fail            executed 357048 failures     1   10.9 s
 ```
 
 From `node tools/run/wine-tests.mjs kernel32:sync`. One row a test: how it ended, the checks it executed and those that failed, and its time; report.md beside it groups the failing lines and, with --baseline, says what got worse.
@@ -514,6 +514,37 @@ crossing on both, calls a frame (over all frames) differing by a tenth and at le
 ```
 
 From `two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11`. A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.
+
+### What was the engine's thread in through every frame past 15 ms and every slice past 5 ms, by name, summed over a run?
+
+[`read/long-frames.mjs`](read/long-frames.mjs): `node tools/read/long-frames.mjs <reports/game-STAMP> [--from S] [--to S] [--frame 15] [--top 14] [--worst 12] [--json] (a run of game.mjs with --worker --cpu-profile N --journal kernel.slice=debug)`
+
+```
+$ long-frames.mjs tools/run/reports/game-<stamp> --from 78 --to 140
+78.0 to 140.0 s since the first frame, the engine's thread
+frames of 15 ms and more: 1868 of 2484, 55393 ms in all
+      ms  a long one  an ordinary  first in
+   29171       15.62         4.50      1509  guest: translated
+    8189        4.38         1.12        56  host call: drain exports.js
+    4243        2.27         1.77       189  event loop: idle
+    2072        1.11         0.39         9  engine: the loop itself
+    1141        0.61         0.60         9  host call: swapBuffers layer-config.js
+    1087        0.58         0.09        41  translator: forming
+...
+the longest frames: seconds since the first frame, ms, what it was in
+    115.09    162.2  guest: translated 74.4; event loop: idle 19.8; engine: the loop itself 17.4; guest: interpreted 12.5
+    101.72     91.7  translator: emitting 41.3; translator: forming 29.0; guest: translated 5.4; event loop: idle 5.1
+...
+slices of 5 ms and more: 211, 1400 ms in all
+      ms  a long one  first in
+     698        3.31       139  guest: translated
+     229        1.09        38  host call: drain exports.js
+     101        0.48        14  event loop: idle
+      61        0.29         7  host call: swapBuffers layer-config.js
+...
+```
+
+From `Doom 3's demo in game/demo_mars_city1, one run, game.mjs --worker --graphics-worker --coi --fake-gpu --memory 512 --executors 1 --run-seconds 150 --cpu-profile 145 --journal kernel.slice=debug on 97b349e1c with the instrument's own change, headless Chromium 1243, a 4-core cloud VM, 2026-12-23`. Each sample of the thread counts under one name: a collection, a wait by who waits, a stage of the translator, a page of memory brought back, guest code translated or interpreted, a host call by its handler, or what the engine's loop called. 'a long one' and 'an ordinary' are the ms of it in a frame past the bound and in one under it; 'first in' is how many long frames had it as the largest part beyond an ordinary frame's: that is what made them long. A slice is told by the scheduler as it ends, so none is guessed from the samples. 'a function's first run' is the time from a region's first sample until another function's: the browser compiles a wasm function at its first call and says so nowhere. The profile costs: the same run without it began to play six seconds sooner. Read a load apart from play by --from and --to. Here 75 % of the frames are long by the program's own code, which is speed and not a hitch; the frame at 101.72 is the translator's, forming and emitting on this thread.
 
 ### Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?
 
@@ -1116,6 +1147,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/shader-gate.mjs`](gates/shader-gate.mjs) - Do Direct3D 9 shaders translate as the reference machine computes them? (CI) (`npm run cdp:shaders`)
 - [`gates/shader-clip.mjs`](gates/shader-clip.mjs) - Do the two paths of user clip planes agree? (`npm run cdp:clip`)
 - [`gates/tess-gate.mjs`](gates/tess-gate.mjs) - Does the WGSL tessellator agree with the reference one? (CI) (`npm run cdp:tess`)
+- [`gates/gate-page.mjs`](gates/gate-page.mjs) - The page the gates run in, opened, called and closed; and the engine's Direct3D 11 device in it, with the rooms and holds a run gives
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
@@ -1142,6 +1174,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-pointer-outs.mjs`](checks/check-pointer-outs.mjs) - Does a handler or COM method write a pointer out (void **, IUnknown **, LPOLESTR *) as a dword, cutting it in a 64-bit process? (`node tools/checks/check-pointer-outs.mjs [--write] [--list]`)
 - [`checks/check-wide-addresses.mjs`](checks/check-wide-addresses.mjs) - A 64-bit process's handler answers the same call the same wherever its memory lies: RAX whole, what it writes, what it faults on; and none cuts an address it is handed whole back to a dword (`node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]`)
 - [`checks/check-out-before-park.mjs`](checks/check-out-before-park.mjs) - A handler writes guest memory or its last error only as its wait ends, never before it parks (`npm run check:boundaries`)
+- [`checks/check-tools-types.mjs`](checks/check-tools-types.mjs) - Does a tool import what is not there, call with an argument missing, or gain a type error (every file of tools/ read by TypeScript)? (`node tools/checks/check-tools-types.mjs [--write] [--list]`)
 - [`checks/after-merge.mjs`](checks/after-merge.mjs) - After a merge, conflicts included: the generated files made anew, the baselines merged and only lowered, and what changed (`node tools/checks/after-merge.mjs`)
 - [`checks/run-checks.mjs`](checks/run-checks.mjs) - Every rule of the code at once, each check run whatever the others say, and the list of them (`npm run check:boundaries -- [--only RE] [--jobs N]`)
 - [`checks/check-is-main.mjs`](checks/check-is-main.mjs) - No script decides it was started by comparing paths itself (`npm run check:boundaries`)
@@ -1250,7 +1283,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)
-- [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies]`)
+- [`fixtures/spin-program.mjs`](fixtures/spin-program.mjs) - A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call (`node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still | copies | adds | drawsAdds]`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program

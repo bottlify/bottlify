@@ -554,11 +554,10 @@ export function createUpDownProcedure(host, tk, subclassing){
                 const point = pointOf(message.lParam);
                 const { up } = arrowsOf(record, tk.clientRect(record));
                 const direction = tk.contains(up, point.x, point.y) ? 1 : -1;
-                held.pressed = direction;
                 const focused = classOf(held.buddy) === 'edit' && host.live(held.buddy)
                     ? host.setFocus(held.buddy, thread) : 0;
-                return after(focused, ()=>{
-                    host.setCapture(record.hwnd);
+                return after(after(focused, ()=>host.setCapture(record.hwnd, thread)), ()=>{
+                    held.pressed = direction;
                     return after(act(record, direction, thread), ()=>0);
                 });
             }
@@ -569,11 +568,8 @@ export function createUpDownProcedure(host, tk, subclassing){
                 }
                 held.pressed = 0;
                 host.invalidate(record);
-                if (host.capture() === record.hwnd)
-                {
-                    host.releaseCapture();
-                }
-                return after(tell(record, SB_ENDSCROLL, thread), ()=>0);
+                return after(host.capture() === record.hwnd ? host.releaseCapture(thread) : 0,
+                    ()=>after(tell(record, SB_ENDSCROLL, thread), ()=>0));
             }
             case WM_CAPTURECHANGED:
                 held.pressed = 0;

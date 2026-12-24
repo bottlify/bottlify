@@ -1185,6 +1185,7 @@ export function buildTriangleExe(){
     const D3DFVF_XYZRHW_DIFFUSE = 0x004 | 0x040;
     const VERTEX_STRIDE = 20;
     const WS_OVERLAPPEDWINDOW = 0x00cf0000;
+    const WS_VISIBLE = 0x10000000;
 
     // Vtable indices, counting IUnknown's three, exactly as the headers declare
     // them. A wrong index here calls a different method with these arguments,
@@ -1318,12 +1319,13 @@ export function buildTriangleExe(){
                 0x68, ...u32(at('wndclass')),
                 0xff, 0x15, ...u32(iat('RegisterClassA')),
 
-                // CreateWindowExA(0, className, title, WS_OVERLAPPEDWINDOW,
-                //                 0, 0, width, height, 0, 0, 0, 0)
+                // CreateWindowExA(0, className, title, WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                //                 0, 0, width, height, 0, 0, 0, 0): a present into a
+                // hidden window shows nothing.
                 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00,
                 ...push(TRIANGLE_SCREEN.height), ...push(TRIANGLE_SCREEN.width),
                 0x6a, 0x00, 0x6a, 0x00,
-                ...push(WS_OVERLAPPEDWINDOW),
+                ...push(WS_OVERLAPPEDWINDOW | WS_VISIBLE),
                 ...push(at('title')),
                 ...push(at('className')),
                 0x6a, 0x00,

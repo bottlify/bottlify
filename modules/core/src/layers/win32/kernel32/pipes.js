@@ -4131,9 +4131,10 @@ export function createNamedPipes(host){
             }
             if (device)
             {
-                // The mode it was opened in is FileModeInformation's.
+                // The mode it was opened in is FileModeInformation's. One more handle onto it
+                // keeps nothing: the device goes with no handle's close.
                 return { handle: host.handles.open('pipe', { device,
-                    mode: (options >>> 0) & FILE_SYNCHRONOUS_IO },
+                    mode: (options >>> 0) & FILE_SYNCHRONOUS_IO, retain(){} },
                 mappedAccess('pipe', access >>> 0)) };
             }
             if (instance)
