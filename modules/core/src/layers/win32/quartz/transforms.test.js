@@ -4,37 +4,30 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTransforms, rgbHeader, videoInfo } from './transforms.js';
+import { createTransforms } from './transforms.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO, createFilterBase } from './filter.js';
+import { videoSubtype } from './splitters.js';
 import { createPassThru } from './passthru.js';
 import { createComObject } from '../ole32/objects.js';
 import { mediaTypes } from '../common/media-type.js';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
-test('an RGB header\'s rows are padded to four bytes, and its image is every row', ()=>{
-    const header = new DataView(rgbHeader(3, 2, 24).buffer);
-    assert.equal(header.getUint32(0, true), 40);
-    assert.equal(header.getInt32(4, true), 3);
-    assert.equal(header.getInt32(8, true), 2);
-    assert.equal(header.getUint16(14, true), 24);
-    assert.equal(header.getUint32(16, true), 0, 'BI_RGB');
-    assert.equal(header.getUint32(20, true), 12 * 2, 'nine bytes a row, padded to twelve');
-});
-
-test('a decompressed type keeps the source\'s rectangles and frame time over the new header', ()=>{
-    const like = new Uint8Array(0x30 + 40);
-    new DataView(like.buffer).setUint32(0x28, 400_000, true);
-    const type = videoInfo(rgbHeader(4, 4, 32), like);
-    assert.equal(type.major, MEDIATYPE_VIDEO);
-    assert.equal(type.sub, '{E436EB7E-524F-11CE-9F53-0020AF0BA770}', 'RGB32');
-    assert.equal(type.formatType, FORMAT_VIDEO_INFO);
-    assert.equal(type.fixed, true);
-    assert.equal(type.temporal, false);
-    assert.equal(type.sampleSize, 64);
-    assert.equal(new DataView(type.format.buffer).getUint32(0x28, true), 400_000);
-});
+/** @param {number} width @param {number} height @param {number} bits
+ * @param {number} size @param {number} [compression] */
+function video(width, height, bits, size, compression = 0){
+    const format = new Uint8Array(88);
+    const view = new DataView(format.buffer);
+    view.setUint32(40, 400_000, true);
+    view.setUint32(48, 40, true);
+    view.setUint32(52, width, true);
+    view.setUint32(56, height, true);
+    view.setUint16(62, bits, true);
+    view.setUint32(64, compression, true);
+    view.setUint32(68, size, true);
+    return { major: MEDIATYPE_VIDEO, sub: videoSubtype(compression, bits), format,
+        formatType: FORMAT_VIDEO_INFO, fixed: true, temporal: false, sampleSize: size };
+}
 
 testAtWidths('a frame is decompressed in the type its sample was given, the codec begun anew',
     async width=>{
@@ -121,11 +114,7 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
             /** @type {() => any} */ (define)()));
         const [from, to] = filter.state.pins;
         /** @param {number} bits @param {number} size @param {number} sampleSize */
-        const typed = (bits, size, sampleSize)=>{
-            const header = rgbHeader(8, 8, bits);
-            new DataView(header.buffer).setUint32(20, size, true);
-            return { ...videoInfo(header, new Uint8Array(0x30)), sampleSize };
-        };
+        const typed = (bits, size, sampleSize)=>({ ...video(8, 8, bits, size), sampleSize });
         assert.equal(await from.spec.connected(from, typed(16, 128, 128)), 0);
         const first = typed(32, 256, 256);
         assert.equal(await to.spec.connected(to, first), 0);
@@ -157,4 +146,73 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
         sink.given = null;
         assert.equal(await deliver(), 0, 'the codec stands as it was');
         assert.equal(sink.actual, 222);
+    });
+
+testAtWidths('AVI proposes standard formats before the codec choice and queries on acceptance',
+    async width=>{
+        const guest = guestOver(new Uint8Array(0x4000), width);
+        let next = 0x100;
+        const live = new Set();
+        let limit = Infinity;
+        const host = /** @type {any} */ ({ guest,
+            free: (/** @type {number} */ at)=>assert.ok(live.delete(at)),
+            allocate: (/** @type {number} */ size)=>{
+                if (live.size >= limit)
+                {
+                    return 0;
+                }
+                live.add(next);
+                next += size;
+                return next - size;
+            } });
+        const base = createFilterBase(host);
+        let requests = 0;
+        const icm = /** @type {import('./filter.js').IcmHost} */ ({
+            locate: ()=>1, close: ()=>0, decompress: ()=>0,
+            send: (_hic, message, input, out)=>{
+                if (message === 0x400a)
+                {
+                    if (!out)
+                    {
+                        return 40;
+                    }
+                    requests++;
+                    guest.copy(out, input, 40);
+                    return 0;
+                }
+                return guest.u32(out + 16) === 0 && guest.u16(out + 14) === 24 ? 0 : -2;
+            },
+        });
+        const [[clsid, define]] = createTransforms(base, host, icm, createPassThru(base, host));
+        const filter = /** @type {any} */ (createComObject(clsid, define()));
+        const [from, to] = filter.state.pins;
+        const input = video(11, 6, 12, 96, 0x30323449);
+        const rgb = video(11, 6, 24, 216);
+        assert.equal(await from.spec.accepts(from, { ...input, sub: rgb.sub }), false);
+        assert.equal(await from.spec.connected(from, input), 0);
+        assert.equal(requests, 0, 'the codec chooses at enumeration');
+        const types = await to.spec.types(to);
+        assert.equal(requests, 1);
+        assert.equal(to.spec.allocator({ type: { ...rgb, sampleSize: 999 } }).size, 999);
+        assert.equal(to.spec.allocator({ type: { ...rgb, fixed: false } }).size, 0);
+        assert.equal(types.length, 9);
+        assert.equal(types[8].sub, input.sub);
+        assert.equal(await to.spec.accepts(to, types[0]), false);
+        assert.equal(await to.spec.accepts(to, types[4]), true);
+        const padded = base.createMediaType(types[4]);
+        assert.deepEqual(base.readMediaType(padded), rgb, 'padded rows and source frame time');
+        base.deleteMediaType(padded);
+        const at = base.createMediaType(types[5]);
+        const masks = base.readMediaType(at);
+        assert.equal(masks.sub, '{E436EB7B-524F-11CE-9F53-0020AF0BA770}');
+        assert.equal(masks.sampleSize, 144);
+        assert.equal(masks.format.length, 100);
+        const view = new DataView(masks.format.buffer, masks.format.byteOffset);
+        assert.deepEqual([88, 92, 96].map(offset=>view.getUint32(offset, true)),
+            [0xf800, 0x7e0, 0x1f]);
+        base.deleteMediaType(at);
+        limit = live.size + 1;
+        assert.equal(base.createMediaType(types[4]), 0, 'no room for the format block');
+        await from.spec.disconnected(from);
+        assert.equal(live.size, 0);
     });

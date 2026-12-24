@@ -5,30 +5,14 @@
  */
 
 /**
- * The one base every DirectShow filter here is built on: IBaseFilter with its
- * state, clock and graph, pins with IPin, IEnumPins and IEnumMediaTypes, a
- * connection made by media type negotiation, and IMemInputPin over the
- * memory allocator for the samples that cross it.
- *
- * What a filter is to a program is documented and is the same for every
- * filter, so it is written once: a class describes only what is its own -- its
- * pins, the media types each offers and accepts, what an input pin does with a
- * sample, the interfaces beside IBaseFilter -- and this file is the rest. The
- * rules kept are the DirectShow documentation's: a pin connects only while its
- * filter is stopped, an output pin proposes its own types and then the peer's
- * until the peer accepts one, a connection's type is what both ends hold, an
- * input pin refuses samples while its filter is stopped or flushing, and a
- * pin's name, id and direction never change.
- *
- * A media type travels as an AM_MEDIA_TYPE in the program's memory; here it is
- * a record with its format block as bytes, read from that memory when a pin is
- * offered one and written out, in task memory, when a pin hands one over.
+ * DirectShow filters share state, pin negotiation and sample delivery. A filter
+ * supplies its formats, extra interfaces and what it does with a sample.
  */
 
 import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { createComObject } from '../ole32/objects.js';
-import { mediaTypes } from '../common/media-type.js';
+import { AM_MEDIA_TYPE, mediaTypes } from '../common/media-type.js';
 import { describe, handlersOf } from '../common/com-interface.js';
 import {
     IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER, IID_IMEM_ALLOCATOR,
@@ -88,7 +72,7 @@ const VFW_E_INVALID_DIRECTION = 0x80040208 | 0;
 const VFW_E_NOT_CONNECTED = 0x80040209 | 0;
 const VFW_E_NO_ALLOCATOR = 0x8004020a | 0;
 const VFW_E_NOT_FOUND = 0x80040216 | 0;
-const VFW_E_CANNOT_CONNECT = 0x80040217 | 0;
+const VFW_E_NO_ACCEPTABLE_TYPES = 0x80040207 | 0;
 const VFW_E_TYPE_NOT_ACCEPTED = 0x8004022a | 0;
 const VFW_E_NOT_STOPPED = 0x80040224 | 0;
 const VFW_E_WRONG_STATE = 0x80040227 | 0;
@@ -179,7 +163,14 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  *           number, a byte offset), as the sample it was made from carried them.
  */
 
-/** @typedef {import('../common/media-type.js').MediaType} MediaType */
+const EMPTY_FORMAT = new Uint8Array(0);
+
+/**
+ * A generated proposal fills its caller's format block directly.
+ * @typedef {import('../common/media-type.js').MediaType & {
+ *     generate?: { bytes: number, write: (at: number) => void }
+ * }} MediaType
+ */
 
 /**
  * @typedef {Object} FilterHost
@@ -229,7 +220,7 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {string} name
  * @property {string} [id]         QueryId's answer; the name where absent.
  * @property {'input' | 'output'} direction
- * @property {(pin: Pin) => MediaType[]} [types]  What the pin offers, in its order.
+ * @property {(pin: Pin) => MediaType[] | Promise<MediaType[]>} [types]  In preference order.
  * @property {(pin: Pin, type: MediaType) => boolean | Promise<boolean>} [accepts]
  *           Whether a connection of this type would be taken; every type where
  *           absent. A filter that asks something else (a codec) answers later.
@@ -315,7 +306,7 @@ const wideInline = (text, units)=>{
  */
 export function mediaType(fields){
     return { fixed: true, temporal: false, sampleSize: 1, formatType: GUID_NULL,
-        format: new Uint8Array(0), ...fields };
+        format: EMPTY_FORMAT, ...fields };
 }
 
 /**
@@ -550,6 +541,7 @@ export function createFilterBase(host){
         : caller(pin, direct)(pin.peer, begin ? PIN_STREAM.BeginFlush : PIN_STREAM.EndFlush));
 
     const media = mediaTypes(guest, host);
+    const layout = AM_MEDIA_TYPE.at(guest.pointerSize);
     const readMediaType = media.read;
     /**
      * Writes a media type into an AM_MEDIA_TYPE the caller has, its format block
@@ -558,14 +550,48 @@ export function createFilterBase(host){
      * @param {number} address @param {MediaType} type
      */
     const writeMediaType = (address, type)=>{
-        media.write(address, type);
+        if (!media.write(address, type))
+        {
+            return false;
+        }
+        if (type.generate)
+        {
+            if (!media.reserve(address, type.generate.bytes))
+            {
+                return false;
+            }
+            try
+            {
+                type.generate.write(guest.ptr(address + layout.pbFormat));
+            }
+            catch (e){
+                media.freeFormat(address);
+                throw e;
+            }
+        }
+        return true;
     };
 
     /** A media type in a block of task memory of its own, as CreateMediaType makes one. @param {MediaType} type */
     const createMediaType = type=>{
         const at = host.allocate(media.SIZE);
-        writeMediaType(at, type);
-        return at;
+        if (!at)
+        {
+            return 0;
+        }
+        let written = false;
+        try
+        {
+            written = writeMediaType(at, type);
+            return written ? at : 0;
+        }
+        finally
+        {
+            if (!written)
+            {
+                host.free(at);
+            }
+        }
     };
 
     /** @param {number} address the AM_MEDIA_TYPE, freed with its block */
@@ -589,26 +615,26 @@ export function createFilterBase(host){
         || type.formatType === GUID_NULL;
 
     /** @param {Pin} pin @param {MediaType} type */
-    const pinAccepts = (pin, type)=>(pin.spec.accepts ? pin.spec.accepts(pin, type)
-        : (pin.spec.types?.(pin) ?? []).some(offered=>fits(type, offered)));
+    const pinAccepts = async(pin, type)=>(pin.spec.accepts ? pin.spec.accepts(pin, type)
+        : (await pin.spec.types?.(pin) ?? []).some(offered=>fits(type, offered)));
 
     /**
      * IEnumPins or IEnumMediaTypes over a list taken when it is made, handing
      * out each item with `give`.
      *
-     * @param {string} iid @param {() => any[]} source @param {(item: any) => number} give
+     * @param {string} iid @param {() => any[] | Promise<any[]>} source
+     * @param {(item: any) => number} give @param {any[]} items
      * @param {number} [position]
      * @param {Filter} [owner]  A filter whose pins are listed: the enumerator holds it.
-     * @param {any[]} [items]  What it lists until it is reset; the source's now where absent.
      * @returns {number}
      */
-    const enumerator = (iid, source, give, position = 0, owner, items = source())=>{
+    const enumerator = (iid, source, give, items, position = 0, owner)=>{
         const state = { position, items };
         if (owner)
         {
             void /** @type {any} */ (owner.object)?.addRef(IID_IBASE_FILTER);
         }
-        /** @type {Record<string, (s: typeof state, args: number[]) => number>} */
+        /** @type {Record<string, (s: typeof state, args: number[]) => number | Promise<number>>} */
         const methods = {
             Next: (s, [count, out, fetched])=>{
                 if (out === 0)
@@ -623,7 +649,17 @@ export function createFilterBase(host){
                 let given = 0;
                 while (given < (count >>> 0) && s.position < s.items.length)
                 {
-                    guest.setPtr(out + given * guest.pointerSize, give(s.items[s.position++]));
+                    const item = give(s.items[s.position]);
+                    if (!item)
+                    {
+                        if (fetched)
+                        {
+                            guest.set32(fetched, given);
+                        }
+                        return E_OUTOFMEMORY;
+                    }
+                    guest.setPtr(out + given * guest.pointerSize, item);
+                    s.position++;
                     given++;
                 }
                 if (fetched !== 0)
@@ -646,9 +682,9 @@ export function createFilterBase(host){
                 s.position = next;
                 return S_OK;
             },
-            Reset: s=>{
+            Reset: async s=>{
+                s.items = await source();
                 s.position = 0;
-                s.items = source();
                 return S_OK;
             },
             Clone: (s, [out])=>{
@@ -656,7 +692,7 @@ export function createFilterBase(host){
                 {
                     return E_POINTER;
                 }
-                guest.setPtr(out, enumerator(iid, source, give, s.position, owner, [...s.items]));
+                guest.setPtr(out, enumerator(iid, source, give, s.items, s.position, owner));
                 return S_OK;
             },
         };
@@ -762,17 +798,26 @@ export function createFilterBase(host){
      * An output pin tries one type on the peer.
      *
      * @param {Pin} pin @param {number} peer @param {MediaType} type
-     * @returns {Promise<boolean>}
+     * @returns {Promise<number>}
      */
     const tryType = async(pin, peer, type)=>{
         if (!await pinAccepts(pin, type))
         {
-            return false;
+            return VFW_E_TYPE_NOT_ACCEPTED;
         }
         const at = createMediaType(type);
-        const answer = await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]);
-        deleteMediaType(at);
-        return !failed(answer);
+        if (!at)
+        {
+            return E_OUTOFMEMORY;
+        }
+        try
+        {
+            return await call(peer, VTABLE.PinReceiveConnection, [pinPointer(pin), at]) | 0;
+        }
+        finally
+        {
+            deleteMediaType(at);
+        }
     };
 
     /** @param {number} peer @returns {Promise<MediaType[]>} the peer's offered types */
@@ -820,11 +865,16 @@ export function createFilterBase(host){
             const wanted = given === 0 ? null : readMediaType(given);
             /** @type {MediaType[]} */
             const candidates = wanted && !partial(wanted) ? [wanted]
-                : [...pin.spec.types?.(pin) ?? [], ...await peerTypes(peer)]
+                : [...await peerTypes(peer), ...await pin.spec.types?.(pin) ?? []]
                     .filter(type=>!wanted || fits(wanted, type));
             for (const type of candidates)
             {
-                if (!await tryType(pin, peer, type))
+                const answer = await tryType(pin, peer, type);
+                if (answer === E_OUTOFMEMORY)
+                {
+                    return answer;
+                }
+                if (answer !== S_OK)
                 {
                     continue;
                 }
@@ -852,7 +902,7 @@ export function createFilterBase(host){
                 }
                 return S_OK;
             }
-            return wanted && !partial(wanted) ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_CANNOT_CONNECT;
+            return wanted && !partial(wanted) ? VFW_E_TYPE_NOT_ACCEPTED : VFW_E_NO_ACCEPTABLE_TYPES;
         },
         /** HRESULT ReceiveConnection(IPin *pConnector, const AM_MEDIA_TYPE *pmt) */
         ReceiveConnection: async(pin, [peer, given])=>{
@@ -933,8 +983,7 @@ export function createFilterBase(host){
                 guest.fill(out, 0, media.SIZE);
                 return VFW_E_NOT_CONNECTED;
             }
-            writeMediaType(out, pin.type);
-            return S_OK;
+            return writeMediaType(out, pin.type) ? S_OK : E_OUTOFMEMORY;
         },
         /** HRESULT QueryPinInfo(PIN_INFO *pInfo) */
         QueryPinInfo: (pin, [out])=>{
@@ -983,13 +1032,14 @@ export function createFilterBase(host){
             return await pinAccepts(pin, readMediaType(given)) ? S_OK : S_FALSE;
         },
         /** HRESULT EnumMediaTypes(IEnumMediaTypes **ppEnum) */
-        EnumMediaTypes: (pin, [out])=>{
+        EnumMediaTypes: async(pin, [out])=>{
             if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.setPtr(out, enumerator(IID_IENUM_MEDIA_TYPES,
-                ()=>pin.spec.types?.(pin) ?? [], createMediaType));
+            const source = ()=>pin.spec.types?.(pin) ?? [];
+            guest.setPtr(out, enumerator(IID_IENUM_MEDIA_TYPES, source, createMediaType,
+                await source()));
             return S_OK;
         },
         QueryInternalConnections: ()=>E_NOTIMPL,
@@ -1183,9 +1233,8 @@ export function createFilterBase(host){
             {
                 return E_POINTER;
             }
-            guest.setPtr(out, enumerator(IID_IENUM_PINS,
-                ()=>[...filter.pins],
-                handPin, 0, filter));
+            const source = ()=>[...filter.pins];
+            guest.setPtr(out, enumerator(IID_IENUM_PINS, source, handPin, source(), 0, filter));
             return S_OK;
         },
         /** HRESULT FindPin(LPCWSTR Id, IPin **ppPin) */

@@ -21,7 +21,6 @@
  * only while it has a file, and a sample's times are the stream's own clock.
  */
 
-import { formatGuid } from '../../../system/guid.js';
 import { describe } from '../common/com-interface.js';
 import {
     IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IMEDIA_POSITION_SLOTS, IMEDIA_SEEKING_SLOTS,
@@ -121,16 +120,12 @@ const fourcc = (bytes, at)=>String.fromCharCode(...bytes.subarray(at, at + 4));
 /** @param {Uint8Array} bytes */
 const viewOf = bytes=>new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
 
-/**
- * The audio subtype a WAVEFORMATEX tag names: the tag in the first word of
- * the base GUID, as Microsoft's FOURCCMap does.
- *
- * @param {number} tag
- */
-export const audioSubtype = tag=>formatGuid(new Uint8Array([
-    tag & 0xff, tag >>> 8 & 0xff, 0, 0, 0x00, 0x00, 0x10, 0x00,
-    0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
-]));
+/** FOURCCMap stores a video code or audio format tag in Data1. @param {number} code */
+const subtypeOf = code=>
+    `{${(code >>> 0).toString(16).padStart(8, '0').toUpperCase()}-0000-0010-8000-00AA00389B71}`;
+
+/** @param {number} tag */
+export const audioSubtype = tag=>subtypeOf(tag & 0xffff);
 
 /** The video subtypes of uncompressed bitmaps, by bits per pixel. */
 const RGB_SUBTYPES = /** @type {Record<number, string>} */ ({
@@ -153,11 +148,7 @@ export const videoSubtype = (compression, bits)=>{
     {
         return RGB_SUBTYPES[bits] ?? GUID_NULL;
     }
-    return formatGuid(new Uint8Array([
-        compression & 0xff, compression >>> 8 & 0xff, compression >>> 16 & 0xff,
-        compression >>> 24 & 0xff, 0x00, 0x00, 0x10, 0x00,
-        0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
-    ]));
+    return subtypeOf(compression);
 };
 
 /**
