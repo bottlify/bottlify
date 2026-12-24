@@ -1191,6 +1191,7 @@ export function createCpuModule(){
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
                         onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
+                        onSpace: config?.outlived?.space,
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody });
                     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && config?.stretch === true)
@@ -1247,7 +1248,8 @@ export function createCpuModule(){
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
-                                pageFile: cache.pageFile, lost: loss, warm: warmBody },
+                                pageFile: cache.pageFile, lost: loss, warm: warmBody,
+                                thread: config?.outlived?.thread },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)

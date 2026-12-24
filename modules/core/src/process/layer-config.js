@@ -190,6 +190,7 @@ export async function layerConfig(deps){
             divergence: reportDivergence,
             learnExecutors: options.startedBeside !== true,
             executorIdleMs: options.cpu?.executorIdleMs,
+            ...options.cpu?.outlived ? { outlived: options.cpu.outlived } : {},
             ...options.cpu?.stretch === undefined ? {} : { stretch: options.cpu.stretch },
             librarySlots: deps.librarySlots,
             engineUrl: corkArtifacts(options.cork).moduleUrl,
@@ -634,7 +635,7 @@ export async function layerConfig(deps){
         // made one (`app.js`); none, and every space answers a miss.
         cache: { reader: options.cache?.reader ?? null, join: options.cache?.join ?? null,
             serve: options.cache?.serve ?? null, own: options.cache?.own ?? null,
-            room: options.cache?.room ?? null,
+            room: options.cache?.room ?? null, pageFile: options.cache?.pageFile ?? null,
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { serveWhileWaiting } from '@bottlify/cellar';
 import { CapturedProgram } from './image-resources.js';
 import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
@@ -28,6 +29,7 @@ import { crossingFiles, handedFiles, inheritedOpen } from '../system/inherited-f
 import { placeGraphicsClient } from '../layers/graphics/remote/client-link.js';
 import { processDisplay } from '../layers/graphics/remote/connect.js';
 import { openProcessWorker } from '../host/process-worker.js';
+import { outlivedBy } from './outlived.js';
 import { receiveResult } from './result.js';
 import { teardown } from '../teardown.js';
 import { diagnosticsSummary } from '../events.js';
@@ -338,6 +340,10 @@ export function processesBeside(deps){
         const windowsAcross = new Set();
         // Its owners of the run's cache, numbered here and let go of with it.
         const cacheAcross = runCache.across();
+        /** What it holds of the run's memory, should it be killed. */
+        const outlived = outlivedBy(options.run, runCache.pageFile,
+            detail=>events.emit('loss', { api: 'process',
+                detail: `process ${request.id}: ${detail}` }));
         /** Settled once its worker has built its machine, or has ended without. */
         const built = settled();
         /**
@@ -359,6 +365,8 @@ export function processesBeside(deps){
             // The run's cache, whose keeper only this thread runs.
             ...cacheAcross.handlers,
             process: {
+                space: outlived.space,
+                thread: outlived.thread,
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
                 built: ()=>{
@@ -430,6 +438,7 @@ export function processesBeside(deps){
             { api: 'process', detail: `process ${request.id}: ${detail}` }) });
         /** Its link served until it closes, once attached. @type {Promise<void> | null} */
         let answering = null;
+        let unserve = ()=>{};
         /**
          * What the teardown lets go, as far as the start got: a start that
          * failed half-way - its worker refused - leaves nothing standing either.
@@ -587,7 +596,7 @@ export function processesBeside(deps){
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
                     objectNames: shareNames(options.run),
-                    cache: { shared: joined.shared },
+                    cache: { shared: joined.shared, pageFile: joined.pageFile },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: sharedRecords(translationStore, joined) ?? null,
                     options: {
@@ -636,6 +645,11 @@ export function processesBeside(deps){
             link = side.open(link);
             held.attached = true;
             answering = link.serve();
+            // It may hold a frame busy that this thread waits for the page of: every wait here
+            // answers what it asks of the page file and the cache.
+            unserve = serveWhileWaiting(()=>{
+                link.closed() || link.pump(WORDS_ONLY);
+            }, { bell: link.bell.memory });
             // Private bytes are sent. A run range waits for process.built.
             image.executable = undefined;
             image.transfer = undefined;
@@ -682,6 +696,8 @@ export function processesBeside(deps){
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
+                // Its memory, where it had not ended its space itself.
+                ()=>outlived.end(),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{
                     if (held.holder !== undefined)
@@ -719,6 +735,7 @@ export function processesBeside(deps){
                 ()=>system.cursors.ended(request.id),
                 ()=>com.gone(),
                 async()=>{
+                    unserve();
                     link?.close();
                     await answering;
                 },
@@ -1414,6 +1431,13 @@ function settled(){
 /** The last frames a process is weighed by for which presents (`presentingLog`): the profiler's ring. */
 const PRESENTING_FRAMES = 240;
 
+/**
+ * A process's calls in place alone (`Link.pump`), which are its asks of the run's keeper: a page
+ * put out or read back, a body reserved, raised or dropped, names of an owner. None of them waits
+ * for that process, or for any: the keeper takes pages at once or refuses, and leaves a range its
+ * index lacks asked for. Every other request of it, which might, is a record, and is not run.
+ */
+const WORDS_ONLY = { words: true };
 /** What a process Windows found no memory for ends with (STATUS_NO_MEMORY). */
 const STATUS_NO_MEMORY = 0xc0000017;
 
