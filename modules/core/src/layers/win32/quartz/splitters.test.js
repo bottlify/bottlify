@@ -291,17 +291,18 @@ test('the splitter reads into the allocator sample and never delivers a partial 
     assert.equal(delivered, 1);
 });
 
-testAtWidths('AVI seeking converts at the stream rate and keeps requested limits', async width=>{
+/** @param {4 | 8} width @param {number} bits @param {number} [size] */
+async function aviOutput(width, bits, size = 0){
     const bitmap = bytes(40, view=>{
         view.setUint32(0, 40, true);
-        view.setUint16(14, 24, true);
+        view.setUint16(14, bits, true);
     });
-    const hdrl = list('hdrl', [list('strl', [strh('vids', 1, 25, 16), chunk('strf', bitmap)])]);
+    const hdrl = list('hdrl', [list('strl', [strh('vids', 1, 25, 16, size),
+        chunk('strf', bitmap)])]);
     const file = concat([text('RIFF'), new Uint8Array(4), text('AVI '), hdrl,
         list('movi', [chunk('00db', new Uint8Array(16))])]);
     const guest = guestOver(new Uint8Array(0x4000), width);
-    const [readerAt, table, time, frame, sample, other, start, stop] =
-        [0x100, 0x200, 0x300, 0x310, 0x320, 0x330, 0x340, 0x350];
+    const [readerAt, table] = [0x100, 0x200];
     guest.setPtr(readerAt, table);
     for (const slot of [0, 7, 8])
     {
@@ -336,7 +337,32 @@ testAtWidths('AVI seeking converts at the stream rate and keeps requested limits
     const filter = /** @type {any} */ (define().state);
     const input = filter.pins[0];
     assert.equal(await input.spec.connected(input, null, readerAt), 0);
-    const output = filter.pins[0].object;
+    return { guest, pin: filter.pins[0] };
+}
+
+testAtWidths('AVI video separates its sample size from its allocator size', async width=>{
+    const { pin } = await aviOutput(width, 32);
+    const types = pin.spec.types(pin);
+    assert.equal(types.length, 2);
+    assert.equal(types[0].sub, '{773C9AC0-3274-11D0-B724-00AA006C1A01}');
+    assert.equal(types[1].sub, videoSubtype(0, 32));
+    assert.equal(pin.spec.allocator.size, 16);
+    for (const type of types)
+    {
+        assert.equal(type.fixed, false);
+        assert.equal(type.sampleSize, 1);
+        assert.ok(pin.spec.accepts(pin, type));
+    }
+    const { pin: fixed } = await aviOutput(width, 24, 12);
+    const [type] = fixed.spec.types(fixed);
+    assert.equal(type.fixed, true);
+    assert.equal(type.sampleSize, 12);
+});
+
+testAtWidths('AVI seeking converts at the stream rate and keeps requested limits', async width=>{
+    const { guest, pin } = await aviOutput(width, 24);
+    const [time, frame, sample, other, start, stop] = [0x300, 0x310, 0x320, 0x330, 0x340, 0x350];
+    const output = pin.object;
     const methods = output.interfaceFor(IID_IMEDIA_SEEKING).methods;
     /** @param {string} name @param {number[]} args */
     const seek = async(name, ...args)=>await methods.find((/** @type {any} */ entry)=>
