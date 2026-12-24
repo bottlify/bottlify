@@ -11,11 +11,18 @@
 import { declareGuestCode } from '../../../system/guest-code.js';
 
 const FUNCTIONS = /** @type {const} */ ({
+    lookAgain: {
+        convention: 'stdcall',
+        params: ['u32', 'u32', 'u32'],
+        returns: 'u32',
+        uses: ['u32', 'setU32', 'tscLow'],
+        wide: true,
+    },
     waitOne: {
         convention: 'stdcall',
         params: ['u32', 'u32', 'u32'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'pointerBytes'],
+        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'tscLow', 'pointerBytes'],
         wide: true,
     },
     WaitForSingleObject: {
@@ -23,7 +30,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
         params: ['u32', 'u32'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
+        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'tscLow', 'host', 'pointerBytes'],
         wide: true,
     },
     WaitForSingleObjectEx: {
@@ -31,7 +38,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
         params: ['u32', 'u32', 'u32'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
+        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'tscLow', 'host', 'pointerBytes'],
         wide: true,
     },
     WaitForMultipleObjects: {
@@ -39,7 +46,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'DWORD WaitForMultipleObjects(DWORD, const HANDLE *, BOOL bWaitAll, DWORD)',
         params: ['u32', 'ptr', 'u32', 'u32'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
+        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'tscLow', 'host', 'pointerBytes'],
         wide: true,
     },
     WaitForMultipleObjectsEx: {
@@ -47,7 +54,7 @@ const FUNCTIONS = /** @type {const} */ ({
         sig: 'DWORD WaitForMultipleObjectsEx(DWORD, const HANDLE *, BOOL, DWORD, BOOL bAlertable)',
         params: ['u32', 'ptr', 'u32', 'u32', 'u32'],
         returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'host', 'pointerBytes'],
+        uses: ['u32', 'setU32', 'compareExchange', 'teb', 'tscLow', 'host', 'pointerBytes'],
         wide: true,
     },
     ReleaseMutex: {

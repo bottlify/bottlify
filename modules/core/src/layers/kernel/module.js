@@ -245,6 +245,7 @@ export function createKernelModule(){
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
+             *          waitLook: { set: (us: number) => void, read: () => any } | null,
              *          words: any, handleWords: any,
              *          readWord: ((address: number) => number) | null,
              *          unwake: (() => void) | null }}
@@ -265,6 +266,7 @@ export function createKernelModule(){
                 hostAnswering: undefined,
                 // The guest word the scheduler keeps its ready count in (`mirrorReady`).
                 readyWord: 0,
+                waitLook: null,
                 // The words of the process's events, mutexes and semaphores (`sync-words.js`).
                 words: null,
                 handleWords: null,
@@ -1415,19 +1417,47 @@ export function createKernelModule(){
                 readyNow: ()=>(live() ? state.scheduler.readyNow() : 0),
 
                 /**
-                 * Keeps the word at `address` in guest memory saying how many
-                 * ready threads a Sleep(0) could give its turn to (the
-                 * scheduler's `readyCount`): the guest's returns at once while
-                 * it is zero.
+                 * The word in guest memory that says how many ready threads a
+                 * Sleep(0) could give its turn to (the scheduler's `readyCount`),
+                 * one for everything that reads it, placed as it is first asked for.
                  *
-                 * @param {number} address
+                 * @param {() => number} place  a dword's address, 0 where there is no room
+                 * @returns {number}
                  */
-                mirrorReady: address=>{
-                    if (live())
+                readyWord: place=>{
+                    if (live() && state.readyWord === 0)
                     {
-                        state.readyWord = address >>> 0;
-                        memory.writeU32(state.readyWord, state.scheduler.readyCount());
+                        state.readyWord = place() >>> 0;
+                        if (state.readyWord !== 0)
+                        {
+                            memory.writeU32(state.readyWord, state.scheduler.readyCount());
+                        }
                     }
+                    return state.readyWord;
+                },
+
+                /**
+                 * The block by which waits look again before they sleep (`sync-guest.js`,
+                 * `WAIT_LOOK_BLOCK`), placed by whoever has its layout.
+                 *
+                 * @param {{ set: (us: number) => void, read: () => any }} look
+                 */
+                placeWaitLook: look=>{
+                    state.waitLook = look;
+                },
+                /**
+                 * How long a wait looks again before it sleeps, in microseconds, set where one
+                 * is given (`win32.waitLook`), and what came of the looks so far; null where no
+                 * wait looks: one executor, or every wait in the host.
+                 *
+                 * @param {number} [us]
+                 */
+                waitLook: us=>{
+                    if (us !== undefined)
+                    {
+                        state.waitLook?.set(us);
+                    }
+                    return state.waitLook?.read() ?? null;
                 },
 
                 handles: {

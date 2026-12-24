@@ -63,6 +63,7 @@ for (const name of ['waits', 'waits64'])
     test(`jobs released and routines queued as another thread waits are each had once: ${name}`,
         { timeout: 300_000 }, async()=>{
             for (const options of [{ cpu: { cores: 1 } }, { cpu: { cores: 2 } },
+                { cpu: { cores: 2 }, win32: { waitLook: 200 } },
                 { cpu: { cores: 2 }, ...IN_HOST }])
             {
                 assert.equal((await run(name, 'race 5', options)).code, 1);
@@ -70,3 +71,21 @@ for (const name of ['waits', 'waits64'])
             }
         });
 }
+
+test('a look before a sleep is set as the program runs, and there is none on one executor',
+    async()=>{
+        for (const cores of [1, 2])
+        {
+            const app = await createApp({ exitNotice: false, cpu: { cores }, commandLine: 'waits 1',
+                win32: { waitLook: 50 }, executable: new Uint8Array(await readFile(
+                    new URL('../test/fixtures/waits64.exe', import.meta.url))) });
+            await app.run({ timeoutMs: 60_000 });
+            const { us, ...looks } = await app.debug.waitLook() ?? {};
+            assert.equal(us, cores === 1 ? undefined : 50);
+            assert.deepEqual(Object.keys(looks),
+                cores === 1 ? [] : ['had', 'missed', 'passed', 'gaveWay']);
+            assert.equal((await app.debug.waitLook(5000))?.us, cores === 1 ? undefined : 1000,
+                'no longer than the most');
+            await app.dispose();
+        }
+    });

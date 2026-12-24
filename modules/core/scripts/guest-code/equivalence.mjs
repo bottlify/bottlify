@@ -78,6 +78,8 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  * @property {number} [control]       The x87 control word the call is made under.
  * @property {number} [status]        The x87 status word the call finds, its top aside.
  * @property {number} [mxcsr]         MXCSR as the call finds it; 0x1f80, its reset, by default.
+ * @property {[number, number]} [notes]  Where the engine keeps notes of its own, and how many
+ *     bytes: written before a hand-over too, where nothing of the program's may be.
  * @property {number} [teb]           The calling thread's block in the data area, whose own
  *                                    address is laid in it at each width's place.
  * @property {number} [tsc]           What the time-stamp counter reads, 0 by default.
@@ -252,6 +254,16 @@ const HANDED_OVER = new Uint8Array(1 << 20);
 const spanOf = fn=>(fn.uses.some(use=>use !== 'host') ? DATA_END - DATA : 0);
 
 /**
+ * The first byte of the data area a call wrote, the engine's own notes aside; -1 none.
+ *
+ * @param {Uint8Array} data @param {Uint8Array} before @param {[number, number]} [notes]
+ */
+function writtenAt(data, before, [from, size] = [DATA, 0]){
+    return Buffer.compare(data, before) === 0 ? -1 : data.findIndex((byte, i)=>
+        byte !== before[i] && (i < from - DATA || i >= from - DATA + size));
+}
+
+/**
  * @param {Readonly<Record<string, CompiledGuestCode | GuestFunction>>} compiled  A
  *     module's declared functions (`*.calls.js`), or their i386 records.
  * @param {Record<string, unknown>} sources  The module the functions are in.
@@ -388,9 +400,9 @@ export function equivalence(compiled, sources, model, long){
                 `${handed}: the stack's arguments kept`);
             assert.equal(df, false, `${handed}: the direction flag clear`);
             const data = m.read(DATA, span);
-            if (Buffer.compare(data, before) !== 0)
+            const at = writtenAt(data, before, input.notes);
+            if (at !== -1)
             {
-                const at = data.findIndex((byte, i)=>byte !== before[i]);
                 assert.fail(`${handed}: memory written before, first at 0x${(DATA + at)
                     .toString(16)}`);
             }
@@ -631,9 +643,9 @@ export function equivalence(compiled, sources, model, long){
         pushed.forEach((value, i)=>assert.ok(sameDouble(value, (input.x87 ?? [])[i]),
             `${what}: x87 argument ${i} ${value} where the call left ${(input.x87 ?? [])[i]}`));
         const data = m.read(DATA, before.length);
-        if (Buffer.compare(data, before) !== 0)
+        const at = writtenAt(data, before, input.notes);
+        if (at !== -1)
         {
-            const at = data.findIndex((byte, i)=>byte !== before[i]);
             assert.fail(`${what}: memory written before, first at 0x${(DATA + at).toString(16)}`);
         }
         if (!double.host)

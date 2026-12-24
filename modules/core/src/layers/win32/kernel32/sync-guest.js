@@ -65,8 +65,85 @@ export const QUEUED_WORD = new Uint32Array(1);
  * processor, and the next to come waits for it to run.
  */
 export const MUTEX_LOOKS = new Uint32Array(1);
+/**
+ * How a wait looks at an event or a semaphore again before it sleeps (`WAIT_LOOK_BLOCK`): the
+ * block's address, the same way; zero on one executor alone, where nobody signals meanwhile.
+ */
+export const WAIT_LOOK = new Uint32Array(1);
+/**
+ * That block's dwords: how long to look in ticks of `rdtsc`, 0 not at all; how often a look
+ * had its object, had not, was not made, and gave way to a thread with no processor or to a
+ * routine queued; then each object's credit, by its word's address.
+ */
+export const WAIT_LOOK_BLOCK = Object.freeze({ TICKS: 0, HAD: 4, MISSED: 8, PASSED: 12,
+    GAVE_WAY: 16, CREDIT: 20, OBJECTS: 64, SIZE: 20 + 64 * 4 });
+/** Looks between two of the clock, and the most in all. */
+const LOOKS_A_TICK = 64;
+const LOOKS_MOST = 1 << 16;
+/**
+ * An object's credit: from `CREDIT_LOOKS` on a wait on it looks, which a look that had it raises
+ * and one in vain lowers; below, the waits are counted up to there, and some looks tried again.
+ */
+export const CREDIT_LOOKS = 64;
+const CREDIT_TRIED = 67;
+const CREDIT_MOST = 96;
 /** Chosen by a sweep of 0 to 4000 over holds of 200 to 8000 instructions. */
 export const LOOKS_BESIDE = 4000;
+
+/**
+ * An object nobody can take, looked at again for a while in case another executor's thread
+ * signals it: asleep, both would cross into the host for it. Not while a thread is ready to
+ * run, whose processor this is. The object's word as it was last seen.
+ *
+ * @guestCode stdcall
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'tscLow'>} guest
+ * @param {u32} at @param {u32} empty @param {u32} alertable
+ * @returns {u32}
+ */
+export function lookAgain({ u32, setU32, tscLow }, at, empty, alertable){
+    const block = WAIT_LOOK[0];
+    const most = u32(block);
+    if (most === 0)
+    {
+        return empty;
+    }
+    const credit = (block + 20 + ((at >>> 2) & 63) * 4) >>> 0;
+    const worth = u32(credit);
+    if (worth < CREDIT_LOOKS)
+    {
+        setU32(credit, worth === CREDIT_LOOKS - 1 ? CREDIT_TRIED : (worth + 1) >>> 0);
+        setU32(block + 12, (u32(block + 12) + 1) >>> 0);
+        return empty;
+    }
+    const from = tscLow();
+    let state = empty;
+    for (let looks = LOOKS_MOST; looks !== 0 && state === empty; looks--)
+    {
+        if ((looks & (LOOKS_A_TICK - 1)) === 0)
+        {
+            // Not the object's failing, so its credit stays.
+            if (u32(READY_WORD[0]) !== 0 || alertable !== 0 && u32(QUEUED_WORD[0]) !== 0)
+            {
+                setU32(block + 16, (u32(block + 16) + 1) >>> 0);
+                return empty;
+            }
+            if (((tscLow() - from) >>> 0) >= most)
+            {
+                break;
+            }
+        }
+        state = u32(at);
+    }
+    if (state === empty)
+    {
+        setU32(credit, worth === CREDIT_LOOKS ? 0 : (worth - 1) >>> 0);
+        setU32(block + 8, (u32(block + 8) + 1) >>> 0);
+        return empty;
+    }
+    setU32(credit, worth > CREDIT_MOST - 8 ? CREDIT_MOST : (worth + 8) >>> 0);
+    setU32(block + 4, (u32(block + 4) + 1) >>> 0);
+    return state;
+}
 
 /**
  * One wait on one handle: its answer, or `HANDED` for the host's. An alertable one with a
@@ -74,12 +151,13 @@ export const LOOKS_BESIDE = 4000;
  * looked at after the object, which another thread may signal once it has queued one.
  *
  * @guestCode stdcall
- * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'teb' | 'pointerBytes'>} guest
+ * @param {Pick<Guest, 'u32' | 'setU32' | 'compareExchange' | 'teb' | 'tscLow'
+ *     | 'pointerBytes'>} guest
  * @param {u32} handle @param {u32} timeout @param {u32} alertable
  * @returns {u32}
  */
-export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, handle, timeout,
-    alertable)
+export function waitOne({ u32, setU32, compareExchange, teb, tscLow, pointerBytes }, handle,
+    timeout, alertable)
 {
     const index = handle >>> 2;
     if (index >= EVENT_SLOTS)
@@ -109,6 +187,12 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
         {
             state = u32(at);
         }
+    }
+    else if (timeout !== 0 && WAIT_LOOK[0] !== 0
+        && (state === 0 || kind === EVENT_TAG && state === MANUAL))
+    {
+        // Free of the host's flag, so nobody is queued before this thread.
+        state = lookAgain({ u32, setU32, tscLow }, at, state, alertable);
     }
     if (alertable !== 0 && u32(QUEUED_WORD[0]) !== 0)
     {
@@ -165,11 +249,11 @@ export function waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, han
  * @param {Guest} guest @param {u32} handle @param {u32} timeout
  * @returns {u32}
  */
-export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, pointerBytes },
-    handle, timeout)
+export function WaitForSingleObject({ u32, setU32, compareExchange, teb, tscLow, host,
+    pointerBytes }, handle, timeout)
 {
-    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, handle, timeout,
-        0);
+    const answer = waitOne({ u32, setU32, compareExchange, teb, tscLow, pointerBytes },
+        handle, timeout, 0);
     if (answer === HANDED)
     {
         return host();
@@ -184,11 +268,11 @@ export function WaitForSingleObject({ u32, setU32, compareExchange, teb, host, p
  * @param {Guest} guest @param {u32} handle @param {u32} timeout @param {u32} alertable
  * @returns {u32}
  */
-export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, host, pointerBytes },
-    handle, timeout, alertable)
+export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, tscLow, host,
+    pointerBytes }, handle, timeout, alertable)
 {
-    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, handle, timeout,
-        alertable);
+    const answer = waitOne({ u32, setU32, compareExchange, teb, tscLow, pointerBytes },
+        handle, timeout, alertable);
     if (answer === HANDED)
     {
         return host();
@@ -205,15 +289,15 @@ export function WaitForSingleObjectEx({ u32, setU32, compareExchange, teb, host,
  * @param {u32} timeout
  * @returns {u32}
  */
-export function WaitForMultipleObjects({ u32, setU32, compareExchange, teb, host, pointerBytes },
-    count, handles, all, timeout)
+export function WaitForMultipleObjects({ u32, setU32, compareExchange, teb, tscLow, host,
+    pointerBytes }, count, handles, all, timeout)
 {
     if (count !== 1 || handles === 0)
     {
         return host();
     }
-    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, u32(handles),
-        timeout, 0);
+    const answer = waitOne({ u32, setU32, compareExchange, teb, tscLow, pointerBytes },
+        u32(handles), timeout, 0);
     if (answer === HANDED)
     {
         return host();
@@ -229,15 +313,15 @@ export function WaitForMultipleObjects({ u32, setU32, compareExchange, teb, host
  * @param {u32} timeout @param {u32} alertable
  * @returns {u32}
  */
-export function WaitForMultipleObjectsEx({ u32, setU32, compareExchange, teb, host,
+export function WaitForMultipleObjectsEx({ u32, setU32, compareExchange, teb, tscLow, host,
     pointerBytes }, count, handles, all, timeout, alertable)
 {
     if (count !== 1 || handles === 0)
     {
         return host();
     }
-    const answer = waitOne({ u32, setU32, compareExchange, teb, pointerBytes }, u32(handles),
-        timeout, alertable);
+    const answer = waitOne({ u32, setU32, compareExchange, teb, tscLow, pointerBytes },
+        u32(handles), timeout, alertable);
     if (answer === HANDED)
     {
         return host();

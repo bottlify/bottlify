@@ -288,7 +288,8 @@ export function render(from, functions, refused, binary = false){
         }
         if (fn.tables !== undefined)
         {
-            const entries = Object.entries(fn.tables).map(([name, at])=>`${name}: ${at}`);
+            const entries = Object.entries(fn.tables).map(([name, at])=>
+                `${name}: ${Array.isArray(at) ? `[${at.join(', ')}]` : at}`);
             const one = `        tables: { ${entries.join(', ')} },`;
             const wrapped = entries.map(entry=>`            ${entry},`);
             lines.push(...one.length <= 100 ? [one]

@@ -3984,6 +3984,8 @@ export function createWin32Module(){
                         namedObjects,
                         processors,
                         queuedWord: address=>apcs.mirror(address),
+                        readyWord: ()=>kernel.readyWord(()=>heap.allocate(4)),
+                        waitLook: config?.waitLook, processorMhz: config?.processorMhz,
                         close: handle=>closeHandle(handle),
                         currentThread: ()=>kernel.currentThread(),
                         park: (/** @type {any} */ thread)=>bridge.park(thread),
@@ -4152,7 +4154,7 @@ export function createWin32Module(){
                         // few instructions would else hold the guest's clock still.
                         // Sleep's guest code reads how many threads wait to run in
                         // the word the kernel keeps (`mirrorReady`).
-                        readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
+                        readyWord: ()=>kernel.readyWord(()=>heap.allocate(4)),
                         yieldTurn: ()=>{
                             const self = kernel.currentThread();
                             if (!self || kernel.readyNow() === 0)

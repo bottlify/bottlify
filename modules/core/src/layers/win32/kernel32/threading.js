@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { groupMaskAt } from './processor.js';
+import { PROCESSOR, groupMaskAt } from './processor.js';
 import { PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY, attributeValue } from './spawn.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
@@ -20,8 +20,10 @@ import { overlappedLayout } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
 import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLOTS }
-    from './sync-guest.js';
+import {
+    CREDIT_LOOKS, EVENT_SLOTS, EVENT_WORD_SLOTS, LOOKS_BESIDE, MUTEX_SLOTS, SEMAPHORE_SLOTS,
+    WAIT_LOOK_BLOCK,
+} from './sync-guest.js';
 import { placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SYNC_CODE } from './sync-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
@@ -130,6 +132,9 @@ const OBJ_INHERIT = 0x02;
 const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
     5: STATUS.ACCESS_DENIED, 1314: STATUS.PRIVILEGE_NOT_HELD });
 
+/** The longest a wait may look: past it a thread asleep is cheaper than an executor held. */
+const WAIT_LOOK_MOST_US = 1000;
+
 /** `syncInGuest`, for the waits whose exports are made elsewhere (`apc.js`, `sync.js`). */
 export const WAIT_IN_GUEST = Symbol('a wait in the guest');
 
@@ -202,6 +207,10 @@ export const WAIT_IN_GUEST = Symbol('a wait in the guest');
  * @property {(bytes: number) => number} [allocateCode]
  *           Guest memory for the table of event words and for code: without
  *           them every wait is the host's.
+ * @property {() => number} [readyWord]  The word of how many threads wait to run with no executor.
+ * @property {number} [processorMhz]  `rdtsc`'s ticks a microsecond.
+ * @property {number} [waitLook]  How long a wait looks again before it sleeps, in microseconds:
+ *     none unless asked for, until games are measured with it (`roadmap/trade-offs.md`).
  * @property {(address: number) => void} [queuedWord]  Keeps the word at `address` saying how
  *     many routines the process's threads have queued (`apc.js`, `mirror`).
  * @property {boolean} [handleWords]  false: no table of handle words, so every
@@ -959,6 +968,40 @@ export function createThreadingFunctions(host){
 
     /** Where each routine reading the table went, once placed. @type {Map<string, number>} */
     const placedRoutines = new Map();
+    /** The addresses of the look before a sleep, once placed. @type {Record<string, number>} */
+    let look;
+    /** Places the block waits look by (`WAIT_LOOK_BLOCK`): none where there is no room for it. */
+    const lookBlock = ()=>{
+        if (look !== undefined)
+        {
+            return look;
+        }
+        const ready = host.readyWord?.() ?? 0;
+        const block = ready === 0 ? 0 : host.allocate?.(WAIT_LOOK_BLOCK.SIZE) ?? 0;
+        if (block === 0)
+        {
+            look = {};
+            return look;
+        }
+        const mhz = host.processorMhz ?? PROCESSOR.mhz;
+        guest.fill(block, 0, WAIT_LOOK_BLOCK.SIZE);
+        for (let one = 0; one < WAIT_LOOK_BLOCK.OBJECTS; one++)
+        {
+            guest.set32(block + WAIT_LOOK_BLOCK.CREDIT + one * 4, CREDIT_LOOKS);
+        }
+        const set = (/** @type {number} */ us)=>guest.set32(block + WAIT_LOOK_BLOCK.TICKS,
+            Math.round(Math.min(Math.max(us, 0), WAIT_LOOK_MOST_US) * mhz));
+        set(host.waitLook ?? 0);
+        kernel.placeWaitLook({ set, read: ()=>({
+            us: guest.u32(block + WAIT_LOOK_BLOCK.TICKS) / mhz,
+            had: guest.u32(block + WAIT_LOOK_BLOCK.HAD),
+            missed: guest.u32(block + WAIT_LOOK_BLOCK.MISSED),
+            passed: guest.u32(block + WAIT_LOOK_BLOCK.PASSED),
+            gaveWay: guest.u32(block + WAIT_LOOK_BLOCK.GAVE_WAY) }) });
+        look = { WAIT_LOOK: block, READY_WORD: ready };
+        return look;
+    };
+
     /** The word of the routines queued to the process's threads, once a wait reads it. */
     let queuedWord = 0;
     /**
@@ -995,12 +1038,13 @@ export function createThreadingFunctions(host){
                     host.queuedWord(queuedWord);
                 }
             }
+            const waits = name.startsWith('WaitFor');
+            const beside = waits && words !== null && kernel.processors() > 1;
             const at = words === null || !allocateCode || alertable && queuedWord === 0 ? trap
                 : placeCompiled(SYNC_CODE[name].at(host.pointerSize === 8 ? 64 : 32), trap,
                     { allocateCode, guest }, { HANDLE_WORDS: words,
                         ...alertable ? { QUEUED_WORD: queuedWord } : {},
-                        ...name.startsWith('WaitFor') && kernel.processors() > 1
-                            ? { MUTEX_LOOKS: LOOKS_BESIDE } : {} });
+                        ...beside ? { MUTEX_LOOKS: LOOKS_BESIDE, ...lookBlock() } : {} });
             placedRoutines.set(name, at);
             return at;
         },

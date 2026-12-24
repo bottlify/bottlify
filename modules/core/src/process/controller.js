@@ -1079,6 +1079,16 @@ export function processController(deps){
              */
             handleWords: on=>core.api('kernel').handleWords?.(on !== false) ?? false,
             /**
+             * How long a wait on an event or a semaphore looks at it again before it sleeps,
+             * in microseconds, 0 not at all (`win32.waitLook`), set as the program runs where
+             * one is given. Answers it and the looks so far: `had` their object, `missed`,
+             * `passed` over as looks at that object seldom had it, and `gaveWay` to a thread
+             * with no processor.
+             *
+             * @param {number} [us]
+             */
+            waitLook: us=>core.api('kernel').waitLook(us),
+            /**
              * Keeps the functions named -- `'ShowWindow,PeekMessage'`, '' none --
              * out of the bridge's ring of recent calls from now on, so that what
              * a program did around one moment is still there to read when an

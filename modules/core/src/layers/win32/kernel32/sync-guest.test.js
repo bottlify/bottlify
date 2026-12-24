@@ -35,6 +35,8 @@ const READY = DATA + 0x208;
 /** How many routines are queued, and a set's handles. */
 const QUEUED = DATA + 0x20c;
 const SET = DATA + 0x210;
+/** What waits look again by: none until a case says how long. */
+const LOOK = DATA + 0x1000;
 /** Few enough for a word no other thread changes here. */
 const LOOKS = 3;
 const THREADS = [DATA + 0x400, DATA + 0x800];
@@ -45,17 +47,19 @@ const THREAD_ID = [0x24, 0x48];
 
 /** Each function's code as the binding places it, HANDLE_WORDS the table a case lays out. */
 const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
-    Object.entries(COMPILED).filter(([name])=>name !== 'waitOne').map(([name, fn])=>{
+    Object.entries(COMPILED).filter(([name])=>/^[A-Z]/.test(name)).map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
         return [name, { ...record, code: compiledAt(record, 0, 0,
             name.startsWith('Sleep') ? { READY_WORD: READY } : { HANDLE_WORDS: TABLE,
-                ...name.startsWith('Wait') ? { MUTEX_LOOKS: LOOKS } : {},
+                ...name.startsWith('Wait')
+                    ? { MUTEX_LOOKS: LOOKS, WAIT_LOOK: LOOK, READY_WORD: READY } : {},
                 ...name.endsWith('Ex') ? { QUEUED_WORD: QUEUED } : {} }) }];
     }));
 sources.HANDLE_WORDS[0] = TABLE;
 sources.READY_WORD[0] = READY;
 sources.MUTEX_LOOKS[0] = LOOKS;
 sources.QUEUED_WORD[0] = QUEUED;
+sources.WAIT_LOOK[0] = LOOK;
 const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
     /** @type {any} */ (placedOf(64)));
 /** The host's stand-in: here only that it was reached. */
@@ -355,4 +359,68 @@ test('a routine queued before its object is signalled is never passed over by a 
             assert.ok(handed || answer !== 0, `queued at ${queued}, signalled at ${set}`);
         }
     }
+});
+
+const { WAIT_LOOK_BLOCK: AT, CREDIT_LOOKS } = sources;
+/** The credit of the object at `WORDS`. */
+const CREDIT = AT.CREDIT + (WORDS >>> 2 & AT.OBJECTS - 1) * 4;
+
+test('a wait looks again by its block, the same in the guest code and in its JavaScript', ()=>{
+    // The clock stands still here, so a look that is made runs to the most of them.
+    for (const [ticks, credit, ready, queued, counted] of /** @type {const} */ ([
+        [0, CREDIT_LOOKS, 0, 0, null], [300, CREDIT_LOOKS, 0, 0, 'MISSED'],
+        [300, CREDIT_LOOKS + 9, 0, 0, 'MISSED'], [300, 0, 0, 0, 'PASSED'],
+        [300, CREDIT_LOOKS - 1, 0, 0, 'PASSED'], [300, CREDIT_LOOKS, 2, 0, 'GAVE_WAY'],
+        [300, CREDIT_LOOKS, 0, 1, 'GAVE_WAY']]))
+    {
+        for (const tag of [EVENT_TAG, SEMAPHORE_TAG])
+        {
+            const bytes = new Uint8Array(0x224);
+            const view = new DataView(bytes.buffer);
+            view.setUint32(HANDLE, WORDS | tag, true);
+            view.setUint32(READY - DATA, ready, true);
+            view.setUint32(QUEUED - DATA, queued, true);
+            const block = new Uint8Array(AT.SIZE);
+            new DataView(block.buffer).setUint32(AT.TICKS, ticks, true);
+            new DataView(block.buffer).setUint32(CREDIT, credit, true);
+            const { data, handedOver } = same('WaitForSingleObjectEx', { teb: THREADS[0],
+                stack: [HANDLE, FOREVER, 1], notes: [LOOK, AT.SIZE],
+                memory: [[DATA, bytes], [THREADS[0], blockOf(ME)], [LOOK, block]] }, HANDED);
+            assert.ok(handedOver);
+            const after = new DataView(data.buffer, data.byteOffset + LOOK - DATA);
+            for (const one of /** @type {const} */ (['HAD', 'MISSED', 'PASSED', 'GAVE_WAY']))
+            {
+                assert.equal(after.getUint32(AT[one], true), Number(one === counted),
+                    `${one}, ${[ticks, credit, ready, queued]}`);
+            }
+            const [least, last] = [CREDIT_LOOKS, CREDIT_LOOKS - 1];
+            const left = counted === 'MISSED' ? credit === least ? 0 : credit - 1
+                : counted === 'PASSED' ? credit === last ? least + 3 : credit + 1 : credit;
+            assert.equal(after.getUint32(CREDIT, true), left);
+        }
+    }
+});
+
+test('a look ends as the object is signalled, or at its time, and pays by whether it had it', ()=>{
+    /** @param {number} signalledAt  A look. @param {number} credit */
+    const look = (signalledAt, credit)=>{
+        const words = new Map([[LOOK + AT.TICKS, 300], [LOOK + CREDIT, credit]]);
+        let clock = 0xffffff00;
+        let looks = 0;
+        const guest = /** @type {any} */ ({
+            u32: (/** @type {number} */ at)=>{
+                looks += Number(at === WORDS);
+                return at === WORDS ? Number(looks > signalledAt) : words.get(at) ?? 0;
+            },
+            setU32: (/** @type {number} */ at, /** @type {number} */ value)=>words.set(at, value),
+            // The low dword wraps on the way.
+            tscLow: ()=>(clock = clock + 100 >>> 0),
+        });
+        const state = sources.lookAgain(guest, WORDS, 0, 0);
+        return [state, looks, words.get(LOOK + CREDIT)];
+    };
+    assert.deepEqual(look(70, CREDIT_LOOKS), [1, 71, CREDIT_LOOKS + 8], 'had it');
+    assert.deepEqual(look(0, 95), [1, 1, 96], 'no further than the most');
+    assert.deepEqual(look(100_000, CREDIT_LOOKS + 1), [0, 128, CREDIT_LOOKS], 'its time over');
+    assert.deepEqual(look(0, 0), [0, 0, 1], 'an object that seldom pays is not looked at');
 });

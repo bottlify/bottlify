@@ -590,6 +590,8 @@ export async function buildSystemHost(deps){
             checkDraws: on=>ask('debug.checkDraws', [on === true]),
             /** @param {boolean} on */
             handleWords: on=>ask('debug.handleWords', [on !== false]),
+            /** @param {number} [us] */
+            waitLook: us=>ask('debug.waitLook', us === undefined ? [] : [us]),
             modules: ()=>ask('debug.modules'),
             /** @param {number} address */
             moduleAt: address=>ask('debug.moduleAt', [address]),

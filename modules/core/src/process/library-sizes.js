@@ -13,7 +13,7 @@
  * @type {Readonly<Record<string, readonly [readonly number[], readonly number[]]>>}
  */
 export const LIBRARY_SIZES = Object.freeze({
-    'KERNEL32.dll': [[1, 54, 892], [1, 52, 927]],
+    'KERNEL32.dll': [[1, 54, 892], [1, 54, 927]],
     'msvcrt.dll': [[3, 0, 718], [4, 0, 798]],
     'WSOCK32.dll': [[1, 0, 83], [1, 0, 83]],
     'IPHLPAPI.dll': [[1, 0, 78], [1, 0, 78]],
