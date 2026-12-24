@@ -57,7 +57,8 @@ import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
     fixedFrameMiss, isStackPointer, leftUnwritten,
-    planLoop, planInTables, WindowPlan, ramAlways, readsWrapped, registersChanged, registerValues,
+    pastRun, planLoop, planInTables, WindowPlan, ramAlways, readsWrapped,
+    registersChanged, registerValues,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
@@ -66,8 +67,8 @@ import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from '
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
     offsetPast, helperMemory, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
-import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, flatLayout, hashSlotsOf,
-    mechanismAt,
+import { Mechanism, NULL_RANGE, STACK_SLACK, Tables, WIDEST, blockProfileAt, blockSlot,
+    flatLayout, hashSlotsOf, mechanismAt,
     ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
@@ -81,6 +82,7 @@ const I64_ADD = 0x7c;
 const I64_EXTEND_U = 0xad;
 const I64_LT_U = 0x54;
 const I64_EQ = 0x51;
+const I64_SUB = 0x7d;
 const I64_NE = 0x52;
 const I64_SHR_U = 0x88;
 const I64_WRAP = 0xa7;
@@ -846,7 +848,8 @@ export function prepareModule(m, given, features, memory = {},
         context.transfer = m.reserveFunction(regionType);
         if (resume)
         {
-            context.resume = addResume(m, layout, bases, materialise, context.transfer, width);
+            context.resume = addResume(m, layout, bases, materialise, context.transfer, width,
+                looseInRun(context, !flat));
         }
     }
     if (hashed && !crossTailCalls)
@@ -1250,9 +1253,10 @@ function emptyReturn(context, b, slotAt, code){
  * @param {import('./bases.js').Bases} bases
  * @param {number} materialise @param {number} transfer
  * @param {import('./width.js').Width} [width]
+ * @param {boolean} [inRun]  its regions' accesses through esp are plain (`looseInRun`)
  * @returns {number} the function's index
  */
-function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
+function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32, inRun = false){
     const record = /** @type {number} */ (layout.flagRecord);
     const budget = 0, code = 1, left = 2;
     const tierType = m.type({ params: [ValType.i32], results: [ValType.i32] });
@@ -1284,6 +1288,16 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
     b.localGet(budget).localGet(code).i32const(8).op(I32.shrU).op(I32.sub).localSet(left);
     b.localGet(code).i32const(0xff).op(I32.and).i32const(TIER_ENTRY).op(I32.eq)
         .localGet(left).i32const(0).op(I32.gtS).op(I32.and);
+    if (inRun)
+    {
+        // The tier may have moved esp where a region's plain accesses do not reach.
+        const long = width.bits === 64;
+        atState(bases, b).loadAt(value, layout.regs + 4 * width.slot);
+        long ? b.i64const(NULL_RANGE).op(I64_SUB) : b.i32const(NULL_RANGE).op(I32.sub);
+        atState(bases, b).loadAt('i32', /** @type {number} */ (layout.runTop));
+        long ? b.op(I64_EXTEND_U).op(I64_LT_U) : b.op(I32.ltU);
+        b.op(I32.and);
+    }
     if (layout.space !== undefined)
     {
         // A space's tier runs both code blocks (`spaceLayout`): an entry
@@ -1426,7 +1440,8 @@ export function emitRegion(context, region, options = {}){
  * Whether a long-mode instruction may move rsp anywhere: a write of the whole
  * register other than a push, a pop of another register, a call, a return, or
  * a constant added, subtracted or masked - those keep a stack in the window
- * where it was. `leave` takes rsp from rbp.
+ * where it was. `leave` takes rsp from rbp. A constant is one of less than 64 KiB, a mask
+ * one that keeps the high half.
  *
  * @param {import('../decode/decoder.js').Instruction} instruction
  */
@@ -1450,8 +1465,19 @@ function movesStackAnywhere(instruction){
     {
         return false;
     }
-    return !((op === 'add' || op === 'sub' || op === 'and') && operands[1]?.kind === 'imm');
+    const { kind, value = 0 } = operands[1] ?? {};
+    return kind !== 'imm' || !(op === 'and' ? value >> 16 === -1
+        : (op === 'add' || op === 'sub') && Math.abs(value | 0) < NULL_RANGE);
 }
+
+/**
+ * Whether accesses through esp are plain ones in a space's one run (`flatLayout`): esp is held
+ * to what the run's memory reaches wherever it is moved anywhere, not at each access.
+ *
+ * @param {ModuleContext} context @param {boolean} framed  the frame table is read
+ */
+const looseInRun = (context, framed)=>!framed && context.looseStacks === true
+    && context.layout.runBase !== undefined;
 
 /** In copyIndex, positive entries are one-based copies, zero or absent an ordinary block. */
 const ENTERED = -2;
@@ -6956,7 +6982,17 @@ export class RegionEmitter {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (this.layout.space !== undefined && this.context.looseStacks === true
+            if (looseInRun(this.context, this.frames !== null)
+                && movesStackAnywhere(instruction))
+            {
+                // Accesses through esp are plain ones, which trap past what the run's memory
+                // reaches, and at 64 bits read its low half. A stack there is the host's to find.
+                pastRun(this, WIDEST, registerLocal(this, 4));
+                this.openGuard('stackFar', EMPTY);
+                this.exitAt(instruction.eip + instruction.length, Exit.UNTRANSLATED, RARE);
+                this.close();
+            }
+            else if (this.layout.space !== undefined && this.context.looseStacks === true
                 && movesStackAnywhere(instruction))
             {
                 // A space past 4 GiB: accesses through rsp go untested, the stack's

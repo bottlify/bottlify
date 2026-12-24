@@ -21,16 +21,28 @@
  * rectangle the program named.
  *
  * Lines are Bresenham: integer arithmetic, one pixel per step along the major
- * axis, and no floating point anywhere on the path.
+ * axis, and no floating point anywhere on the path. A step half way between two
+ * pixels takes the one with the smaller coordinate, whichever way the line goes.
  */
 
 import { applyRop2, rop2Table, R2_COPYPEN } from './rop.js';
 import { TRANSPARENT_PIXEL } from './brush.js';
 import { colorToPixel, intersectRect, isEmptyRect, surfaceBounds } from './surface.js';
 
-/** Pen styles. Only the two that change whether a pixel is painted matter here. */
+/** Pen styles: the one that paints whole, and the one that paints nothing. */
 export const PS_SOLID = 0;
 export const PS_NULL = 5;
+
+/**
+ * The runs of a one-pixel pen, painted and not by turns, by its style: PS_DASH, PS_DOT,
+ * PS_DASHDOT and PS_DASHDOTDOT. PS_DASH is what Windows' own pictures have (Wine's dib.c,
+ * "clipped dashed hlines"); the other three no test of Wine's draws.
+ *
+ * @type {Readonly<Record<number, readonly number[]>>}
+ */
+export const PEN_DASHES = Object.freeze({
+    1: [18, 6], 2: [3, 3], 3: [9, 6, 3, 6], 4: [9, 3, 3, 3, 3, 3],
+});
 
 /** Polygon fill modes. */
 export const ALTERNATE = 1;
@@ -90,7 +102,27 @@ export function createPainter(surface, clip, rop2){
  * @property {number} style
  * @property {number} width
  * @property {number} color
+ * @property {readonly number[]} [dashes]  The runs of a dashed pen, painted first.
+ * @property {number | null} [gap]  The colour between them, none where it is left alone.
  */
+
+/**
+ * The pixel of a pen `count` pixels into its stroke.
+ *
+ * @param {Pen} pen @returns {(count: number) => number}
+ */
+function pixelsOf(pen){
+    const pixel = colorToPixel(pen.color);
+    const { dashes } = pen;
+    if (!dashes)
+    {
+        return ()=>pixel;
+    }
+    const gap = pen.gap === null || pen.gap === undefined ? TRANSPARENT_PIXEL
+        : colorToPixel(pen.gap);
+    const row = dashes.flatMap((run, index)=>new Array(run).fill(index % 2 === 0 ? pixel : gap));
+    return count=>row[count % row.length];
+}
 
 /**
  * Stamps one point of a line. A pen wider than a pixel is drawn as a square
@@ -128,47 +160,59 @@ function penPaints(pen){
 }
 
 /**
- * Bresenham from one point to another, excluding the endpoint.
+ * Bresenham from one point to another, excluding the endpoint. Answers how far into its
+ * dashes the pen is then: a pixel the clip hides counts too.
  *
- * @param {Painter} painter
- * @param {number} x0
- * @param {number} y0
- * @param {number} x1
- * @param {number} y1
- * @param {Pen} pen
+ * @param {Painter} painter @param {number} x0 @param {number} y0
+ * @param {number} x1 @param {number} y1 @param {Pen} pen
+ * @param {number} [begun]  How far into its dashes the pen starts.
+ * @returns {number}
  */
-export function line(painter, x0, y0, x1, y1, pen){
+export function line(painter, x0, y0, x1, y1, pen, begun = 0){
     if (!penPaints(pen))
     {
-        return;
+        return begun;
     }
-    const pixel = colorToPixel(pen.color);
+    const pixelAt = pixelsOf(pen);
     const width = Math.max(1, pen.width | 0);
     const stepX = x0 < x1 ? 1 : -1;
     const stepY = y0 < y1 ? 1 : -1;
     const spanX = Math.abs(x1 - x0);
-    const spanY = -Math.abs(y1 - y0);
-    let error = spanX + spanY;
+    const spanY = Math.abs(y1 - y0);
+    const flat = spanX >= spanY;
+    const major = flat ? spanX : spanY;
+    const minor = flat ? spanY : spanX;
+    // Twice the distance from the row or column, over the major span: past half a pixel the
+    // line steps, and at exactly half only where the step is to the smaller coordinate.
+    let error = -major - ((flat ? stepY : stepX) < 0 ? 0 : 1);
     let x = x0;
     let y = y0;
-    for (;;)
+    for (let count = 0; count < major; count++)
     {
-        if (x === x1 && y === y1)
+        stamp(painter, x, y, width, pixelAt(begun + count));
+        error += 2 * minor;
+        const step = error >= 0;
+        if (step)
         {
-            return;
+            error -= 2 * major;
         }
-        stamp(painter, x, y, width, pixel);
-        const doubled = 2 * error;
-        if (doubled >= spanY)
-        {
-            error += spanY;
-            x += stepX;
-        }
-        if (doubled <= spanX)
-        {
-            error += spanX;
-            y += stepY;
-        }
+        x += flat || step ? stepX : 0;
+        y += !flat || step ? stepY : 0;
+    }
+    return begun + major;
+}
+
+/**
+ * The lines from each point to the next, as one stroke.
+ *
+ * @param {Painter} painter @param {Point[]} points @param {Pen} pen
+ */
+export function polyline(painter, points, pen){
+    let count = 0;
+    for (let index = 1; index < points.length; index++)
+    {
+        const [from, to] = [points[index - 1], points[index]];
+        count = line(painter, from.x, from.y, to.x, to.y, pen, count);
     }
 }
 
@@ -220,12 +264,12 @@ export function frameRect(painter, rect, pattern){
 
 /**
  * Rectangle: the brush fills the interior, the pen outlines the boundary, and
- * together they cover `[left, right - 1]` by `[top, bottom - 1]`.
+ * together they cover `[left, right - 1]` by `[top, bottom - 1]`. The outline is one stroke
+ * from the top right corner leftwards and round, so a rectangle of one pixel has none (Wine's
+ * dib.c "rectangles").
  *
- * @param {Painter} painter
- * @param {import("./contract.js").Rect} rect
- * @param {Pen} pen
- * @param {import("./contract.js").PatternSource} pattern
+ * @param {Painter} painter @param {import("./contract.js").Rect} rect
+ * @param {Pen} pen @param {import("./contract.js").PatternSource} pattern
  */
 export function rectangle(painter, rect, pen, pattern){
     if (rect.right - 1 < rect.left || rect.bottom - 1 < rect.top)
@@ -247,8 +291,10 @@ export function rectangle(painter, rect, pen, pattern){
         right: rect.right - 1,
         bottom: rect.bottom - 1,
     }, pattern);
-    const pixel = colorToPixel(pen.color);
-    frameRect(painter, rect, ()=>pixel);
+    const [right, bottom] = [rect.right - 1, rect.bottom - 1];
+    const start = { x: right, y: rect.top };
+    polyline(painter, [start, { x: rect.left, y: rect.top }, { x: rect.left, y: bottom },
+        { x: right, y: bottom }, start], { ...pen, width: 1 });
 }
 
 /**
@@ -372,15 +418,7 @@ export function polyPolygon(painter, rings, pen, pattern, fillMode,
     {
         return;
     }
-    for (const points of figures)
-    {
-        for (let index = 0; index < points.length; index++)
-        {
-            const from = points[index];
-            const to = points[(index + 1) % points.length];
-            line(painter, from.x, from.y, to.x, to.y, pen);
-        }
-    }
+    figures.forEach(points=>polyline(painter, [...points, points[0]], pen));
 }
 
 /**

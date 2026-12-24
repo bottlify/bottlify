@@ -1002,6 +1002,127 @@ test('a source\'s frame whose bytes are not there yet is waited for and then rea
     assert.equal(h.frames().figures().fillFailed, 0);
 });
 
+// Bringing a frame back leaves the section that kept the frame placed before it: the wait
+// here puts that one out and gives its page to another, as a memory short of pages does.
+for (const bits of [32, 64])
+{
+    /** A frame at `keptAt`, put out while the source's one at `awayAt` comes. */
+    const crossing = async(/** @type {number} */ keptAt, /** @type {number} */ awayAt)=>{
+        const run = await spaceRun();
+        const h = spaceHost({ pageFile: testPageFile(), run,
+            ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+        const base = bits === 64 ? 0x300000000 : 0x40000000;
+        const kept = base + keptAt;
+        const taker = base + 0x100000;
+        /** Every page free but a few the frames coming back take. */
+        let taken = 0;
+        assert.equal(h.back(kept, kept + 0x10000), true);
+        h.writePhysical(kept, new Uint8Array(0x10000).fill(0x5a));
+        const source = testSource({ later: [(base + awayAt) / 0x10000] });
+        assert.equal(h.source(base + awayAt, base + awayAt + 0x10000, { ...source,
+            wait: (/** @type {number} */ frame)=>{
+                // None where the move holds it.
+                h.frames().evictNow(kept, 0x10000);
+                h.frames().settle();
+                taken = (run.pages.free() - 4) * 0x10000;
+                assert.equal(h.back(taker, taker + taken), true);
+                h.fillData(taker, 0xee, taken);
+                return source.wait(frame);
+            } }), true);
+        const others = ()=>h.foldPhysical(taker, taken, (/** @type {number} */ sum,
+            /** @type {number} */ _, /** @type {Uint8Array} */ bytes)=>
+            sum + bytes.reduce((n, byte)=>n + Number(byte !== 0xee), 0), 0);
+        return { h, base, kept, others };
+    };
+
+    /** Two frames of a source: the wait for one puts the other out, `most` times in all. */
+    const seesaw = async(/** @type {number} */ window, /** @type {number} */ most)=>{
+        const run = await createMemory({ memory: { hot: SPACE_RAM,
+            ...window ? { window } : {} } });
+        const h = spaceHost({ pageFile: testPageFile(), run,
+            ...bits === 64 ? { bits: 64, space: SPACE_64 } : {} });
+        const base = bits === 64 ? 0x300000000 : 0x40000000;
+        let taker = base + 0x100000;
+        /** @type {Set<number>} */
+        const here = new Set();
+        let waits = 0;
+        assert.equal(h.source(base + 0x10000, base + 0x30000, {
+            fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                if (!here.has(frame))
+                {
+                    return 'later';
+                }
+                bytes.fill(frame & 0xff);
+                return true;
+            },
+            writable: ()=>false,
+            wait: (/** @type {number} */ frame)=>{
+                here.add(frame);
+                const other = frame ^ 3;
+                if (waits++ < most && h.frames().evictNow(other * 0x10000, 0x10000) > 0)
+                {
+                    here.delete(other);
+                    h.frames().settle();
+                    // The page it lay on is another frame's now.
+                    const taken = (run.pages.free() - 1) * 0x10000;
+                    assert.equal(h.back(taker, taker + taken), true);
+                    h.fillData(taker, 0xee, taken);
+                    taker += taken;
+                }
+                return true;
+            } }), true);
+        return { h, base };
+    };
+
+    test(`a move whose source comes back late writes its target's own frame: ${bits}-bit`,
+        async()=>{
+            const { h, base, kept, others } = await crossing(0, 0x50000);
+            h.moveData(kept + 0x10, base + 0x50010, 0x20);
+            assert.equal(others(), 0, 'nothing written into the frame its page went to');
+            assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
+                [0x5a, ...new Array(0x20).fill(0x05), 0x5a]);
+        });
+
+    test(`and where the target could not be held meanwhile: ${bits}-bit`, async t=>{
+        const { h, base, kept, others } = await crossing(0, 0x50000);
+        t.mock.method(h.frames(), 'pin', ()=>'later');
+        h.moveData(kept + 0x10, base + 0x50010, 0x20);
+        assert.equal(others(), 0, 'nothing written into the frame its page went to');
+        assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
+            [0x5a, ...new Array(0x20).fill(0x05), 0x5a]);
+    });
+
+    for (const window of [0, bits === 64 ? 2 ** 34 : 2 ** 31])
+    {
+        test('a value across two frames is read whole where each comes back late and puts the'
+            + ` other out: ${bits}-bit${window ? ', frames at their homes' : ''}`, async()=>{
+            const reads = {
+                readU32: (/** @type {any} */ h, /** @type {number} */ at)=>h.readU32(at),
+                readF32: (/** @type {any} */ h, /** @type {number} */ at)=>
+                    new Uint32Array(Float32Array.of(h.readF32(at)).buffer)[0],
+                readU32sInto: (/** @type {any} */ h, /** @type {number} */ at)=>{
+                    /** @type {number[]} */
+                    const into = [];
+                    h.readU32sInto(at, 1, into, 0);
+                    return into[0] >>> 0;
+                },
+                readPhysical: (/** @type {any} */ h, /** @type {number} */ at)=>
+                    new DataView(h.readPhysical(at, 4, true).buffer).getUint32(0, true),
+            };
+            for (const [name, read] of Object.entries(reads))
+            {
+                // From an even count of waits and an odd one: either frame is the last to go.
+                for (const most of [2, 3, 4, 5])
+                {
+                    const { h, base } = await seesaw(window, most);
+                    assert.equal(read(h, base + 0x1fffe).toString(16), '2020101',
+                        `${name}, ${most} waits`);
+                }
+            }
+        });
+    }
+}
+
 // The bytes of a source's frame may come only through the faulting thread's own event loop
 // (a bundle's block fetched again on the process's thread, where the run's keeper is): an
 // access that waited for them once ends its slice and is made again at the next, the thread

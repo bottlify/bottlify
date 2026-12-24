@@ -886,10 +886,10 @@ export function thumbValue(rect, vertical, held, start){
 /**
  * The drawing and messaging the system classes share, handed to the common
  * controls so a control in comctl32 paints and tells its parent with the same
- * helpers the ones here use. Deliberately loose: it is a bag of the closures
- * below, and naming every one of them here would only restate them.
+ * helpers the ones here use. Its type is the object's own, so a control that
+ * asks for a helper nobody hands out does not pass the typecheck.
  *
- * @typedef {Record<string, any>} ControlToolkit
+ * @typedef {ReturnType<typeof createControlProcedures>['toolkit']} ControlToolkit
  */
 
 /**
@@ -897,17 +897,6 @@ export function thumbValue(rect, vertical, held, start){
  * shares with them.
  *
  * @param {ControlHost} host
- * @returns {{ procedures: Record<string, ControlProcedure>,
- *     helpers: { dialogProc: ControlProcedure,
- *         markDefault: (dialog: any, focused: number) => void,
- *         defaultControlColors: (message: number, hdc: number) => number,
- *         paintScrollBar: (hdc: number, rect: Rect, vertical: boolean,
- *             held: ScrollBarState) => void,
- *         scrollHit: (rect: Rect, vertical: boolean, held: ScrollBarState,
- *             x: number, y: number) => number,
- *         comboInfo: (combo: any) => { item: Rect, button: Rect, edit: number,
- *             list: number } },
- *     toolkit: ControlToolkit }}
  */
 export function createControlProcedures(host){
     const { guest } = host;

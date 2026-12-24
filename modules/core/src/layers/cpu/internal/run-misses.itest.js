@@ -12,8 +12,9 @@
  * so, with every region at the table, and interpreted: registers, memory and faults the same.
  *
  * Another half of the seeds has every frame at its home to the end, where a read tests no
- * page's flags and an address is all that says the run does not have it: at 64 bits their far
- * pointers and stacks lie 4 GiB past the near ones, so either half of one finds memory.
+ * page's flags and an address is all that says the run does not have it. At 64 bits their far
+ * pointers lie 4 GiB past the near ones, so either half of one finds memory. Their stacks lie
+ * in the run, past the memory it is made of, or 4 GiB on, and some change stacks every turn.
  */
 
 import { test } from 'node:test';
@@ -42,7 +43,11 @@ const TWIN = 0x500000;
 const FAR = 0x140050000;
 /** What an address with its high half lost comes from. */
 const ABOVE = 2 ** 32;
+/** How far past `STACK` a program's stack lies: in the run, or in memory it reserved itself. */
+const RAISED = { 32: [0, 0x60000000], 64: [0, 0x60000000, 0x90000000, ABOVE] };
 const TABLE = 0x600000;
+/** Where a program that has two stacks keeps the other's pointer. */
+const OTHER = TABLE + 0xf000;
 const TURNS = 600;
 /** The turn's second pointers lie this far past the first. */
 const SECOND = 0x4000;
@@ -85,7 +90,11 @@ function programOf(seed, bits, home){
     const load = [...wide, 0x8b, 0x74, 0xcd, 0x00, ...wide, 0x8b, 0xbc, 0xcd, ...le(SECOND),
         // mov r8, [rbp+rcx*8+2*SECOND]
         ...far ? [0x4c, 0x8b, 0x84, 0xcd, ...le(2 * SECOND)] : []];
-    const body = [...load, ...some(3 + pick(4))];
+    const raised = home ? RAISED[bits][seed % RAISED[bits].length] : 0;
+    // xchg [OTHER], esp: on the run's stack one turn, on the raised one the next.
+    const swaps = raised !== 0 && (seed >> 2) % 2 === 0;
+    const body = [...swaps ? bits === 64 ? [0x48, 0x87, 0x24, 0x25, ...le(OTHER)]
+        : [0x87, 0x25, ...le(OTHER)] : [], ...load, ...some(3 + pick(4))];
     body.push(0xe8, ...le(ROUTINE - (CODE + body.length + 5)), ...some(2 + pick(3)));
     // test cl, EVERY - 1; jnz past; push eax; push ebx; out dx, al; pop eax; pop ebx
     body.push(0xf6, 0xc1, EVERY - 1, 0x75, 0x05, 0x50, 0x53, 0xee, 0x58, 0x5b);
@@ -132,15 +141,15 @@ function programOf(seed, bits, home){
     ];
     const plan = Array.from({ length: TURNS / EVERY + 1 },
         (_, k)=>(home ? 0 : k === 3 + seed % 5 ? 3 : k === 15 && seed % 3 === 0 ? 4 : pick(3)));
-    return { body, routine, table, stack: far && seed % 2 === 0 ? ABOVE : 0, act: (/** @type {any} */ h, /** @type {number} */ k)=>
-        deeds[plan[k]](h) };
+    return { body, routine, table, raised, act: (/** @type {any} */ h,
+        /** @type {number} */ k)=>deeds[plan[k]](h) };
 }
 
 /**
  * @param {number} seed @param {32 | 64} bits @param {boolean} home @param {object} cork
  */
 async function run(seed, bits, home, cork){
-    const { body, routine, table, stack, act } = programOf(seed, bits, home);
+    const { body, routine, table, raised, act } = programOf(seed, bits, home);
     const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
         memorySize: 2 ** 30, ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
@@ -149,8 +158,9 @@ async function run(seed, bits, home, cork){
         cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
             clock: 'virtual', ...cork } });
     const near = [NEAR, NEAR + NEAR_FRAMES * FRAME];
-    const data = home ? [near, STACK, ...bits === 64 ? [near, STACK].map(range=>
-        range.map(at=>at + ABOVE)) : []]
+    const up = (/** @type {number[]} */ range, /** @type {number} */ by)=>range.map(at=>at + by);
+    const data = home ? [near, STACK, ...bits === 64 ? [up(near, ABOVE)] : [],
+        ...raised === 0 ? [] : [up(STACK, raised)]]
         : [near, [TWIN, TWIN + FRAME], ...bits === 64 ? [[FAR, FAR + 3 * FRAME]] : []];
     for (const [from, to] of [[CODE, CODE + FRAME], THREAD_STACK, [TABLE, TABLE + FRAME],
         ...home ? [] : [STACK, [TWIN + 2 * FRAME, TWIN + 3 * FRAME]], ...data])
@@ -168,9 +178,9 @@ async function run(seed, bits, home, cork){
         new Uint8Array(BigUint64Array.from(column, BigInt).buffer)));
     for (const [from, to] of data)
     {
-        // Under a stack 4 GiB on, the program's own address: garbage there would send a return
-        // that read it to the interpreter, which makes it right.
-        h.writePhysical(from, stack !== 0 && from === STACK[0]
+        // In the run's stack of a program on another, its own address: garbage there would send
+        // a return that read it to the interpreter, which makes it right.
+        h.writePhysical(from, raised !== 0 && from === STACK[0]
             ? new Uint8Array(new BigUint64Array((to - from) / 8).fill(BigInt(CODE)).buffer)
             : Uint8Array.from({ length: to - from },
                 (_, i)=>i * 7 + (i >> 8) + (from >= ABOVE ? 101 : 0)));
@@ -188,9 +198,11 @@ async function run(seed, bits, home, cork){
     {
         h.writeReg32(/** @type {'eax'} */ (name), value);
     }
-    if (stack !== 0)
+    if (raised !== 0)
     {
-        h.writeReg64('rsp', BigInt(START + stack));
+        h.writePhysical(OTHER, new Uint8Array(BigUint64Array.of(BigInt(START)).buffer));
+        bits === 64 ? h.writeReg64('rsp', BigInt(START + raised))
+            : h.writeReg32('esp', START + raised);
     }
     for (let slices = 0; slices < 4000 && !h.halted(); slices++)
     {

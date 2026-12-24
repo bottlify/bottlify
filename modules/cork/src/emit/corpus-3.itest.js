@@ -4,8 +4,9 @@
  * See LICENSE for details
  */
 
-/** Part 3 of the corpus on translated code; see `testing/translated-corpus.js`. */
+/** Two parts of the corpus on translated code; see `testing/translated-corpus.js`. */
 
 import { testTranslatedCorpus } from '../testing/translated-corpus.js';
 
-testTranslatedCorpus(2, 6);
+testTranslatedCorpus(2, 12);
+testTranslatedCorpus(8, 12);

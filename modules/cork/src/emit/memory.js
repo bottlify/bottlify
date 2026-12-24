@@ -152,21 +152,19 @@ function wrapIntoRam(b, layout, addr = Local.addr){
  * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: one compare,
  * a sum past either end being larger than all between. The word is read at the function's
  * entry: it only rises, and one gone stale leaves the access to the interpreter. In long mode
- * the whole address is compared (`windowAddress`), or `addr` where `whole` is false.
+ * the whole address is compared (`windowAddress`), or `addr` where that is all of it.
  *
- * @param {E} e @param {number} width @param {boolean} [whole]
+ * @param {E} e @param {number} width @param {number} [at]  the address's local, one of rsp's
+ *     type or `addr`
  */
-function pastRun(e, width, whole = true){
+export function pastRun(e, width, at = e.width.bits === 64 ? windowLocal(e) : Local.addr){
     const { b } = e;
     if (e.width.bits === 64)
     {
-        if (whole)
+        b.localGet(at);
+        if (at === Local.addr)
         {
-            b.localGet(windowLocal(e));
-        }
-        else
-        {
-            b.localGet(Local.addr).op(I64.extendU);
+            b.op(I64.extendU);
         }
         b.i64const(NULL_RANGE).op(I64.sub);
         b.localGet(e.lazyLocal(ValType.i64, 'runTop'));
@@ -177,7 +175,7 @@ function pastRun(e, width, whole = true){
         b.op(I64.geU);
         return;
     }
-    b.localGet(Local.addr).i32const(NULL_RANGE).op(I32.sub);
+    b.localGet(at).i32const(NULL_RANGE).op(I32.sub);
     b.localGet(e.lazyLocal(ValType.i32, 'runTop'));
     if (width > WIDEST)
     {
@@ -329,7 +327,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
             // stack's read is tested no more than a pop or a push of it is.
             if (!stack || e.context.looseStacks !== true)
             {
-                pastRun(e, size, window || whole === true);
+                pastRun(e, size, window || whole === true ? undefined : Local.addr);
                 e.openAccessGuard('flagged', EMPTY);
                 faultHere(e);
                 e.close();

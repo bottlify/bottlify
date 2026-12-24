@@ -153,6 +153,8 @@ export function engineContractProblem(engineModule, url){
  *     low block retires its own unchecked stack translations.
  * @property {() => void} [onFramesMapped]  Told as the executor's code reads the frame table
  *     from then on, whichever executor of the process found that it has to.
+ * @property {() => void} [onRegionsDropped]  Told where a change of how code is made took the
+ *     regions made before it: the host counts what runs anew, or none is asked for again.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -877,6 +879,9 @@ export function engineContractProblem(engineModule, url){
  * @property {(at: number) => void} [runMissed]  The host's interpreter made the access a region
  *     left before at `at`, which the space's run does not have: a region that keeps missing reads
  *     the frame table from then on, no other.
+ * @property {() => boolean} [stacksLoose]  Whether accesses through esp go untested.
+ * @property {() => void} [stackOffRun]  A stack lies where the space's run does not reach:
+ *     accesses through esp are tested from now on, as any other.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
  *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.

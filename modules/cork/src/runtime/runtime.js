@@ -125,7 +125,8 @@ export function createCorkRuntime(env){
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable
-    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped));
+    } = join(rt, createVariants(rt, env.onStackChecks, env.onFramesMapped,
+        env.onRegionsDropped));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
@@ -494,6 +495,12 @@ export function createCorkRuntime(env){
         runWhole: ()=>rt.runWhole(),
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
+        /** Whether accesses through esp go untested, as they do until a stack is told of that
+         * they must not (`stackOffRun`). */
+        stacksLoose: ()=>rt.loose,
+        /** A stack lies where the space's run does not reach: accesses through esp are tested
+         * from now on, and a region that works on that stack misses as any other does. */
+        stackOffRun: ()=>stackCodeSeen('stackFar', 'a stack its run does not reach'),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
         /** The host's interpreter made the access a region left before at `at`, which its run
